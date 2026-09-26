@@ -5,6 +5,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+LOCK=target-dev/.dav-mutants.lock
+mkdir -p target-dev
+mkdir "$LOCK" 2>/dev/null || { echo "another mutation run holds $LOCK"; exit 1; }
+trap 'rmdir "$LOCK"' EXIT
+
 for f in crates/ax-web/src/dav crates/ax-web/src/workspace_state.rs; do
   git diff --quiet -- "$f" || { echo "refusing to run: $f has uncommitted changes"; exit 1; }
 done
