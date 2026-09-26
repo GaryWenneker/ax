@@ -3,6 +3,7 @@
 mod actions;
 mod agent;
 mod agent_pty;
+mod dav;
 mod domain_graph;
 mod graph_export;
 mod lsp_api;

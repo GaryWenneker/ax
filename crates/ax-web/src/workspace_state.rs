@@ -145,6 +145,10 @@ impl WebHub {
             .fallback(crate::handle_spa)
             .layer(axum::middleware::from_fn(crate::share_auth::share_token_middleware))
             .layer(cors)
+            .merge(
+                crate::dav::router(hub)
+                    .layer(axum::middleware::from_fn(crate::share_auth::share_token_middleware)),
+            )
     }
 }
 

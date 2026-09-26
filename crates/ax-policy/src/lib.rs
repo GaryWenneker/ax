@@ -77,7 +77,7 @@ pub use matcher::{
 };
 pub use parse::{
     parse_rule_file, parse_skill_file, serialize_rule, serialize_rule_stub, serialize_skill,
-    serialize_skill_stub,
+    serialize_skill_stub, split_frontmatter,
 };
 pub use paths::{
     ensure_policy_dirs, ensure_scaffold, is_stub_body, policy_root, resolve_source_path,
