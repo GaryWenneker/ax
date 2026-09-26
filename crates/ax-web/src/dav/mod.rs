@@ -57,7 +57,8 @@ fn vault_path(raw: &str) -> Option<String> {
 /// The vault root and the three top-level folders. `dav-server` deletes a folder's
 /// children before the folder, so these must be refused before it sees the request.
 fn is_protected(raw: &str) -> bool {
-    vault_path(raw).is_some_and(|p| matches!(pages::classify(&p), Target::Root | Target::AreaDir(_)))
+    vault_path(raw)
+        .is_some_and(|p| matches!(pages::classify(&p), Target::Root | Target::AreaDir(_)))
 }
 
 fn refuse(req: &Request, readonly: bool) -> Option<StatusCode> {
@@ -80,6 +81,7 @@ fn refuse(req: &Request, readonly: bool) -> Option<StatusCode> {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<Uri>().ok())
         .map(|u| u.path().to_string());
-    let protected = is_protected(req.uri().path()) || destination.as_deref().is_some_and(is_protected);
+    let protected =
+        is_protected(req.uri().path()) || destination.as_deref().is_some_and(is_protected);
     protected.then_some(StatusCode::FORBIDDEN)
 }

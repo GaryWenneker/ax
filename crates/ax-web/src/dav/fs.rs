@@ -26,11 +26,19 @@ struct Meta {
 
 impl Meta {
     fn dir(modified_ms: i64) -> Self {
-        Self { len: 0, modified: at_ms(modified_ms), dir: true }
+        Self {
+            len: 0,
+            modified: at_ms(modified_ms),
+            dir: true,
+        }
     }
 
     fn file(len: usize, modified_ms: i64) -> Self {
-        Self { len: len as u64, modified: at_ms(modified_ms), dir: false }
+        Self {
+            len: len as u64,
+            modified: at_ms(modified_ms),
+            dir: false,
+        }
     }
 }
 
@@ -122,13 +130,15 @@ async fn stored_get(pool: &SqlitePool, path: &str) -> FsResult<Option<StoredRow>
     .fetch_optional(pool)
     .await
     .map_err(db_err)?;
-    Ok(row.map(|(path, is_dir, content, draft_error, updated_at)| StoredRow {
-        path,
-        is_dir: is_dir != 0,
-        content,
-        draft_error,
-        updated_at,
-    }))
+    Ok(row.map(
+        |(path, is_dir, content, draft_error, updated_at)| StoredRow {
+            path,
+            is_dir: is_dir != 0,
+            content,
+            draft_error,
+            updated_at,
+        },
+    ))
 }
 
 async fn stored_put(
@@ -155,7 +165,10 @@ async fn stored_put(
 }
 
 fn like_prefix(dir: &str) -> String {
-    let escaped = dir.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let escaped = dir
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
     format!("{escaped}/%")
 }
 
@@ -189,13 +202,15 @@ async fn stored_below(pool: &SqlitePool, dir: &str) -> FsResult<Vec<StoredRow>> 
     .map_err(db_err)?;
     Ok(rows
         .into_iter()
-        .map(|(path, is_dir, content, draft_error, updated_at)| StoredRow {
-            path,
-            is_dir: is_dir != 0,
-            content,
-            draft_error,
-            updated_at,
-        })
+        .map(
+            |(path, is_dir, content, draft_error, updated_at)| StoredRow {
+                path,
+                is_dir: is_dir != 0,
+                content,
+                draft_error,
+                updated_at,
+            },
+        )
         .collect())
 }
 
@@ -221,19 +236,29 @@ async fn drafts(pool: &SqlitePool) -> FsResult<Vec<StoredRow>> {
 
 /// Direct children of `dir` implied by stored rows (a nested file implies its folders).
 fn stored_children(dir: &str, rows: &[StoredRow]) -> BTreeMap<String, Meta> {
-    let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    let prefix = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
     let mut out = BTreeMap::new();
     for row in rows {
-        let Some(rest) = row.path.strip_prefix(&prefix) else { continue };
+        let Some(rest) = row.path.strip_prefix(&prefix) else {
+            continue;
+        };
         match rest.split_once('/') {
             Some((name, _)) => {
-                out.entry(name.to_string()).or_insert(Meta::dir(row.updated_at));
+                out.entry(name.to_string())
+                    .or_insert(Meta::dir(row.updated_at));
             }
             None if row.is_dir => {
                 out.insert(rest.to_string(), Meta::dir(row.updated_at));
             }
             None => {
-                out.insert(rest.to_string(), Meta::file(row.content.len(), row.updated_at));
+                out.insert(
+                    rest.to_string(),
+                    Meta::file(row.content.len(), row.updated_at),
+                );
             }
         }
     }
@@ -347,7 +372,10 @@ impl DavVault {
             .into_iter()
             .map(|r| (r.path, r.draft_error.unwrap_or_default()))
             .collect();
-        Ok(Content { bytes: pages::drafts_page(&list).into_bytes(), modified_ms })
+        Ok(Content {
+            bytes: pages::drafts_page(&list).into_bytes(),
+            modified_ms,
+        })
     }
 
     async fn lookup(&self, target: &Target) -> FsResult<Node> {
@@ -358,9 +386,15 @@ impl DavVault {
             Target::Page(area, stem) => {
                 let path = pages::page_path(*area, stem);
                 if let Some(row) = stored_get(&self.pool().await, &path).await? {
-                    return Ok(Node::File(Content { bytes: row.content, modified_ms: row.updated_at }));
+                    return Ok(Node::File(Content {
+                        bytes: row.content,
+                        modified_ms: row.updated_at,
+                    }));
                 }
-                self.saved_page(*area, stem).await?.map(Node::File).ok_or(FsError::NotFound)
+                self.saved_page(*area, stem)
+                    .await?
+                    .map(Node::File)
+                    .ok_or(FsError::NotFound)
             }
             Target::Stored(path) => {
                 let pool = self.pool().await;
@@ -368,11 +402,17 @@ impl DavVault {
                     return Ok(if row.is_dir {
                         Node::Dir(row.updated_at)
                     } else {
-                        Node::File(Content { bytes: row.content, modified_ms: row.updated_at })
+                        Node::File(Content {
+                            bytes: row.content,
+                            modified_ms: row.updated_at,
+                        })
                     });
                 }
                 let below = stored_below(&pool, path).await?;
-                below.first().map(|r| Node::Dir(r.updated_at)).ok_or(FsError::NotFound)
+                below
+                    .first()
+                    .map(|r| Node::Dir(r.updated_at))
+                    .ok_or(FsError::NotFound)
             }
         }
     }
@@ -382,11 +422,25 @@ impl DavVault {
         let stems: Vec<String> = match area {
             Area::Rules => {
                 let ws = self.hub.read().await;
-                ws.policy.store.list_rules().await.map_err(db_err)?.into_iter().map(|r| r.id).collect()
+                ws.policy
+                    .store
+                    .list_rules()
+                    .await
+                    .map_err(db_err)?
+                    .into_iter()
+                    .map(|r| r.id)
+                    .collect()
             }
             Area::Skills => {
                 let ws = self.hub.read().await;
-                ws.policy.store.list_skills().await.map_err(db_err)?.into_iter().map(|s| s.name).collect()
+                ws.policy
+                    .store
+                    .list_skills()
+                    .await
+                    .map_err(db_err)?
+                    .into_iter()
+                    .map(|s| s.name)
+                    .collect()
             }
             Area::Memories => {
                 let rows = self.memories().await?;
@@ -401,13 +455,19 @@ impl DavVault {
         };
         for stem in stems {
             if let Some(c) = self.saved_page(area, &stem).await? {
-                out.insert(format!("{stem}.md"), Meta::file(c.bytes.len(), c.modified_ms));
+                out.insert(
+                    format!("{stem}.md"),
+                    Meta::file(c.bytes.len(), c.modified_ms),
+                );
             }
         }
         let prefix = format!("{}/", area.dir());
         for row in drafts(&self.pool().await).await? {
             if let Some(name) = row.path.strip_prefix(&prefix) {
-                out.insert(name.to_string(), Meta::file(row.content.len(), row.updated_at));
+                out.insert(
+                    name.to_string(),
+                    Meta::file(row.content.len(), row.updated_at),
+                );
             }
         }
         Ok(out)
@@ -422,7 +482,10 @@ impl DavVault {
                     out.insert(area.dir().to_string(), Meta::dir(0));
                 }
                 let drafts = self.drafts_page().await?;
-                out.insert(DRAFTS_PAGE.into(), Meta::file(drafts.bytes.len(), drafts.modified_ms));
+                out.insert(
+                    DRAFTS_PAGE.into(),
+                    Meta::file(drafts.bytes.len(), drafts.modified_ms),
+                );
                 Ok(out)
             }
             Target::AreaDir(area) => {
@@ -446,12 +509,20 @@ impl DavVault {
             Area::Rules => {
                 let existing = store.get_rule_doc(stem).await.ok().flatten();
                 let (fm, body) = pages::rule_from_page(stem, text, existing.as_ref())?;
-                store.save_rule(fm, body).await.map(|_| ()).map_err(|v| v.error)
+                store
+                    .save_rule(fm, body)
+                    .await
+                    .map(|_| ())
+                    .map_err(|v| v.error)
             }
             Area::Skills => {
                 let existing = store.get_skill_doc(stem).await.ok().flatten();
                 let (fm, body) = pages::skill_from_page(stem, text, existing.as_ref())?;
-                store.save_skill(fm, body).await.map(|_| ()).map_err(|v| v.error)
+                store
+                    .save_skill(fm, body)
+                    .await
+                    .map(|_| ())
+                    .map_err(|v| v.error)
             }
             Area::Memories => {
                 drop(ws);
@@ -470,7 +541,10 @@ impl DavVault {
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("unknown memory id {id}"))?,
             ),
-            None => self.memory_for_stem(stem).await.map_err(|e| e.to_string())?,
+            None => self
+                .memory_for_stem(stem)
+                .await
+                .map_err(|e| e.to_string())?,
         };
         let input = draft.into_input(existing.as_ref());
         match existing {
@@ -509,7 +583,9 @@ impl DavVault {
             Area::Memories => {
                 drop(ws);
                 match self.memory_for_stem(stem).await? {
-                    Some(m) => ax_memory::delete(&self.memory_pool().await, &m.id).await.map_err(db_err),
+                    Some(m) => ax_memory::delete(&self.memory_pool().await, &m.id)
+                        .await
+                        .map_err(db_err),
                     None => Ok(false),
                 }
             }
@@ -563,7 +639,10 @@ impl DavVault {
                 };
                 let mut fm = doc.frontmatter;
                 fm.id = to.to_string();
-                store.rename_rule(from, fm, doc.body).await.map_err(|_| FsError::Forbidden)?;
+                store
+                    .rename_rule(from, fm, doc.body)
+                    .await
+                    .map_err(|_| FsError::Forbidden)?;
                 Ok(true)
             }
             Area::Skills => {
@@ -575,7 +654,10 @@ impl DavVault {
                 }
                 let mut fm = doc.frontmatter;
                 fm.name = to.to_string();
-                store.save_skill(fm, doc.body).await.map_err(|_| FsError::Forbidden)?;
+                store
+                    .save_skill(fm, doc.body)
+                    .await
+                    .map_err(|_| FsError::Forbidden)?;
                 store.delete_skill(from).await.map_err(db_err)?;
                 Ok(true)
             }
@@ -592,7 +674,9 @@ impl DavVault {
                     files: m.files.clone(),
                     source: None,
                 };
-                ax_memory::update(&self.memory_pool().await, &m.id, input).await.map_err(db_err)?;
+                ax_memory::update(&self.memory_pool().await, &m.id, input)
+                    .await
+                    .map_err(db_err)?;
                 Ok(true)
             }
         }
@@ -603,10 +687,15 @@ impl DavVault {
         let draft = stored_get(&pool, &pages::page_path(area, from)).await?;
         let renamed = self.rename_saved(area, from, to).await?;
         let Some(draft) = draft else {
-            return if renamed { Ok(()) } else { Err(FsError::NotFound) };
+            return if renamed {
+                Ok(())
+            } else {
+                Err(FsError::NotFound)
+            };
         };
         stored_delete_tree(&pool, &draft.path).await?;
-        self.commit(&pages::page_path(area, to), draft.content).await
+        self.commit(&pages::page_path(area, to), draft.content)
+            .await
     }
 
     async fn move_path(&self, from: &str, to: &str) -> FsResult<()> {
@@ -665,7 +754,9 @@ struct WriteTarget {
 
 impl std::fmt::Debug for WriteTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WriteTarget").field("path", &self.path).finish()
+        f.debug_struct("WriteTarget")
+            .field("path", &self.path)
+            .finish()
     }
 }
 
@@ -696,7 +787,11 @@ impl DavFile for VaultFile {
     }
 
     fn write_bytes(&mut self, buf: Bytes) -> FsFuture<'_, ()> {
-        let result = if self.write.is_none() { Err(FsError::Forbidden) } else { self.write_slice(&buf) };
+        let result = if self.write.is_none() {
+            Err(FsError::Forbidden)
+        } else {
+            self.write_slice(&buf)
+        };
         async move { result }.boxed()
     }
 
@@ -726,7 +821,12 @@ impl DavFile for VaultFile {
     fn flush(&mut self) -> FsFuture<'_, ()> {
         async move {
             match &self.write {
-                Some(target) => target.vault.commit(&target.path, std::mem::take(&mut self.data)).await,
+                Some(target) => {
+                    target
+                        .vault
+                        .commit(&target.path, std::mem::take(&mut self.data))
+                        .await
+                }
                 None => Ok(()),
             }
         }
@@ -735,7 +835,11 @@ impl DavFile for VaultFile {
 }
 
 impl DavFileSystem for DavVault {
-    fn open<'a>(&'a self, path: &'a DavPath, options: OpenOptions) -> FsFuture<'a, Box<dyn DavFile>> {
+    fn open<'a>(
+        &'a self,
+        path: &'a DavPath,
+        options: OpenOptions,
+    ) -> FsFuture<'a, Box<dyn DavFile>> {
         async move {
             let path = rel(path)?;
             let target = pages::classify(&path);
@@ -758,13 +862,31 @@ impl DavFileSystem for DavVault {
                     return Err(FsError::TooLarge);
                 }
             }
-            let Some(current) = current.or_else(|| writing.then(|| Content { bytes: Vec::new(), modified_ms: now_ms() })) else {
+            let Some(current) = current.or_else(|| {
+                writing.then(|| Content {
+                    bytes: Vec::new(),
+                    modified_ms: now_ms(),
+                })
+            }) else {
                 return Err(FsError::NotFound);
             };
-            let data = if writing && options.truncate { Vec::new() } else { current.bytes };
+            let data = if writing && options.truncate {
+                Vec::new()
+            } else {
+                current.bytes
+            };
             let pos = if options.append { data.len() } else { 0 };
-            let write = writing.then(|| WriteTarget { vault: self.clone(), path: path.clone() });
-            Ok(Box::new(VaultFile { path, data, pos, modified_ms: current.modified_ms, write }) as Box<dyn DavFile>)
+            let write = writing.then(|| WriteTarget {
+                vault: self.clone(),
+                path: path.clone(),
+            });
+            Ok(Box::new(VaultFile {
+                path,
+                data,
+                pos,
+                modified_ms: current.modified_ms,
+                write,
+            }) as Box<dyn DavFile>)
         }
         .boxed()
     }

@@ -298,14 +298,29 @@ mod tests {
     fn classify_paths() {
         assert_eq!(classify(""), Target::Root);
         assert_eq!(classify("rules"), Target::AreaDir(Area::Rules));
-        assert_eq!(classify("rules/a-b.md"), Target::Page(Area::Rules, "a-b".into()));
-        assert_eq!(classify("memories/Some idea.md"), Target::Page(Area::Memories, "Some idea".into()));
+        assert_eq!(
+            classify("rules/a-b.md"),
+            Target::Page(Area::Rules, "a-b".into())
+        );
+        assert_eq!(
+            classify("memories/Some idea.md"),
+            Target::Page(Area::Memories, "Some idea".into())
+        );
         assert_eq!(classify("DRAFTS.md"), Target::Drafts);
         assert_eq!(classify("rules/._a.md"), Target::Junk);
         assert_eq!(classify(".DS_Store"), Target::Junk);
-        assert_eq!(classify(".obsidian/app.json"), Target::Stored(".obsidian/app.json".into()));
-        assert_eq!(classify("rules/img.png"), Target::Stored("rules/img.png".into()));
-        assert_eq!(classify("rules/sub/a.md"), Target::Stored("rules/sub/a.md".into()));
+        assert_eq!(
+            classify(".obsidian/app.json"),
+            Target::Stored(".obsidian/app.json".into())
+        );
+        assert_eq!(
+            classify("rules/img.png"),
+            Target::Stored("rules/img.png".into())
+        );
+        assert_eq!(
+            classify("rules/sub/a.md"),
+            Target::Stored("rules/sub/a.md".into())
+        );
         assert_eq!(classify("rules/.md"), Target::Stored("rules/.md".into()));
     }
 
@@ -336,8 +351,12 @@ mod tests {
 
     #[test]
     fn rule_invalid_frontmatter_is_rejected() {
-        let err = rule_from_page("a", "---\nid: a\nlevel: LOUD\nalwaysApply: true\n---\nx", None)
-            .unwrap_err();
+        let err = rule_from_page(
+            "a",
+            "---\nid: a\nlevel: LOUD\nalwaysApply: true\n---\nx",
+            None,
+        )
+        .unwrap_err();
         assert!(err.contains("level"), "{err}");
     }
 
@@ -353,19 +372,28 @@ mod tests {
     #[test]
     fn empty_or_bad_name_is_rejected() {
         assert_eq!(rule_from_page("x", "  \n", None).unwrap_err(), "empty page");
-        assert!(rule_from_page("Untitled", "text", None).unwrap_err().contains("kebab-case"));
+        assert!(rule_from_page("Untitled", "text", None)
+            .unwrap_err()
+            .contains("kebab-case"));
     }
 
     #[test]
     fn skill_rules_match_rule_rules() {
         let (fm, body) = skill_from_page("deploy", "Steps.", None).unwrap();
-        assert_eq!((fm.name.as_str(), fm.description.as_str(), body.as_str()), ("deploy", "deploy", "Steps."));
-        let page = skill_page(&parse_skill_file(
-            Path::new("SKILL.md"),
-            "---\nname: other\ndescription: d\n---\n\nb",
-        )
-        .unwrap());
-        assert!(skill_from_page("deploy", &page, None).unwrap_err().contains("name does not match"));
+        assert_eq!(
+            (fm.name.as_str(), fm.description.as_str(), body.as_str()),
+            ("deploy", "deploy", "Steps.")
+        );
+        let page = skill_page(
+            &parse_skill_file(
+                Path::new("SKILL.md"),
+                "---\nname: other\ndescription: d\n---\n\nb",
+            )
+            .unwrap(),
+        );
+        assert!(skill_from_page("deploy", &page, None)
+            .unwrap_err()
+            .contains("name does not match"));
     }
 
     fn memory(id: &str, title: &str, created_at: i64) -> MemoryRow {
@@ -406,12 +434,18 @@ mod tests {
         assert_eq!(input.kind.as_deref(), Some("decision"));
         assert_eq!(input.tags, vec!["a".to_string()]);
         assert_eq!(input.files, vec!["src/x.rs".to_string()]);
-        assert!(memory_from_page("x", "---\nid: m1\n---\n").unwrap_err().contains("empty"));
+        assert!(memory_from_page("x", "---\nid: m1\n---\n")
+            .unwrap_err()
+            .contains("empty"));
     }
 
     #[test]
     fn memory_stems_are_safe_and_unique() {
-        let rows = vec![memory("b", "a/b: c?", 2), memory("a", "a/b: c?", 1), memory("c", "", 3)];
+        let rows = vec![
+            memory("b", "a/b: c?", 2),
+            memory("a", "a/b: c?", 1),
+            memory("c", "", 3),
+        ];
         let stems: HashMap<_, _> = memory_stems(&rows).into_iter().collect();
         assert_eq!(stems["a"], "a-b- c-");
         assert_eq!(stems["b"], "a-b- c- (2)");
