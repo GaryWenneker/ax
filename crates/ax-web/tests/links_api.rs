@@ -77,15 +77,26 @@ async fn fixture_with(readonly: bool) -> Fx {
         .id
     };
     let pool = ax_global_db::open_and_init(&global).await.unwrap();
-    let global_pid = ax_global_db::policy::ensure_project(&pool, &std::env::temp_dir().join("ax-links-api"))
-        .await
-        .unwrap();
+    let global_pid =
+        ax_global_db::policy::ensure_project(&pool, &std::env::temp_dir().join("ax-links-api"))
+            .await
+            .unwrap();
     let raw = format!("---\nname: gl-skill\ndescription: g\n---\n\n{GLOBAL_SKILL}");
     let doc = ax_policy::parse_skill_file(Path::new("SKILL.md"), &raw).unwrap();
-    let flat = ax_global_db::policy::flatten_list_item(serde_json::to_value(&doc).unwrap(), PolicyKind::Skills, "gl-skill");
-    ax_global_db::policy::upsert_policy_item(&pool, global_pid, PolicyKind::Skills, "gl-skill", &flat)
-        .await
-        .unwrap();
+    let flat = ax_global_db::policy::flatten_list_item(
+        serde_json::to_value(&doc).unwrap(),
+        PolicyKind::Skills,
+        "gl-skill",
+    );
+    ax_global_db::policy::upsert_policy_item(
+        &pool,
+        global_pid,
+        PolicyKind::Skills,
+        "gl-skill",
+        &flat,
+    )
+    .await
+    .unwrap();
     pool.close().await;
     let hub = WebHub::open(root, readonly, 0).await.unwrap();
     let app = hub.nest_routers(
@@ -196,9 +207,16 @@ async fn a3_unknown_item_is_404_and_bad_kind_is_400() {
     let _global = GLOBAL.lock().await;
     let fx = fixture_with(false).await;
     let (status, body) = get(&fx.app, "/api/links?kind=rule&id=missing").await;
-    assert_eq!((status, body), (StatusCode::NOT_FOUND, json!({"error": "not found"})));
+    assert_eq!(
+        (status, body),
+        (StatusCode::NOT_FOUND, json!({"error": "not found"}))
+    );
     let (status, _) = get(&fx.app, "/api/links?kind=skill&id=pr&origin=global").await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "pr is a project skill, not a global one");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "pr is a project skill, not a global one"
+    );
     let (status, _) = get(&fx.app, "/api/links?kind=page&id=pr").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = get(&fx.app, "/api/links?kind=rule").await;

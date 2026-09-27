@@ -104,7 +104,12 @@ async fn with_destination(app: &Router, method: &str, from: &str, to: &str) -> R
 }
 
 fn assert_ok(res: &Res) {
-    assert!(res.status.is_success(), "status {}: {}", res.status, res.body);
+    assert!(
+        res.status.is_success(),
+        "status {}: {}",
+        res.status,
+        res.body
+    );
 }
 
 /// Size listed for `href` in a PROPFIND response.
@@ -126,7 +131,9 @@ async fn global_pool() -> sqlx::SqlitePool {
 
 async fn other_project(pool: &sqlx::SqlitePool, name: &str) -> i64 {
     let dir = std::env::temp_dir().join(format!("ax-links-{name}"));
-    ax_global_db::policy::ensure_project(pool, &dir).await.unwrap()
+    ax_global_db::policy::ensure_project(pool, &dir)
+        .await
+        .unwrap()
 }
 
 async fn seed_skill(pid: i64, name: &str, body: &str) {
@@ -212,7 +219,14 @@ async fn v1_app_json_defaults_when_absent() {
 #[tokio::test]
 async fn v2_app_json_adds_only_missing_keys() {
     let fx = fixture().await;
-    assert_ok(&put(&fx.app, APP_JSON, r#"{"newFileLocation":"root","promptDelete":false}"#).await);
+    assert_ok(
+        &put(
+            &fx.app,
+            APP_JSON,
+            r#"{"newFileLocation":"root","promptDelete":false}"#,
+        )
+        .await,
+    );
     let v: Value = serde_json::from_str(&get(&fx.app, APP_JSON).await.body).unwrap();
     assert_eq!(v["newFileLocation"], "root");
     assert_eq!(v["promptDelete"], false);
@@ -223,7 +237,7 @@ async fn v2_app_json_adds_only_missing_keys() {
 #[tokio::test]
 async fn v2_complete_app_json_is_served_byte_for_byte() {
     let fx = fixture().await;
-    let text = "{\n  \"alwaysUpdateLinks\": false,\n  \"newFileFolderPath\": \"inbox\",\n  \"newFileLocation\": \"current\"\n}";
+    let text = "{\n\t\"newFileLocation\": \"current\",\n\t\"newFileFolderPath\": \"inbox\",\n\t\"alwaysUpdateLinks\": false\n}\n";
     assert_ok(&put(&fx.app, APP_JSON, text).await);
     assert_eq!(get(&fx.app, APP_JSON).await.body, text);
 }
@@ -243,13 +257,21 @@ async fn v4_listed_size_matches_served_size() {
     assert_ok(&send(&fx.app, "MKCOL", "/dav/.obsidian", &[], "").await);
     let served = get(&fx.app, APP_JSON).await.body.len();
     let listing = propfind(&fx.app, "/dav/.obsidian/").await;
-    assert_eq!(listed_size(&listing.body, APP_JSON), served, "absent app.json");
+    assert_eq!(
+        listed_size(&listing.body, APP_JSON),
+        served,
+        "absent app.json"
+    );
 
     assert_ok(&put(&fx.app, APP_JSON, r#"{"a":1}"#).await);
     let served = get(&fx.app, APP_JSON).await.body.len();
     assert!(served > r#"{"a":1}"#.len());
     let listing = propfind(&fx.app, "/dav/.obsidian/").await;
-    assert_eq!(listed_size(&listing.body, APP_JSON), served, "partial app.json");
+    assert_eq!(
+        listed_size(&listing.body, APP_JSON),
+        served,
+        "partial app.json"
+    );
 }
 
 #[tokio::test]
@@ -260,13 +282,31 @@ async fn v5_new_note_in_memories_becomes_a_memory() {
         .await
         .body
         .contains("[[memories/Untitled]]: empty page"));
-    assert_ok(&with_destination(&fx.app, "MOVE", "/dav/memories/Untitled.md", "/dav/memories/My%20note.md").await);
+    assert_ok(
+        &with_destination(
+            &fx.app,
+            "MOVE",
+            "/dav/memories/Untitled.md",
+            "/dav/memories/My%20note.md",
+        )
+        .await,
+    );
     assert_ok(&put(&fx.app, "/dav/memories/My%20note.md", "Remember this.").await);
     let page = get(&fx.app, "/dav/memories/My%20note.md").await;
     assert!(page.body.contains("Remember this."), "{}", page.body);
-    assert!(page.body.contains("id: "), "not a saved memory: {}", page.body);
-    assert!(get(&fx.app, "/dav/DRAFTS.md").await.body.contains("No drafts."));
-    assert_eq!(get(&fx.app, "/dav/memories/Untitled.md").await.status, StatusCode::NOT_FOUND);
+    assert!(
+        page.body.contains("id: "),
+        "not a saved memory: {}",
+        page.body
+    );
+    assert!(get(&fx.app, "/dav/DRAFTS.md")
+        .await
+        .body
+        .contains("No drafts."));
+    assert_eq!(
+        get(&fx.app, "/dav/memories/Untitled.md").await.status,
+        StatusCode::NOT_FOUND
+    );
 }
 
 // ── G: global rules and skills ──
@@ -280,11 +320,22 @@ async fn g1_global_folders_list_the_leading_global_items() {
     seed_rule(a, "g1-rule", "Rule body.").await;
     let fx = fixture().await;
 
-    assert!(propfind(&fx.app, "/dav/").await.body.contains("/dav/global/"));
+    assert!(propfind(&fx.app, "/dav/")
+        .await
+        .body
+        .contains("/dav/global/"));
     let global = propfind(&fx.app, "/dav/global/").await;
     assert_eq!(global.status, StatusCode::MULTI_STATUS, "{}", global.body);
-    assert!(global.body.contains("/dav/global/rules/"), "{}", global.body);
-    assert!(global.body.contains("/dav/global/skills/"), "{}", global.body);
+    assert!(
+        global.body.contains("/dav/global/rules/"),
+        "{}",
+        global.body
+    );
+    assert!(
+        global.body.contains("/dav/global/skills/"),
+        "{}",
+        global.body
+    );
 
     let skills = propfind(&fx.app, "/dav/global/skills/").await;
     let page = get(&fx.app, "/dav/global/skills/g1-skill.md").await;
@@ -292,10 +343,17 @@ async fn g1_global_folders_list_the_leading_global_items() {
     assert!(page.body.starts_with("---\n"), "{}", page.body);
     assert!(page.body.contains("name: g1-skill"), "{}", page.body);
     assert!(page.body.contains("the longer body wins"), "{}", page.body);
-    assert_eq!(listed_size(&skills.body, "/dav/global/skills/g1-skill.md"), page.body.len());
+    assert_eq!(
+        listed_size(&skills.body, "/dav/global/skills/g1-skill.md"),
+        page.body.len()
+    );
 
     let rule = get(&fx.app, "/dav/global/rules/g1-rule.md").await;
-    assert!(rule.body.contains("id: g1-rule") && rule.body.contains("Rule body."), "{}", rule.body);
+    assert!(
+        rule.body.contains("id: g1-rule") && rule.body.contains("Rule body."),
+        "{}",
+        rule.body
+    );
 }
 
 #[tokio::test]
@@ -308,20 +366,43 @@ async fn g2_saving_a_global_page_updates_the_leader_in_global_db() {
     let fx = fixture().await;
 
     let page = get(&fx.app, "/dav/global/skills/g2-skill.md").await.body;
-    let edited = page.replace("the longer original body", "Edited in Obsidian, see [[pr]].");
+    let edited = page.replace(
+        "the longer original body",
+        "Edited in Obsidian, see [[pr]].",
+    );
     assert_ok(&put(&fx.app, "/dav/global/skills/g2-skill.md", &edited).await);
-    assert_eq!(body_of(&stored(b, PolicyKind::Skills, "g2-skill").await.unwrap()), "Edited in Obsidian, see [[pr]].");
+    assert_eq!(
+        body_of(&stored(b, PolicyKind::Skills, "g2-skill").await.unwrap()),
+        "Edited in Obsidian, see [[pr]]."
+    );
     let short = stored(a, PolicyKind::Skills, "g2-skill").await;
-    assert_ne!(short.as_ref().map(body_of), Some("Edited in Obsidian, see [[pr]]."), "saved to the shadowed copy");
-    let api = get(&fx.app, &format!("/api/policy/skills/g2-skill?origin=global&projectId={b}")).await;
+    assert_ne!(
+        short.as_ref().map(body_of),
+        Some("Edited in Obsidian, see [[pr]]."),
+        "saved to the shadowed copy"
+    );
+    let api = get(
+        &fx.app,
+        &format!("/api/policy/skills/g2-skill?origin=global&projectId={b}"),
+    )
+    .await;
     assert!(api.body.contains("Edited in Obsidian"), "{}", api.body);
-    assert_eq!(get(&fx.app, "/api/policy/skills/g2-skill").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        get(&fx.app, "/api/policy/skills/g2-skill").await.status,
+        StatusCode::NOT_FOUND
+    );
 
     assert_ok(&put(&fx.app, "/dav/global/rules/g2-rule.md", "New rule body.").await);
     let rule = stored(a, PolicyKind::Rules, "g2-rule").await.unwrap();
     assert_eq!(body_of(&rule), "New rule body.");
-    assert_eq!(rule["level"], "WARNING", "body-only save keeps frontmatter: {rule}");
-    assert!(get(&fx.app, "/dav/DRAFTS.md").await.body.contains("No drafts."));
+    assert_eq!(
+        rule["level"], "WARNING",
+        "body-only save keeps frontmatter: {rule}"
+    );
+    assert!(get(&fx.app, "/dav/DRAFTS.md")
+        .await
+        .body
+        .contains("No drafts."));
 }
 
 #[tokio::test]
@@ -332,10 +413,19 @@ async fn g3_invalid_global_page_stays_a_draft() {
     let fx = fixture().await;
     let wrong = "---\nname: other-name\ndescription: d\n---\n\nBody";
     assert_ok(&put(&fx.app, "/dav/global/skills/g3-skill.md", wrong).await);
-    assert_eq!(body_of(&stored(a, PolicyKind::Skills, "g3-skill").await.unwrap()), "Original.");
+    assert_eq!(
+        body_of(&stored(a, PolicyKind::Skills, "g3-skill").await.unwrap()),
+        "Original."
+    );
     let drafts = get(&fx.app, "/dav/DRAFTS.md").await.body;
-    assert!(drafts.contains("[[global/skills/g3-skill]]: name does not match"), "{drafts}");
-    assert_eq!(get(&fx.app, "/dav/global/skills/g3-skill.md").await.body, wrong);
+    assert!(
+        drafts.contains("[[global/skills/g3-skill]]: name does not match"),
+        "{drafts}"
+    );
+    assert_eq!(
+        get(&fx.app, "/dav/global/skills/g3-skill.md").await.body,
+        wrong
+    );
     assert_eq!(rows_named(PolicyKind::Skills, "other-name").await, 0);
 }
 
@@ -343,18 +433,41 @@ async fn g3_invalid_global_page_stays_a_draft() {
 async fn g4_new_global_page_creates_a_global_item() {
     let _global = GLOBAL.lock().await;
     let fx = fixture().await;
-    assert_ok(&put(&fx.app, "/dav/global/skills/g4-new-skill.md", "How to do it.").await);
+    assert_ok(
+        &put(
+            &fx.app,
+            "/dav/global/skills/g4-new-skill.md",
+            "How to do it.",
+        )
+        .await,
+    );
     assert_ok(&put(&fx.app, "/dav/global/rules/g4-new-rule.md", "Always do it.").await);
     let pool = global_pool().await;
-    let pid = ax_global_db::policy::ensure_project(&pool, &fx.root).await.unwrap();
-    assert_eq!(body_of(&stored(pid, PolicyKind::Skills, "g4-new-skill").await.unwrap()), "How to do it.");
-    assert_eq!(body_of(&stored(pid, PolicyKind::Rules, "g4-new-rule").await.unwrap()), "Always do it.");
-    let level: String = sqlx::query_scalar("SELECT level FROM global_policy_skills WHERE item_id = 'g4-new-skill'")
-        .fetch_one(&pool)
+    let pid = ax_global_db::policy::ensure_project(&pool, &fx.root)
         .await
         .unwrap();
+    assert_eq!(
+        body_of(
+            &stored(pid, PolicyKind::Skills, "g4-new-skill")
+                .await
+                .unwrap()
+        ),
+        "How to do it."
+    );
+    assert_eq!(
+        body_of(&stored(pid, PolicyKind::Rules, "g4-new-rule").await.unwrap()),
+        "Always do it."
+    );
+    let level: String =
+        sqlx::query_scalar("SELECT level FROM global_policy_skills WHERE item_id = 'g4-new-skill'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(level, "global");
-    assert!(get(&fx.app, "/dav/global/skills/g4-new-skill.md").await.body.contains("How to do it."));
+    assert!(get(&fx.app, "/dav/global/skills/g4-new-skill.md")
+        .await
+        .body
+        .contains("How to do it."));
 }
 
 #[tokio::test]
@@ -365,8 +478,16 @@ async fn g5_saved_global_pages_cannot_be_deleted_moved_or_copied() {
     seed_rule(a, "g5-rule", "Keep me too.").await;
     let fx = fixture().await;
     let page = "/dav/global/skills/g5-skill.md";
-    assert_eq!(send(&fx.app, "DELETE", page, &[], "").await.status, StatusCode::FORBIDDEN);
-    assert_eq!(send(&fx.app, "DELETE", "/dav/global/rules/g5-rule.md", &[], "").await.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        send(&fx.app, "DELETE", page, &[], "").await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(&fx.app, "DELETE", "/dav/global/rules/g5-rule.md", &[], "")
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
     for (method, to) in [
         ("MOVE", "/dav/global/skills/g5-renamed.md"),
         ("MOVE", "/dav/skills/g5-skill.md"),
@@ -375,15 +496,32 @@ async fn g5_saved_global_pages_cannot_be_deleted_moved_or_copied() {
         ("COPY", "/dav/skills/g5-skill.md"),
     ] {
         let res = with_destination(&fx.app, method, page, to).await;
-        assert_eq!(res.status, StatusCode::FORBIDDEN, "{method} to {to}: {}", res.body);
+        assert_eq!(
+            res.status,
+            StatusCode::FORBIDDEN,
+            "{method} to {to}: {}",
+            res.body
+        );
     }
-    assert_eq!(body_of(&stored(a, PolicyKind::Skills, "g5-skill").await.unwrap()), "Keep me.");
-    assert_eq!(body_of(&stored(a, PolicyKind::Rules, "g5-rule").await.unwrap()), "Keep me too.");
+    assert_eq!(
+        body_of(&stored(a, PolicyKind::Skills, "g5-skill").await.unwrap()),
+        "Keep me."
+    );
+    assert_eq!(
+        body_of(&stored(a, PolicyKind::Rules, "g5-rule").await.unwrap()),
+        "Keep me too."
+    );
     for id in ["g5-renamed", "g5-copy"] {
         assert_eq!(rows_named(PolicyKind::Skills, id).await, 0, "{id}");
     }
-    assert_eq!(get(&fx.app, "/api/policy/skills/g5-skill").await.status, StatusCode::NOT_FOUND);
-    assert_eq!(get(&fx.app, "/dav/other.md").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        get(&fx.app, "/api/policy/skills/g5-skill").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&fx.app, "/dav/other.md").await.status,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
@@ -391,14 +529,28 @@ async fn g5_unsaved_global_draft_follows_the_new_note_flow() {
     let _global = GLOBAL.lock().await;
     let fx = fixture().await;
     assert_ok(&put(&fx.app, "/dav/global/skills/Untitled.md", "").await);
-    assert_ok(&with_destination(&fx.app, "MOVE", "/dav/global/skills/Untitled.md", "/dav/global/skills/g5-flow.md").await);
+    assert_ok(
+        &with_destination(
+            &fx.app,
+            "MOVE",
+            "/dav/global/skills/Untitled.md",
+            "/dav/global/skills/g5-flow.md",
+        )
+        .await,
+    );
     assert_ok(&put(&fx.app, "/dav/global/skills/g5-flow.md", "Steps.").await);
     assert_eq!(rows_named(PolicyKind::Skills, "g5-flow").await, 1);
-    assert!(get(&fx.app, "/dav/DRAFTS.md").await.body.contains("No drafts."));
+    assert!(get(&fx.app, "/dav/DRAFTS.md")
+        .await
+        .body
+        .contains("No drafts."));
 
     assert_ok(&put(&fx.app, "/dav/global/rules/Scratch.md", "not kebab").await);
     assert_ok(&send(&fx.app, "DELETE", "/dav/global/rules/Scratch.md", &[], "").await);
-    assert!(get(&fx.app, "/dav/DRAFTS.md").await.body.contains("No drafts."));
+    assert!(get(&fx.app, "/dav/DRAFTS.md")
+        .await
+        .body
+        .contains("No drafts."));
 }
 
 #[tokio::test]
@@ -407,8 +559,17 @@ async fn g6_global_folders_are_protected() {
     let a = pid_for("g6").await;
     seed_skill(a, "g6-skill", "Keep.").await;
     let fx = fixture().await;
-    for path in ["/dav/global", "/dav/global/", "/dav/global/skills/", "/dav/global/rules"] {
-        assert_eq!(send(&fx.app, "DELETE", path, &[], "").await.status, StatusCode::FORBIDDEN, "DELETE {path}");
+    for path in [
+        "/dav/global",
+        "/dav/global/",
+        "/dav/global/skills/",
+        "/dav/global/rules",
+    ] {
+        assert_eq!(
+            send(&fx.app, "DELETE", path, &[], "").await.status,
+            StatusCode::FORBIDDEN,
+            "DELETE {path}"
+        );
     }
     for (from, to) in [
         ("/dav/global/", "/dav/elsewhere/"),
@@ -419,7 +580,10 @@ async fn g6_global_folders_are_protected() {
         assert_eq!(res.status, StatusCode::FORBIDDEN, "MOVE {from} to {to}");
     }
     assert_eq!(rows_named(PolicyKind::Skills, "g6-skill").await, 1);
-    assert_eq!(get(&fx.app, "/dav/global/skills/g6-skill.md").await.status, StatusCode::OK);
+    assert_eq!(
+        get(&fx.app, "/dav/global/skills/g6-skill.md").await.status,
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
@@ -428,9 +592,25 @@ async fn g7_readonly_blocks_global_writes() {
     let a = pid_for("g7").await;
     seed_skill(a, "g7-skill", "Read only.").await;
     let fx = fixture_with(true).await;
-    assert_eq!(put(&fx.app, "/dav/global/skills/g7-skill.md", "changed").await.status, StatusCode::FORBIDDEN);
-    assert_eq!(put(&fx.app, "/dav/global/skills/g7-other.md", "new").await.status, StatusCode::FORBIDDEN);
-    assert_eq!(get(&fx.app, "/dav/global/skills/g7-skill.md").await.status, StatusCode::OK);
-    assert_eq!(body_of(&stored(a, PolicyKind::Skills, "g7-skill").await.unwrap()), "Read only.");
+    assert_eq!(
+        put(&fx.app, "/dav/global/skills/g7-skill.md", "changed")
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        put(&fx.app, "/dav/global/skills/g7-other.md", "new")
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(&fx.app, "/dav/global/skills/g7-skill.md").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        body_of(&stored(a, PolicyKind::Skills, "g7-skill").await.unwrap()),
+        "Read only."
+    );
     assert_eq!(rows_named(PolicyKind::Skills, "g7-other").await, 0);
 }

@@ -36,7 +36,8 @@ struct Entry {
 
 impl Entry {
     fn reference(&self) -> Value {
-        let mut v = json!({ "kind": self.item.kind, "id": self.item.id, "origin": self.item.origin });
+        let mut v =
+            json!({ "kind": self.item.kind, "id": self.item.id, "origin": self.item.origin });
         if let Some(pid) = self.project_id {
             v["projectId"] = json!(pid);
         }
@@ -85,7 +86,13 @@ async fn entries(hub: &WebHub) -> Result<Vec<Entry>, String> {
             out.push(Entry::project(LinkKind::Rule, &r.id, &r.id, &r.id, r.body));
         }
         for s in store.list_skills().await.map_err(|e| e.to_string())? {
-            out.push(Entry::project(LinkKind::Skill, &s.name, &s.name, &s.name, s.body));
+            out.push(Entry::project(
+                LinkKind::Skill,
+                &s.name,
+                &s.name,
+                &s.name,
+                s.body,
+            ));
         }
         let (memories, _) = ax_memory::list(&ws.graph_pool, 100_000, 0)
             .await
@@ -96,7 +103,13 @@ async fn entries(hub: &WebHub) -> Result<Vec<Entry>, String> {
             .collect();
         for (id, stem) in unique_stems(&keys) {
             if let Some(m) = memories.iter().find(|m| m.id == id) {
-                out.push(Entry::project(LinkKind::Memory, &id, &stem, &m.title, m.body.clone()));
+                out.push(Entry::project(
+                    LinkKind::Memory,
+                    &id,
+                    &stem,
+                    &m.title,
+                    m.body.clone(),
+                ));
             }
         }
     }
@@ -115,7 +128,10 @@ async fn entries(hub: &WebHub) -> Result<Vec<Entry>, String> {
 
 async fn links(State(hub): State<WebHub>, Query(q): Query<LinksQuery>) -> Response {
     let Some(kind) = parse_kind(&q.kind) else {
-        return error(StatusCode::BAD_REQUEST, "kind must be rule, skill or memory");
+        return error(
+            StatusCode::BAD_REQUEST,
+            "kind must be rule, skill or memory",
+        );
     };
     let origin = match q.origin.as_deref() {
         Some("global") => LinkOrigin::Global,

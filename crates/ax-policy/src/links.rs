@@ -103,7 +103,11 @@ fn links_in_line(line: &str, out: &mut Vec<WikiLink>) {
         if bytes[i..].starts_with(b"[[") {
             if let Some(end) = line[i + 2..].find("]]") {
                 let inner = &line[i + 2..i + 2 + end];
-                let start = if i > 0 && bytes[i - 1] == b'!' { i - 1 } else { i };
+                let start = if i > 0 && bytes[i - 1] == b'!' {
+                    i - 1
+                } else {
+                    i
+                };
                 if let Some(link) = wiki_link(&line[start..i + 2 + end + 2], inner) {
                     out.push(link);
                 }
@@ -291,7 +295,12 @@ mod tests {
             parse_links(body),
             vec![
                 link("[[pre-pr-check]]", "pre-pr-check", None, None),
-                link("[[skills/pr|the PR skill]]", "skills/pr", None, Some("the PR skill")),
+                link(
+                    "[[skills/pr|the PR skill]]",
+                    "skills/pr",
+                    None,
+                    Some("the PR skill")
+                ),
                 link("[[pr#Steps]]", "pr", Some("Steps"), None),
                 link("[[pr#Steps|steps]]", "pr", Some("Steps"), Some("steps")),
                 link("![[english-only]]", "english-only", None, None),
@@ -364,7 +373,9 @@ mod tests {
     }
 
     fn resolved(target: &str) -> Option<(LinkKind, LinkOrigin, String)> {
-        index().resolve(target).map(|i| (i.kind, i.origin, i.id.clone()))
+        index()
+            .resolve(target)
+            .map(|i| (i.kind, i.origin, i.id.clone()))
     }
 
     #[test]
@@ -374,7 +385,10 @@ mod tests {
         assert_eq!(resolved("skills/pr"), Some((Skill, Project, "pr".into())));
         assert_eq!(resolved("rules/pr"), Some((Rule, Project, "pr".into())));
         assert_eq!(resolved("rules/pre-pr-check"), None);
-        assert_eq!(resolved("memories/Use SQLite"), Some((Memory, Project, "m1".into())));
+        assert_eq!(
+            resolved("memories/Use SQLite"),
+            Some((Memory, Project, "m1".into()))
+        );
         assert_eq!(
             resolved("global/skills/review-loop"),
             Some((Skill, Global, "review-loop".into()))
@@ -396,8 +410,14 @@ mod tests {
         use LinkKind::*;
         use LinkOrigin::*;
         assert_eq!(resolved("pr"), Some((Rule, Project, "pr".into())));
-        assert_eq!(resolved("review-loop"), Some((Skill, Global, "review-loop".into())));
-        assert_eq!(resolved("english-comments"), Some((Memory, Project, "m2".into())));
+        assert_eq!(
+            resolved("review-loop"),
+            Some((Skill, Global, "review-loop".into()))
+        );
+        assert_eq!(
+            resolved("english-comments"),
+            Some((Memory, Project, "m2".into()))
+        );
         assert_eq!(resolved("Use SQLite"), Some((Memory, Project, "m1".into())));
     }
 
@@ -409,8 +429,14 @@ mod tests {
             resolved("Pre-PR-Check.md"),
             Some((Skill, Project, "pre-pr-check".into()))
         );
-        assert_eq!(resolved("SKILLS/PR.MD"), Some((Skill, Project, "pr".into())));
-        assert_eq!(resolved("  pre-pr-check  "), Some((Skill, Project, "pre-pr-check".into())));
+        assert_eq!(
+            resolved("SKILLS/PR.MD"),
+            Some((Skill, Project, "pr".into()))
+        );
+        assert_eq!(
+            resolved("  pre-pr-check  "),
+            Some((Skill, Project, "pre-pr-check".into()))
+        );
     }
 
     #[test]
@@ -421,9 +447,10 @@ mod tests {
 
     #[test]
     fn l7_page_names_are_safe_and_unique() {
-        let stems: HashMap<_, _> = unique_stems(&[("b", "a/b: c?", 2), ("a", "a/b: c?", 1), ("c", "", 3)])
-            .into_iter()
-            .collect();
+        let stems: HashMap<_, _> =
+            unique_stems(&[("b", "a/b: c?", 2), ("a", "a/b: c?", 1), ("c", "", 3)])
+                .into_iter()
+                .collect();
         assert_eq!(stems["a"], "a-b- c-");
         assert_eq!(stems["b"], "a-b- c- (2)");
         assert_eq!(stems["c"], "untitled");
@@ -446,24 +473,42 @@ mod tests {
     #[test]
     fn follow_one_hop_in_source_then_link_order() {
         let sources = [
-            src(LinkKind::Rule, "a", "[[skills/pre-pr-check]] then [[Use SQLite]]"),
+            src(
+                LinkKind::Rule,
+                "a",
+                "[[skills/pre-pr-check]] then [[Use SQLite]]",
+            ),
             src(LinkKind::Skill, "b", "[[rules/pr]]"),
         ];
         let found = follow_links(&sources, &index(), &HashSet::new(), |_| true, 5);
         assert_eq!(
             ids(&found),
-            vec!["skill/pre-pr-check<rule/a", "memory/m1<rule/a", "rule/pr<skill/b"]
+            vec![
+                "skill/pre-pr-check<rule/a",
+                "memory/m1<rule/a",
+                "rule/pr<skill/b"
+            ]
         );
     }
 
     #[test]
     fn follow_skips_delivered_duplicates_and_ineligible() {
         let sources = [
-            src(LinkKind::Rule, "a", "[[skills/pr]] [[skills/pr]] [[pre-pr-check]] [[rules/pr]] [[missing]]"),
+            src(
+                LinkKind::Rule,
+                "a",
+                "[[skills/pr]] [[skills/pr]] [[pre-pr-check]] [[rules/pr]] [[missing]]",
+            ),
             src(LinkKind::Rule, "b", "[[pre-pr-check]]"),
         ];
         let delivered: HashSet<_> = [(LinkKind::Skill, "pr".to_string())].into_iter().collect();
-        let found = follow_links(&sources, &index(), &delivered, |i| i.kind != LinkKind::Rule, 5);
+        let found = follow_links(
+            &sources,
+            &index(),
+            &delivered,
+            |i| i.kind != LinkKind::Rule,
+            5,
+        );
         assert_eq!(ids(&found), vec!["skill/pre-pr-check<rule/a"]);
     }
 

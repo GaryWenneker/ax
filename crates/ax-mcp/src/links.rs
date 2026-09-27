@@ -23,15 +23,17 @@ pub fn expand_links(
     }
     let sources = sources(result, memories);
     let index = index(rules, skills, memory_rows);
-    let delivered: HashSet<(LinkKind, String)> =
-        sources.iter().map(|s| (s.item.kind, s.item.id.clone())).collect();
+    let delivered: HashSet<(LinkKind, String)> = sources
+        .iter()
+        .map(|s| (s.item.kind, s.item.id.clone()))
+        .collect();
     let eligible = |item: &LinkItem| match item.kind {
-        LinkKind::Rule => rules
-            .iter()
-            .any(|r| r.id == item.id && r.enabled && ax_policy::matcher::is_approved_status(&r.status)),
-        LinkKind::Skill => skills
-            .iter()
-            .any(|s| s.name == item.id && s.enabled && ax_policy::matcher::is_approved_status(&s.status)),
+        LinkKind::Rule => rules.iter().any(|r| {
+            r.id == item.id && r.enabled && ax_policy::matcher::is_approved_status(&r.status)
+        }),
+        LinkKind::Skill => skills.iter().any(|s| {
+            s.name == item.id && s.enabled && ax_policy::matcher::is_approved_status(&s.status)
+        }),
         LinkKind::Memory => memory_rows
             .iter()
             .any(|m| m.id == item.id && m.enabled && m.kind != ax_memory::TURN_KIND),
@@ -90,7 +92,9 @@ pub fn expand_links(
 
 /// Cheap check before loading every rule, skill and memory.
 pub fn has_links(result: &MatchResult, memories: &[MemoryMatch]) -> bool {
-    sources(result, memories).iter().any(|s| s.body.contains("[["))
+    sources(result, memories)
+        .iter()
+        .any(|s| s.body.contains("[["))
 }
 
 fn sources<'a>(result: &'a MatchResult, memories: &'a [MemoryMatch]) -> Vec<LinkSource<'a>> {
@@ -103,13 +107,22 @@ fn sources<'a>(result: &'a MatchResult, memories: &'a [MemoryMatch]) -> Vec<Link
         body: &s.body,
     });
     let memories = memories.iter().map(|m| LinkSource {
-        item: LinkItem::new(LinkKind::Memory, LinkOrigin::Project, &m.memory.id, &m.memory.title),
+        item: LinkItem::new(
+            LinkKind::Memory,
+            LinkOrigin::Project,
+            &m.memory.id,
+            &m.memory.title,
+        ),
         body: &m.memory.body,
     });
     rules.chain(skills).chain(memories).collect()
 }
 
-fn index(rules: &[PolicyRuleRow], skills: &[PolicySkillRow], memory_rows: &[MemoryRow]) -> LinkIndex {
+fn index(
+    rules: &[PolicyRuleRow],
+    skills: &[PolicySkillRow],
+    memory_rows: &[MemoryRow],
+) -> LinkIndex {
     let entries: Vec<(&str, &str, i64)> = memory_rows
         .iter()
         .map(|m| (m.id.as_str(), m.title.as_str(), m.created_at))
@@ -194,9 +207,17 @@ mod tests {
     fn world() -> World {
         World {
             rules: vec![
-                rule("always-check-pr-builds", "Use skills like [[pre-pr-check]] and [[pr]].", true),
+                rule(
+                    "always-check-pr-builds",
+                    "Use skills like [[pre-pr-check]] and [[pr]].",
+                    true,
+                ),
                 rule("disabled-rule", "Off.", false),
-                rule("links-disabled", "See [[rules/disabled-rule]] and [[unapproved]].", true),
+                rule(
+                    "links-disabled",
+                    "See [[rules/disabled-rule]] and [[unapproved]].",
+                    true,
+                ),
                 rule("plain", "No links here.", true),
             ],
             skills: vec![
@@ -206,7 +227,12 @@ mod tests {
                 skill("unapproved", "Pending.", "pending"),
             ],
             memories: vec![
-                memory("m1", "Use SQLite", "SQLite is the source of truth. See [[rules/plain]].", "decision"),
+                memory(
+                    "m1",
+                    "Use SQLite",
+                    "SQLite is the source of truth. See [[rules/plain]].",
+                    "decision",
+                ),
                 memory("m2", "Turn log", "turn", "turn"),
             ],
         }
@@ -214,7 +240,11 @@ mod tests {
 
     fn result_with(rules: Vec<MatchedRule>, skills: Vec<MatchedSkill>) -> MatchResult {
         let inject = ax_policy::format_inject_block(&rules, &skills, ax_policy::max_inject_chars());
-        MatchResult { rules, skills, inject }
+        MatchResult {
+            rules,
+            skills,
+            inject,
+        }
     }
 
     fn names(result: &MatchResult) -> Vec<String> {
@@ -222,7 +252,12 @@ mod tests {
             .rules
             .iter()
             .map(|r| format!("rule/{} ({})", r.id, r.reason))
-            .chain(result.skills.iter().map(|s| format!("skill/{} ({})", s.name, s.reason)))
+            .chain(
+                result
+                    .skills
+                    .iter()
+                    .map(|s| format!("skill/{} ({})", s.name, s.reason)),
+            )
             .collect()
     }
 
@@ -231,7 +266,13 @@ mod tests {
         let w = world();
         let mut result = result_with(vec![matched_rule(&w.rules[0], true)], vec![]);
         let mut memories = vec![];
-        assert!(expand_links(&mut result, &mut memories, &w.rules, &w.skills, &w.memories));
+        assert!(expand_links(
+            &mut result,
+            &mut memories,
+            &w.rules,
+            &w.skills,
+            &w.memories
+        ));
         assert_eq!(
             names(&result),
             vec![
@@ -265,7 +306,11 @@ mod tests {
         let mut result = result_with(vec![matched_rule(&w.rules[0], true)], vec![]);
         let mut memories = vec![];
         expand_links(&mut result, &mut memories, &w.rules, &w.skills, &w.memories);
-        assert!(result.skills.iter().all(|s| s.name != "tdd"), "{:?}", names(&result));
+        assert!(
+            result.skills.iter().all(|s| s.name != "tdd"),
+            "{:?}",
+            names(&result)
+        );
     }
 
     #[test]
@@ -289,23 +334,40 @@ mod tests {
         let w = world();
         let mut result = result_with(vec![matched_rule(&w.rules[2], false)], vec![]);
         let mut memories = vec![];
-        assert!(!expand_links(&mut result, &mut memories, &w.rules, &w.skills, &w.memories));
+        assert!(!expand_links(
+            &mut result,
+            &mut memories,
+            &w.rules,
+            &w.skills,
+            &w.memories
+        ));
         assert_eq!(names(&result), vec!["rule/links-disabled (alwaysApply)"]);
     }
 
     #[test]
     fn p6_memories_link_both_ways() {
         let mut w = world();
-        w.rules.push(rule("remember", "Background: [[Use SQLite]] and [[Turn log]].", true));
+        w.rules.push(rule(
+            "remember",
+            "Background: [[Use SQLite]] and [[Turn log]].",
+            true,
+        ));
         let src = w.rules.last().unwrap().clone();
         let mut result = result_with(vec![matched_rule(&src, false)], vec![]);
         let mut memories = vec![];
         expand_links(&mut result, &mut memories, &w.rules, &w.skills, &w.memories);
         let titles: Vec<&str> = memories.iter().map(|m| m.memory.title.as_str()).collect();
-        assert_eq!(titles, vec!["Use SQLite"], "turn memories are never delivered");
+        assert_eq!(
+            titles,
+            vec!["Use SQLite"],
+            "turn memories are never delivered"
+        );
 
         let mut result = result_with(vec![], vec![]);
-        let mut memories = vec![MemoryMatch { memory: w.memories[0].clone(), score: 1.0 }];
+        let mut memories = vec![MemoryMatch {
+            memory: w.memories[0].clone(),
+            score: 1.0,
+        }];
         expand_links(&mut result, &mut memories, &w.rules, &w.skills, &w.memories);
         assert_eq!(names(&result), vec!["rule/plain (link:memory/m1)"]);
         assert_eq!(memories.len(), 1);
@@ -320,7 +382,13 @@ mod tests {
             let before = result_with(vec![matched_rule(&r, true)], vec![]);
             let mut result = before.clone();
             let mut memories = vec![];
-            assert!(!expand_links(&mut result, &mut memories, &w.rules, &w.skills, &w.memories));
+            assert!(!expand_links(
+                &mut result,
+                &mut memories,
+                &w.rules,
+                &w.skills,
+                &w.memories
+            ));
             assert_eq!(result.inject, before.inject);
             assert_eq!(names(&result), names(&before));
             assert!(memories.is_empty());
