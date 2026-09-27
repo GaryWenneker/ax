@@ -9,7 +9,15 @@ cd "$(dirname "$0")/.."
 LOCK=target-dev/.links-mutants.lock
 mkdir -p target-dev
 mkdir "$LOCK" 2>/dev/null || { echo "another mutation run holds $LOCK"; exit 1; }
-trap 'rmdir "$LOCK"' EXIT
+MUTATED=""
+BACKUP="$LOCK/original"
+cleanup() {
+  if [ -n "$MUTATED" ]; then cp "$BACKUP" "$MUTATED"; fi
+  rm -f "$BACKUP"
+  rmdir "$LOCK"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP PIPE
 
 POL=crates/ax-policy/src/links.rs
 MCP=crates/ax-mcp/src/links.rs
@@ -62,11 +70,14 @@ total=0
 mutant() {
   local name="$1" suite="$2" file="$3" old="$4" new="$5"
   total=$((total + 1))
+  cp "$file" "$BACKUP"
+  MUTATED="$file"
   replace_once "$file" "$old" "$new"
   if git diff --quiet -- "$file"; then echo "MUTANT $name: not applied"; exit 1; fi
   local out
   out="$(run_suite "$suite" || true)"
-  git checkout -q -- "$file"
+  cp "$BACKUP" "$file"
+  MUTATED=""
   git diff --quiet -- "$file" || { echo "MUTANT $name: restore failed"; exit 1; }
   case "$(verdict "$suite" "$out")" in
     killed)

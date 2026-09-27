@@ -8,7 +8,15 @@ cd "$(dirname "$0")/.."
 LOCK=target-dev/.dav-mutants.lock
 mkdir -p target-dev
 mkdir "$LOCK" 2>/dev/null || { echo "another mutation run holds $LOCK"; exit 1; }
-trap 'rmdir "$LOCK"' EXIT
+MUTATED=""
+BACKUP="$LOCK/original"
+cleanup() {
+  if [ -n "$MUTATED" ]; then cp "$BACKUP" "$MUTATED"; fi
+  rm -f "$BACKUP"
+  rmdir "$LOCK"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP PIPE
 
 for f in crates/ax-web/src/dav crates/ax-web/src/workspace_state.rs crates/ax-policy/src/links.rs; do
   git diff --quiet -- "$f" || { echo "refusing to run: $f has uncommitted changes"; exit 1; }
@@ -35,11 +43,14 @@ total=0
 mutant() {
   local name="$1" file="$2" old="$3" new="$4"
   total=$((total + 1))
+  cp "$file" "$BACKUP"
+  MUTATED="$file"
   replace_once "$file" "$old" "$new"
   if git diff --quiet -- "$file"; then echo "MUTANT $name: not applied"; exit 1; fi
   local out
   out="$(run_suite || true)"
-  git checkout -q -- "$file"
+  cp "$BACKUP" "$file"
+  MUTATED=""
   git diff --quiet -- "$file" || { echo "MUTANT $name: restore failed"; exit 1; }
   if grep -qE "error(\[E[0-9]+\])?:|could not compile" <<<"$out" && ! grep -q "test result:" <<<"$out"; then
     echo "MUTANT $name: did not compile (not a kill)"; exit 1
