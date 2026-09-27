@@ -249,7 +249,7 @@ The CLI uses **colored output**, **progress bars** (index/init), and **spinners*
 | `ax policy rules` / `skills` | List indexed policy |
 | `ax policy guard` | Pre-write CRITICAL checks (encoding, secrets paths, plus any rule-defined `guard:` directive) |
 | `ax stop-hook` | Claude Code `Stop`/`SubagentStop` post-flight — blocks turn end on a CRITICAL guard violation |
-| `ax web [--open]` | Local web UI — graph browser + policy editor + Command Center; also serves rules, skills, and memories as an Obsidian vault over WebDAV at `/dav/` ([guide](https://getax.wenneker.io/guides/obsidian-vault/)) |
+| `ax web [--open]` | Local web UI — graph browser + policy editor + Command Center; also serves rules, skills, memories, and global rules and skills as an Obsidian vault over WebDAV at `/dav/`; `[[links]]` between them are clickable and followed by `ax_preflight` ([guide](https://getax.wenneker.io/guides/obsidian-vault/)) |
 | `ax desktop [--port]` | Native wgpu Command Center (embeds ax-web in-process) |
 | `ax install --target takumi` | Wire MCP for the [Takumi 匠](https://getax.wenneker.io/guides/takumi/) Code-OSS fork (`--path` optional project root) |
 

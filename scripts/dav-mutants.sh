@@ -10,7 +10,7 @@ mkdir -p target-dev
 mkdir "$LOCK" 2>/dev/null || { echo "another mutation run holds $LOCK"; exit 1; }
 trap 'rmdir "$LOCK"' EXIT
 
-for f in crates/ax-web/src/dav crates/ax-web/src/workspace_state.rs; do
+for f in crates/ax-web/src/dav crates/ax-web/src/workspace_state.rs crates/ax-policy/src/links.rs; do
   git diff --quiet -- "$f" || { echo "refusing to run: $f has uncommitted changes"; exit 1; }
 done
 
@@ -66,7 +66,7 @@ mutant body-only-keep  $P 'if let Some(doc) = existing {
     }
     let raw = format!("---\nid:'
 mutant memory-tags     $P '.or_else(|| existing.map(|m| m.tags.clone()))' ''
-mutant stem-unique     $P 'while used.contains_key(' 'while false && used.contains_key('
+mutant stem-unique     crates/ax-policy/src/links.rs 'while used.contains_key(' 'while false && used.contains_key('
 mutant folder-guard    $M 'protected.then_some(StatusCode::FORBIDDEN)' 'protected.then_some(StatusCode::FORBIDDEN).filter(|_| false)'
 mutant readonly-guard  $M 'if readonly {' 'if false {'
 mutant traversal-400   $M 'if vault_path(req.uri().path()).is_none() {' 'if false {'

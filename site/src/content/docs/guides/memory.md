@@ -102,6 +102,7 @@ This is the mechanism that makes memories useful without agent action:
 3. Matches with score <= 0.0 are filtered out.
 4. Remaining matches are formatted as an `<ax_memories>` XML block (max 6,000 characters).
 5. The block is appended to the inject string alongside policy rules.
+6. Items that a delivered rule, skill, or memory links to with `[[...]]` are added too: one hop, at most five per turn (see [Linking rules, skills and memories](/guides/policy-engine/#linking-rules-skills-and-memories)). A linked memory joins the `<ax_memories>` block.
 
 The agent receives something like:
 
@@ -260,7 +261,7 @@ The **Memory** page in the Command Center (`ax ship --watch` or `ax web`) provid
 - **Overview strip** — one compact row for how memories arrive (git, you or an agent, every turn) and the counts (total, git, manual/agent, search mode)
 - **Memory vault list** — the main view: memories sorted by recency, with kind icons, age, tags, and source badges
 - **Live hybrid search** — the search box runs the same recall algorithm agents use; scores shown per result
-- **Detail blade** — click a memory to slide a panel in from the right. It scrolls on its own and shows the id, kind, source, enabled state, created and updated times, confidence, recall score, tags, the full text, linked files, commits, and outcome when those were stored
+- **Detail blade** — click a memory to slide a panel in from the right. It scrolls on its own and shows the id, kind, source, enabled state, created and updated times, confidence, recall score, tags, the full text, linked files, commits, and outcome when those were stored. `[[links]]` in the text are clickable, and **Linked from** lists the rules, skills, and memories that link to this one
 - **New memory modal** — composer with title, body, kind selector, and duplicate warning on save
 - **Capture from git** — one-click button to mine recent git history
 

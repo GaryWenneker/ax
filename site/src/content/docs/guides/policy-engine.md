@@ -355,6 +355,10 @@ When `alwaysApply` is `true`, `ax_preflight` injects the skill body on **every**
 
 Give every skill at least one `tags` value (same as rules) so Command Center can filter it.
 
+### Linking rules, skills and memories
+
+A rule, skill, or memory body can link to another item Obsidian-style: `[[pre-pr-check]]`, `[[skills/pr]]`, `[[global/skills/review-loop]]`, or `[[pr|the PR skill]]`. When `ax_preflight` delivers an item, it also delivers what that item links to: one hop, at most five items per turn, and never a disabled or unapproved one. A rule delivered this way has the match reason `link:rule/<id>` (or `link:skill/…`, `link:memory/…`). Links in code blocks are ignored, and the Command Center shows links as clickable, with a **Linked from** list under the body. Name lookup and the vault side are in the [Obsidian Vault](/guides/obsidian-vault/#links) guide.
+
 The shipped `pr` skill opens the pull request as a draft, then reviews that draft. It keeps fixing findings on the same branch until a review round has zero findings. That review follows `review-loop`. Comments are not posted for the author to approve.
 
 ### Guard directives
