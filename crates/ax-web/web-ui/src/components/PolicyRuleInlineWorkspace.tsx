@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { fetchPolicyRule, savePolicyRule } from '../policyApi';
 import MarkdownEditor from './MarkdownEditor';
+import { Backlinks, useItemLinks } from './LinkedBody';
 import PolicyMetaResizeHandle from './PolicyEditorResize';
 import PolicyRevisionHistory from './PolicyRevisionHistory';
 import { PageCard, PageCardBody, PageRow } from './ui/PageLayout';
@@ -37,6 +38,7 @@ function normalizeRuleFm(fm: RuleFrontmatter): RuleFrontmatter {
 export default function PolicyRuleInlineWorkspace({ ruleId, origin, projectId, onClose, onSaved }: Props) {
   const [fm, setFm] = useState<RuleFrontmatter | null>(null);
   const [body, setBody] = useState('');
+  const links = useItemLinks('rule', ruleId, origin, body);
   const [globsText, setGlobsText] = useState('');
   const [triggersText, setTriggersText] = useState('');
   const [tagsText, setTagsText] = useState('');
@@ -275,7 +277,8 @@ export default function PolicyRuleInlineWorkspace({ ruleId, origin, projectId, o
           </PageCard>
           <PolicyMetaResizeHandle />
           <PageCard title="Rule body" description="Markdown source." className="policy-inline-pane policy-inline-pane--editor page-md-panel">
-            <MarkdownEditor value={body} onChange={setBody} fill />
+            <MarkdownEditor value={body} onChange={setBody} fill links={links} />
+            <Backlinks backlinks={links?.backlinks} />
           </PageCard>
         </div>
       ) : null}

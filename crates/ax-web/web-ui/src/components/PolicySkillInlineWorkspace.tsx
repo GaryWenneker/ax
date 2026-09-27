@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { fetchPolicySkill, savePolicySkill } from '../policyApi';
 import MarkdownEditor from './MarkdownEditor';
+import { Backlinks, useItemLinks } from './LinkedBody';
 import PolicyMetaResizeHandle from './PolicyEditorResize';
 import PolicyRevisionHistory from './PolicyRevisionHistory';
 import { PageCard, PageCardBody, PageRow } from './ui/PageLayout';
@@ -36,6 +37,7 @@ function normalizeSkillFm(fm: SkillFrontmatter): SkillFrontmatter {
 export default function PolicySkillInlineWorkspace({ skillName, origin, projectId, onClose, onSaved }: Props) {
   const [fm, setFm] = useState<SkillFrontmatter | null>(null);
   const [body, setBody] = useState('');
+  const links = useItemLinks('skill', skillName, origin, body);
   const [triggersText, setTriggersText] = useState('');
   const [tagsText, setTagsText] = useState('');
   const [loading, setLoading] = useState(true);
@@ -260,7 +262,8 @@ export default function PolicySkillInlineWorkspace({ skillName, origin, projectI
           </PageCard>
           <PolicyMetaResizeHandle />
           <PageCard title="Skill body" description="Markdown source." className="policy-inline-pane policy-inline-pane--editor page-md-panel">
-            <MarkdownEditor value={body} onChange={setBody} fill />
+            <MarkdownEditor value={body} onChange={setBody} fill links={links} />
+            <Backlinks backlinks={links?.backlinks} />
           </PageCard>
         </div>
       ) : null}

@@ -2,6 +2,8 @@ import { useRef } from 'react';
 import MDEditor from '@uiw/react-md-editor';
 import MarkdownPreview from './MarkdownPreview';
 import { MdPreviewResizeHandle, loadMdEditPct } from './PolicyEditorResize';
+import { interceptLinkClick } from './LinkedBody';
+import { wikiLinksToMarkdown, type ItemLinks } from '../wikilinks';
 
 interface Props {
   value: string;
@@ -10,15 +12,18 @@ interface Props {
   height?: number;
   /** Stretch to parent height (rule/skill editor panels). */
   fill?: boolean;
+  /** Makes `[[links]]` in the preview clickable. */
+  links?: ItemLinks | null;
 }
 
 /**
  * Source + preview side-by-side with a real vertical resize handle.
  * (uiw's visibleDragbar only resizes editor height, and is disabled when height is %.)
  */
-export default function MarkdownEditor({ value, onChange, height = 520, fill = false }: Props) {
+export default function MarkdownEditor({ value, onChange, height = 520, fill = false, links }: Props) {
   const splitRef = useRef<HTMLDivElement>(null);
   const pct = loadMdEditPct();
+  const preview = links ? wikiLinksToMarkdown(value, links.outgoing) : value;
 
   return (
     <div
@@ -42,7 +47,7 @@ export default function MarkdownEditor({ value, onChange, height = 520, fill = f
       </div>
       <MdPreviewResizeHandle containerRef={splitRef} />
       <div className="md-editor-split-preview">
-        <MarkdownPreview value={value} />
+        <MarkdownPreview value={preview} onClick={links ? interceptLinkClick : undefined} />
       </div>
     </div>
   );

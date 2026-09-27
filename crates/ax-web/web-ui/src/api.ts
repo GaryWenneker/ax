@@ -101,6 +101,10 @@ export function fetchMemories(params: { limit?: number; offset?: number } = {}):
   return get<{ memories: MemoryRow[]; total: number }>(`/memory${qs ? `?${qs}` : ''}`);
 }
 
+export function fetchMemory(id: string): Promise<MemoryRow> {
+  return get<MemoryRow>(`/memory/${encodeURIComponent(id)}`);
+}
+
 export function recallMemories(q: string, limit = 10): Promise<{ matches: MemoryMatch[] }> {
   const sp = new URLSearchParams({ q, limit: String(limit) });
   return get<{ matches: MemoryMatch[] }>(`/memory/recall?${sp}`);

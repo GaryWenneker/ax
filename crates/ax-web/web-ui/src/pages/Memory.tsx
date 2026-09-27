@@ -5,6 +5,7 @@ import {
   createMemory,
   deleteMemory,
   fetchMemories,
+  fetchMemory,
   recallMemories,
   setMemoryEnabled,
   syncDocsCatalog,
@@ -13,6 +14,7 @@ import {
 } from '../api';
 import Codicon from '../components/Codicon';
 import ModalShell from '../components/ModalShell';
+import { Backlinks, LinkedProse, useItemLinks } from '../components/LinkedBody';
 import { InfoHover } from '../components/ui/InfoHover';
 import {
   FilterBar,
@@ -56,12 +58,18 @@ function rowTagLabels(source: string | undefined, tags: string[]): { shown: stri
   return { shown: labels.slice(0, ROW_TAG_LIMIT), hidden: labels.slice(ROW_TAG_LIMIT) };
 }
 
+/** `?id=` of `/memory`: the memory a `[[link]]` opened. */
+function memoryIdFromUrl(): string {
+  return new URLSearchParams(window.location.search).get('id') ?? '';
+}
+
 export default function MemoryPage() {
   const [memories, setMemories] = useState<MemoryRow[]>([]);
   const [matches, setMatches] = useState<MemoryMatch[] | null>(null);
   const [total, setTotal] = useState(0);
   const [q, setQ] = usePersistedString('memory-q', '');
-  const [selectedId, setSelectedId] = useState('');
+  const [selectedId, setSelectedId] = useState(memoryIdFromUrl);
+  const [linked, setLinked] = useState<MemoryRow | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -181,7 +189,31 @@ export default function MemoryPage() {
   }
 
   const shown: Array<MemoryRow & { score?: number }> = matches ?? memories;
-  const selected = shown.find((m) => m.id === selectedId) ?? null;
+  const listed = shown.find((m) => m.id === selectedId) ?? null;
+  const selected = listed ?? (linked?.id === selectedId ? linked : null);
+
+  useEffect(() => {
+    const onPop = () => setSelectedId(memoryIdFromUrl());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  useEffect(() => {
+    if (window.location.pathname !== '/memory') return;
+    const want = selectedId ? `/memory?${new URLSearchParams({ id: selectedId })}` : '/memory';
+    if (`${window.location.pathname}${window.location.search}` !== want) {
+      window.history.replaceState(null, '', want);
+    }
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!selectedId || loading || listed) return;
+    let live = true;
+    fetchMemory(selectedId)
+      .then((m) => { if (live) setLinked(m); })
+      .catch(() => { if (live) setLinked(null); });
+    return () => { live = false; };
+  }, [selectedId, loading, listed]);
 
   useEffect(() => {
     if (!selectedId || composerOpen) return;
@@ -500,6 +532,7 @@ function MemoryBlade({
   onClose: () => void;
   onDelete: () => void;
 }) {
+  const links = useItemLinks('memory', memory.id, undefined, memory.body);
   const host = document.querySelector('.workspace');
   if (!host) return null;
   const headline = memoryRowHeadline(memory);
@@ -609,11 +642,12 @@ function MemoryBlade({
         <div>
           <div className="detail-section-title">Content</div>
           {parts.prompt ? (
-            <div className="memory-blade-prose">{parts.prompt}</div>
+            <div className="memory-blade-prose"><LinkedProse text={parts.prompt} links={links} /></div>
           ) : (
             <p className="muted">No content on this memory.</p>
           )}
         </div>
+        <Backlinks backlinks={links?.backlinks} />
         {filePaths.length > 0 && (
           <div>
             <div className="detail-section-title">

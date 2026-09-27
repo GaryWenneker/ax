@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { fetchPolicySkill, savePolicySkill, type PolicyOriginQuery } from '../policyApi';
 import MarkdownEditor from '../components/MarkdownEditor';
-import MarkdownPreview from '../components/MarkdownPreview';
+import { LinkedMarkdown, useItemLinks } from '../components/LinkedBody';
 import PolicyMetaResizeHandle from '../components/PolicyEditorResize';
 import PolicyRevisionHistory from '../components/PolicyRevisionHistory';
 import { SkillMetaView } from '../components/PolicyMetaView';
@@ -63,6 +63,7 @@ export default function PolicySkillEditor({ skillName, origin, projectId, onBack
   const [editing, setEditing] = useState(isNew);
   const [fm, setFm] = useState<SkillFrontmatter>(emptyFm());
   const [body, setBody] = useState('');
+  const links = useItemLinks('skill', skillName, origin, body);
   const [triggersText, setTriggersText] = useState('');
   const [tagsText, setTagsText] = useState('');
   const [error, setError] = useState('');
@@ -314,9 +315,9 @@ export default function PolicySkillEditor({ skillName, origin, projectId, onBack
             className="page-md-panel"
           >
             {editing ? (
-              <MarkdownEditor value={body} onChange={setBody} fill />
+              <MarkdownEditor value={body} onChange={setBody} fill links={links} />
             ) : (
-              <MarkdownPreview value={body} className="page-md-preview" />
+              <LinkedMarkdown links={links} value={body} className="page-md-preview" />
             )}
           </PageCard>
         </div>

@@ -13731,3 +13731,51 @@ table.policy-table .policy-view-tags {
   align-items: center;
   gap: 0.5rem;
 }
+
+/* [[links]] between rules, skills and memories */
+.wikilink,
+.md-preview-wrap .wmde-markdown a[href^="/policy/"],
+.md-preview-wrap .wmde-markdown a[href^="/memory?"] {
+  color: var(--accent-text);
+  text-decoration: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.wikilink:hover,
+.md-preview-wrap .wmde-markdown a[href^="/policy/"]:hover,
+.md-preview-wrap .wmde-markdown a[href^="/memory?"]:hover {
+  border-bottom-color: var(--accent);
+}
+
+.wikilink-missing,
+.md-preview-wrap .wmde-markdown a[href="#ax-missing-link"] {
+  color: var(--text-dim);
+  text-decoration: none;
+  border-bottom: 1px dashed var(--text-dim);
+  cursor: help;
+}
+
+.wikilink-backlinks {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px clamp(18px, 2.2vw, 28px) 16px;
+  border-top: 1px solid var(--border);
+}
+
+.memory-blade-body .wikilink-backlinks {
+  padding: 0;
+  border-top: none;
+}
+
+.wikilink-backlink {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.wikilink-backlink-kind {
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  color: var(--text-dim);
+}
