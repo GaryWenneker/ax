@@ -21,8 +21,8 @@ check() { # name, expected, actual
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 put() { printf '%s' "$2" | code -T - "$B/dav/$1"; }
 
-preflight() { # prompt -> full JSON-RPC result on stdout
-  python3 - "$AX" "$T/proj" "$1" <<'EOF'
+preflight() { # prompt [inject budget] -> full JSON-RPC result on stdout
+  env ${2:+AX_POLICY_MAX_CHARS=$2} python3 - "$AX" "$T/proj" "$1" <<'EOF'
 import json, subprocess, sys
 ax, root, prompt = sys.argv[1:4]
 p = subprocess.Popen([ax, "serve", "--mcp", "--path", root], stdin=subprocess.PIPE,
@@ -64,11 +64,17 @@ check "V1 new notes default to memories/" memories \
 echo "== P1: preflight follows a link one hop"
 check "skill page created" 201 "$(put skills/linked-skill.md $'---\nname: linked-skill\ndescription: Zebra onboarding steps\n---\n\nLINKED-SKILL-BODY-7')"
 check "rule without link created" 201 "$(put rules/link-rule.md $'---\nid: link-rule\nlevel: WARNING\nalwaysApply: true\n---\n\nNo link yet.')"
+control="$(preflight "control: fix the build" 200000)"
+check "control: the reply is a full preflight that delivers link-rule" 1 \
+  "$(grep -c '\[WARNING\] link-rule' <<<"$control" || true)"
 check "control: skill not delivered before the link exists" 0 \
-  "$(preflight "fix the build" | grep -c LINKED-SKILL-BODY-7 || true)"
+  "$(grep -c 'LINKED-SKILL-BODY-7\|Skills omitted[^"]*linked-skill' <<<"$control" || true)"
 check "rule now links the skill" 204 "$(put rules/link-rule.md $'---\nid: link-rule\nlevel: WARNING\nalwaysApply: true\n---\n\nFollow [[linked-skill]] first.')"
-check "P1 linked skill delivered by preflight" 1 \
-  "$(preflight "fix the build" | grep -c LINKED-SKILL-BODY-7 || true)"
+preflight "default budget: fix the build" >"$T/preflight-default.json"
+check "P1 default budget: linked skill body in the inject or named in the omitted-skills line" 1 \
+  "$(grep -c 'LINKED-SKILL-BODY-7\|Skills omitted[^"]*linked-skill' "$T/preflight-default.json" || true)"
+check "P1 room in the budget: linked skill body in the inject" 1 \
+  "$(preflight "large budget: fix the build" 200000 | grep -c LINKED-SKILL-BODY-7 || true)"
 
 echo "== A1/A2: /api/links"
 check "memory page links the rule" 201 "$(put "memories/Link%20note.md" 'Relates to [[link-rule]].')"
@@ -85,7 +91,7 @@ check "G6 root lists global/" 1 \
 check "G1 new global skill saved" 201 "$(put global/skills/g-skill.md $'---\nname: g-skill\ndescription: global one\n---\n\nGLOBAL-BODY-1')"
 check "G2 edit a global skill" 204 "$(put global/skills/g-skill.md $'---\nname: g-skill\ndescription: global one\n---\n\nGLOBAL-BODY-2')"
 check "G2 global.db holds the edit" 1 \
-  "$(python3 -c 'import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);print(sum("GLOBAL-BODY-2" in str(r) for r in c.execute("select * from policy_items")))' "$AX_GLOBAL_DB")"
+  "$(python3 -c 'import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);print(sum("GLOBAL-BODY-2" in str(r) for r in c.execute("select * from global_policy_skills")))' "$AX_GLOBAL_DB")"
 check "G5 DELETE saved global page is 403" 403 "$(code -X DELETE "$B/dav/global/skills/g-skill.md")"
 check "G6 DELETE global/ is 403" 403 "$(code -X DELETE "$B/dav/global/")"
 
