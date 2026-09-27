@@ -1,6 +1,5 @@
 //! Vault paths and page text ↔ policy/memory rows. No IO.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use ax_memory::{MemoryRow, RememberInput};
@@ -233,42 +232,13 @@ pub fn memory_from_page(stem: &str, text: &str) -> Result<MemoryDraft, String> {
     })
 }
 
-/// A title as a file stem Obsidian accepts.
-pub fn safe_stem(title: &str) -> String {
-    let cleaned: String = title
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '^' | '[' | ']' => '-',
-            c if c.is_control() => '-',
-            c => c,
-        })
-        .collect();
-    let trimmed = cleaned.trim().trim_start_matches('.').trim();
-    if trimmed.is_empty() {
-        "untitled".into()
-    } else {
-        trimmed.chars().take(120).collect()
-    }
-}
-
 /// File stem per memory id. Clashing titles get ` (2)`, ` (3)` in creation order.
 pub fn memory_stems(rows: &[MemoryRow]) -> Vec<(String, String)> {
-    let mut sorted: Vec<&MemoryRow> = rows.iter().collect();
-    sorted.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
-    let mut used: HashMap<String, usize> = HashMap::new();
-    let mut out = Vec::with_capacity(sorted.len());
-    for row in sorted {
-        let base = safe_stem(&row.title);
-        let mut stem = base.clone();
-        let mut n = 1;
-        while used.contains_key(&stem.to_lowercase()) {
-            n += 1;
-            stem = format!("{base} ({n})");
-        }
-        used.insert(stem.to_lowercase(), 1);
-        out.push((row.id.clone(), stem));
-    }
-    out
+    let entries: Vec<(&str, &str, i64)> = rows
+        .iter()
+        .map(|r| (r.id.as_str(), r.title.as_str(), r.created_at))
+        .collect();
+    ax_policy::links::unique_stems(&entries)
 }
 
 pub fn drafts_page(drafts: &[(String, String)]) -> String {
@@ -288,6 +258,7 @@ pub fn drafts_page(drafts: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     fn rule(id: &str, body: &str) -> PolicyRuleDoc {
         let raw = format!("---\nid: {id}\nlevel: WARNING\nalwaysApply: true\n---\n\n{body}");

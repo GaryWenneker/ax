@@ -7,6 +7,7 @@ pub mod global_level;
 pub mod guard;
 pub mod hierarchy;
 pub mod index;
+pub mod links;
 pub mod matcher;
 pub mod migrate;
 pub mod pack;
