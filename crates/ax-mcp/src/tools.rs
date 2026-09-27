@@ -593,6 +593,21 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         crate::verbose::push_line("enrich memories none");
     }
 
+    match ax_core::review_language::resolve_for_project(ax.project_root()) {
+        Ok(language) => {
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(&ax_core::review_language::review_language_line(language));
+        }
+        Err(error) => {
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(&error);
+        }
+    }
+
     if ax_usage::cache_enabled() {
         if !inject.is_empty() {
             inject.push('\n');

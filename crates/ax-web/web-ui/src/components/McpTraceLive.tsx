@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import Codicon from './Codicon';
-import LoggingProjectSwitch from './LoggingProjectSwitch';
 import {
   computeMcpTraceStats,
   filterTraceEntries,
@@ -1176,13 +1175,6 @@ export default function McpTraceLive({ variant = 'embedded' }: Props) {
         <div className="mcp-trace-project-banner-main">
           <span className="mcp-trace-project-banner-kicker">Viewing MCP log for</span>
           <span className="mcp-trace-project-banner-name">{projectLabel}</span>
-          {isPage && (
-            <LoggingProjectSwitch
-              currentPath={projectRoot}
-              currentLabel={projectLabel}
-              variant="banner"
-            />
-          )}
         </div>
         <div className="mcp-trace-project-banner-meta">
           <span className="mcp-trace-project-banner-root">{projectRoot || '—'}</span>

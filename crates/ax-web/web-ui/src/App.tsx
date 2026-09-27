@@ -22,6 +22,7 @@ import MemoryPage from './pages/Memory';
 import StatusBar from './components/StatusBar';
 import { McpQualityHost } from './components/McpQualitySlideout';
 import HeaderWaves from './components/HeaderWaves';
+import LoggingProjectSwitch from './components/LoggingProjectSwitch';
 import SidebarResizeHandle, { initSidebarWidth } from './components/SidebarResize';
 import { initBladeWidth } from './components/BladeResize';
 import { NavIcon, adjustUiScale, initUiScale, loadUiScale, type NavId } from './components/NavIcons';
@@ -54,7 +55,7 @@ const NAV_MAIN_BASE: Array<{ id: NavId; label: string }> = [
 
 const NAV_CONFIG: Array<{ id: NavId; label: string }> = [
   { id: 'settings', label: 'Settings' },
-  { id: 'logging', label: '🪓 Logging' },
+  { id: 'logging', label: 'Logging' },
 ];
 
 const NAV_KNOWLEDGE: Array<{ id: NavId; label: string }> = [
@@ -354,14 +355,17 @@ function AppShell() {
                 <span>/ graph + policy</span>
               </span>
             </div>
-            <div className="font-ctrl">
-              <button type="button" className="font-btn" onClick={() => adjFont(-SCALE_STEP)} title="Smaller text" aria-label="Smaller text">
-                <i className="codicon codicon-remove" aria-hidden="true" />
-              </button>
-              <span className="font-size-lbl">{Math.round(fontScale * 100)}%</span>
-              <button type="button" className="font-btn" onClick={() => adjFont(SCALE_STEP)} title="Larger text" aria-label="Larger text">
-                <i className="codicon codicon-add" aria-hidden="true" />
-              </button>
+            <div className="titlebar-tools">
+              <LoggingProjectSwitch variant="header" />
+              <div className="font-ctrl">
+                <button type="button" className="font-btn" onClick={() => adjFont(-SCALE_STEP)} title="Smaller text" aria-label="Smaller text">
+                  <i className="codicon codicon-remove" aria-hidden="true" />
+                </button>
+                <span className="font-size-lbl">{Math.round(fontScale * 100)}%</span>
+                <button type="button" className="font-btn" onClick={() => adjFont(SCALE_STEP)} title="Larger text" aria-label="Larger text">
+                  <i className="codicon codicon-add" aria-hidden="true" />
+                </button>
+              </div>
             </div>
           </div>
           <HeaderWaves />

@@ -1,6 +1,7 @@
 //! Ax facade - wires all layers together.
 
 mod project_config;
+pub mod review_language;
 pub mod okf;
 pub mod policy_dedup;
 pub mod report;

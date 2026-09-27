@@ -152,6 +152,26 @@ pub fn touch_recent_project(path: &Path, initialized: bool) -> Result<(), String
     save_global_config(&cfg)
 }
 
+/// Drop one project from the global recent list. Returns whether a row was removed.
+pub fn forget_recent_project(path: &Path) -> Result<bool, String> {
+    let abs = path
+        .canonicalize()
+        .unwrap_or_else(|_| path.to_path_buf());
+    let path_str = abs.to_string_lossy().into_owned();
+    let mut cfg = load_global_config();
+    let before = cfg.workspace.recent.len();
+    cfg.workspace.recent.retain(|p| {
+        let other = PathBuf::from(&p.path);
+        let other_abs = other.canonicalize().unwrap_or(other);
+        other_abs != abs && p.path != path_str
+    });
+    let removed = cfg.workspace.recent.len() != before;
+    if removed {
+        save_global_config(&cfg)?;
+    }
+    Ok(removed)
+}
+
 pub fn default_browse_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(home) = dirs::home_dir() {

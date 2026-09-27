@@ -24,14 +24,14 @@ On **`ax init`** and **`ax install`**, ax also seeds machine-wide policy. Existi
 | Location | Content |
 |---|---|
 | `~/.ax/global_policy/rules/` | `old-coder-mandatory` (CRITICAL, **alwaysApply**, `guard: require-skill: "old-coder"`) — agents must follow the old-coder workflow for implementation work, including the review loop before EVIDENCE |
-| `~/.ax/global_policy/skills/` | `old-coder` (**alwaysApply**, injects on every turn including empty prompts), `old-coder-api` (matched on API triggers; load full body via `ax_skill`), `review-loop` (code review loop, see below), `pr-review-comments` (review of a colleague's pull request, see below) |
+| `~/.ax/global_policy/skills/` | `old-coder` (**alwaysApply**, injects on every turn including empty prompts), `old-coder-api` (matched on API triggers; load full body via `ax_skill`), `review-loop` (code review loop, see below), `pr-review-comments` (review of a colleague's pull request, see below), `pr` (draft pull request, then review until a round has zero findings), `dotnet-code-review`, `typescript-review`, `react-review` |
 | `~/.cursor/skills/` | Same skill bundles for Cursor agent discovery |
 
 **Enforcement model:** Rules and skills with `alwaysApply: true` are injected on **every** `ax_preflight` turn (including empty or one-word prompts). Always-apply inject is never hard-truncated. `ax_guard` blocks Write/Delete when a CRITICAL rule declares `guard: require-skill: "old-coder"` unless that skill is indexed, approved, enabled, and `alwaysApply`. Policy files under `.ax/policy/` and `crates/ax-policy/templates/` are exempt so seed/index can repair a missing skill.
 
 Every `ax init` re-imports all policy layers (including global) into `ax.db`. After install alone, run `ax init` or `ax policy index --force` in any project once.
 
-Source: [AmazingAng/old-coder](https://github.com/AmazingAng/old-coder) (MIT). Project init also copies rollout skills into `<project>/.cursor/skills/`, including `dotnet-code-review` for C# and .NET pull-request review. That skill is also stored in `~/.ax/global.db` so every project can load it.
+Source: [AmazingAng/old-coder](https://github.com/AmazingAng/old-coder) (MIT). Project init also copies rollout skills into `<project>/.agents/skills/` (linked from `.cursor/skills/`): `pr`, `old-coder`, `old-coder-api`, `dotnet-code-review`, `typescript-review`, and `react-review`. `review-loop` and `pr-review-comments` stay machine-wide (`~/.ax/global.db` and `~/.cursor/skills/`) so a project copy does not duplicate them. The `pr` skill reviews the draft it opened and keeps fixing until a review round has zero findings.
 
 ### Review loop
 
@@ -46,7 +46,7 @@ EVIDENCE includes a table of review rounds. `review-loop` is also stored as a co
 
 ### Reviewing a colleague's pull request
 
-The review loop fixes findings, which is right for your own change but wrong for someone else's pull request. For a colleague's PR, the agent loads `ax_skill({ name: "pr-review-comments" })` instead. It runs the same skill check and stack review, but it does not change any code. Every finding becomes a draft comment, and the agent asks you one question per comment (`AskQuestion` in Cursor, `AskUserQuestion` in Claude Code). Each question offers one or more proposed texts (`Post: …`), `Do not post`, and free text for your own wording. The agent posts only the comments you chose, then lists what it posted and what it skipped. `pr-review-comments` is seeded next to `review-loop` and stored in `~/.ax/global.db` the same way.
+The review loop fixes findings, which is right for your own change but wrong for someone else's pull request. For a colleague's PR, the agent loads `ax_skill({ name: "pr-review-comments" })` instead. It runs the same skill check and stack review, but it does not change any code. Every finding becomes a draft comment, and the agent asks you one question per comment (`AskQuestion` in Cursor, `AskUserQuestion` in Claude Code). Each question offers one or more proposed texts (`Post: …`), `Do not post`, and free text for your own wording. The agent posts only the comments you chose, then lists what it posted and what it skipped. Before the comments, it always tries to link the work item to the pull request (`az repos pr work-item add` on Azure DevOps, or an artifact link on GitHub) and reports the error when that attempt fails. `pr-review-comments` is seeded next to `review-loop` and stored in `~/.ax/global.db` the same way. Comments the agent posts on a pull request are Dutch (`dutch-pr-comments`); chat with the user stays English.
 
 Upgrade to **ax v2.1.2+** and restart your agent so MCP exposes `ax_preflight`, `ax_rules`, `ax_skill`, `ax_guard`, and `ax_policy_capture`.
 
@@ -354,6 +354,8 @@ group: deploy-ops
 When `alwaysApply` is `true`, `ax_preflight` injects the skill body on **every** turn (including empty prompts) under **Skills (always apply)** — the same contract as always-apply rules. Otherwise the skill matches on triggers/description and appears under **Suggested skills**. Load a specific workflow anytime with `ax_skill({ name: "deploy" })`.
 
 Give every skill at least one `tags` value (same as rules) so Command Center can filter it.
+
+The shipped `pr` skill opens the pull request as a draft, then reviews that draft. It keeps fixing findings on the same branch until a review round has zero findings. That review follows `review-loop`. Comments are not posted for the author to approve.
 
 ### Guard directives
 

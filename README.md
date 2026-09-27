@@ -5,7 +5,7 @@
 
 **Current release: [v5.1.0](https://github.com/GaryWenneker/ax/releases/tag/v5.1.0)** — six-platform binaries (Windows, macOS, Linux/WSL2).
 
-**ax** gives AI agents structured context — entirely on your machine. A **knowledge graph** (tree-sitter → SQLite), **memory vault** (decisions, git auto-capture, hybrid recall), **policy engine** (configurable rules/skills folder, default `.agents/`), and **Command Center** (quality gates, SonarQube, token savings, MCP Logging / Quality, draft PRs) — one Rust binary, CLI + MCP.
+**ax** gives AI agents structured context — entirely on your machine. A **knowledge graph** (tree-sitter → SQLite), **memory vault** (decisions, git auto-capture, hybrid recall), **policy engine** (configurable rules/skills folder, default `.agents/`), and **Command Center** (quality gates, SonarQube, token savings, MCP Logging / Quality, draft PRs) — one Rust binary, CLI + MCP. The `pr` skill reviews the draft it opened and keeps fixing until a review round has zero findings. `ax init` seeds that skill together with `old-coder`, `old-coder-api`, `review-loop`, `dotnet-code-review`, `typescript-review`, and `react-review`.
 
 **v5.1.0** (minor) saves a memory after every agent turn that changed files or made a commit: the prompt (secrets redacted), the files changed, and the commits made. Turn memories are found with `ax_recall` / `ax recall`, are never injected into preflight or exported, and are deleted after 30 days. Run `ax install` again to add the turn hooks for Cursor and Claude Code; switch them off with `"memory": { "perTurn": false }` in `ax.json`.
 
@@ -249,7 +249,7 @@ The CLI uses **colored output**, **progress bars** (index/init), and **spinners*
 | `ax policy rules` / `skills` | List indexed policy |
 | `ax policy guard` | Pre-write CRITICAL checks (encoding, secrets paths, plus any rule-defined `guard:` directive) |
 | `ax stop-hook` | Claude Code `Stop`/`SubagentStop` post-flight — blocks turn end on a CRITICAL guard violation |
-| `ax web [--open]` | Local web UI — graph browser + policy editor + Command Center |
+| `ax web [--open]` | Local web UI — graph browser + policy editor + Command Center; also serves rules, skills, and memories as an Obsidian vault over WebDAV at `/dav/` ([guide](https://getax.wenneker.io/guides/obsidian-vault/)) |
 | `ax desktop [--port]` | Native wgpu Command Center (embeds ax-web in-process) |
 | `ax install --target takumi` | Wire MCP for the [Takumi 匠](https://getax.wenneker.io/guides/takumi/) Code-OSS fork (`--path` optional project root) |
 

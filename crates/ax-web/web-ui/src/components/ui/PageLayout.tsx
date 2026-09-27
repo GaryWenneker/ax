@@ -283,7 +283,7 @@ export function ItemRow({
     >
       {icon && <span className="page-item-icon">{icon}</span>}
       <div className="page-item-body">
-        <div className="page-item-title">{title}</div>
+        <div className="page-item-title" title={title}>{title}</div>
         {subtitle && <div className="page-item-sub">{subtitle}</div>}
       </div>
       {badges && <div className="page-item-badges">{badges}</div>}

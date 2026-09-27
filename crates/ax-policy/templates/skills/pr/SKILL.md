@@ -1,6 +1,9 @@
 ---
 name: pr
-description: Create a GitHub or Azure DevOps draft PR with a concise, plain-language description. Always create as draft. Use when the user asks to make a PR or open a pull request.
+description: Create a GitHub or Azure DevOps draft PR with a concise, plain-language description. Always create as draft. After the draft exists, review it and keep fixing until a review round has zero findings. Use when the user asks to make a PR or open a pull request.
+triggers: ["pr", "pull request", "draft pr"]
+tags: ["pr", "review"]
+seedVersion: 2
 ---
 
 # PR
@@ -66,6 +69,36 @@ git diff <target>...HEAD --name-only
 ### Step 3 — Write the PR description (format below)
 
 ### Step 4 — Create the PR (platform section below)
+
+### Step 5 — Link the work item (REQUIRED attempt)
+
+After the pull request exists, always try to link the work item to it. The description link is not a substitute. Use the id from step 1.
+
+Azure DevOps:
+
+```
+az repos pr work-item add --id <pr-id> --work-items <id> --org "https://dev.azure.com/<org>"
+```
+
+GitHub: the work item still lives in Azure DevOps. Use the organization from the work item URL:
+
+```
+az boards work-item relation add --id <id> --relation-type "Artifact Link" --target-url "<pull request url>" --org "https://dev.azure.com/<org>"
+```
+
+If the command fails, report the exact error and continue. Do not skip the attempt. Never write `AB#` to force the link.
+
+### Step 6 — Review the draft until it is clean
+
+Creating the draft is not the end of the task. Review that pull request immediately, then keep fixing until a review round has zero findings.
+
+This is a review of your own change. Follow `review-loop`. Do not use `pr-review-comments`, and do not post review comments for the user to approve.
+
+1. Review the pull request diff against the work item and every usable stack review skill.
+2. Fix every finding on the same branch. A behavior finding starts with a failing test. Push the fix to the draft.
+3. Review the updated diff again.
+4. Repeat until a round has zero findings. There is no round cap. The draft is not done while a finding is open.
+5. When a fix changes a claim in the pull request description, update that description.
 
 ---
 
@@ -162,6 +195,7 @@ Azure DevOps and GitHub both render Markdown — use it fully.
 - [x] No console.log or debug code left behind
 - [x] No secrets or credentials committed
 - [x] Work item linked in the PR title
+- [x] Work item link attempted on the pull request (`az repos pr work-item add`, or the GitHub artifact link)
 ```
 
 ### Guidelines per section

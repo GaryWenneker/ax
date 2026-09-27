@@ -178,6 +178,8 @@ export default defineConfig({
 						{ label: 'MCP Logging & Quality', slug: 'guides/mcp-quality' },
 						{ label: 'Agent Terminal', slug: 'guides/agent-terminal' },
 						{ label: 'Memory Vault', slug: 'guides/memory' },
+						{ label: 'Obsidian Vault', slug: 'guides/obsidian-vault' },
+						{ label: 'Obsidian Vault', slug: 'guides/obsidian-vault' },
 						{ label: 'Token Savings', slug: 'guides/token-savings' },
 					],
 				},

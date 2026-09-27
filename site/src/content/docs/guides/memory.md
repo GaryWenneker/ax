@@ -257,10 +257,10 @@ The MCP server's `initialize` response includes guidance for agents:
 
 The **Memory** page in the Command Center (`ax ship --watch` or `ax web`) provides:
 
-- **Stats strip** — total memories, git-captured count, manual/agent count, search mode indicator
-- **Memory vault list** — all memories sorted by recency, with kind icons, age, tags, and source badges
+- **Overview strip** — one compact row for how memories arrive (git, you or an agent, every turn) and the counts (total, git, manual/agent, search mode)
+- **Memory vault list** — the main view: memories sorted by recency, with kind icons, age, tags, and source badges
 - **Live hybrid search** — the search box runs the same recall algorithm agents use; scores shown per result
-- **Detail panel** — click a memory to see full content, kind, source, confidence percentage, linked files, and a delete button
+- **Detail blade** — click a memory to slide a panel in from the right. It scrolls on its own and shows the id, kind, source, enabled state, created and updated times, confidence, recall score, tags, the full text, linked files, commits, and outcome when those were stored
 - **New memory modal** — composer with title, body, kind selector, and duplicate warning on save
 - **Capture from git** — one-click button to mine recent git history
 

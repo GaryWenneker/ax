@@ -1,6 +1,6 @@
 //! Hot-swappable workspace bundle (graph + policy + ship).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -106,6 +106,22 @@ impl WebHub {
         result
     }
 
+    /// Close the open graph database when `root` is the project currently served.
+    /// File deletion can then remove `ax.db` instead of leaving a live inode.
+    pub async fn close_graph_pool_if_current(&self, root: &Path) -> bool {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let guard = self.inner.read().await;
+        let current = guard
+            .project_root
+            .canonicalize()
+            .unwrap_or_else(|_| guard.project_root.clone());
+        if current != root {
+            return false;
+        }
+        guard.graph_pool.close().await;
+        true
+    }
+
     pub fn nest_routers(&self, cors: tower_http::cors::CorsLayer) -> Router {
         let hub = self.clone();
         let graph = graph_router(hub.clone());
@@ -145,6 +161,10 @@ impl WebHub {
             .fallback(crate::handle_spa)
             .layer(axum::middleware::from_fn(crate::share_auth::share_token_middleware))
             .layer(cors)
+            .merge(
+                crate::dav::router(hub)
+                    .layer(axum::middleware::from_fn(crate::share_auth::share_token_middleware)),
+            )
     }
 }
 

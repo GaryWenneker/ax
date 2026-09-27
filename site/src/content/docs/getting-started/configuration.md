@@ -69,6 +69,20 @@ Place `ax.json` at your project root for project-specific overrides. Values here
 
 Commit the file to share settings with your team.
 
+### Review comment language
+
+`reviews.commentLanguage` chooses the language of comments an agent posts on a pull request. Command Center Settings shows it as a dropdown. The project value wins over the same key in `~/.ax/config.json`. When neither is set, the language is English.
+
+Allowed codes: `en`, `nl`, `de`, `fr`, `es`, `pt`, `it`, `pl`, `sv`, `da`, `tr`.
+
+```json
+{
+  "reviews": { "commentLanguage": "nl" }
+}
+```
+
+Chat, docs, and commit messages stay English.
+
 Re-index (`ax index`) after changing either config file.
 
 ### Open Knowledge Format (OKF) export

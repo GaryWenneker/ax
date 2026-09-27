@@ -3,6 +3,7 @@
 mod actions;
 mod agent;
 mod agent_pty;
+mod dav;
 mod domain_graph;
 mod graph_export;
 mod lsp_api;
@@ -22,6 +23,7 @@ mod ship;
 mod sonar_proxy;
 mod savings;
 mod pricing_api;
+mod project_purge;
 mod workspace;
 mod workspace_state;
 
