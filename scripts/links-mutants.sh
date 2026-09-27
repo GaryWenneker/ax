@@ -26,8 +26,9 @@ FS=crates/ax-web/src/dav/fs.rs
 DAV=crates/ax-web/src/dav/mod.rs
 API=crates/ax-web/src/links_api.rs
 TS=crates/ax-web/web-ui/src/wikilinks.ts
+BLADE=crates/ax-web/web-ui/src/lib/policyBladeMotion.ts
 
-for f in "$POL" "$MCP" "$PAGES" "$FS" "$DAV" "$API" "$TS"; do
+for f in "$POL" "$MCP" "$PAGES" "$FS" "$DAV" "$API" "$TS" "$BLADE"; do
   git diff --quiet -- "$f" || { echo "refusing to run: $f has uncommitted changes"; exit 1; }
 done
 
@@ -48,7 +49,7 @@ run_suite() {
     policy) cargo test -q -p ax-policy --lib 2>&1 ;;
     mcp) cargo test -q -p ax-mcp --lib 2>&1 ;;
     web) cargo test -q -p ax-web --no-fail-fast --lib --test dav_links --test links_api --test dav_vault 2>&1 ;;
-    ts) (cd crates/ax-web/web-ui && node --test src/wikilinks.test.ts 2>&1) ;;
+    ts) (cd crates/ax-web/web-ui && node --test src/*.test.ts src/lib/*.test.ts 2>&1) ;;
     *) echo "unknown suite $1"; return 2 ;;
   esac
 }
@@ -141,6 +142,7 @@ mutant api-global-skills web "$API" 'for item in global_policy::leaders(Kind::Sk
 # Command Center (web-ui)
 mutant ts-inline-code ts "$TS" "    if (line[i] === '\`') {" '    if (false) {'
 mutant ts-fence ts "$TS" '    } else if (fence) {' '    } else if (false) {'
+mutant ts-selection-loading ts "$BLADE" ' && !loading && ' ' && '
 mutant ts-escape ts "$TS" "  return s.replace(/[\\\\[\\]]/g, (c) => \`\\\\\${c}\`);" '  return s;'
 
 echo "mutation: $killed/$total killed"

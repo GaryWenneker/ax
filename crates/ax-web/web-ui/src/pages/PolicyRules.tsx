@@ -69,6 +69,7 @@ import {
   POLICY_BLADE_DISMISS_MS,
   policyDetailOpen,
   policyWorkspaceHostClass,
+  selectionHidden,
 } from '../lib/policyBladeMotion';
 
 interface Props {
@@ -278,10 +279,10 @@ export default function PolicyRulesPage({ selectedId: selectedIdFromRoute, onSel
   }
 
   useEffect(() => {
-    if (selectedId && !visible.some((r) => r.id === selectedId)) {
+    if (selectionHidden(selectedId, visible.map((r) => r.id), loading)) {
       selectRule(null);
     }
-  }, [selectedId, visible]);
+  }, [selectedId, visible, loading]);
 
   usePageContext('Rules', !loading && !error ? `${visible.length}/${listed.length} rules` : undefined);
 

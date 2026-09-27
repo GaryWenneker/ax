@@ -51,7 +51,7 @@ for i in $(seq 1 10); do
   quiet cargo test -q -p ax-web --test dav_links --test links_api
   quiet cargo test -q -p ax-policy --lib links::
   quiet cargo test -q -p ax-mcp --lib links::
-  (cd crates/ax-web/web-ui && quiet node --test src/wikilinks.test.ts)
+  (cd crates/ax-web/web-ui && quiet node --test src/wikilinks.test.ts src/lib/policyBladeMotion.test.ts)
 done
 echo "new tests: 10/10 runs green"
 

@@ -66,6 +66,7 @@ import {
   POLICY_BLADE_DISMISS_MS,
   policyDetailOpen,
   policyWorkspaceHostClass,
+  selectionHidden,
 } from '../lib/policyBladeMotion';
 
 interface Props {
@@ -250,10 +251,10 @@ export default function PolicySkillsPage({ selectedName: selectedNameFromRoute, 
   }
 
   useEffect(() => {
-    if (selectedName && !visible.some((s) => s.name === selectedName)) {
+    if (selectionHidden(selectedName, visible.map((s) => s.name), loading)) {
       selectSkill(null);
     }
-  }, [selectedName, visible]);
+  }, [selectedName, visible, loading]);
 
   function toggleFilterTag(tag: string) {
     const key = tag.trim().toLowerCase();

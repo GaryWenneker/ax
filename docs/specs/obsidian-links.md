@@ -251,3 +251,18 @@ you reopen the vault once.
    vault test `b18_obsidian_config_persists_across_restart` now checks
    persistence with `.obsidian/appearance.json`, which is still served byte
    for byte. Its assertions are unchanged.
+5. P1 is narrowed by the existing inject budget (`AX_POLICY_MAX_CHARS`,
+   default 16,000 characters). A linked skill joins the matched skills, and
+   the budget treats it like any other contextual skill: its body is in the
+   inject when there is room, otherwise it is named in the existing line
+   "Skills omitted to keep always-apply rules and skills intact: ... Call
+   `ax_skill` by name." Real execution on a fresh `ax init` project showed
+   both outcomes, depending on how many other skills the prompt matched.
+   Linked items get no priority over always-apply content.
+6. U1 was broken for links that open another page. The Rules and Skills pages
+   already cleared a selection that was not in the visible list, and that
+   check also ran while the list was still loading. A link from a memory to
+   a rule therefore opened the Rules page with nothing selected. Found in the
+   browser during real execution. The check now waits for the list to load
+   (`selectionHidden` in `web-ui/src/lib/policyBladeMotion.ts`, with node
+   tests), which also fixes a bookmarked `/policy/rules?id=...` URL.
