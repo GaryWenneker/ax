@@ -46,11 +46,12 @@ echo "== web-ui: node tests and tsc"
 echo "web-ui: node tests green, tsc clean"
 
 echo "== suite health: new tests 10x"
+quiet() { local out; out="$("$@" 2>&1)" || { echo "$out" | tail -40; echo "run $i failed: $*"; exit 1; }; }
 for i in $(seq 1 10); do
-  cargo test -q -p ax-web --test dav_links --test links_api >/dev/null
-  cargo test -q -p ax-policy --lib links:: >/dev/null
-  cargo test -q -p ax-mcp --lib links:: >/dev/null
-  (cd crates/ax-web/web-ui && node --test src/wikilinks.test.ts >/dev/null 2>&1)
+  quiet cargo test -q -p ax-web --test dav_links --test links_api
+  quiet cargo test -q -p ax-policy --lib links::
+  quiet cargo test -q -p ax-mcp --lib links::
+  (cd crates/ax-web/web-ui && quiet node --test src/wikilinks.test.ts)
 done
 echo "new tests: 10/10 runs green"
 

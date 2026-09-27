@@ -102,8 +102,8 @@ mutant no-duplicate policy "$POL" 'if !eligible(target) || !seen.insert((target.
 mutant one-hop mcp "$MCP" '    !linked.is_empty()
 }' '    !linked.is_empty() && { expand_links(result, memories, rules, skills, memory_rows); true }
 }'
-mutant disabled-target mcp "$MCP" '.any(|r| r.id == item.id && r.enabled && ax_policy::matcher::is_approved_status(&r.status)),' '.any(|r| r.id == item.id),'
-mutant unapproved-skill mcp "$MCP" '.any(|s| s.name == item.id && s.enabled && ax_policy::matcher::is_approved_status(&s.status)),' '.any(|s| s.name == item.id && s.enabled),'
+mutant disabled-target mcp "$MCP" 'r.id == item.id && r.enabled && ax_policy::matcher::is_approved_status(&r.status)' 'r.id == item.id'
+mutant unapproved-skill mcp "$MCP" 's.name == item.id && s.enabled && ax_policy::matcher::is_approved_status(&s.status)' 's.name == item.id && s.enabled'
 mutant inject-rebuilt mcp "$MCP" '    if policy_changed {
         result.inject' '    if false {
         result.inject'
