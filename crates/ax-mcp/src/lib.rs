@@ -7,6 +7,7 @@ pub mod query_pool;
 pub mod daemon_conn;
 pub mod engine;
 pub mod invoke;
+pub mod links;
 pub mod liveness_watchdog;
 pub mod ppid_watchdog;
 pub mod proxy;

@@ -507,7 +507,7 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     // Preflight must always return a payload. Policy match/status failures
     // degrade to an empty inject + error note — never MCP isError.
     let mut policy_error: Option<String> = None;
-    let result = match ax.match_policy(input).await {
+    let mut result = match ax.match_policy(input).await {
         Ok(r) => r,
         Err(e) => {
             let msg = e.to_string();
@@ -538,6 +538,27 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
             }
         }
     };
+
+    // Durable memories ride along with the policy inject. Failures here must
+    // never break preflight — memories are additive context.
+    let mut memories = ax_memory::recall_for_prompt(ax.db_pool(), &prompt, 3)
+        .await
+        .unwrap_or_default();
+    if crate::links::has_links(&result, &memories) {
+        let rows = ax.policy_rows().await;
+        let memory_rows = ax_memory::list(ax.db_pool(), 100_000, 0).await;
+        if let (Ok((rules, skills)), Ok((memory_rows, _))) = (rows, memory_rows) {
+            let added = crate::links::expand_links(
+                &mut result,
+                &mut memories,
+                &rules,
+                &skills,
+                &memory_rows,
+            );
+            crate::verbose::push_line(format!("enrich links added={added}"));
+        }
+    }
+
     let meta = ax_policy::build_preflight_meta(&status, &result);
     crate::verbose::push_line(format!(
         "enrich policy matched_rules={} matched_skills={} inject_chars={} mode={}",
@@ -552,11 +573,6 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let index_stats = ax.get_stats().await.ok();
     let pending = ax.get_pending_files().await;
 
-    // Durable memories ride along with the policy inject. Failures here must
-    // never break preflight — memories are additive context.
-    let memories = ax_memory::recall_for_prompt(ax.db_pool(), &prompt, 3)
-        .await
-        .unwrap_or_default();
     let mut inject = result.inject.clone();
     if let Some(ref stats) = index_stats {
         let block = ax_core::stats_format::format_index_inject_block(stats, &pending);

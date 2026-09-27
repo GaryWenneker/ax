@@ -146,7 +146,7 @@ pub async fn match_policy_with_extra_skills(
     })
 }
 
-fn is_approved_status(status: &str) -> bool {
+pub fn is_approved_status(status: &str) -> bool {
     status.is_empty()
         || status.eq_ignore_ascii_case("approved")
 }
