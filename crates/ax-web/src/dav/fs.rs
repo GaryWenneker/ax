@@ -122,23 +122,29 @@ struct StoredRow {
     updated_at: i64,
 }
 
+type RawRow = (String, i64, Vec<u8>, Option<String>, i64);
+
+impl From<RawRow> for StoredRow {
+    fn from((path, is_dir, content, draft_error, updated_at): RawRow) -> Self {
+        StoredRow {
+            path,
+            is_dir: is_dir != 0,
+            content,
+            draft_error,
+            updated_at,
+        }
+    }
+}
+
 async fn stored_get(pool: &SqlitePool, path: &str) -> FsResult<Option<StoredRow>> {
-    let row: Option<(String, i64, Vec<u8>, Option<String>, i64)> = sqlx::query_as(
+    let row: Option<RawRow> = sqlx::query_as(
         "SELECT path, is_dir, content, draft_error, updated_at FROM dav_files WHERE path = ?",
     )
     .bind(path)
     .fetch_optional(pool)
     .await
     .map_err(db_err)?;
-    Ok(row.map(
-        |(path, is_dir, content, draft_error, updated_at)| StoredRow {
-            path,
-            is_dir: is_dir != 0,
-            content,
-            draft_error,
-            updated_at,
-        },
-    ))
+    Ok(row.map(StoredRow::from))
 }
 
 async fn stored_put(
@@ -184,7 +190,7 @@ async fn stored_delete_tree(pool: &SqlitePool, path: &str) -> FsResult<u64> {
 }
 
 async fn stored_below(pool: &SqlitePool, dir: &str) -> FsResult<Vec<StoredRow>> {
-    let rows: Vec<(String, i64, Vec<u8>, Option<String>, i64)> = if dir.is_empty() {
+    let rows: Vec<RawRow> = if dir.is_empty() {
         sqlx::query_as(
             "SELECT path, is_dir, content, draft_error, updated_at FROM dav_files WHERE draft_error IS NULL",
         )
@@ -200,18 +206,7 @@ async fn stored_below(pool: &SqlitePool, dir: &str) -> FsResult<Vec<StoredRow>> 
         .await
     }
     .map_err(db_err)?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(path, is_dir, content, draft_error, updated_at)| StoredRow {
-                path,
-                is_dir: is_dir != 0,
-                content,
-                draft_error,
-                updated_at,
-            },
-        )
-        .collect())
+    Ok(rows.into_iter().map(StoredRow::from).collect())
 }
 
 async fn drafts(pool: &SqlitePool) -> FsResult<Vec<StoredRow>> {

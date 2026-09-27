@@ -171,3 +171,43 @@ Known limits, not solved here:
   project, mount with `mount_webdav`, edit a rule file with a shell editor,
   confirm through `/api/policy/rules`. Then open the mount in Obsidian and save a
   rule from the editor.
+
+## Revisions (made during implementation, after approval)
+
+Recorded here so the approved text above stays unchanged and every drift is visible.
+
+1. **B11 default level.** A new rule created from a body-only page gets
+   `level: INFO` and `triggers: ["<id>"]`. The spec said "normal"; the policy
+   store only accepts `CRITICAL`, `WARNING`, `INFO`, and a rule needs
+   `alwaysApply`, a glob, or a trigger to be valid.
+2. **New skill from a body-only page** gets `description` = its name (the store
+   requires a description). Not in the original scenario list; covered by
+   `skill_page_round_trip_and_body_only_save`.
+3. **N3 is strict:** an unparseable or traversal path (`/dav/../api/version`)
+   returns **400** before reaching the WebDAV handler. It first returned 502.
+4. **N5 lives in the request guard.** In readonly mode every method other than
+   GET, HEAD, OPTIONS, PROPFIND returns **403** (dav-server's method filter
+   would give 405). The filesystem-level check stays as a second line but is
+   shadowed and not independently tested.
+5. **Share-token gate added.** `/dav` sits outside the CORS layer, so it gets
+   its own `share_token_middleware` layer. New test file
+   `crates/ax-web/tests/dav_share.rs`.
+6. **Protected folders are guarded at request level.** dav-server deletes a
+   folder's children before the folder itself, so a filesystem-level refusal
+   would come after data loss. DELETE / MOVE / COPY on the root or an area
+   folder (source or `Destination`) returns 403 before any child is touched.
+7. **Extra dependency edges:** `serde_yaml` and `bytes` in `ax-web` (both
+   already in the workspace lockfile); `ax-policy` now exports
+   `split_frontmatter`.
+8. **Schema tripwires:** `crates/ax-db/tests/migration_v17.rs` to `v20.rs` pin
+   `CURRENT_SCHEMA_VERSION`; updated from 20 to 21 for the new migration. Their
+   assertions about their own migrations are unchanged.
+9. **Gauntlet scope:** `cargo clippy -p ax-web -- -D warnings` cannot pass on
+   this repo (pre-existing warnings outside the new code). The layer is held as
+   "zero warnings in `crates/ax-web/src/dav/`", checked by
+   `scripts/dav-gauntlet.sh`. `cargo fmt --check` is held on the new files only,
+   for the same reason.
+10. **Real execution** used `curl` against the release binary instead of
+    `mount_webdav` from the agent shell: the macOS 27 beta WebDAV client hangs
+    on `ls` there, and Apache `mod_dav` reproduces the same hang, so the
+    Finder + Obsidian step is left to the user.
