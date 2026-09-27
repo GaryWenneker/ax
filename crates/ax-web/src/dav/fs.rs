@@ -13,8 +13,11 @@ use dav_server::fs::{
 use futures_util::FutureExt;
 use sqlx::SqlitePool;
 
-use super::pages::{self, Area, Target, DRAFTS_PAGE};
+use ax_policy::global_level::Kind;
+
+use super::pages::{self, Area, Target, DRAFTS_PAGE, GLOBAL_DIR};
 use super::MAX_PUT_BYTES;
+use crate::global_policy::{self, GlobalItem};
 use crate::workspace_state::WebHub;
 
 #[derive(Debug, Clone)]
@@ -325,8 +328,35 @@ impl DavVault {
         Ok(id.and_then(|id| rows.into_iter().find(|m| m.id == id)))
     }
 
+    async fn global_item(&self, area: Area, stem: &str) -> FsResult<Option<GlobalItem>> {
+        global_policy::leader(global_kind(area), stem)
+            .await
+            .map_err(db_err)
+    }
+
+    /// `app.json` as served: the stored file with defaults merged in (see [`pages::app_json`]).
+    async fn app_json(&self) -> FsResult<Node> {
+        Ok(match stored_get(&self.pool().await, pages::APP_JSON).await? {
+            Some(row) if row.is_dir => Node::Dir(row.updated_at),
+            Some(row) => Node::File(Content {
+                bytes: pages::app_json(Some(&row.content)),
+                modified_ms: row.updated_at,
+            }),
+            None => Node::File(Content {
+                bytes: pages::app_json(None),
+                modified_ms: 0,
+            }),
+        })
+    }
+
     /// The saved page (ignoring drafts).
     async fn saved_page(&self, area: Area, stem: &str) -> FsResult<Option<Content>> {
+        if area.is_global() {
+            return Ok(self
+                .global_item(area, stem)
+                .await?
+                .and_then(|item| global_page(area, &item)));
+        }
         let ws = self.hub.read().await;
         let store = &ws.policy.store;
         Ok(match area {
@@ -357,6 +387,7 @@ impl DavVault {
                     modified_ms: m.updated_at,
                 })
             }
+            Area::GlobalRules | Area::GlobalSkills => None,
         })
     }
 
@@ -375,8 +406,9 @@ impl DavVault {
 
     async fn lookup(&self, target: &Target) -> FsResult<Node> {
         match target {
-            Target::Root | Target::AreaDir(_) => Ok(Node::Dir(0)),
+            Target::Root | Target::GlobalDir | Target::AreaDir(_) => Ok(Node::Dir(0)),
             Target::Junk => Err(FsError::NotFound),
+            Target::Stored(path) if path == pages::APP_JSON => self.app_json().await,
             Target::Drafts => Ok(Node::File(self.drafts_page().await?)),
             Target::Page(area, stem) => {
                 let path = pages::page_path(*area, stem);
@@ -447,6 +479,20 @@ impl DavVault {
                 }
                 Vec::new()
             }
+            Area::GlobalRules | Area::GlobalSkills => {
+                let items = global_policy::leaders(global_kind(area))
+                    .await
+                    .map_err(db_err)?;
+                for item in items.iter().filter(|i| !i.name.contains('/')) {
+                    if let Some(c) = global_page(area, item) {
+                        out.insert(
+                            format!("{}.md", item.name),
+                            Meta::file(c.bytes.len(), c.modified_ms),
+                        );
+                    }
+                }
+                Vec::new()
+            }
         };
         for stem in stems {
             if let Some(c) = self.saved_page(area, &stem).await? {
@@ -473,14 +519,23 @@ impl DavVault {
         match target {
             Target::Root => {
                 let mut out = stored_children("", &stored_below(&pool, "").await?);
-                for area in Area::ALL {
+                for area in Area::TOP {
                     out.insert(area.dir().to_string(), Meta::dir(0));
                 }
+                out.insert(GLOBAL_DIR.to_string(), Meta::dir(0));
                 let drafts = self.drafts_page().await?;
                 out.insert(
                     DRAFTS_PAGE.into(),
                     Meta::file(drafts.bytes.len(), drafts.modified_ms),
                 );
+                Ok(out)
+            }
+            Target::GlobalDir => {
+                let mut out = stored_children(GLOBAL_DIR, &stored_below(&pool, GLOBAL_DIR).await?);
+                for area in Area::GLOBAL {
+                    let name = area.dir().rsplit('/').next().unwrap_or_default();
+                    out.insert(name.to_string(), Meta::dir(0));
+                }
                 Ok(out)
             }
             Target::AreaDir(area) => {
@@ -489,7 +544,17 @@ impl DavVault {
                 Ok(out)
             }
             Target::Stored(path) => match self.lookup(target).await? {
-                Node::Dir(_) => Ok(stored_children(path, &stored_below(&pool, path).await?)),
+                Node::Dir(_) => {
+                    let mut out = stored_children(path, &stored_below(&pool, path).await?);
+                    if let Some((dir, name)) = pages::APP_JSON.rsplit_once('/') {
+                        if path == dir {
+                            if let Node::File(c) = self.app_json().await? {
+                                out.insert(name.to_string(), Meta::file(c.bytes.len(), c.modified_ms));
+                            }
+                        }
+                    }
+                    Ok(out)
+                }
                 Node::File(_) => Err(FsError::Forbidden),
             },
             _ => Err(FsError::Forbidden),
@@ -523,6 +588,32 @@ impl DavVault {
                 drop(ws);
                 self.save_memory(stem, text).await
             }
+            Area::GlobalRules | Area::GlobalSkills => {
+                let root = store.project_root().to_path_buf();
+                drop(ws);
+                self.save_global(&root, area, stem, text).await
+            }
+        }
+    }
+
+    /// Updates the leading row of an existing item; a new item is filed under this project.
+    async fn save_global(
+        &self,
+        root: &std::path::Path,
+        area: Area,
+        stem: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let existing = global_policy::leader(global_kind(area), stem).await?;
+        let project_id = existing.as_ref().map(|i| i.project_id);
+        if area == Area::GlobalRules {
+            let doc = existing.as_ref().and_then(GlobalItem::rule_doc);
+            let (fm, body) = pages::rule_from_page(stem, text, doc.as_ref())?;
+            global_policy::save_rule(root, project_id, fm, body).await
+        } else {
+            let doc = existing.as_ref().and_then(GlobalItem::skill_doc);
+            let (fm, body) = pages::skill_from_page(stem, text, doc.as_ref())?;
+            global_policy::save_skill(root, project_id, fm, body).await
         }
     }
 
@@ -554,7 +645,9 @@ impl DavVault {
         let pool = self.pool().await;
         match pages::classify(path) {
             Target::Junk => Ok(()),
-            Target::Root | Target::AreaDir(_) | Target::Drafts => Err(FsError::Forbidden),
+            Target::Root | Target::GlobalDir | Target::AreaDir(_) | Target::Drafts => {
+                Err(FsError::Forbidden)
+            }
             Target::Stored(p) => stored_put(&pool, &p, false, &bytes, None).await,
             Target::Page(area, stem) => {
                 let page = pages::page_path(area, &stem);
@@ -570,7 +663,16 @@ impl DavVault {
         }
     }
 
+    /// Every project uses a global item, so the vault never deletes or renames one.
+    async fn refuse_saved_global(&self, area: Area, stem: &str) -> FsResult<()> {
+        if area.is_global() && self.global_item(area, stem).await?.is_some() {
+            return Err(FsError::Forbidden);
+        }
+        Ok(())
+    }
+
     async fn delete_saved(&self, area: Area, stem: &str) -> FsResult<bool> {
+        self.refuse_saved_global(area, stem).await?;
         let ws = self.hub.read().await;
         match area {
             Area::Rules => ws.policy.store.delete_rule(stem).await.map_err(db_err),
@@ -584,6 +686,7 @@ impl DavVault {
                     None => Ok(false),
                 }
             }
+            Area::GlobalRules | Area::GlobalSkills => Ok(false),
         }
     }
 
@@ -592,14 +695,16 @@ impl DavVault {
         let pool = self.pool().await;
         match pages::classify(path) {
             Target::Junk => Ok(()),
-            Target::Root | Target::AreaDir(_) | Target::Drafts => Err(FsError::Forbidden),
+            Target::Root | Target::GlobalDir | Target::AreaDir(_) | Target::Drafts => {
+                Err(FsError::Forbidden)
+            }
             Target::Stored(p) => match stored_delete_tree(&pool, &p).await? {
                 0 => Err(FsError::NotFound),
                 _ => Ok(()),
             },
             Target::Page(area, stem) => {
-                let drafted = stored_delete_tree(&pool, &pages::page_path(area, &stem)).await? > 0;
                 let saved = self.delete_saved(area, &stem).await?;
+                let drafted = stored_delete_tree(&pool, &pages::page_path(area, &stem)).await? > 0;
                 if drafted || saved {
                     Ok(())
                 } else {
@@ -612,7 +717,7 @@ impl DavVault {
     async fn mkdir(&self, path: &str) -> FsResult<()> {
         self.writable()?;
         match pages::classify(path) {
-            Target::Root | Target::AreaDir(_) => Err(FsError::Exists),
+            Target::Root | Target::GlobalDir | Target::AreaDir(_) => Err(FsError::Exists),
             Target::Stored(p) => {
                 let pool = self.pool().await;
                 if stored_get(&pool, &p).await?.is_some() {
@@ -625,6 +730,7 @@ impl DavVault {
     }
 
     async fn rename_saved(&self, area: Area, from: &str, to: &str) -> FsResult<bool> {
+        self.refuse_saved_global(area, from).await?;
         let ws = self.hub.read().await;
         let store = &ws.policy.store;
         match area {
@@ -674,6 +780,7 @@ impl DavVault {
                     .map_err(db_err)?;
                 Ok(true)
             }
+            Area::GlobalRules | Area::GlobalSkills => Ok(false),
         }
     }
 
@@ -728,6 +835,26 @@ impl DavVault {
         }
         stored_delete_tree(&pool, from).await.map(|_| ())
     }
+}
+
+fn global_kind(area: Area) -> Kind {
+    if area == Area::GlobalRules {
+        Kind::Rule
+    } else {
+        Kind::Skill
+    }
+}
+
+fn global_page(area: Area, item: &GlobalItem) -> Option<Content> {
+    let text = if area == Area::GlobalRules {
+        pages::rule_page(&item.rule_doc()?)
+    } else {
+        pages::skill_page(&item.skill_doc()?)
+    };
+    Some(Content {
+        bytes: text.into_bytes(),
+        modified_ms: item.changed_ms,
+    })
 }
 
 // ── File handle ──

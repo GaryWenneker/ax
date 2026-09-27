@@ -411,7 +411,7 @@ fn json_opt_string(v: &serde_json::Value, key: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-fn payload_to_rule(v: &serde_json::Value) -> Result<(RuleFrontmatter, String), String> {
+pub(crate) fn payload_to_rule(v: &serde_json::Value) -> Result<(RuleFrontmatter, String), String> {
     let body = v
         .get("body")
         .and_then(|x| x.as_str())
@@ -464,7 +464,7 @@ fn payload_to_rule(v: &serde_json::Value) -> Result<(RuleFrontmatter, String), S
     ))
 }
 
-fn payload_to_skill(v: &serde_json::Value) -> Result<(SkillFrontmatter, String), String> {
+pub(crate) fn payload_to_skill(v: &serde_json::Value) -> Result<(SkillFrontmatter, String), String> {
     let body = v
         .get("body")
         .and_then(|x| x.as_str())
@@ -517,7 +517,7 @@ fn payload_to_skill(v: &serde_json::Value) -> Result<(SkillFrontmatter, String),
     ))
 }
 
-async fn open_global_pool(
+pub(crate) async fn open_global_pool(
     root: &std::path::Path,
     project_id: Option<i64>,
 ) -> Result<(sqlx::SqlitePool, i64), String> {
@@ -531,7 +531,7 @@ async fn open_global_pool(
     Ok((gpool, pid))
 }
 
-fn skill_doc_from_parts(fm: SkillFrontmatter, body: String, source_path: String) -> PolicySkillDoc {
+pub(crate) fn skill_doc_from_parts(fm: SkillFrontmatter, body: String, source_path: String) -> PolicySkillDoc {
     let raw = serialize_skill(&fm, &body);
     PolicySkillDoc {
         frontmatter: fm,
@@ -542,7 +542,7 @@ fn skill_doc_from_parts(fm: SkillFrontmatter, body: String, source_path: String)
     }
 }
 
-fn rule_doc_from_parts(fm: RuleFrontmatter, body: String, source_path: String) -> PolicyRuleDoc {
+pub(crate) fn rule_doc_from_parts(fm: RuleFrontmatter, body: String, source_path: String) -> PolicyRuleDoc {
     let raw = serialize_rule(&fm, &body);
     PolicyRuleDoc {
         frontmatter: fm,

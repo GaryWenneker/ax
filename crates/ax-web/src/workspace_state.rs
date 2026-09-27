@@ -145,6 +145,7 @@ impl WebHub {
             .nest("/api/ship", ship::router_hub(hub.clone()))
             .nest("/api/usage", crate::savings::router(hub.clone()))
             .nest("/api/memory", crate::memory::router_hub(hub.clone()))
+            .nest("/api/links", crate::links_api::router_hub(hub.clone()))
             .nest(
                 "/api/docs-catalog",
                 crate::docs_catalog::router_hub(hub.clone()),

@@ -54,11 +54,20 @@ fn vault_path(raw: &str) -> Option<String> {
     path.as_rel_ospath().to_str().map(str::to_string)
 }
 
-/// The vault root and the three top-level folders. `dav-server` deletes a folder's
+/// The vault root and the area folders. `dav-server` deletes a folder's
 /// children before the folder, so these must be refused before it sees the request.
 fn is_protected(raw: &str) -> bool {
+    vault_path(raw).is_some_and(|p| {
+        matches!(
+            pages::classify(&p),
+            Target::Root | Target::GlobalDir | Target::AreaDir(_)
+        )
+    })
+}
+
+fn is_global_page(raw: &str) -> bool {
     vault_path(raw)
-        .is_some_and(|p| matches!(pages::classify(&p), Target::Root | Target::AreaDir(_)))
+        .is_some_and(|p| matches!(pages::classify(&p), Target::Page(area, _) if area.is_global()))
 }
 
 fn refuse(req: &Request, readonly: bool) -> Option<StatusCode> {
@@ -81,7 +90,9 @@ fn refuse(req: &Request, readonly: bool) -> Option<StatusCode> {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<Uri>().ok())
         .map(|u| u.path().to_string());
-    let protected =
-        is_protected(req.uri().path()) || destination.as_deref().is_some_and(is_protected);
+    let source = req.uri().path();
+    let protected = is_protected(source)
+        || destination.as_deref().is_some_and(is_protected)
+        || (method.as_str() == "COPY" && is_global_page(source));
     protected.then_some(StatusCode::FORBIDDEN)
 }

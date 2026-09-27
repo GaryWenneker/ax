@@ -227,3 +227,27 @@ you reopen the vault once.
 - Renaming in the Command Center or through MCP does not rewrite links in
   other pages (you didn't pick that option). Renaming in Obsidian does,
   through `alwaysUpdateLinks`.
+
+## Revisions (made during implementation)
+
+1. Preflight link expansion lives in `ax-mcp` (`crates/ax-mcp/src/links.rs`),
+   not in the `ax-policy` matcher, because preflight is where memories are
+   recalled. It reads rows through a new `ax-core` accessor `policy_rows`.
+   `ax_policy::matcher::is_approved_status` became public, and the page stem
+   helpers moved from the vault to `ax_policy::links`. Preflight resolves
+   links among project rules, skills (including the global skills preflight
+   already merges) and memories; global rules are not in that index.
+2. G5 narrowed. Obsidian creates a note as `Untitled.md` and then renames it,
+   so refusing every MOVE in `global/` would make new global pages
+   impossible. New wording: DELETE and MOVE of a global page that is saved
+   in `global.db` return 403 and change nothing. A draft in `global/` that
+   never reached `global.db` can be renamed or deleted like any draft. COPY
+   of any page in `global/` returns 403 (Obsidian does not use COPY).
+3. A1/A2: a global item in `resolved` and `backlinks` also carries
+   `projectId`. The Command Center opens a global item with
+   `?origin=global&projectId=`, and without it an item that another project
+   filed cannot be opened.
+4. V2 changes what the vault serves for `.obsidian/app.json`, so the earlier
+   vault test `b18_obsidian_config_persists_across_restart` now checks
+   persistence with `.obsidian/appearance.json`, which is still served byte
+   for byte. Its assertions are unchanged.

@@ -498,7 +498,7 @@ async fn b17_top_level_folders_cannot_be_deleted_or_moved() {
 async fn b18_obsidian_config_persists_across_restart() {
     let fx = fixture().await;
     assert_ok(&send(&fx.app, "MKCOL", "/dav/.obsidian/", &[], Body::empty()).await);
-    assert_ok(&put(&fx.app, "/dav/.obsidian/app.json", "{\"a\":1}").await);
+    assert_ok(&put(&fx.app, "/dav/.obsidian/appearance.json", "{\"a\":1}").await);
     assert_ok(
         &send(
             &fx.app,
@@ -513,7 +513,7 @@ async fn b18_obsidian_config_persists_across_restart() {
     assert!(root.body.contains("/dav/.obsidian/"), "{}", root.body);
     let restarted = WebHub::open(fx.root.clone(), false, 0).await.unwrap();
     let app = app_for(&restarted);
-    assert_eq!(get(&app, "/dav/.obsidian/app.json").await.body, "{\"a\":1}");
+    assert_eq!(get(&app, "/dav/.obsidian/appearance.json").await.body, "{\"a\":1}");
     assert!(propfind(&app, "/dav/.obsidian/")
         .await
         .body

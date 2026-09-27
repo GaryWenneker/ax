@@ -10,27 +10,42 @@ use ax_policy::{
 use serde::{Deserialize, Serialize};
 
 pub const DRAFTS_PAGE: &str = "DRAFTS.md";
+pub const GLOBAL_DIR: &str = "global";
+pub const APP_JSON: &str = ".obsidian/app.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Area {
     Rules,
     Skills,
     Memories,
+    GlobalRules,
+    GlobalSkills,
 }
 
 impl Area {
-    pub const ALL: [Area; 3] = [Area::Rules, Area::Skills, Area::Memories];
+    pub const ALL: [Area; 5] = [
+        Area::Rules,
+        Area::Skills,
+        Area::Memories,
+        Area::GlobalRules,
+        Area::GlobalSkills,
+    ];
+    /// The folders at the vault root.
+    pub const TOP: [Area; 3] = [Area::Rules, Area::Skills, Area::Memories];
+    pub const GLOBAL: [Area; 2] = [Area::GlobalRules, Area::GlobalSkills];
 
     pub fn dir(self) -> &'static str {
         match self {
             Area::Rules => "rules",
             Area::Skills => "skills",
             Area::Memories => "memories",
+            Area::GlobalRules => "global/rules",
+            Area::GlobalSkills => "global/skills",
         }
     }
 
-    fn from_dir(s: &str) -> Option<Area> {
-        Area::ALL.into_iter().find(|a| a.dir() == s)
+    pub fn is_global(self) -> bool {
+        matches!(self, Area::GlobalRules | Area::GlobalSkills)
     }
 }
 
@@ -38,6 +53,8 @@ impl Area {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Root,
+    /// `global/`, holding `global/rules/` and `global/skills/`.
+    GlobalDir,
     AreaDir(Area),
     Page(Area, String),
     Drafts,
@@ -59,18 +76,57 @@ pub fn classify(path: &str) -> Target {
     if path == DRAFTS_PAGE {
         return Target::Drafts;
     }
-    let mut parts = path.splitn(2, '/');
-    let head = parts.next().unwrap_or("");
-    let Some(area) = Area::from_dir(head) else {
-        return Target::Stored(path.to_string());
-    };
-    match parts.next() {
-        None => Target::AreaDir(area),
-        Some(rest) if !rest.contains('/') && rest.len() > 3 && rest.ends_with(".md") => {
-            Target::Page(area, rest[..rest.len() - 3].to_string())
-        }
-        Some(_) => Target::Stored(path.to_string()),
+    if path == GLOBAL_DIR {
+        return Target::GlobalDir;
     }
+    for area in Area::ALL {
+        if path == area.dir() {
+            return Target::AreaDir(area);
+        }
+        let Some(rest) = path
+            .strip_prefix(area.dir())
+            .and_then(|r| r.strip_prefix('/'))
+        else {
+            continue;
+        };
+        if !rest.contains('/') && rest.len() > 3 && rest.ends_with(".md") {
+            return Target::Page(area, rest[..rest.len() - 3].to_string());
+        }
+        break;
+    }
+    Target::Stored(path.to_string())
+}
+
+/// Obsidian's settings as served. Missing keys get defaults that file new notes under
+/// `memories/`; a key the user set is never changed, and anything that is not a JSON
+/// object is served as stored.
+pub fn app_json(stored: Option<&[u8]>) -> Vec<u8> {
+    let defaults = [
+        ("newFileLocation", serde_json::json!("folder")),
+        ("newFileFolderPath", serde_json::json!("memories")),
+        ("alwaysUpdateLinks", serde_json::json!(true)),
+    ];
+    let Some(bytes) = stored else {
+        let obj: serde_json::Map<String, serde_json::Value> = defaults
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        return serde_json::to_vec_pretty(&obj).unwrap_or_default();
+    };
+    let Ok(serde_json::Value::Object(mut obj)) = serde_json::from_slice(bytes) else {
+        return bytes.to_vec();
+    };
+    let mut added = false;
+    for (key, value) in defaults {
+        if !obj.contains_key(key) {
+            obj.insert(key.to_string(), value);
+            added = true;
+        }
+    }
+    if !added {
+        return bytes.to_vec();
+    }
+    serde_json::to_vec_pretty(&obj).unwrap_or_else(|_| bytes.to_vec())
 }
 
 pub fn page_path(area: Area, stem: &str) -> String {
@@ -293,6 +349,21 @@ mod tests {
             Target::Stored("rules/sub/a.md".into())
         );
         assert_eq!(classify("rules/.md"), Target::Stored("rules/.md".into()));
+        assert_eq!(classify("global"), Target::GlobalDir);
+        assert_eq!(classify("global/"), Target::GlobalDir);
+        assert_eq!(classify("global/skills"), Target::AreaDir(Area::GlobalSkills));
+        assert_eq!(
+            classify("global/rules/a-b.md"),
+            Target::Page(Area::GlobalRules, "a-b".into())
+        );
+        assert_eq!(
+            classify("global/other.md"),
+            Target::Stored("global/other.md".into())
+        );
+        assert_eq!(
+            classify("rulesx/a.md"),
+            Target::Stored("rulesx/a.md".into())
+        );
     }
 
     #[test]
