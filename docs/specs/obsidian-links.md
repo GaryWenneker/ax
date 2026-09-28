@@ -1,6 +1,7 @@
 # SPEC: Links between rules, skills and memories, plus vault follow-ups
 
-Status: draft, awaiting approval. Tier 3: it changes what agents receive in
+Status: approved ("Approved, start building", 2026-09-27); revised during
+implementation, see Revisions at the end. Tier 3: it changes what agents receive in
 `ax_preflight` and it writes to `~/.ax/global.db`, which every project shares.
 
 ## Your decisions (input to this spec)
