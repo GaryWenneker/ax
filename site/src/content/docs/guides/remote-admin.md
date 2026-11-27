@@ -154,13 +154,32 @@ A key is never written to a file, a log or the browser, and the interface never 
 | Files | `ax_files` | Indexed files |
 | Usage | `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` | Cost, tool economics, budget and advice |
 | Logging | `ax_logs` | MCP calls handled for this project: time, tool, result, duration, size |
+| Settings | `ax_settings` | Project settings on the server: agent output, review language, ship and PR provider |
 | Tools | always | Every tool the server offers, with a form built from its input schema |
 
-Operations, Files, Usage and Logging are the management pages. They appear only when the connection has the admin grant. The status bar shows the access level of the active connection: read, write or admin.
+Operations, Files, Usage, Logging and Settings are the management pages. They appear only when the connection has the admin grant. The status bar shows the access level of the active connection: read, write or admin.
 
 The **Tools** page runs any tool the server lists, including tools this version of `ax-admin` has no page for. It asks first for the three tools that change the index.
 
 Every page belongs to the environment it was opened for. If another window switches `ax-admin` to a different environment, a page that still shows the old one refuses to run anything and reloads.
+
+## Settings
+
+The **Settings** page changes the settings of the project on the server. They apply to every agent that connects to that environment.
+
+| Section | Settings |
+|---|---|
+| Agent output | MCP output, context budget, timezone for log timestamps |
+| Reviews | Language of the comments an agent posts on a pull request |
+| Ship | Target branch, test runner, index scope |
+| PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
+| Status | Read-only: the environment and its embeddings model |
+
+An edited row is marked as modified and a bar shows how many changes are unsaved. **Save changes** sends them in one call. If the server refuses a value, nothing is saved and the row says why. **Discard** drops the edits, and the arrow on a row sets it back to its default. Leaving the page with unsaved changes asks first.
+
+The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
+
+Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installs, plugins, the vault mount, passkeys, users, clients and tokens, sharing, policy sync and the Command Center theme.
 
 ## Give a key the admin grant
 

@@ -5,7 +5,7 @@
 export type PageId =
   | 'status' | 'search' | 'nodes' | 'explore' | 'insights'
   | 'rules' | 'skills' | 'memory' | 'sessions'
-  | 'operations' | 'files' | 'usage' | 'logging'
+  | 'operations' | 'files' | 'usage' | 'logging' | 'settings'
   | 'tools';
 
 export interface PageDef {
@@ -30,6 +30,7 @@ export const PAGES: readonly PageDef[] = [
   { id: 'files', label: 'Files', icon: 'files', section: 'Management', tools: ['ax_files'] },
   { id: 'usage', label: 'Usage', icon: 'dashboard', section: 'Management', tools: ['ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice'] },
   { id: 'logging', label: 'Logging', icon: 'output', section: 'Management', tools: ['ax_logs'] },
+  { id: 'settings', label: 'Settings', icon: 'settings-gear', section: 'Management', tools: ['ax_settings'] },
   // Every listed tool, also the ones this version has no page for.
   { id: 'tools', label: 'Tools', icon: 'tools', section: 'System', tools: [] },
 ];
@@ -39,7 +40,7 @@ export const SECTIONS = ['Graph', 'Knowledge', 'Management', 'System'] as const;
 /** Tools that exist only for an admin grant on the remote server. */
 export const ADMIN_TOOLS: readonly string[] = [
   'ax_sync', 'ax_index', 'ax_policy_index', 'ax_files',
-  'ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice', 'ax_logs',
+  'ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice', 'ax_logs', 'ax_settings',
 ];
 
 export function visiblePages(toolNames: readonly string[]): PageDef[] {

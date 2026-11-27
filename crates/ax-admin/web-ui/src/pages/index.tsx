@@ -3,6 +3,7 @@ import type { PageId } from '../pages';
 import { ExplorePage, InsightsPage, NodesPage, SearchPage, StatusPage } from './graph';
 import { MemoryPage, RulesPage, SessionsPage, SkillsPage } from './knowledge';
 import { FilesPage, LoggingPage, OperationsPage, UsagePage } from './management';
+import { SettingsPage } from './settings';
 import { ToolsPage } from './tools';
 
 export function PageView({ page, tools }: { page: PageId; tools: readonly Tool[] }) {
@@ -20,6 +21,7 @@ export function PageView({ page, tools }: { page: PageId; tools: readonly Tool[]
     case 'files': return <FilesPage />;
     case 'usage': return <UsagePage tools={tools} />;
     case 'logging': return <LoggingPage />;
+    case 'settings': return <SettingsPage />;
     case 'tools': return <ToolsPage tools={tools} />;
     default: {
       // A page added to `PageId` must be given a view here.

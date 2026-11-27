@@ -12,7 +12,7 @@ test('a context-only server shows no management pages', () => {
 
 test('an admin grant adds the management pages', () => {
   const ids = visiblePages([...CONTEXT, ...ADMIN_TOOLS]).map((p) => p.id);
-  for (const id of ['operations', 'files', 'usage', 'logging'] as const) assert.ok(ids.includes(id), id);
+  for (const id of ['operations', 'files', 'usage', 'logging', 'settings'] as const) assert.ok(ids.includes(id), id);
   assert.equal(hasAdminAccess([...CONTEXT, 'ax_logs']), true);
 });
 
@@ -40,4 +40,10 @@ test('the hash selects a visible page and falls back to the first one', () => {
   assert.equal(pageFromHash('', pages), 'status');
   assert.equal(pageFromHash('#/operations', pages), 'status');
   assert.equal(pageFromHash('#/nope', visiblePages([])), 'tools');
+});
+
+test('Settings needs ax_settings: an older server or a weaker credential does not show it', () => {
+  assert.equal(visiblePages([...CONTEXT, 'ax_logs']).some((p) => p.id === 'settings'), false);
+  assert.deepEqual(visiblePages(['ax_settings']).map((p) => p.id), ['settings', 'tools']);
+  assert.equal(hasAdminAccess(['ax_settings']), true);
 });

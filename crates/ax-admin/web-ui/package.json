@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "typecheck": "tsc && tsc -p tsconfig.tools.json",
-    "test": "node --experimental-strip-types --test src/markdownModel.test.ts src/pages.test.ts src/schemaForm.test.ts src/connectionInput.test.ts src/signIn.test.ts src/remoteData.test.ts",
+    "test": "node --experimental-strip-types --test src/markdownModel.test.ts src/pages.test.ts src/schemaForm.test.ts src/connectionInput.test.ts src/signIn.test.ts src/remoteData.test.ts src/settingsModel.test.ts src/leaveGuard.test.ts",
     "test:e2e": "playwright test"
   },
   "dependencies": {

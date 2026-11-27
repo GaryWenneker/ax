@@ -6,6 +6,7 @@ import '@cc/portal.css';
 import '@cc/controls.css';
 import '@cc/mobile.css';
 import './admin.css';
+import './styles/settings.css';
 import { initTheme } from '@cc/lib/themes';
 import App from './App';
 

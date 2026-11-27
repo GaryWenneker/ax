@@ -8,6 +8,7 @@ import { SECTIONS, hasAdminAccess, pageFromHash, visiblePages, type PageId } fro
 import ConnectionForm from './components/ConnectionForm';
 import ConnectionsPanel from './components/ConnectionsPanel';
 import { PageView } from './pages/index';
+import { holdNavigation } from './leaveGuard';
 
 type Remote =
   | { state: 'loading' }
@@ -57,7 +58,17 @@ export default function App() {
   }, [reload]);
 
   useEffect(() => {
-    const onHash = () => setHash(window.location.hash);
+    // A page with unsaved changes keeps the address until the user has answered.
+    let address = window.location.hash;
+    const onHash = () => {
+      const next = window.location.hash;
+      if (next !== address && holdNavigation(next)) {
+        window.history.replaceState(null, '', address || window.location.pathname + window.location.search);
+        return;
+      }
+      address = next;
+      setHash(next);
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
