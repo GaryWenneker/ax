@@ -2,8 +2,13 @@
 id: dutch-pr-comments
 level: CRITICAL
 alwaysApply: true
-tags: ["language", "pull-request"]
+globs: []
+triggers: []
+tags: ["language","pull-request"]
 priority: 110
+enabled: true
+status: approved
+scope: project
 ---
 
 # Pull request comment language

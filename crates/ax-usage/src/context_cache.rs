@@ -20,6 +20,19 @@ const NEVER_STUB: &[&str] = &[
     "ax_expand",
     "ax_stash",
     "ax_cache_status",
+    // Management answers are data for a client page: a stub would drop the
+    // structured list or the memory body it asked for.
+    "ax_memory_manage",
+    "ax_sessions",
+    "ax_policy_manage",
+    // Small admin reports read by ax-admin's pages; all are bounded by their
+    // own limits, so a stub would only cost the page its structured data.
+    "ax_logs",
+    "ax_status",
+    "ax_cost",
+    "ax_tool_economics",
+    "ax_budget",
+    "ax_optimization_advice",
 ];
 
 /// Graph answers replace file reads, so they stay inline up to a larger budget
@@ -57,6 +70,10 @@ pub enum CacheOutcome {
 pub struct ExpandPage {
     pub text: String,
     pub next_offset: Option<usize>,
+    /// Characters of the cached reply in `text`; the rest of `text` is the footer.
+    pub chars: usize,
+    /// Characters in the whole cached reply.
+    pub total: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -506,6 +523,8 @@ pub fn page_body(body: &str, offset: usize, limit: Option<usize>) -> ExpandPage 
         return ExpandPage {
             text: format!("offset {offset} is past the end ({})", chars.len()),
             next_offset: None,
+            chars: 0,
+            total: chars.len(),
         };
     }
     let limit = limit
@@ -523,6 +542,8 @@ pub fn page_body(body: &str, offset: usize, limit: Option<usize>) -> ExpandPage 
     ExpandPage {
         text: out,
         next_offset,
+        chars: end - offset,
+        total: chars.len(),
     }
 }
 
@@ -847,6 +868,26 @@ mod tests {
     }
 
     #[test]
+    fn admin_reports_keep_their_structured_data_but_the_file_list_is_still_cached() {
+        for tool in [
+            "ax_logs",
+            "ax_status",
+            "ax_cost",
+            "ax_tool_economics",
+            "ax_budget",
+            "ax_optimization_advice",
+            "ax_policy_manage",
+            "ax_memory_manage",
+            "ax_sessions",
+        ] {
+            assert!(exempt_from_cache(tool), "{tool}");
+        }
+        // Unbounded answers stay cacheable for agents.
+        assert!(!exempt_from_cache("ax_files"));
+        assert!(!exempt_from_cache("ax_explore"));
+    }
+
+    #[test]
     fn catalog_keeps_only_expandable_entries_of_this_session() {
         let rows = vec![
             row(Some("mine"), Some("chat-a")),
@@ -976,6 +1017,18 @@ mod tests {
         let summary = one_line_summary(&body);
         assert_eq!(summary.chars().count(), 160);
         assert!(summary.chars().all(|c| c == 'x'));
+    }
+
+    #[test]
+    fn page_reports_how_much_of_the_text_is_the_reply() {
+        let body = "é".repeat(30);
+        let first = page_body(&body, 0, Some(20));
+        assert_eq!((first.chars, first.total, first.next_offset), (20, 30, Some(20)));
+        assert_eq!(first.text.chars().take(first.chars).collect::<String>(), "é".repeat(20));
+        assert!(first.text.chars().skip(first.chars).collect::<String>().contains("more remains"));
+        let last = page_body(&body, 20, Some(20));
+        assert_eq!((last.chars, last.next_offset), (10, None));
+        assert_eq!(last.text, "é".repeat(10));
     }
 
     #[test]

@@ -8,6 +8,12 @@
 # the Playwright story in crates/ax-admin/web-ui/e2e. With --serve it prints the
 # addresses and keys and keeps both servers running until Ctrl+C.
 #
+# This sandbox starts empty and is for the automated browser story. Its
+# ax-admin always runs on the same port, 7099 (AX_E2E_ADMIN_PORT to change it);
+# a busy port stops the run instead of picking another one. Manual testing uses
+# your own ax-admin with its saved connections, on port 58784:
+#   target-dev/release/ax-admin --port 58784 --no-open
+#
 # Nothing outside the temp directory is touched: HOME, the Ax usage database
 # and the ax-admin configuration all point into it, and keys stay in memory.
 set -euo pipefail
@@ -16,7 +22,13 @@ AX_BIN="$(cd "$(dirname "${1:?path to the ax binary}")" && pwd)/$(basename "$1")
 ADMIN_BIN="$(cd "$(dirname "${2:?path to the ax-admin binary}")" && pwd)/$(basename "$2")"
 MODE="${3:-test}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ADMIN_PORT="${AX_E2E_ADMIN_PORT:-7099}"
 [[ -x "$AX_BIN" && -x "$ADMIN_BIN" ]] || { echo "binaries not found" >&2; exit 1; }
+if lsof -nP -iTCP:"$ADMIN_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "port $ADMIN_PORT is in use (a test ax-admin still running?); stop it first:" >&2
+  lsof -nP -iTCP:"$ADMIN_PORT" -sTCP:LISTEN >&2
+  exit 1
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ax-admin-e2e.XXXXXX")"
 WORK="$(cd "$WORK" && pwd -P)"
@@ -42,7 +54,8 @@ sha() { printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1; }
 for project in alpha beta; do
   mkdir -p "$WORK/$project"
   printf 'pub fn remote_fixture() -> u32 { 1 }\n' > "$WORK/$project/lib.rs"
-  (cd "$WORK/$project" && "$AX_BIN" init . >/dev/null 2>&1 && "$AX_BIN" index . >/dev/null 2>&1)
+  # No terminal input: from an interactive shell `ax init` would wait, unseen, on its agent installer.
+  (cd "$WORK/$project" && "$AX_BIN" init . </dev/null >/dev/null 2>&1 && "$AX_BIN" index . </dev/null >/dev/null 2>&1)
   [[ -f "$WORK/$project/.ax/ax.db" ]] || { echo "ax init failed for $project" >&2; exit 1; }
 done
 
@@ -75,7 +88,7 @@ PIDS+=($!)
 REMOTE="$(wait_for "$WORK/remote.log" 'http://127\.0\.0\.1:[0-9]+')"
 
 AX_ADMIN_HOME="$WORK/admin-home" AX_ADMIN_SECRET_STORE=memory \
-  "$ADMIN_BIN" --port 0 --no-open > "$WORK/admin.log" 2>&1 &
+  "$ADMIN_BIN" --port "$ADMIN_PORT" --no-open > "$WORK/admin.log" 2>&1 &
 PIDS+=($!)
 ADMIN="$(wait_for "$WORK/admin.log" 'http://127\.0\.0\.1:[0-9]+')"
 

@@ -65,8 +65,21 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_budget",
     "ax_optimization_advice",
     "ax_logs",
+    "ax_policy_manage",
+    "ax_sessions",
+    "ax_specs",
 ];
-const ADMIN_MUTATING_TOOLS: &[&str] = &["ax_sync", "ax_index", "ax_policy_index"];
+/// Admin tools that change the project. They run alone on the project and take
+/// an index slot. `ax_policy_manage` reads with `action=get` and is then not one;
+/// `ax_specs` and `ax_budget` only change something with a write action.
+const ADMIN_MUTATING_TOOLS: &[&str] = &[
+    "ax_sync",
+    "ax_index",
+    "ax_policy_index",
+    "ax_policy_manage",
+    "ax_specs",
+    "ax_budget",
+];
 const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 /// A full index of a large project takes longer than a context query. Kept
 /// under ten minutes so a client that waits ten minutes sees this answer.
@@ -353,9 +366,34 @@ async fn authorize(
     Ok((principal, project, client))
 }
 
+/// Whether this `ax_memory_manage` call changes a memory. Reads (list, get) need
+/// only the context grant, as `ax_recall` does; changes need write, as `ax_remember`.
+fn memory_manage_writes(args: &Value) -> bool {
+    args.get("action")
+        .and_then(Value::as_str)
+        .is_some_and(|action| crate::tools::MEMORY_MANAGE_WRITE_ACTIONS.contains(&action))
+}
+
+/// Whether this `ax_specs` call changes a spec (save, approve, import).
+fn specs_writes(args: &Value) -> bool {
+    args.get("action")
+        .and_then(Value::as_str)
+        .is_some_and(|action| crate::tools::SPECS_WRITE_ACTIONS.contains(&action))
+}
+
+/// Whether this `ax_budget` call changes the stored budget (`action=set`).
+fn budget_writes(args: &Value) -> bool {
+    args.get("action")
+        .and_then(Value::as_str)
+        .is_some_and(|action| crate::tools::BUDGET_WRITE_ACTIONS.contains(&action))
+}
+
 pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     if name == "ax_policy_capture" && args.get("action").and_then(Value::as_str) == Some("save") {
         return write;
+    }
+    if name == "ax_memory_manage" {
+        return write || !memory_manage_writes(args);
     }
     CONTEXT_TOOLS.contains(&name) || (write && WRITE_TOOLS.contains(&name))
 }
@@ -374,6 +412,20 @@ pub fn admin_tool_permitted(name: &str, admin: bool) -> bool {
     admin && ADMIN_TOOLS.contains(&name)
 }
 
+/// Whether this admin call changes the project (see `ADMIN_MUTATING_TOOLS`).
+fn admin_call_mutates(name: &str, args: &Value) -> bool {
+    if name == "ax_policy_manage" && args.get("action").and_then(Value::as_str) == Some("get") {
+        return false;
+    }
+    if name == "ax_specs" && !specs_writes(args) {
+        return false;
+    }
+    if name == "ax_budget" && !budget_writes(args) {
+        return false;
+    }
+    ADMIN_MUTATING_TOOLS.contains(&name)
+}
+
 fn client_tool_permitted(
     client: Option<&ax_global_db::access::ClientPrincipal>,
     name: &str,
@@ -386,10 +438,19 @@ fn client_tool_permitted(
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
+        "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
+        "ax_memory_manage" => "memory:read",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
             "share:write"
         }
-        "ax_rules" | "ax_skill" | "ax_guard" | "ax_policy_capture" => "share:read",
+        "ax_policy_manage" if args.get("action").and_then(Value::as_str) != Some("get") => {
+            "share:write"
+        }
+        "ax_specs" if specs_writes(args) => "share:write",
+        "ax_specs" => "share:read",
+        "ax_rules" | "ax_skill" | "ax_guard" | "ax_policy_capture" | "ax_policy_manage" => {
+            "share:read"
+        }
         _ => "context:read",
     };
     client.allows(scope)
@@ -582,7 +643,7 @@ async fn post(
                     "Only action=index is available remotely",
                 );
             }
-            if ADMIN_MUTATING_TOOLS.contains(&name.as_str()) {
+            if admin_call_mutates(&name, &args) {
                 let Ok(slot) = state.admin_slots.clone().try_acquire_owned() else {
                     return error(
                         StatusCode::TOO_MANY_REQUESTS,
@@ -592,7 +653,10 @@ async fn post(
                 mutation = Some((project_lock(&state, &project.id).await, slot));
             }
         } else if !tool_permitted(&name, &args, write) {
-            if WRITE_TOOLS.contains(&name.as_str()) || name == "ax_policy_capture" {
+            if WRITE_TOOLS.contains(&name.as_str())
+                || name == "ax_policy_capture"
+                || name == "ax_memory_manage"
+            {
                 let auth = format!("Bearer resource_metadata=\"{}\", scope=\"{} {}\", error=\"insufficient_scope\"",
                     state.config.metadata_url(), CONTEXT_SCOPE, WRITE_SCOPE);
                 return rpc(
@@ -606,9 +670,14 @@ async fn post(
             }
             return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
         }
-        if name == "ax_policy_capture" && args.get("action").and_then(Value::as_str) == Some("save")
-        {
-            let fm = &args["rule"]["frontmatter"];
+        let remote_policy_write = match name.as_str() {
+            "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
+                Some(&args["rule"]["frontmatter"])
+            }
+            "ax_policy_manage" => Some(&args["item"]["frontmatter"]),
+            _ => None,
+        };
+        if let Some(fm) = remote_policy_write {
             if fm
                 .get("scope")
                 .and_then(Value::as_str)
@@ -823,6 +892,15 @@ async fn post(
                         &Value::Null,
                     )
             });
+            // Outside the local default catalog, but a context tool remotely.
+            if tool_permitted("ax_memory_manage", &Value::Null, write)
+                && client_tool_permitted(client.as_ref(), "ax_memory_manage", &Value::Null)
+                && !tools.iter().any(|t| t["name"] == "ax_memory_manage")
+            {
+                tools.extend(crate::tools::ToolHandler::tool_definitions(&[
+                    "ax_memory_manage",
+                ]));
+            }
             if admin {
                 // The local catalog hides heavy tools unless AX_MCP_TOOLS lists them.
                 // An admin grant is the opt-in here, so take them from the full catalog.
@@ -831,9 +909,10 @@ async fn post(
             for tool in tools {
                 let name = tool["name"].as_str().unwrap_or("").to_owned();
                 let admin_tool = ADMIN_TOOLS.contains(&name.as_str());
-                let requires_write =
-                    WRITE_TOOLS.contains(&name.as_str()) || (write && name == "ax_policy_capture");
+                let requires_write = WRITE_TOOLS.contains(&name.as_str())
+                    || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
                 let policy_capture = name == "ax_policy_capture";
+                let memory_manage = name == "ax_memory_manage";
                 let scopes = if admin_tool {
                     vec![CONTEXT_SCOPE, WRITE_SCOPE, ADMIN_SCOPE]
                 } else if requires_write {
@@ -866,14 +945,26 @@ async fn post(
                             action["description"] = json!("Re-import the project's policy files");
                         }
                     }
-                    if !write && policy_capture {
+                    if !write && (policy_capture || memory_manage) {
                         // Discovery reflects the same action-level write ACL as invocation.
                         if let Some(actions) = props
                             .get_mut("action")
                             .and_then(|a| a.get_mut("enum"))
                             .and_then(Value::as_array_mut)
                         {
-                            actions.retain(|action| action != "save");
+                            actions.retain(|action| {
+                                action != "save"
+                                    && !action.as_str().is_some_and(|a| {
+                                        memory_manage
+                                            && crate::tools::MEMORY_MANAGE_WRITE_ACTIONS
+                                                .contains(&a)
+                                    })
+                            });
+                        }
+                        if memory_manage {
+                            for key in ["title", "body", "tags"] {
+                                props.remove(key);
+                            }
                         }
                     }
                     props.insert("session".into(), json!({"type":"string","description":"Server-issued chat ID returned by preflight; omit on a new chat"}));
@@ -971,10 +1062,37 @@ pub async fn serve(config: RemoteConfig, port: u16, socket: Option<PathBuf>) -> 
 }
 
 pub async fn serve_on(
+    config: RemoteConfig,
+    host: std::net::IpAddr,
+    port: u16,
+    socket: Option<PathBuf>,
+) -> Result<(), String> {
+    serve_with_launch(config, host, port, socket, None).await
+}
+
+/// Like [`serve_on`]; `config_path` is the file the configuration was loaded
+/// from, recorded so ax-admin on this computer can start the server again.
+pub async fn serve_from_file(
+    config: RemoteConfig,
+    config_path: &std::path::Path,
+    host: std::net::IpAddr,
+    port: u16,
+    socket: Option<PathBuf>,
+) -> Result<(), String> {
+    let launch = super::runtime_file::Launch {
+        config: config_path.to_owned(),
+        bind: host,
+        socket: socket.clone(),
+    };
+    serve_with_launch(config, host, port, socket, Some(launch)).await
+}
+
+async fn serve_with_launch(
     mut config: RemoteConfig,
     host: std::net::IpAddr,
     port: u16,
     socket: Option<PathBuf>,
+    launch: Option<super::runtime_file::Launch>,
 ) -> Result<(), String> {
     config.validate()?;
     if !host.is_loopback() {
@@ -1037,6 +1155,8 @@ pub async fn serve_on(
         "{}",
         json!({"port":addr.port(),"local_url":format!("http://{addr}"),"public_url":config.public_url,"socket":socket,"projects":config.projects.iter().map(|p| json!({"id":p.id,"url":format!("{}/projects/{}/mcp",config.public_url,p.id)})).collect::<Vec<_>>() })
     );
+    // Lets ax-admin on this computer find the server; removed again on stop.
+    let announcement = super::runtime_file::RuntimeFile::announce(&snapshot, addr, launch.as_ref());
     let (shutdown, mut receiver) = tokio::sync::watch::channel(false);
     let mut state = RemoteState::new(config, verifier);
     let admin_running = state.admin_running.clone();
@@ -1072,6 +1192,7 @@ pub async fn serve_on(
         tracing::warn!("remote MCP stopped while an index operation was still running");
     }
     heartbeat.abort();
+    drop(announcement);
     if let Err(error) =
         ax_global_db::remote_mcp_publications::stop_lease(&catalogue, &snapshot.id, &instance).await
     {
@@ -1275,5 +1396,37 @@ mod client_scope_tests {
             &json!({"action":"save"})
         ));
         assert!(client_tool_permitted(None, "ax_recall", &Value::Null));
+    }
+
+    #[test]
+    fn specs_reads_are_admin_reads_and_saves_or_approvals_are_changes() {
+        assert!(admin_tool_permitted("ax_specs", true));
+        assert!(!admin_tool_permitted("ax_specs", false));
+        assert!(!tool_permitted("ax_specs", &json!({"action":"list"}), true));
+        for read in [json!({}), json!({"action":"list"}), json!({"action":"get"}), json!({"action":"plan"})] {
+            assert!(!admin_call_mutates("ax_specs", &read), "{read}");
+        }
+        for write in [json!({"action":"save"}), json!({"action":"approve"}), json!({"action":"import"})] {
+            assert!(admin_call_mutates("ax_specs", &write), "{write}");
+        }
+        let reader = ax_global_db::access::ClientPrincipal {
+            member_id: "m1".into(),
+            client_id: "c1".into(),
+            role: ax_global_db::access::MemberRole::Readonly,
+            scopes: vec!["share:read".into()],
+        };
+        assert!(client_tool_permitted(Some(&reader), "ax_specs", &json!({"action":"get"})));
+        assert!(!client_tool_permitted(Some(&reader), "ax_specs", &json!({"action":"approve"})));
+    }
+
+    #[test]
+    fn budget_checks_are_admin_reads_and_set_is_a_change() {
+        assert!(admin_tool_permitted("ax_budget", true));
+        assert!(!admin_tool_permitted("ax_budget", false));
+        assert!(!tool_permitted("ax_budget", &json!({"action":"set"}), true));
+        for read in [json!({}), json!({"action":"check"})] {
+            assert!(!admin_call_mutates("ax_budget", &read), "{read}");
+        }
+        assert!(admin_call_mutates("ax_budget", &json!({"action":"set","monthly":50})));
     }
 }

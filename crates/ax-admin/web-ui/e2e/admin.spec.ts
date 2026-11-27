@@ -20,8 +20,24 @@ const ADMIN_KEY = env('AX_E2E_ADMIN_KEY');
 const BETA_KEY = env('AX_E2E_BETA_KEY');
 
 const nav = (page: Page) => page.getByRole('navigation', { name: 'Main navigation' });
+const OVERVIEW = 'Between the agent, the codebase and the organisation.';
+// Admin pages under their pillar-era names.
+const ENVIRONMENT_PAGES = ['Index & sync', 'Files', 'Usage', 'Call log'];
+
+// The story runs in Hardcore mode, so every page (Tools, Files, Call log) is
+// reachable; the modes themselves have their own step.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!window.sessionStorage.getItem('ax-e2e-mode-set')) {
+      window.localStorage.setItem('ax-admin:mode', 'hardcore');
+      window.sessionStorage.setItem('ax-e2e-mode-set', '1');
+    }
+  });
+});
 const connections = (page: Page) => page.getByRole('dialog', { name: 'Connections' });
-const okResult = (scope: Page | Locator) => scope.locator('[data-testid="tool-result"][data-outcome="ok"]');
+// Visited pages stay mounted (hidden) and keep their results; look at the visible one.
+const visible = (scope: Page | Locator) => ('goto' in scope ? scope.locator('.page-frame:not([hidden])') : scope);
+const okResult = (scope: Page | Locator) => visible(scope).locator('[data-testid="tool-result"][data-outcome="ok"]');
 
 // Documentation screenshots, written only when AX_E2E_SCREENSHOTS names a folder.
 async function shot(page: Page, name: string) {
@@ -60,8 +76,10 @@ async function callCount(page: Page, tool: string): Promise<number> {
   await page.getByRole('searchbox', { name: 'Filter by tool' }).fill(tool);
   await page.getByRole('button', { name: 'Show', exact: true }).click();
   await expect(page.getByText(`The latest calls of ${tool}.`)).toBeVisible();
+  // The list may show cached calls while the newest are fetched; wait for those.
+  await expect(page.locator('[data-testid="call-log-body"][aria-busy="true"]')).toHaveCount(0);
   await expect(page.getByTestId('call-log').or(page.getByText('No calls recorded'))).toBeVisible();
-  return page.getByTestId('call-log').locator('.page-item').count();
+  return page.getByTestId('call-log').locator('.log-row').count();
 }
 
 test('A1: first start shows only the connect screen', async ({ page }) => {
@@ -108,12 +126,13 @@ test('A3: a valid address and key open the application', async ({ page }) => {
   await expect(page.getByRole('status')).toContainText(/Connected to .* with \d+ tools\./);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(nav(page)).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Status', level: 1 })).toBeVisible();
-  await expect(okResult(page).first()).toContainText(/files/i);
+  await expect(page.getByRole('heading', { name: OVERVIEW, level: 1 })).toBeVisible();
+  // The Overview shows the code pillar's live numbers.
+  await expect(page.locator('.figure-label', { hasText: /^files$/ })).toBeVisible();
   await expect(page.getByTestId('active-name')).toHaveText('Alpha read-only');
   await expect(page.getByTestId('access-level')).toHaveText('read access');
   // E9: no management pages without the admin grant.
-  for (const name of ['Operations', 'Files', 'Usage', 'Logging']) {
+  for (const name of ENVIRONMENT_PAGES) {
     await expect(nav(page).getByRole('link', { name, exact: true })).toHaveCount(0);
   }
   await expect(nav(page).getByRole('link', { name: 'Tools', exact: true })).toBeVisible();
@@ -128,7 +147,7 @@ test('a page reload opens the saved environment without asking again', async ({ 
   // A8 proper (a process restart) is covered by the Rust tests; keys are kept
   // in memory in this run and would not survive a restart.
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Status', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: OVERVIEW, level: 1 })).toBeVisible();
   await expect(page.getByTestId('connect-screen')).toHaveCount(0);
 });
 
@@ -184,7 +203,7 @@ test('A6, E9: more environments are added through the Connections button and swi
 
   await expect(page.getByTestId('active-name')).toHaveText('Alpha admin');
   await expect(page.getByTestId('access-level')).toHaveText('admin access');
-  for (const name of ['Operations', 'Files', 'Usage', 'Logging']) {
+  for (const name of ENVIRONMENT_PAGES) {
     await expect(nav(page).getByRole('link', { name, exact: true })).toBeVisible();
   }
 
@@ -193,7 +212,7 @@ test('A6, E9: more environments are added through the Connections button and swi
   await expect(connections(page).getByRole('option')).toHaveCount(3);
   await connections(page).getByRole('button', { name: 'Done' }).click();
   await expect(page.getByTestId('access-level')).toHaveText('read access');
-  await expect(nav(page).getByRole('link', { name: 'Operations', exact: true })).toHaveCount(0);
+  await expect(nav(page).getByRole('link', { name: 'Index & sync', exact: true })).toHaveCount(0);
 
   // Switch back to the admin connection.
   await page.getByRole('button', { name: 'Connections' }).click();
@@ -224,7 +243,7 @@ test('a page that still shows another environment runs nothing and says why', as
   await page.getByRole('dialog', { name: 'Rebuild index on Alpha admin?' }).getByRole('button', { name: 'Rebuild on Alpha admin' }).click();
   await expect(page.getByRole('alert')).toContainText('so this page now shows that one. Nothing was run.');
   await expect(page.getByTestId('active-name')).toHaveText('Alpha read-only');
-  await expect(nav(page).getByRole('link', { name: 'Operations', exact: true })).toHaveCount(0);
+  await expect(nav(page).getByRole('link', { name: 'Index & sync', exact: true })).toHaveCount(0);
 
   // Back to the admin connection; the refused rebuild never reached the server.
   await connections(other).getByRole('option', { name: /Alpha admin/ }).click();
@@ -234,6 +253,85 @@ test('a page that still shows another environment runs nothing and says why', as
   await page.reload();
   await expect(page.getByTestId('active-name')).toHaveText('Alpha admin');
   expect(await callCount(page, 'ax_index')).toBe(rebuildsBefore);
+});
+
+test('F1-F3, modes: rules and skills are lists with details, switches and palette entries', async ({ page }) => {
+  await page.goto('/#/shared/skills');
+  await expect(page.getByTestId('active-name')).toHaveText('Alpha admin');
+  const skills = page.getByRole('listbox', { name: 'Skills' });
+  await expect(skills.getByRole('option').first()).toBeVisible();
+  const firstSkill = (await skills.getByRole('option').first().locator('.policy-row-title').textContent()) ?? '';
+  await skills.getByRole('option').first().click();
+  // The address names the skill, and its text is shown without typing a name.
+  await expect(page).toHaveURL(new RegExp(`#/shared/skills/${firstSkill}$`));
+  await expect(page.locator('.detail-title')).toHaveText(firstSkill);
+  await expect(page.locator('.detail-body')).not.toBeEmpty();
+  await shot(page, 'ax-admin-skills');
+
+  await page.goto('/#/shared/rules');
+  const rules = page.getByRole('listbox', { name: 'Rules' });
+  const row = rules.getByRole('option').first();
+  const id = (await row.locator('.policy-row-title').textContent()) ?? '';
+  const toggle = row.getByRole('switch');
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(page.getByRole('status').filter({ hasText: `${id} is off.` })).toBeVisible();
+  // The server agrees: the rule is off when the list is read again.
+  await page.reload();
+  await expect(page.getByRole('listbox', { name: 'Rules' }).getByRole('option').filter({ has: page.locator('.policy-row-title', { hasText: new RegExp(`^${id}$`) }) }).getByRole('switch')).not.toBeChecked();
+  await page.getByRole('listbox', { name: 'Rules' }).getByRole('option').filter({ has: page.locator('.policy-row-title', { hasText: new RegExp(`^${id}$`) }) }).getByRole('switch').click();
+  await expect(page.getByRole('status').filter({ hasText: `${id} is on.` })).toBeVisible();
+
+  // The palette finds a skill by name and opens it.
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.getByRole('combobox', { name: 'Search commands' }).or(page.getByLabel('Search commands')).fill(firstSkill);
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(new RegExp(`#/shared/skills/${firstSkill}$`));
+
+  // Novice hides editing and the expert pages; the switch stays.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('radio', { name: /Novice/ }).click();
+  await expect(page.getByRole('button', { name: 'Edit' })).toHaveCount(0);
+  await expect(nav(page).getByRole('link', { name: 'Tools', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('listbox', { name: 'Skills' }).getByRole('switch').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('radio', { name: /Hardcore/ }).click();
+  await expect(nav(page).getByRole('link', { name: 'Tools', exact: true })).toBeVisible();
+});
+
+test('M1-M3: the vault lists memories without searching, and sessions show what agents did', async ({ page }) => {
+  await page.goto('/#/memory/vault');
+  await expect(page.getByTestId('active-name')).toHaveText('Alpha admin');
+  // Add one through the page, then find it in the list without typing anything.
+  await page.getByRole('button', { name: 'Add memory' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add memory' });
+  await dialog.getByLabel('Title').fill('E2E memory about the payment queue');
+  await dialog.getByLabel(/^Text/).fill('We retry payments three times, then park them for a human.');
+  await dialog.getByRole('button', { name: 'Remember' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'is remembered' })).toBeVisible();
+  const memories = page.getByRole('listbox', { name: 'Memories' });
+  const row = memories.getByRole('option').filter({ hasText: 'E2E memory about the payment queue' });
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(page.locator('.page-frame:not([hidden]) .detail-title')).toHaveText('E2E memory about the payment queue');
+  await expect(page.locator('.page-frame:not([hidden]) .detail-body')).toContainText('park them for a human');
+  await shot(page, 'ax-admin-vault');
+
+  // Filter by words; then switch it off and forget it.
+  await page.getByRole('searchbox', { name: 'Filter memories' }).fill('payment queue');
+  await expect(memories.getByRole('option')).toHaveCount(1);
+  await row.getByRole('switch').click();
+  await expect(page.getByRole('status').filter({ hasText: 'is off' })).toBeVisible();
+  await page.getByRole('button', { name: 'Forget' }).click();
+  await page.getByRole('dialog', { name: /^Forget / }).getByRole('button', { name: 'Forget' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'is forgotten' })).toBeVisible();
+  await expect(memories.getByRole('option')).toHaveCount(0);
+  await page.getByRole('searchbox', { name: 'Filter memories' }).fill('');
+
+  // Sessions of the agents (admin): the page lists them, or says there are none yet.
+  await page.goto('/#/memory/sessions');
+  await expect(page.getByRole('heading', { name: 'Sessions', level: 1 })).toBeVisible();
+  await expect(page.getByRole('listbox', { name: 'Sessions' }).or(page.getByText('No agent sessions yet.'))).toBeVisible();
 });
 
 test('E6, E9: every operation asks first, runs on the environment, and its new code is found there only', async ({ page }) => {

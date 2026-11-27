@@ -591,6 +591,26 @@ ax capture-git --limit 50
 ax capture-git --limit 1 --quiet    # same as the post-commit hook
 ```
 
+### `ax memory list|get|edit|enable|disable|forget`
+
+Browse and look after the memory vault. Same engine as MCP `ax_memory_manage`: `--json` prints exactly the `structuredContent` an MCP client gets (same field names and ids).
+
+| Command | Does |
+|---|---|
+| `ax memory list` | Memories, newest first, without bodies. Filters: `--kind`, `--text`, `--from-session <id>`, `--on` / `--off`; paging with `--limit` (default 50, at most 100) and `--offset` |
+| `ax memory get <id>` | One memory with its full text |
+| `ax memory edit <id>` | Change `--title`, `--body` (or `--body-stdin`), `--kind`, `--tags a,b` (replaces the tags). Fields you leave out stay |
+| `ax memory disable <id>` / `enable <id>` | Switch a memory off (kept, but agents no longer recall it) or on again |
+| `ax memory forget <id> --yes` | Remove it for every agent, with its cues, links and vectors; it cannot come back through sync. Without `--yes` nothing happens |
+
+```bash
+ax memory list --kind decision --text payments
+ax memory get 07df7061-6eb5-489d-9b3e-452a141bcfc2
+ax memory edit 07df7061-6eb5-489d-9b3e-452a141bcfc2 --tags security,logging
+ax memory disable 07df7061-6eb5-489d-9b3e-452a141bcfc2
+ax memory list --json | jq '.memories[].title'
+```
+
 ### `ax memory export`
 
 Export memories that carry a tag (default: `shared`) to `.ax/memory/shared.jsonl` for team git sync.
@@ -683,6 +703,26 @@ SESSION=$(ax session start --json | jq -r .session)
 printf '%s' '{"action":"add","facts":["Auth uses SameSite=Lax"]}' \
   | ax session add --session "$SESSION" --stdin
 ax session get --session "$SESSION"
+```
+
+### `ax sessions list|get`
+
+Every agent session of this project, newest first, with its objective, agent, model and counts (`list`), or one session with its working context, the memories it left behind and its recent activity (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
+
+```bash
+ax sessions list --limit 20
+ax sessions get axs_870896cd466d482f --json
+```
+
+### `ax specs list|get|plan|save|import|approve`
+
+The specs and plans registered in this project, for a person: list them, read every revision of a spec (`get`) or a plan (`plan`), save a Markdown file as a new draft (`save`), register the finished plans in the project's agent plan folders (`import`), and approve a revision (`approve`). Same engine as MCP `ax_specs`, which a remote MCP server offers to admin credentials only.
+
+```bash
+ax specs list
+ax specs get ax-admin-pillars
+ax specs save ax-admin-pillars --based-on 3 --file SPEC.md
+ax specs approve ax-admin-pillars --version 4
 ```
 
 ### `ax durable`
@@ -1121,12 +1161,14 @@ Plan, simulate, and store a local monthly budget. Decisions are allow, warn, or 
 |---|---|
 | `plan` | Monthly, daily, and hourly allowance (`--json`) |
 | `simulate` | Scale recorded cycle cost (`--cycles`, `--days`, `--model`, `--strategy`, `--cost-per-cycle`, `--json`) |
-| `set` | Write `~/.ax/config.json` (`--monthly`, `--currency`, `--usd-per-eur`, `--working-days`, `--hours`, `--warning`, `--critical`, `--hard`) |
+| `set` | Write `~/.ax/config.json`, or the project's `ax.json` with `--project` (`--monthly`, `--currency`, `--usd-per-eur`, `--working-days`, `--hours`, `--warning`, `--critical`, `--hard`, `--enabled true\|false`). Amounts must be positive, the currency USD or EUR, working days 1 to 23; saving switches the budget on unless `--enabled false` |
 
 ```bash
 ax budget plan
 ax budget simulate --cycles 500
 ax budget set --monthly 60 --currency eur --usd-per-eur 1.08 --working-days 22 --hours 8 --mode balanced --context-tokens 12000
+ax budget set --project --monthly 150 --currency usd   # this project only, same as ax_budget action=set
+ax budget set --project --enabled false
 ```
 
 ### `ax mcp remote`

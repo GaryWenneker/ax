@@ -32,10 +32,16 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_budget",
     "ax_optimization_advice",
     "ax_logs",
+    "ax_policy_manage",
+    "ax_sessions",
+    "ax_specs",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
 /// E1 compares against this recorded list, so a leak of any new tool fails.
+/// Phase 2 of docs/specs/ax-admin-pillars/SPEC.md adds `ax_memory_manage`: memories
+/// are project-wide already (`ax_recall`), so the spec gives listing them to the
+/// context grant.
 const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_affected",
     "ax_api",
@@ -51,6 +57,7 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_history",
     "ax_impact",
     "ax_insights",
+    "ax_memory_manage",
     "ax_node",
     "ax_path",
     "ax_policy_capture",
@@ -633,17 +640,24 @@ async fn e7_logs_are_newest_first_paged_bounded_scoped_and_without_bodies() {
     for entry in &entries {
         let mut fields: Vec<_> = entry.as_object().unwrap().keys().cloned().collect();
         fields.sort();
+        // Numbers only: what was called and how it went, plus the savings
+        // estimate. Never an argument or answer body.
         assert_eq!(
             fields,
             [
                 "at",
+                "counterfactualExactFiles",
+                "counterfactualFiles",
+                "counterfactualTokens",
                 "durationMs",
                 "id",
                 "ok",
                 "responseChars",
                 "responseTokens",
+                "savingsEligible",
+                "tokensSaved",
                 "tool",
-                "transport"
+                "transport",
             ]
         );
     }
@@ -999,6 +1013,10 @@ async fn index_changing_calls_are_limited_and_reads_are_not() {
         ("ax_sync", json!({})),
         ("ax_index", json!({"force":true})),
         ("ax_policy_index", json!({})),
+        (
+            "ax_policy_manage",
+            json!({"action":"set_enabled","kind":"rule","id":"english-only","enabled":false}),
+        ),
     ] {
         let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, tool, arguments).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{tool}");
@@ -1011,5 +1029,933 @@ async fn index_changing_calls_are_limited_and_reads_are_not() {
         let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, tool, json!({})).await;
         assert_eq!(status, StatusCode::OK, "{tool}");
         assert_ne!(body["result"]["isError"], json!(true), "{tool}: {body}");
+    }
+    // Reading one policy item is not a project change.
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_policy_manage",
+        json!({"action":"get","kind":"skill","id":"no-such-skill"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1 of docs/specs/ax-admin-pillars/SPEC.md: skill list and policy management.
+
+fn structured(body: &Value) -> Value {
+    body["result"]["structuredContent"].clone()
+}
+
+fn is_error(body: &Value) -> bool {
+    body["result"]["isError"] == json!(true) || body.get("error").is_some()
+}
+
+async fn manage(app: &Router, session: &str, arguments: Value) -> (StatusCode, Value) {
+    call(
+        app,
+        "alpha",
+        ADMIN_KEY,
+        session,
+        "ax_policy_manage",
+        arguments,
+    )
+    .await
+}
+
+/// Ids of the rules and skills the next preflight for `prompt` matched: the
+/// delivered ones, plus those its context budget left out (the host's global
+/// policy shares that budget), and the inject text.
+async fn preflight_ids(app: &Router, secret: &str, prompt: &str) -> (Vec<String>, String) {
+    let session = open(app, "alpha", secret).await;
+    let (status, body) = call(
+        app,
+        "alpha",
+        secret,
+        &session,
+        "ax_preflight",
+        json!({ "prompt": prompt }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let meta = structured(&body);
+    let mut ids: Vec<String> = meta["policySources"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| s["id"].as_str().map(str::to_owned))
+        .collect();
+    for omitted in meta["contextBudget"]["omitted"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        if let Some((_, id)) = omitted.as_str().and_then(|o| o.split_once(':')) {
+            ids.push(id.to_owned());
+        }
+    }
+    (ids, text(&body))
+}
+
+#[tokio::test]
+async fn f1_skill_without_name_lists_every_skill_without_bodies() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", CONTEXT_KEY).await;
+    let (status, body) = call(&app, "alpha", CONTEXT_KEY, &session, "ax_skill", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!is_error(&body), "{body}");
+    let skills = structured(&body)["skills"].as_array().cloned().unwrap();
+    assert!(!skills.is_empty(), "{body}");
+    for skill in &skills {
+        for key in [
+            "name",
+            "description",
+            "scope",
+            "enabled",
+            "alwaysApply",
+            "priority",
+            "tags",
+            "status",
+            "group",
+        ] {
+            assert!(skill.get(key).is_some(), "{key} missing in {skill}");
+        }
+        assert!(skill.get("body").is_none(), "no bodies in the list");
+    }
+    let first = skills[0]["name"].as_str().unwrap().to_owned();
+    assert!(text(&body).contains(&first), "{body}");
+
+    // With a name the answer is what ax_skill gave before: the skill row itself.
+    let (_, named) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &session,
+        "ax_skill",
+        json!({ "name": first }),
+    )
+    .await;
+    assert!(!is_error(&named), "{named}");
+    let row = structured(&named);
+    assert_eq!(row["name"], json!(first));
+    assert!(row.get("skills").is_none());
+    let ax = ax_core::Ax::open(&_dir.path().join("alpha")).await.unwrap();
+    let local = ax.get_policy_skill(&first).await.unwrap().unwrap();
+    assert!(text(&named).contains(local.body.trim()), "{named}");
+}
+
+#[tokio::test]
+async fn f2_saved_skill_shows_in_skill_and_preflight_until_disabled_and_deleted() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let skill = json!({
+        "frontmatter": {
+            "name": "remote-managed-skill",
+            "description": "Managed from ax-admin",
+            "triggers": ["zebrafrobnicate"],
+        },
+        "body": "# Remote managed\n\nFirst version.",
+    });
+    let (status, body) = manage(
+        &app,
+        &session,
+        json!({"action":"save","kind":"skill","item":skill}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!is_error(&body), "{body}");
+    let saved = structured(&body);
+    assert_eq!(saved["ok"], json!(true));
+    assert_eq!(saved["kind"], "skill");
+    assert_eq!(saved["id"], "remote-managed-skill");
+    assert_eq!(saved["item"]["frontmatter"]["scope"], "project");
+
+    // Edit the body: visible through ax_skill at once, for a context-only key too.
+    let mut edited = skill.clone();
+    edited["body"] = json!("# Remote managed\n\nSecond version.");
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"save","kind":"skill","item":edited}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    let reader = open(&app, "alpha", CONTEXT_KEY).await;
+    let (_, loaded) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &reader,
+        "ax_skill",
+        json!({"name":"remote-managed-skill"}),
+    )
+    .await;
+    assert!(text(&loaded).contains("Second version."), "{loaded}");
+    let (_, listed) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_skill", json!({})).await;
+    assert!(structured(&listed)["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["name"] == "remote-managed-skill"));
+    let (_, got) = manage(
+        &app,
+        &session,
+        json!({"action":"get","kind":"skill","id":"remote-managed-skill"}),
+    )
+    .await;
+    assert_eq!(
+        structured(&got)["item"]["body"],
+        json!("# Remote managed\n\nSecond version.")
+    );
+    assert!(structured(&got)["item"].get("sourcePath").is_none());
+
+    let prompt = "please zebrafrobnicate the parser";
+    let (ids, _) = preflight_ids(&app, CONTEXT_KEY, prompt).await;
+    assert!(ids.contains(&"remote-managed-skill".to_owned()), "{ids:?}");
+
+    // Disabled: no longer delivered by preflight.
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"set_enabled","kind":"skill","id":"remote-managed-skill","enabled":false}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    assert_eq!(structured(&body)["item"]["frontmatter"]["enabled"], false);
+    let (ids, _) = preflight_ids(&app, CONTEXT_KEY, prompt).await;
+    assert!(!ids.contains(&"remote-managed-skill".to_owned()), "{ids:?}");
+
+    // Deleted: gone from ax_skill.
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"delete","kind":"skill","id":"remote-managed-skill"}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    let (_, gone) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &reader,
+        "ax_skill",
+        json!({"name":"remote-managed-skill"}),
+    )
+    .await;
+    assert!(is_error(&gone), "{gone}");
+    let (_, again) = manage(
+        &app,
+        &session,
+        json!({"action":"delete","kind":"skill","id":"remote-managed-skill"}),
+    )
+    .await;
+    assert!(is_error(&again), "{again}");
+}
+
+#[tokio::test]
+async fn f3_saved_rule_shows_in_rules_and_matching_until_disabled_and_deleted() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let rule = json!({
+        "frontmatter": {
+            "id": "remote-managed-rule",
+            "level": "CRITICAL",
+            "triggers": ["quuxinate"],
+            "scope": "project",
+        },
+        "body": "# Remote rule\n\nQuuxinate carefully.",
+    });
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"save","kind":"rule","item":rule}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    let reader = open(&app, "alpha", CONTEXT_KEY).await;
+    let rule_ids = |body: &Value| -> Vec<String> {
+        structured(body)["rules"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|r| r["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let (_, all) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_rules", json!({})).await;
+    assert!(rule_ids(&all).contains(&"remote-managed-rule".to_owned()));
+    let matching = json!({"prompt":"time to quuxinate the module"});
+    let (_, matched) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &reader,
+        "ax_rules",
+        matching.clone(),
+    )
+    .await;
+    assert!(
+        rule_ids(&matched).contains(&"remote-managed-rule".to_owned()),
+        "{matched}"
+    );
+    // CRITICAL rules are always inside the inject, whatever the budget.
+    let (ids, inject) = preflight_ids(&app, CONTEXT_KEY, "time to quuxinate the module").await;
+    assert!(ids.contains(&"remote-managed-rule".to_owned()), "{ids:?}");
+    assert!(inject.contains("Quuxinate carefully."), "{inject}");
+
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"set_enabled","kind":"rule","id":"remote-managed-rule","enabled":false}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    let (_, matched) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &reader,
+        "ax_rules",
+        matching.clone(),
+    )
+    .await;
+    assert!(
+        !rule_ids(&matched).contains(&"remote-managed-rule".to_owned()),
+        "{matched}"
+    );
+    let (ids, inject) = preflight_ids(&app, CONTEXT_KEY, "time to quuxinate the module").await;
+    assert!(!ids.contains(&"remote-managed-rule".to_owned()), "{ids:?}");
+    assert!(!inject.contains("Quuxinate carefully."));
+
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"delete","kind":"rule","id":"remote-managed-rule"}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    let (_, all) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_rules", json!({})).await;
+    assert!(!rule_ids(&all).contains(&"remote-managed-rule".to_owned()));
+}
+
+#[tokio::test]
+async fn f4_policy_manage_refuses_non_admins_other_scopes_roots_paths_and_bad_ids() {
+    let (dir, app) = fixture().await;
+    let item =
+        |fm: Value| json!({"action":"save","kind":"rule","item":{"frontmatter":fm,"body":"x"}});
+
+    // Not listed and not callable without the admin grant.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_policy_manage".to_owned()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({"action":"get","kind":"rule","id":"x"}),
+            item(json!({"id":"sneaky","level":"INFO"})),
+        ] {
+            let (status, body) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_policy_manage",
+                arguments,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{secret}");
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    // Another scope or a policy root: refused before the tool runs.
+    for fm in [
+        json!({"id":"global-one","level":"INFO","scope":"company"}),
+        json!({"id":"global-two","level":"INFO","scope":"private"}),
+        json!({"id":"rooted","level":"INFO","rootId":"shared"}),
+        json!({"id":"rooted2","level":"INFO","root_id":"shared"}),
+    ] {
+        let (status, body) = manage(&app, &session, item(fm.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{fm}");
+        assert_eq!(
+            body["error"], "Remote policy writes must remain project-local",
+            "{fm}"
+        );
+    }
+    // projectPath, like every admin tool.
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"get","kind":"rule","id":"x","projectPath":dir.path().join("beta")}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    // Ids that could leave the policy folder, or are empty or too long.
+    let long = "a".repeat(129);
+    for id in [
+        "../escape",
+        "a/b",
+        "a\\b",
+        "..",
+        "",
+        long.as_str(),
+        " padded",
+    ] {
+        let (_, body) = manage(
+            &app,
+            &session,
+            json!({"action":"get","kind":"rule","id":id}),
+        )
+        .await;
+        assert!(is_error(&body), "get {id:?}: {body}");
+        assert!(text(&body).contains("invalid id"), "{id:?}: {body}");
+        let (_, body) = manage(&app, &session, item(json!({"id":id,"level":"INFO"}))).await;
+        assert!(text(&body).contains("invalid id"), "save {id:?}: {body}");
+        for action in [
+            json!({"action":"delete","kind":"skill","id":id}),
+            json!({"action":"set_enabled","kind":"skill","id":id,"enabled":true}),
+        ] {
+            let (_, body) = manage(&app, &session, action).await;
+            assert!(text(&body).contains("invalid id"), "{id:?}: {body}");
+        }
+    }
+    assert!(!dir.path().join("escape.mdc").exists());
+    // A caller cannot point a rule at a file of its choosing.
+    let target = dir.path().join("planted.mdc");
+    let (_, body) = manage(
+        &app,
+        &session,
+        item(json!({"id":"sourced","level":"INFO","source":target})),
+    )
+    .await;
+    assert!(text(&body).contains("source cannot be set"), "{body}");
+    assert!(!target.exists());
+    // Unknown action and kind.
+    for arguments in [
+        json!({"action":"rename","kind":"rule","id":"x"}),
+        json!({"action":"get","kind":"memory","id":"x"}),
+    ] {
+        let (_, body) = manage(&app, &session, arguments).await;
+        assert!(is_error(&body), "{body}");
+    }
+    // Admin discovery: admin-scoped, not read-only, no project argument.
+    let (_, _, listed) = send(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "ax_policy_manage")
+        .cloned()
+        .expect("listed for admin");
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(false));
+    assert_eq!(
+        tool["inputSchema"]["properties"]["action"]["enum"],
+        json!(["get", "save", "set_enabled", "delete"])
+    );
+}
+
+#[tokio::test]
+async fn f4_policy_manage_does_not_change_items_outside_the_project_scope() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let reader = open(&app, "alpha", CONTEXT_KEY).await;
+    let (_, all) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_rules", json!({})).await;
+    let Some(foreign) = structured(&all)["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["scope"].as_str().is_some_and(|s| s != "project"))
+        .and_then(|r| r["id"].as_str().map(str::to_owned))
+    else {
+        // This machine has no global rules indexed into the fixture project.
+        return;
+    };
+    for arguments in [
+        json!({"action":"set_enabled","kind":"rule","id":foreign,"enabled":false}),
+        json!({"action":"delete","kind":"rule","id":foreign}),
+        json!({"action":"save","kind":"rule","item":{"frontmatter":{"id":foreign,"level":"INFO"},"body":"x"}}),
+    ] {
+        let (_, body) = manage(&app, &session, arguments).await;
+        assert!(text(&body).contains("only project scope"), "{body}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 of docs/specs/ax-admin-pillars/SPEC.md: persistent memory and sessions.
+
+async fn memory(app: &Router, secret: &str, arguments: Value) -> Value {
+    let session = open(app, "alpha", secret).await;
+    let (status, body) = call(
+        app,
+        "alpha",
+        secret,
+        &session,
+        "ax_memory_manage",
+        arguments,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+async fn remember(app: &Router, arguments: Value) -> String {
+    let session = open(app, "alpha", WRITE_KEY).await;
+    let (status, body) = call(app, "alpha", WRITE_KEY, &session, "ax_remember", arguments).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!is_error(&body), "{body}");
+    // Distinct update times keep "newest first" exact.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    structured(&body)["id"].as_str().unwrap().to_owned()
+}
+
+fn ids(list: &Value) -> Vec<String> {
+    structured(list)["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn m1_context_key_lists_pages_filters_and_opens_memories() {
+    let (_dir, app) = fixture().await;
+    let baseline = structured(&memory(&app, CONTEXT_KEY, json!({"action":"list"})).await)["total"]
+        .as_i64()
+        .unwrap();
+    let decision = remember(
+        &app,
+        json!({"title":"Use WAL mode","body":"SQLite runs in WAL mode for the ZEBRA reader.","kind":"decision","tags":["sqlite"]}),
+    )
+    .await;
+    let long_body = format!("{} END-OF-BODY", "word ".repeat(120));
+    let note = remember(
+        &app,
+        json!({"title":"Long note","body":long_body,"kind":"note","tags":["Pelican"]}),
+    )
+    .await;
+
+    // Listed at once, newest first, without bodies.
+    let list = memory(&app, CONTEXT_KEY, json!({"action":"list"})).await;
+    let data = structured(&list);
+    assert_eq!(data["total"].as_i64().unwrap(), baseline + 2, "{list}");
+    assert_eq!(&ids(&list)[..2], &[note.clone(), decision.clone()]);
+    let first = &data["memories"][0];
+    assert!(first.get("body").is_none(), "{first}");
+    let summary = first["summary"].as_str().unwrap();
+    assert!(summary.chars().count() <= 200 && !summary.contains('\n'));
+    assert!(!summary.contains("END-OF-BODY"));
+    for field in [
+        "id",
+        "kind",
+        "title",
+        "summary",
+        "tags",
+        "files",
+        "confidence",
+        "source",
+        "enabled",
+        "tier",
+        "createdAt",
+        "updatedAt",
+    ] {
+        assert!(first.get(field).is_some(), "{field} missing: {first}");
+    }
+
+    // Pages.
+    let page = memory(
+        &app,
+        CONTEXT_KEY,
+        json!({"action":"list","limit":1,"offset":1}),
+    )
+    .await;
+    assert_eq!(ids(&page), vec![decision.clone()]);
+    assert_eq!(structured(&page)["total"], data["total"]);
+
+    // Filters: kind, text (case-insensitive, title/body/tags), on/off.
+    let by_kind = memory(
+        &app,
+        CONTEXT_KEY,
+        json!({"action":"list","kind":"decision"}),
+    )
+    .await;
+    assert!(ids(&by_kind).contains(&decision) && !ids(&by_kind).contains(&note));
+    let by_body = memory(&app, CONTEXT_KEY, json!({"action":"list","text":"zebra"})).await;
+    assert_eq!(ids(&by_body), vec![decision.clone()]);
+    let by_tag = memory(&app, CONTEXT_KEY, json!({"action":"list","text":"pelican"})).await;
+    assert_eq!(ids(&by_tag), vec![note.clone()]);
+    let off = memory(&app, CONTEXT_KEY, json!({"action":"list","enabled":false})).await;
+    assert!(!ids(&off).contains(&decision));
+
+    // A memory opens with its full text.
+    let got = memory(&app, CONTEXT_KEY, json!({"action":"get","id":note})).await;
+    assert_eq!(structured(&got)["memory"]["body"], json!(long_body));
+    assert_eq!(structured(&got)["memory"]["id"], json!(note));
+
+    // The context key sees the tool with its read actions only.
+    let session = open(&app, "alpha", CONTEXT_KEY).await;
+    let (_, _, listed) = send(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "ax_memory_manage")
+        .cloned()
+        .expect("listed for a context key");
+    assert_eq!(
+        tool["inputSchema"]["properties"]["action"]["enum"],
+        json!(["list", "get"])
+    );
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(true));
+
+    // Ids and filters are checked.
+    for arguments in [
+        json!({"action":"get","id":"../etc/passwd"}),
+        json!({"action":"get","id":"a/b"}),
+        json!({"action":"list","fromSession":"../x"}),
+        json!({"action":"list","enabled":"yes"}),
+        json!({"action":"get","id":"no-such-memory"}),
+    ] {
+        let body = memory(&app, CONTEXT_KEY, arguments.clone()).await;
+        assert!(is_error(&body), "{arguments}: {body}");
+    }
+}
+
+async fn recall_text(app: &Router, query: &str) -> String {
+    let session = open(app, "alpha", WRITE_KEY).await;
+    let (status, body) = call(
+        app,
+        "alpha",
+        WRITE_KEY,
+        &session,
+        "ax_recall",
+        json!({"query":query}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    text(&body)
+}
+
+#[tokio::test]
+async fn m2_write_key_edits_switches_off_and_forgets_and_recall_follows() {
+    let (_dir, app) = fixture().await;
+    let id = remember(
+        &app,
+        json!({"title":"Cache policy","body":"Responses are cached for an hour.","kind":"note"}),
+    )
+    .await;
+
+    // Recall is project-wide, also for a chat that did not store the memory.
+    let before = recall_text(&app, "cache policy").await;
+    assert!(before.contains("Cache policy"), "{before}");
+    // Without write the tool refuses every change and nothing changes.
+    for arguments in [
+        json!({"action":"update","id":id,"title":"Hijacked"}),
+        json!({"action":"set_enabled","id":id,"enabled":false}),
+        json!({"action":"forget","id":id}),
+    ] {
+        let body = memory(&app, CONTEXT_KEY, arguments.clone()).await;
+        assert!(is_error(&body), "{arguments}: {body}");
+        assert!(text(&body).contains("ax:write"), "{body}");
+    }
+    let still = memory(&app, CONTEXT_KEY, json!({"action":"get","id":id})).await;
+    assert_eq!(structured(&still)["memory"]["title"], "Cache policy");
+
+    // Edit: shows in get and in ax_recall.
+    let updated = memory(
+        &app,
+        WRITE_KEY,
+        json!({"action":"update","id":id,"title":"Quokka cache policy","body":"Quokka responses are cached for a day.","tags":["cache"],"kind":"decision"}),
+    )
+    .await;
+    assert!(!is_error(&updated), "{updated}");
+    let memory_row = &structured(&updated)["memory"];
+    assert_eq!(memory_row["title"], "Quokka cache policy");
+    assert_eq!(memory_row["kind"], "decision");
+    assert_eq!(memory_row["tags"], json!(["cache"]));
+    let recalled = recall_text(&app, "quokka cache").await;
+    assert!(recalled.contains("Quokka cache policy"), "{recalled}");
+    for bad in [
+        json!({"action":"update","id":id,"kind":"not-a-kind"}),
+        json!({"action":"update","id":id,"title":""}),
+        json!({"action":"update","id":id}),
+        json!({"action":"update","id":id,"tags":"cache"}),
+    ] {
+        assert!(
+            is_error(&memory(&app, WRITE_KEY, bad.clone()).await),
+            "{bad}"
+        );
+    }
+
+    // Switch off: gone from recall, still listed as off.
+    let off = memory(
+        &app,
+        WRITE_KEY,
+        json!({"action":"set_enabled","id":id,"enabled":false}),
+    )
+    .await;
+    assert!(!is_error(&off), "{off}");
+    assert!(!recall_text(&app, "quokka cache")
+        .await
+        .contains("Quokka cache policy"));
+    let listed = memory(&app, WRITE_KEY, json!({"action":"list","enabled":false})).await;
+    assert!(ids(&listed).contains(&id));
+    memory(
+        &app,
+        WRITE_KEY,
+        json!({"action":"set_enabled","id":id,"enabled":true}),
+    )
+    .await;
+    assert!(recall_text(&app, "quokka cache")
+        .await
+        .contains("Quokka cache policy"));
+
+    // Forget: gone everywhere.
+    let forgot = memory(&app, WRITE_KEY, json!({"action":"forget","id":id})).await;
+    assert!(!is_error(&forgot), "{forgot}");
+    assert!(is_error(
+        &memory(&app, WRITE_KEY, json!({"action":"get","id":id})).await
+    ));
+    assert!(!recall_text(&app, "quokka cache")
+        .await
+        .contains("Quokka cache policy"));
+    assert!(is_error(
+        &memory(&app, WRITE_KEY, json!({"action":"forget","id":id})).await
+    ));
+}
+
+fn chrono_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// Writes notes for `chat` in the project at `root`, as `ax_session` does, and
+/// sets their last update to `updated_at` (Unix seconds).
+async fn session_notes(root: &std::path::Path, chat: &str, notes: Value, updated_at: i64) {
+    // The server names a project by its canonical root, as `Ax::init` stores it.
+    std::fs::create_dir_all(root).unwrap();
+    let root = &root.canonicalize().unwrap();
+    ax_usage::working_context_apply(root, chat, &notes, "fp-test")
+        .await
+        .unwrap();
+    let pool = ax_usage::open_pool().await.unwrap();
+    sqlx::query("UPDATE mcp_working_context SET updated_at = ? WHERE scope = ?")
+        .bind(updated_at)
+        .bind(format!("{chat}\u{1f}{}", root.display()))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+async fn sessions(app: &Router, secret: &str, arguments: Value) -> (StatusCode, Value) {
+    let session = open(app, "alpha", secret).await;
+    call(app, "alpha", secret, &session, "ax_sessions", arguments).await
+}
+
+#[tokio::test]
+async fn m3_admin_lists_this_projects_sessions_newest_first_and_opens_one() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha").canonicalize().unwrap();
+    // Recent times: snapshots older than 30 days are evicted on the next write.
+    let now = chrono_now();
+    session_notes(
+        &root,
+        "m3-older-chat",
+        json!({"action":"add","objective":"Older objective","facts":["one fact"]}),
+        now - 200,
+    )
+    .await;
+    session_notes(
+        &root,
+        "m3-newer-chat",
+        json!({"action":"add","objective":"Newer objective","facts":["f1","f2"],"decisions":["d1"],"open_questions":["q1"],"files":["lib.rs"],"symbols":["remote_fixture"]}),
+        now - 100,
+    )
+    .await;
+    // A memory stored during the newer session: the turn hook names the session.
+    let turns = root.join(".ax").join("turns");
+    std::fs::create_dir_all(&turns).unwrap();
+    std::fs::write(
+        turns.join("current.json"),
+        json!({"session_id":"m3-newer-chat","turn_id":"turn-1"}).to_string(),
+    )
+    .unwrap();
+    let made = remember(
+        &app,
+        json!({"title":"Made in the newer session","body":"Session memory body."}),
+    )
+    .await;
+    std::fs::remove_file(turns.join("current.json")).unwrap();
+    // What the agent hooks recorded for that session.
+    ax_usage::record_activity(
+        &root,
+        ax_usage::ActivityRecord {
+            idempotency_key: "m3-event-1".into(),
+            source: Some(ax_usage::ActivitySource::Hook),
+            agent: Some("claude".into()),
+            session_id: Some("m3-newer-chat".into()),
+            operation: "turn.finish".into(),
+            status: Some(ax_usage::ActivityStatus::Success),
+            duration_ms: Some(42),
+            summary: "turn finished".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let pool = ax_usage::open_pool().await.unwrap();
+    sqlx::query(
+        "INSERT OR REPLACE INTO agent_session_log (agent, session_id, model, source_mtime) VALUES ('claude', 'm3-newer-chat', 'test-model', 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, list) = sessions(&app, ADMIN_KEY, json!({"action":"list"})).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let data = structured(&list);
+    let rows = data["sessions"].as_array().unwrap();
+    let listed: Vec<&str> = rows.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(&listed[..2], &["m3-newer-chat", "m3-older-chat"], "{list}");
+    let newer = &rows[0];
+    assert_eq!(newer["objective"], "Newer objective");
+    assert_eq!(newer["updatedAt"], json!((now - 100) * 1000));
+    assert_eq!(
+        newer["counts"],
+        json!({"facts":2,"decisions":1,"openQuestions":1,"files":1,"symbols":1})
+    );
+    assert_eq!(newer["memories"], json!(1));
+    assert_eq!(newer["agent"], "claude");
+    assert_eq!(newer["model"], "test-model");
+    assert_eq!(newer["calls"], json!(1));
+    assert!(newer["lastActivityAt"].as_i64().is_some());
+    assert_eq!(rows[1]["memories"], json!(0));
+    assert!(rows[1].get("calls").is_none() && rows[1].get("agent").is_none());
+
+    let page = structured(
+        &sessions(
+            &app,
+            ADMIN_KEY,
+            json!({"action":"list","limit":1,"offset":1}),
+        )
+        .await
+        .1,
+    );
+    assert_eq!(page["sessions"][0]["id"], "m3-older-chat");
+    assert_eq!(page["total"], data["total"]);
+
+    let (status, got) = sessions(
+        &app,
+        ADMIN_KEY,
+        json!({"action":"get","id":"m3-newer-chat"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let got = structured(&got);
+    assert_eq!(got["session"]["facts"], json!(["f1", "f2"]));
+    assert_eq!(got["session"]["decisions"], json!(["d1"]));
+    assert_eq!(got["session"]["openQuestions"], json!(["q1"]));
+    assert_eq!(got["session"]["files"], json!(["lib.rs"]));
+    assert_eq!(got["session"]["symbols"], json!(["remote_fixture"]));
+    assert_eq!(got["session"]["agent"], "claude");
+    assert_eq!(got["memories"][0]["id"], json!(made));
+    assert_eq!(got["memories"][0]["sessionId"], "m3-newer-chat");
+    assert_eq!(
+        got["calls"],
+        json!([{"tool":"turn.finish","at":got["calls"][0]["at"],"ok":true,"durationMs":42}])
+    );
+    // The memory list filters by that session too.
+    let by_session = memory(
+        &app,
+        CONTEXT_KEY,
+        json!({"action":"list","fromSession":"m3-newer-chat"}),
+    )
+    .await;
+    assert_eq!(ids(&by_session), vec![made]);
+
+    for bad in ["../m3-newer-chat", "a/b", "has space", ""] {
+        let (_, body) = sessions(&app, ADMIN_KEY, json!({"action":"get","id":bad})).await;
+        assert!(is_error(&body), "{bad}: {body}");
+    }
+    let (_, body) = sessions(&app, ADMIN_KEY, json!({"action":"get","id":"never-seen"})).await;
+    assert!(text(&body).contains("session not found"), "{body}");
+}
+
+#[tokio::test]
+async fn m4_non_admins_cannot_see_sessions_and_other_projects_never_show() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    session_notes(
+        &root,
+        "m4-own-chat",
+        json!({"action":"add","objective":"Own work"}),
+        chrono_now() - 30,
+    )
+    .await;
+    // Same usage store, other project roots: beta next door, and a root that
+    // merely ends like alpha's.
+    session_notes(
+        &dir.path().join("beta"),
+        "m4-beta-chat",
+        json!({"action":"add","objective":"Beta work"}),
+        chrono_now() - 20,
+    )
+    .await;
+    session_notes(
+        &dir.path().join("x").join("alpha"),
+        "m4-lookalike-chat",
+        json!({"action":"add","objective":"Look-alike work"}),
+        chrono_now() - 10,
+    )
+    .await;
+
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_sessions".to_owned()));
+        let (status, body) = sessions(&app, secret, json!({"action":"list"})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"], "Tool is unavailable remotely");
+    }
+    assert!(!tool_names(&app, "beta", BETA_KEY)
+        .await
+        .contains(&"ax_sessions".to_owned()));
+
+    let (_, list) = sessions(&app, ADMIN_KEY, json!({"action":"list","limit":100})).await;
+    let data = structured(&list);
+    let listed: Vec<&str> = data["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert!(listed.contains(&"m4-own-chat"), "{list}");
+    assert!(!listed.contains(&"m4-beta-chat"), "{list}");
+    assert!(!listed.contains(&"m4-lookalike-chat"), "{list}");
+    assert_eq!(data["total"].as_i64().unwrap(), listed.len() as i64);
+    for foreign in ["m4-beta-chat", "m4-lookalike-chat"] {
+        let (_, body) = sessions(&app, ADMIN_KEY, json!({"action":"get","id":foreign})).await;
+        assert!(text(&body).contains("session not found"), "{body}");
     }
 }

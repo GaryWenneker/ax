@@ -474,7 +474,7 @@ async fn call_tool_and_wrap(
             let pending = project_root
                 .map(ax_sync::global_pending_files)
                 .unwrap_or_default();
-            let annotated = crate::staleness::annotate_staleness(&text, value, &pending);
+            let annotated = crate::staleness::annotate_reply(name, &text, value, &pending);
             let is_error = value
                 .get("isError")
                 .and_then(|v| v.as_bool())

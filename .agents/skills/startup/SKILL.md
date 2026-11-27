@@ -1,11 +1,16 @@
 ---
 name: startup
-description: Runs the mandatory ax session-start sequence (ax_preflight with matched rules and skills). Use at the start of every new chat or user message when .ax/policy/ is indexed.
-triggers: ["session start", "new message", "preflight", "startup", "turn start"]
-tags: ["workflow", "preflight"]
+description: "Runs the mandatory ax session-start sequence (ax_preflight with matched rules and skills). Use at the start of every new chat or user message when .ax/policy/ is indexed."
+alwaysApply: false
+triggers: ["session start","new message","preflight","startup","turn start"]
+tags: ["workflow","preflight"]
 priority: 100
+enabled: true
+status: approved
+scope: project
 seedVersion: 6
 ---
+
 # ax Startup Protocol
 
 > **ABSOLUTE — NO EXCEPTIONS.** Every user message starts with preflight when policy is enabled. Skipping preflight is a protocol violation.

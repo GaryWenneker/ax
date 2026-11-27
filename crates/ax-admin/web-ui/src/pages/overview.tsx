@@ -1,0 +1,175 @@
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import type { Tool } from '../api';
+import { lastSeen, memoryPageFrom, sessionListFrom } from '../memoryModel';
+import { countItems, rulesFrom, skillsFrom } from '../policyModel';
+import { specState, specsFrom } from '../specModel';
+import { SECTIONS, type PageId, type SectionId } from '../pages';
+import { useNavigation, useQuery } from '../store/hooks';
+import CountUp from '../ui/CountUp';
+import Icon from '../ui/Icon';
+import { PageHero, PageShell } from '../ui/Layout';
+
+type Fields = Record<string, unknown>;
+const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** "3 minutes ago" for a time in ms; empty for none. */
+export function ago(ms: number | null, now = Date.now()): string {
+  if (!ms) return '';
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  if (s < 45) return 'just now';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} minute${m === 1 ? '' : 's'} ago`;
+  const h = Math.round(m / 60);
+  if (h < 36) return `${h} hour${h === 1 ? '' : 's'} ago`;
+  const d = Math.round(h / 24);
+  return `${d} day${d === 1 ? '' : 's'} ago`;
+}
+
+const SPEC_LIST = { action: 'list' };
+const EMPTY = {};
+
+function PillarCard({ section, children, action, onAction, dim, index }: {
+  section: SectionId;
+  children: ReactNode;
+  action?: string | undefined;
+  onAction?: () => void;
+  dim?: string;
+  index: number;
+}) {
+  const def = SECTIONS.find((s) => s.id === section);
+  if (!def) return null;
+  return (
+    <article className={`pillar${dim ? ' pillar--dim' : ''}`} style={{ animationDelay: `${index * 70}ms` }}>
+      <h2 className="pillar-title"><Icon name={def.icon} /> {def.label}</h2>
+      <p className="pillar-promise">{def.promise}</p>
+      <div className="pillar-body">{children}</div>
+      {dim ? <span className="pillar-soon mono">→ {dim}</span> : action && onAction && (
+        <button type="button" className="pillar-action mono" onClick={onAction}>→ {action}</button>
+      )}
+    </article>
+  );
+}
+
+function Figure({ value, label, tone }: { value: number | null; label: string; tone?: 'danger' | 'dim' }) {
+  return (
+    <span className={`figure${tone ? ` figure--${tone}` : ''}`}>
+      <span className="figure-value num">{value === null ? '–' : <CountUp value={value} />}</span>
+      <span className="figure-label">{label}</span>
+    </span>
+  );
+}
+
+export function OverviewPage({ tools, pages }: { tools: readonly Tool[]; pages: readonly PageId[] }) {
+  const nav = useNavigation();
+  const has = (name: string) => tools.some((t) => t.name === name);
+  const shows = (page: PageId) => pages.includes(page);
+
+  const status = useQuery('ax_status', EMPTY, { refreshMs: 30_000 });
+  const rules = useQuery('ax_rules', has('ax_rules') ? EMPTY : null);
+  const skills = useQuery('ax_skill', has('ax_skill') ? EMPTY : null);
+  const logs = useQuery('ax_logs', has('ax_logs') ? { limit: 100 } : null, { refreshMs: 30_000 });
+  const memories = useQuery('ax_memory_manage', has('ax_memory_manage') ? { action: 'list', limit: 3, offset: 0 } : null, { refreshMs: 60_000 });
+  // Same arguments as the Specs page, so both share one cached answer.
+  const specList = useQuery('ax_specs', has('ax_specs') ? SPEC_LIST : null, { refreshMs: 60_000 });
+  const specs = useMemo(() => specsFrom(specList.result?.structuredContent) ?? null, [specList.result]);
+  const sessions = useQuery('ax_sessions', has('ax_sessions') ? { action: 'list', limit: 50, offset: 0 } : null, { refreshMs: 60_000 });
+  const memoryPage = useMemo(() => memoryPageFrom(memories.result?.structuredContent), [memories.result]);
+  const sessionList = useMemo(() => sessionListFrom(sessions.result?.structuredContent), [sessions.result]);
+  const activeToday = sessionList.sessions.filter((s) => (lastSeen(s) ?? 0) > Date.now() - 86_400_000).length;
+
+  const stats = fields(fields(status.result?.structuredContent).stats);
+  const policy = fields(fields(status.result?.structuredContent).policy);
+  const lastIndexed = num(fields(status.result?.structuredContent).lastIndexedAt);
+  const pending = fields(status.result?.structuredContent).pendingFiles;
+  const ruleCounts = useMemo(() => countItems(rulesFrom(rules.result?.structuredContent)), [rules.result]);
+  const skillItems = useMemo(() => skillsFrom(skills.result?.structuredContent), [skills.result]);
+  const skillCount = skillItems.length > 0 ? skillItems.length : num(policy.skills);
+  const calls = Array.isArray(fields(logs.result?.structuredContent).entries) ? (fields(logs.result?.structuredContent).entries as unknown[]) : [];
+  const failed = calls.filter((c) => fields(c).ok === false).length;
+
+  const [question, setQuestion] = useState('');
+  const ask = (event: FormEvent) => {
+    event.preventDefault();
+    if (!question.trim()) return;
+    try {
+      window.sessionStorage.setItem('ax-admin:recall-query', question.trim());
+    } catch {
+      // The vault opens without the question then.
+    }
+    nav.go('memory-vault');
+  };
+
+  let index = 0;
+  return (
+    <PageShell className="page--wide">
+      <PageHero
+        eyebrow="The context layer for AI agents"
+        title="Between the agent, the codebase and the organisation."
+        subtitle={`Everything this environment gives every agent, in every session.${lastIndexed ? ` Index updated ${ago(lastIndexed)}.` : ''}`}
+      />
+      <div className="pillars">
+        <PillarCard section="memory" index={index++} action={shows('memory-vault') ? 'Open the vault' : undefined} onAction={() => nav.go('memory-vault')}>
+          {(memories.result || sessions.result) && (
+            <div className="figures">
+              {memories.result && <Figure value={memoryPage.total} label="memories" />}
+              {sessions.result && <Figure value={activeToday} label="sessions today" />}
+            </div>
+          )}
+          {memoryPage.memories.length > 0 && (
+            <ul className="pillar-recent">
+              {memoryPage.memories.map((m) => (
+                <li key={m.id}><button type="button" onClick={() => nav.go('memory-vault', m.id)}>{m.title}</button></li>
+              ))}
+            </ul>
+          )}
+          <form className="pillar-ask" onSubmit={ask}>
+            <Icon name="search" />
+            <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="What did we decide about…" aria-label="Ask the memory" />
+          </form>
+        </PillarCard>
+
+        <PillarCard section="code" index={index++} action={shows('code-search') ? 'Search the code' : undefined} onAction={() => nav.go('code-search')}>
+          <div className="figures">
+            <Figure value={num(stats.nodeCount)} label="symbols" />
+            <Figure value={num(stats.fileCount)} label="files" />
+            <Figure value={num(stats.edgeCount)} label="relations" />
+          </div>
+          {Array.isArray(pending) && pending.length > 0 && <p className="pillar-note">{pending.length} files waiting to be indexed</p>}
+        </PillarCard>
+
+        <PillarCard section="specs" index={index++} action={shows('policy-specs') ? 'Review specs and plans' : undefined} onAction={() => nav.go('policy-specs')} {...(has('ax_specs') ? {} : { dim: 'specs need an admin key on an Ax with ax_specs' })}>
+          {specs ? (
+            <>
+              <div className="figures">
+                <Figure value={specs.length} label="specs" />
+                <Figure value={specs.filter((s) => specState(s) === 'approved').length} label="approved" />
+                <Figure value={specs.reduce((n, s) => n + s.plans.length, 0)} label="plans" />
+              </div>
+              {specs.some((s) => specState(s) === 'changed') && <p className="pillar-note">{specs.filter((s) => specState(s) === 'changed').length} waiting for approval</p>}
+            </>
+          ) : (
+            <p className="pillar-note">Agreements and their history, connected to the code that implements them.</p>
+          )}
+        </PillarCard>
+
+        <PillarCard section="shared" index={index++} action={shows('shared-rules') ? 'Manage rules and skills' : undefined} onAction={() => nav.go('shared-rules')}>
+          <div className="figures">
+            <Figure value={rules.result ? ruleCounts.enabled : num(policy.rules)} label="rules on" />
+            <Figure value={rules.result ? ruleCounts.critical : null} label="critical" tone="danger" />
+            <Figure value={skillCount} label="skills" />
+          </div>
+          {rules.result && ruleCounts.disabled > 0 && <p className="pillar-note">{ruleCounts.disabled} rules switched off</p>}
+        </PillarCard>
+
+        <PillarCard section="independence" index={index++} dim="connect any agent and export your knowledge in a later phase">
+          <div className="figures">
+            <Figure value={tools.length} label="tools offered" />
+            {has('ax_logs') && <Figure value={calls.length} label="recent calls" />}
+            {has('ax_logs') && failed > 0 && <Figure value={failed} label="failed" tone="danger" />}
+          </div>
+        </PillarCard>
+      </div>
+    </PageShell>
+  );
+}

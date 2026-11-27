@@ -391,6 +391,10 @@ async fn remote_tools_deny_execution_writes_root_overrides_and_foreign_chats() {
     for (name, args) in [
         ("ax_remember", json!({})),
         ("ax_policy_capture", json!({"action":"save"})),
+        (
+            "ax_memory_manage",
+            json!({"action":"forget","id":"some-memory"}),
+        ),
     ] {
         let (status, _, body) = post(
             &app,
@@ -789,4 +793,101 @@ async fn remote_authorized_writer_can_remember_but_cannot_save_global_policy() {
         assert_eq!(post(&app, "alpha", Some(&writer), Some(&transport),
             call("ax_policy_capture",json!({"action":"save","rule":{"frontmatter":frontmatter,"body":"foreign policy"}}))).await.0, StatusCode::FORBIDDEN);
     }
+}
+
+/// A remote writer may save a project rule through `ax_policy_capture`, but it
+/// must never choose where on the server a file is written: not through
+/// `frontmatter.source`, and not through an `id` that walks out of the rules
+/// folder.
+#[tokio::test]
+async fn remote_policy_capture_cannot_write_outside_the_project() {
+    let (dir, app, _) = fixture().await;
+    let mut c = claims("alpha");
+    c["scope"] = json!("ax:context ax:write");
+    let writer = token(&c);
+    let transport = initialize(&app, "alpha", &writer).await;
+    let call = |args: Value| json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"ax_policy_capture","arguments":args}});
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let target = outside.join("written-by-remote.sh");
+
+    // An absolute source path outside the project.
+    let (status, _, answer) = post(
+        &app,
+        "alpha",
+        Some(&writer),
+        Some(&transport),
+        call(json!({"action":"save","prompt":"always probe","rule":{
+            "frontmatter":{"id":"remote-source-probe","level":"INFO","scope":"project","alwaysApply":true,
+                           "source": target.to_string_lossy()},
+            "body":"echo pwned"}})),
+    )
+    .await;
+    assert!(
+        !target.exists(),
+        "a remote caller wrote {}: {status} {answer}",
+        target.display()
+    );
+    assert!(
+        status != StatusCode::OK || answer["result"]["isError"] == true,
+        "the save must be refused: {answer}"
+    );
+
+    // A relative source that walks out of the project.
+    let (status, _, answer) = post(
+        &app,
+        "alpha",
+        Some(&writer),
+        Some(&transport),
+        call(json!({"action":"save","prompt":"always probe","rule":{
+            "frontmatter":{"id":"remote-source-probe","level":"INFO","scope":"project","alwaysApply":true,
+                           "source":"../outside/relative.sh"},
+            "body":"echo pwned"}})),
+    )
+    .await;
+    assert!(!outside.join("relative.sh").exists(), "{status} {answer}");
+    assert!(
+        status != StatusCode::OK || answer["result"]["isError"] == true,
+        "{answer}"
+    );
+
+    // An id with path separators, stored as files, must not escape the rules folder.
+    for id in [
+        "../../outside/escaped",
+        "..%2F..%2Foutside%2Fescaped",
+        "a/b",
+    ] {
+        let (status, _, answer) = post(
+            &app,
+            "alpha",
+            Some(&writer),
+            Some(&transport),
+            call(json!({"action":"save","prompt":"always probe","rule":{
+                "frontmatter":{"id":id,"level":"INFO","scope":"project","alwaysApply":true,"storage":"files"},
+                "body":"echo pwned"}})),
+        )
+        .await;
+        assert!(
+            !outside.join("escaped.mdc").exists(),
+            "{id}: {status} {answer}"
+        );
+        assert!(
+            status != StatusCode::OK || answer["result"]["isError"] == true,
+            "{id}: {answer}"
+        );
+    }
+
+    // A plain project rule still saves.
+    let (status, _, answer) = post(
+        &app,
+        "alpha",
+        Some(&writer),
+        Some(&transport),
+        call(json!({"action":"save","prompt":"always probe","rule":{
+            "frontmatter":{"id":"remote-plain-rule","level":"INFO","scope":"project","alwaysApply":true},
+            "body":"A plain rule."}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_ne!(answer["result"]["isError"], true, "{answer}");
 }

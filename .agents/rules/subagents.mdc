@@ -2,12 +2,17 @@
 id: subagents
 level: CRITICAL
 alwaysApply: true
-tags: ["subagents", "preflight", "mcp"]
+globs: []
+triggers: ["Task tool","subagent","background agent","run_in_background"]
+tags: ["subagents","preflight","mcp"]
 priority: 105
-triggers: ["Task tool", "subagent", "background agent", "run_in_background"]
-seedVersion: 6
+enabled: true
+status: approved
+scope: project
 group: agent-orchestration
+seedVersion: 6
 ---
+
 # ax — Task subagents (background agents)
 
 > **ABSOLUTE**: Every agent in this workspace — including **Cursor Task subagents** (`run_in_background`, `explore`, `generalPurpose`, `shell`, `resume`) — must run the same ax turn protocol as the parent (MCP when connected, CLI when not). Subagents do **not** inherit parent MCP/CLI calls.

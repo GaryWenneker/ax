@@ -1,16 +1,41 @@
-/* ax-admin additions. Colours come from the Command Center theme tokens. */
+/* ax-admin feature styles. Tokens and base components live in styles/design.css. */
 
 .admin-connect {
+  position: relative;
   min-height: 100vh;
   display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: clamp(24px, 8vh, 96px) 16px 48px;
-  background: var(--bg);
+  flex-direction: column;
+  align-items: center;
+  padding: 0 16px 48px;
+  background: var(--admin-backdrop-ground);
 }
-.admin-connect-panel { width: min(560px, 100%); }
-.admin-connect-brand { display: flex; align-items: baseline; gap: 8px; margin-bottom: 20px; color: var(--text-dim); }
+/* Wordmark on the left, connection management on the right. */
+.admin-connect-bar {
+  position: relative; z-index: 1;
+  width: 100%;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 4px;
+  margin-bottom: clamp(16px, 6vh, 72px);
+}
+.admin-connect-panel { position: relative; z-index: 1; width: min(560px, 100%); display: flex; flex-direction: column; gap: 16px; }
+
+/* The website's halftone grid, fixed behind the connect screen. */
+.admin-backdrop { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; contain: strict; }
+.admin-backdrop-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; color: var(--admin-grid-dot); }
+.admin-backdrop-vignette {
+  position: absolute; inset: 0;
+  background:
+    radial-gradient(ellipse at 50% 45%, rgb(8 10 9 / 0.7) 0%, rgb(8 10 9 / 0.35) 45%, rgb(8 10 9 / 0.08) 100%),
+    linear-gradient(to bottom, rgb(8 10 9 / 0.7), transparent 18%, transparent 82%, rgb(8 10 9 / 0.8));
+}
+.admin-saved { display: flex; flex-direction: column; gap: 10px; padding: var(--card-pad-y) var(--card-pad-x); }
+.admin-saved .admin-list { max-height: min(36vh, 320px); }
+.admin-saved-actions { padding-top: 2px; }
+.admin-connect-brand { display: flex; align-items: baseline; gap: 8px; color: var(--text-dim); }
 .admin-connect-brand .ax-app-wordmark { font-size: 22px; }
+.ax-app-wordmark .ax-mark { display: block; height: .76em; width: auto; }
+.connect-logo { color: var(--text-hi); margin-bottom: 14px; }
+.connect-logo .ax-mark { display: block; height: 64px; width: auto; }
 
 .admin-form { display: flex; flex-direction: column; gap: 14px; padding: var(--card-pad-y) var(--card-pad-x); }
 .admin-field { display: flex; flex-direction: column; gap: 4px; }
@@ -58,20 +83,7 @@
 .admin-row-sub { color: var(--text-dim); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .admin-row-badges { display: inline-flex; gap: 6px; flex-shrink: 0; }
 
-/* Square outline badges with a leading icon (outline-badges rule). */
-.admin-badge {
-  display: inline-flex; align-items: center; gap: 4px;
-  height: 16px; padding: 0 6px; border-radius: 0;
-  border: 1px solid var(--accent-text); background: transparent;
-  color: #cccccc; font-size: 11px; line-height: 1; white-space: nowrap;
-}
-.admin-badge .badge-icon { font-size: 12px; color: var(--accent-text); }
-.admin-badge--warn { border-color: var(--warn); }
-.admin-badge--warn .badge-icon { color: var(--warn); }
-.admin-badge--danger { border-color: var(--danger); }
-.admin-badge--danger .badge-icon { color: var(--danger); }
-.admin-badge--ok { border-color: var(--ok); }
-.admin-badge--ok .badge-icon { color: var(--ok); }
+/* Badges: one definition for the whole app, in styles/design.css. */
 
 .admin-result { display: flex; flex-direction: column; gap: 10px; padding: var(--card-pad-y) var(--card-pad-x); min-width: 0; }
 .admin-result--error { border-left: 2px solid var(--danger); }
@@ -136,3 +148,18 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .admin-tool-head p { margin-top: 4px; color: var(--text-dim); font-size: var(--fs-sm); }
 .admin-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 var(--content-pad-x) 8px; }
 [aria-disabled="true"].btn { opacity: 0.55; cursor: default; }
+
+.admin-local-servers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.admin-local-servers li { display: flex; align-items: center; gap: 10px; }
+.admin-local-server { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.admin-local-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.admin-local-head .admin-field-label { font-size: var(--fs-sm); color: var(--text); }
+.admin-icon-button { padding: 2px 6px; min-width: 0; }
+.admin-setup { display: flex; flex-direction: column; gap: 18px; padding: var(--card-pad-y) var(--card-pad-x); }
+.admin-setup-text { margin: 0; line-height: 1.5; color: var(--text-dim); font-size: var(--fs-sm); }
+.admin-setup-step { display: flex; flex-direction: column; gap: 6px; }
+.admin-setup-title { margin: 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+.admin-copy { display: flex; flex-direction: column; gap: 4px; }
+.admin-copy-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.admin-copy-button { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; }
+.admin-copy-code { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-input); color: var(--text); font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }

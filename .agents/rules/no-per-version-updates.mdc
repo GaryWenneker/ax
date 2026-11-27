@@ -2,9 +2,9 @@
 id: no-per-version-updates
 level: CRITICAL
 alwaysApply: true
-globs: ["site/**", "README.md", "docs/**"]
-triggers: ["release", "what's new", "changelog", "version update"]
-tags: ["documentation", "website", "captured"]
+globs: ["site/**","README.md","docs/**"]
+triggers: ["release","what's new","changelog","version update"]
+tags: ["documentation","website","captured"]
 priority: 100
 enabled: true
 status: approved
