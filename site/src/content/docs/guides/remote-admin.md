@@ -182,7 +182,7 @@ Rules and Skills are a list with a detail pane. Filter by text, level, on/off an
 
 ### Experience modes
 
-How much of all this you see is your choice, under **Settings → This browser** (gear icon, top right) or the mode button at the bottom of the sidebar. When the environment or the mode has no Settings page, the gear opens the mode choice directly:
+How much of all this you see is your choice, under the gear icon (top right), the mode button at the bottom of the sidebar, or **Settings → This browser**:
 
 | Mode | | Shows |
 |---|---|---|

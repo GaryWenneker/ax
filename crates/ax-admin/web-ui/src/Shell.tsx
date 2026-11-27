@@ -184,12 +184,6 @@ export default function Shell(props: Props) {
   // ---------- Keyboard ----------
   const [palette, setPalette] = useState(false);
   const [settings, setSettings] = useState(false);
-  // The Settings page when this environment and mode offer it; otherwise the mode dialog.
-  const hasSettingsPage = pageIds.includes('system-settings');
-  const openSettings = useCallback(() => {
-    if (hasSettingsPage) go('system-settings');
-    else setSettings(true);
-  }, [hasSettingsPage, go]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -301,7 +295,7 @@ export default function Shell(props: Props) {
                     <span className={`env-dot env-dot--${remote.state}`} aria-hidden="true" />
                     {shown?.name}
                   </span>
-                  <button type="button" className="icon-btn" onClick={openSettings} aria-label="Settings" title="Settings"><Icon name="settings-gear" /></button>
+                  <button type="button" className="icon-btn" onClick={() => setSettings(true)} aria-label="Settings" title="Settings"><Icon name="settings-gear" /></button>
                   <button type="button" className="icon-btn" onClick={props.onConnections} aria-label="Connections" aria-haspopup="dialog" title="Connections"><Icon name="plug" /></button>
                   <button type="button" className="icon-btn" onClick={props.onDisconnect} disabled={props.disconnecting} aria-label="Disconnect" title="Disconnect: stop using this environment, it stays saved"><Icon name="debug-disconnect" /></button>
                 </div>
@@ -350,7 +344,7 @@ export default function Shell(props: Props) {
                           </ErrorBoundary>
                         </PageFrame>
                       ))}
-                      {palette && <Palette store={store} pages={pages.map((p) => ({ id: p.id, label: p.label, icon: p.icon, hint: p.hint, section: NAV_GROUPS.find((g) => g.id === p.group)?.label ?? '' }))} go={go} mode={mode} setMode={setMode} onClose={() => setPalette(false)} onSettings={openSettings} />}
+                      {palette && <Palette store={store} pages={pages.map((p) => ({ id: p.id, label: p.label, icon: p.icon, hint: p.hint, section: NAV_GROUPS.find((g) => g.id === p.group)?.label ?? '' }))} go={go} mode={mode} setMode={setMode} onClose={() => setPalette(false)} onSettings={() => setSettings(true)} />}
                     </StoreContext.Provider>
                   </ActiveConnectionContext.Provider>
                 )}

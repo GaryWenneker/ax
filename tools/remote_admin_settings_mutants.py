@@ -35,11 +35,12 @@ MUTANTS = [
     ("a branch name may contain spaces", TOOL, "c.is_whitespace() || ", "", LIB, "."),
     ("null does not clear the budget", TOOL, 'context.remove("budgetTokens");', "", LIB, "."),
     ("settings are offered without the admin grant", SERVER, 'const CONTEXT_TOOLS: &[&str] = &[', 'const CONTEXT_TOOLS: &[&str] = &[\n    "ax_settings",', REMOTE, "."),
-    ("settings are described as read-only", SERVER, ' | "ax_policy_capture" | "ax_settings"', ' | "ax_policy_capture"', REMOTE, "."),
+    ("settings are described as read-only", SERVER, '| "ax_policy_capture"\n                            | "ax_settings"', '| "ax_policy_capture"', REMOTE, "."),
     ("every setting is sent, changed or not", MODEL, ".filter((key) => draft[key] !== server[key])", ".filter(() => true)", NODE, UI),
     ("a dependent row is always shown", MODEL, "return !def.when || draft[def.when.key] === def.when.equals;", "return true;", NODE, UI),
     ("a number outside the range passes the check", MODEL, "value < min || value > max", "value < min && value > max", NODE, UI),
-    ("a clean page holds the navigation", GUARD, "if (!guard || !guard.dirty()) return false;", "if (!guard) return false;", NODE, UI),
+    ("a clean page holds the navigation", GUARD, "if (!guard || guard.page !== from || !guard.dirty()) return false;", "if (!guard || guard.page !== from) return false;", NODE, UI),
+    ("a page in the background holds navigation between other pages", GUARD, "if (!guard || guard.page !== from || !guard.dirty()) return false;", "if (!guard || !guard.dirty()) return false;", NODE, UI),
 ]
 
 RAN_AND_FAILED = re.compile(r"test result: FAILED|^ℹ fail [1-9]", re.M)
