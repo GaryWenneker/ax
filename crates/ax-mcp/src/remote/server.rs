@@ -65,6 +65,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_budget",
     "ax_optimization_advice",
     "ax_logs",
+    "ax_settings",
 ];
 const ADMIN_MUTATING_TOOLS: &[&str] = &["ax_sync", "ax_index", "ax_policy_index"];
 const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -847,7 +848,11 @@ async fn post(
                     && !ADMIN_MUTATING_TOOLS.contains(&name.as_str())
                     && !matches!(
                         name.as_str(),
-                        "ax_session" | "ax_durable" | "ax_stash" | "ax_policy_capture"
+                        "ax_session"
+                            | "ax_durable"
+                            | "ax_stash"
+                            | "ax_policy_capture"
+                            | "ax_settings"
                     );
                 tool["annotations"] =
                     json!({"readOnlyHint":read_only,"destructiveHint":false,"openWorldHint":false});

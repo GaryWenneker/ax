@@ -852,6 +852,7 @@ dependencies = [
  "ax-pi",
  "ax-policy",
  "ax-reasoning",
+ "ax-remote",
  "ax-remote-client",
  "ax-ship",
  "ax-skill-catalog",

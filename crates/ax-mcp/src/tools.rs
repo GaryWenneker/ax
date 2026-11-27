@@ -79,6 +79,7 @@ impl ToolHandler {
             "ax_status" => status(ax).await,
             "ax_budget" => budget_tool(ax).await,
             "ax_logs" => logs_tool(ax, params).await,
+            "ax_settings" => crate::settings_tool::settings_tool(ax.project_root(), &params),
             "ax_index" => index_tool(ax, params).await,
             "ax_sync" => sync_tool(ax).await,
             "ax_lsp" => lsp_tool(ax, params).await,
@@ -2734,6 +2735,17 @@ fn extra_tools() -> Vec<Value> {
             "name": "ax_budget",
             "description": "Local budget decision (allow, warn, or deny). Does not block a provider API call. deny is advice for an integration that asked.",
             "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "ax_settings",
+            "description": "Read or change the project settings an admin manages: MCP output, context budget, timezone, review comment language, and the ship target branch, test runner, index scope and PR provider. get returns every value with its schema. set changes only the keys in values and writes nothing when one value is invalid.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "set"], "description": "Default get" },
+                    "values": { "type": "object", "description": "For set: setting key to new value, for example {\"ship.target_branch\": \"main\"}" }
+                }
+            }
         }),
         json!({
             "name": "ax_logs",
