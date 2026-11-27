@@ -9,7 +9,7 @@ export type PageId =
   | 'code-search' | 'code-symbol' | 'code-explore' | 'code-architecture' | 'code-files'
   | 'memory-vault' | 'memory-sessions'
   | 'activity-logs' | 'activity-stats' | 'activity-usage'
-  | 'system-operations' | 'tools';
+  | 'system-operations' | 'system-settings' | 'tools';
 
 export type SectionId = 'home' | 'memory' | 'code' | 'specs' | 'shared' | 'independence' | 'environment' | 'system';
 
@@ -118,6 +118,7 @@ export const PAGES: readonly PageDef[] = [
   { id: 'activity-stats', mode: 'pro', label: 'Stats', icon: 'pulse', section: 'code', group: 'activity', path: '/activity/stats', tools: ['ax_status', 'ax_cache_status'], hint: 'Index size, languages and caches' },
   { id: 'activity-usage', mode: 'pro', label: 'Usage', icon: 'dashboard', section: 'independence', group: 'activity', path: '/activity/usage', tools: ['ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice'], hint: 'Budget, cost and savings' },
   { id: 'system-operations', mode: 'pro', label: 'Index & sync', icon: 'server-process', section: 'environment', group: 'system', path: '/system/operations', tools: ['ax_sync', 'ax_index', 'ax_policy_index'], hint: 'Re-index and reload policy' },
+  { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings'], hint: 'Project settings on the server' },
   { id: 'tools', mode: 'hardcore', label: 'Tools', icon: 'tools', section: 'system', group: 'system', path: '/tools', tools: [], hint: 'Run any tool' },
 ];
 
@@ -125,7 +126,7 @@ export const PAGES: readonly PageDef[] = [
 export const ADMIN_TOOLS: readonly string[] = [
   'ax_sync', 'ax_index', 'ax_policy_index', 'ax_files',
   'ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice', 'ax_logs',
-  'ax_policy_manage', 'ax_sessions', 'ax_specs',
+  'ax_policy_manage', 'ax_sessions', 'ax_specs', 'ax_settings',
 ];
 
 /** Pages the server has tools for and the mode shows (all of them without a mode). */

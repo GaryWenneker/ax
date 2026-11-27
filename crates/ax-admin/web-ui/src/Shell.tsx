@@ -4,6 +4,7 @@ import { ApiError, callTool, discoverLocal, restartLocal, type Connection, type 
 import { ActiveConnectionContext, type ActiveConnection } from './activeConnection';
 import GridBackdrop from './components/GridBackdrop';
 import SettingsDialog from './components/SettingsDialog';
+import { holdNavigation } from './leaveGuard';
 import {
   MODES, NAV_GROUPS, PAGES, hasAdminAccess, hashFor, modeFrom, routeFromHash, visibleGroups, visiblePages,
   type Mode, type PageId,
@@ -140,6 +141,11 @@ export default function Shell(props: Props) {
     const onHash = () => {
       const next = window.location.hash;
       const nextPage = routeFromHash(next, pages).page;
+      // A page with unsaved changes keeps the address until the user has answered.
+      if (nextPage !== routeRef.current.page && holdNavigation(routeRef.current.page, next)) {
+        window.history.replaceState(null, '', hashFor(routeRef.current.page, routeRef.current.item));
+        return;
+      }
       if (nextPage !== routeRef.current.page) transition(() => setHash(next));
       else setHash(next);
     };
@@ -178,6 +184,12 @@ export default function Shell(props: Props) {
   // ---------- Keyboard ----------
   const [palette, setPalette] = useState(false);
   const [settings, setSettings] = useState(false);
+  // The Settings page when this environment and mode offer it; otherwise the mode dialog.
+  const hasSettingsPage = pageIds.includes('system-settings');
+  const openSettings = useCallback(() => {
+    if (hasSettingsPage) go('system-settings');
+    else setSettings(true);
+  }, [hasSettingsPage, go]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -289,7 +301,7 @@ export default function Shell(props: Props) {
                     <span className={`env-dot env-dot--${remote.state}`} aria-hidden="true" />
                     {shown?.name}
                   </span>
-                  <button type="button" className="icon-btn" onClick={() => setSettings(true)} aria-label="Settings" title="Settings"><Icon name="settings-gear" /></button>
+                  <button type="button" className="icon-btn" onClick={openSettings} aria-label="Settings" title="Settings"><Icon name="settings-gear" /></button>
                   <button type="button" className="icon-btn" onClick={props.onConnections} aria-label="Connections" aria-haspopup="dialog" title="Connections"><Icon name="plug" /></button>
                   <button type="button" className="icon-btn" onClick={props.onDisconnect} disabled={props.disconnecting} aria-label="Disconnect" title="Disconnect: stop using this environment, it stays saved"><Icon name="debug-disconnect" /></button>
                 </div>
@@ -338,7 +350,7 @@ export default function Shell(props: Props) {
                           </ErrorBoundary>
                         </PageFrame>
                       ))}
-                      {palette && <Palette store={store} pages={pages.map((p) => ({ id: p.id, label: p.label, icon: p.icon, hint: p.hint, section: NAV_GROUPS.find((g) => g.id === p.group)?.label ?? '' }))} go={go} mode={mode} setMode={setMode} onClose={() => setPalette(false)} onSettings={() => setSettings(true)} />}
+                      {palette && <Palette store={store} pages={pages.map((p) => ({ id: p.id, label: p.label, icon: p.icon, hint: p.hint, section: NAV_GROUPS.find((g) => g.id === p.group)?.label ?? '' }))} go={go} mode={mode} setMode={setMode} onClose={() => setPalette(false)} onSettings={openSettings} />}
                     </StoreContext.Provider>
                   </ActiveConnectionContext.Provider>
                 )}

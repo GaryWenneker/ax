@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
@@ -22,7 +22,7 @@ const BETA_KEY = env('AX_E2E_BETA_KEY');
 const nav = (page: Page) => page.getByRole('navigation', { name: 'Main navigation' });
 const OVERVIEW = 'Between the agent, the codebase and the organisation.';
 // Admin pages under their pillar-era names.
-const ENVIRONMENT_PAGES = ['Index & sync', 'Files', 'Usage', 'Call log'];
+const ENVIRONMENT_PAGES = ['Index & sync', 'Files', 'Usage', 'Call log', 'Settings'];
 
 // The story runs in Hardcore mode, so every page (Tools, Files, Call log) is
 // reachable; the modes themselves have their own step.
@@ -332,6 +332,116 @@ test('M1-M3: the vault lists memories without searching, and sessions show what 
   await page.goto('/#/memory/sessions');
   await expect(page.getByRole('heading', { name: 'Sessions', level: 1 })).toBeVisible();
   await expect(page.getByRole('listbox', { name: 'Sessions' }).or(page.getByText('No agent sessions yet.'))).toBeVisible();
+});
+
+test('settings: an admin changes project settings, sees what is unsaved, and is asked before leaving', async ({ page }) => {
+  // docs/specs/remote-admin-settings/SPEC.md, behaviors 12-17.
+  const shipFile = join(ALPHA_DIR, '.ax', 'ship.toml');
+  const stored = () => (existsSync(shipFile) ? readFileSync(shipFile, 'utf8') : '');
+  const language = () => JSON.parse(readFileSync(join(ALPHA_DIR, 'ax.json'), 'utf8')).reviews.commentLanguage;
+  const settingsCalls = () => page.evaluate(() => performance.getEntriesByType('resource').filter((e) => e.name.endsWith('/tools/ax_settings')).length);
+  await page.goto('/');
+  await nav(page).getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(page).toHaveURL(/#\/system\/settings$/);
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  const bar = page.getByRole('region', { name: 'Unsaved changes' });
+  await expect(sections.getByRole('button', { name: 'Agent output' })).toHaveAttribute('aria-current', 'true');
+  // (`ax init` seeds this project with MCP output off; the value itself is the server's.)
+  await expect(page.getByRole('switch', { name: 'MCP output' })).toBeVisible();
+  await expect(bar).toHaveCount(0);
+
+  // The filter finds a setting in another section.
+  await page.getByRole('searchbox', { name: 'Filter settings' }).fill('branch');
+  const branch = page.getByRole('textbox', { name: 'Target branch', exact: true });
+  await expect(branch).toHaveValue('main');
+  await expect(page.getByRole('textbox', { name: 'Test runner', exact: true })).toHaveCount(0);
+  await page.getByRole('searchbox', { name: 'Filter settings' }).fill('no such setting');
+  await expect(page.getByText('No setting matches')).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filter' }).click();
+
+  // A value the server refuses: nothing is saved and the row says why.
+  await sections.getByRole('button', { name: 'Ship' }).click();
+  await branch.fill('my branch');
+  await expect(bar).toContainText('1 unsaved change');
+  await expect(page.locator('[data-setting="ship.target_branch"]')).toContainText('modified');
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.locator('[data-setting="ship.target_branch"]').getByRole('alert')).toHaveText(/Must be a git branch name/);
+  await expect(bar).toContainText('Nothing was saved.');
+  await expect(branch).toHaveValue('my branch');
+  expect(stored()).not.toContain('my branch');
+
+  // Leaving asks first; Cancel keeps the page and the edit.
+  await nav(page).getByRole('link', { name: 'Tools', exact: true }).click();
+  const leave = page.getByRole('dialog', { name: 'Leave without saving?' });
+  await expect(leave).toContainText('1 unsaved change on Alpha admin will be lost.');
+  await leave.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(/#\/system\/settings$/);
+  await expect(branch).toHaveValue('my branch');
+
+  // Two changes in two sections are saved with one request.
+  await branch.fill('develop');
+  await sections.getByRole('button', { name: /^Reviews/ }).click();
+  await page.getByRole('combobox', { name: 'Review comment language', exact: true }).selectOption('nl');
+  await expect(bar).toContainText('2 unsaved changes');
+  await expect(sections.getByRole('button', { name: /^Ship/ })).toContainText('1');
+  await shot(page, 'ax-admin-settings');
+  const callsBefore = await settingsCalls();
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Saved 2 settings on Alpha admin.')).toBeVisible();
+  await expect(bar).toHaveCount(0);
+  expect((await settingsCalls()) - callsBefore).toBe(1);
+  expect(stored()).toContain('target_branch = "develop"');
+  expect(language()).toBe('nl');
+
+  // The saved values are what the environment answers after a reload.
+  await page.reload();
+  await sections.getByRole('button', { name: 'Ship' }).click();
+  await expect(branch).toHaveValue('develop');
+
+  // A dependent row follows the provider, and Discard drops the edit.
+  await sections.getByRole('button', { name: 'PR provider' }).click();
+  await expect(page.getByRole('textbox', { name: 'Organization', exact: true })).toBeVisible();
+  await page.getByRole('combobox', { name: 'PR provider', exact: true }).selectOption('github');
+  await expect(page.getByRole('textbox', { name: 'Organization', exact: true })).toHaveCount(0);
+  await bar.getByRole('button', { name: 'Discard' }).click();
+  await expect(page.getByRole('combobox', { name: 'PR provider', exact: true })).toHaveValue('azure_devops');
+  await expect(bar).toHaveCount(0);
+
+  // Back to the defaults with the row's own button, then leave with an unsaved edit.
+  await sections.getByRole('button', { name: 'Ship' }).click();
+  await page.getByRole('button', { name: 'Set Target branch back to the default' }).click();
+  await sections.getByRole('button', { name: /^Reviews/ }).click();
+  await page.getByRole('button', { name: 'Set Review comment language back to the default' }).click();
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Saved 2 settings on Alpha admin.')).toBeVisible();
+  expect(stored()).toContain('target_branch = "main"');
+  await page.getByRole('combobox', { name: 'Review comment language', exact: true }).selectOption('de');
+  await nav(page).getByRole('link', { name: 'Tools', exact: true }).click();
+  await leave.getByRole('button', { name: 'Leave' }).click();
+  await expect(page).toHaveURL(/#\/tools$/);
+  expect(language()).toBe('en');
+  // The page stays open in the background; leaving dropped the edit.
+  await nav(page).getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Review comment language', exact: true })).toHaveValue('en');
+  await expect(bar).toHaveCount(0);
+
+  // Status is read-only and says where the other settings live.
+  await sections.getByRole('button', { name: 'Status' }).click();
+  await expect(page.getByRole('region', { name: 'Status' })).toContainText('Managed on the machine itself');
+  await expect(page.getByRole('region', { name: 'Status' }).locator('input, select, [role="switch"]')).toHaveCount(0);
+
+  // This browser: the experience mode, kept in the browser only.
+  await sections.getByRole('button', { name: 'This browser' }).click();
+  const modes = page.getByRole('radiogroup', { name: 'Experience mode' });
+  await expect(modes.getByRole('radio', { name: /Hardcore/ })).toHaveAttribute('aria-checked', 'true');
+  const calls = await settingsCalls();
+  await modes.getByRole('radio', { name: /Pro/ }).click();
+  await expect(modes.getByRole('radio', { name: /Pro/ })).toHaveAttribute('aria-checked', 'true');
+  await expect(nav(page).getByRole('link', { name: 'Tools', exact: true })).toHaveCount(0);
+  expect(await settingsCalls()).toBe(calls);
+  await modes.getByRole('radio', { name: /Hardcore/ }).click();
+  await expect(nav(page).getByRole('link', { name: 'Tools', exact: true })).toBeVisible();
 });
 
 test('E6, E9: every operation asks first, runs on the environment, and its new code is found there only', async ({ page }) => {

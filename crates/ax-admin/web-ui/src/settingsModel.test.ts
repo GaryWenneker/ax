@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  changedKeys, check, errorDetail, errorKey, isVisible, matches, parseSettings, payload, problems, sectionsOf, unsavedLabel,
+  type SettingDef,
+} from './settingsModel.ts';
+
+const ANSWER = {
+  text: '4 settings',
+  settings: { 'ui.verbose_mcp': true, 'context.budgetTokens': null, 'remote.provider': 'github', 'remote.azure_devops.org': '' },
+  schema: [
+    { key: 'ui.verbose_mcp', group: 'agent', label: 'MCP output', description: 'Traces of every call.', type: 'boolean', default: true },
+    { key: 'context.budgetTokens', group: 'agent', label: 'Context budget', description: 'Most tokens.', type: 'integer', default: null, min: 1000, max: 64000, nullable: true },
+    { key: 'remote.provider', group: 'provider', label: 'PR provider', description: 'Where ship opens pull requests.', type: 'enum', default: 'azure_devops', options: [{ value: 'azure_devops', label: 'Azure DevOps' }, { value: 'github', label: 'GitHub' }] },
+    { key: 'remote.azure_devops.org', group: 'provider', label: 'Organization', description: 'Azure DevOps organization slug.', type: 'string', default: '', when: { key: 'remote.provider', equals: 'azure_devops' } },
+  ],
+  status: { embeddings: { backend: 'hash', model: 'hash-v1' } },
+};
+
+const data = () => {
+  const parsed = parseSettings(ANSWER);
+  assert.ok(parsed);
+  return parsed;
+};
+/** `def` without the named optional fields. */
+const without = (source: SettingDef, ...fields: (keyof SettingDef)[]): SettingDef => {
+  const copy: Record<string, unknown> = { ...source };
+  for (const field of fields) delete copy[field];
+  return copy as unknown as SettingDef;
+};
+const def = (key: string): SettingDef => {
+  const found = data().schema.find((d) => d.key === key);
+  assert.ok(found, key);
+  return found;
+};
+
+test('an ax_settings answer is read with its schema, values and status', () => {
+  const parsed = data();
+  assert.equal(parsed.schema.length, 4);
+  assert.deepEqual(parsed.settings, ANSWER.settings);
+  assert.deepEqual(parsed.embeddings, { backend: 'hash', model: 'hash-v1' });
+  assert.deepEqual(parsed.warnings, []);
+  assert.deepEqual(def('context.budgetTokens'), { key: 'context.budgetTokens', group: 'agent', label: 'Context budget', description: 'Most tokens.', type: 'integer', default: null, min: 1000, max: 64000, nullable: true });
+  assert.deepEqual(def('remote.azure_devops.org').when, { key: 'remote.provider', equals: 'azure_devops' });
+  assert.equal(def('remote.provider').options?.length, 2);
+});
+
+test('anything that is not an ax_settings answer is refused', () => {
+  for (const raw of [null, undefined, 'text', [], {}, { settings: {} }, { schema: [] }, { settings: [], schema: [] }, { settings: {}, schema: {} }]) {
+    assert.equal(parseSettings(raw), null);
+  }
+});
+
+test('a malformed row is dropped and a missing or odd value falls back to the default', () => {
+  const parsed = parseSettings({
+    settings: { a: { nested: 1 }, c: 'kept' },
+    schema: [
+      { key: 'a', type: 'string', default: 'dflt' },
+      { key: '', type: 'string', default: '' },
+      { key: 'b', type: 'colour', default: '' },
+      { key: 'd', type: 'string', default: { no: 1 } },
+      'nonsense',
+      { key: 'c', type: 'string', default: '', group: 'ship', options: 'x', when: { key: '', equals: 1 } },
+      { key: 'e', type: 'boolean', default: false },
+    ],
+    warnings: ['ship.toml is not valid', 7],
+    status: { embeddings: 'no' },
+  });
+  assert.ok(parsed);
+  assert.deepEqual(parsed.schema.map((d) => d.key), ['a', 'c', 'e']);
+  assert.deepEqual(parsed.settings, { a: 'dflt', c: 'kept', e: false });
+  assert.deepEqual(parsed.schema[0], { key: 'a', group: 'other', label: 'a', description: '', type: 'string', default: 'dflt' });
+  assert.equal(parsed.schema[1]?.when, undefined);
+  assert.equal(parsed.schema[1]?.options, undefined);
+  assert.deepEqual(parsed.warnings, ['ship.toml is not valid']);
+  assert.equal(parsed.embeddings, null);
+});
+
+test('sections follow the fixed order, skip empty ones and collect unknown groups under Other', () => {
+  const schema = [...data().schema, { ...def('ui.verbose_mcp'), key: 'x.new', group: 'future' }];
+  const sections = sectionsOf(schema);
+  assert.deepEqual(sections.map((s) => s.section.id), ['agent', 'provider', 'other']);
+  assert.deepEqual(sections[0]?.defs.map((d) => d.key), ['ui.verbose_mcp', 'context.budgetTokens']);
+  assert.deepEqual(sections[2]?.defs.map((d) => d.key), ['x.new']);
+  assert.deepEqual(sectionsOf([]), []);
+});
+
+test('a dependent row shows only while its condition holds', () => {
+  const org = def('remote.azure_devops.org');
+  assert.equal(isVisible(org, { 'remote.provider': 'azure_devops' }), true);
+  assert.equal(isVisible(org, { 'remote.provider': 'github' }), false);
+  assert.equal(isVisible(org, {}), false);
+  assert.equal(isVisible(def('remote.provider'), {}), true);
+});
+
+test('the filter matches label, description and key, and needs every word', () => {
+  const budget = def('context.budgetTokens');
+  assert.equal(matches(budget, ''), true);
+  assert.equal(matches(budget, '   '), true);
+  assert.equal(matches(budget, 'BUDGET'), true);
+  assert.equal(matches(budget, 'most tokens'), true);
+  assert.equal(matches(budget, 'context.budget'), true);
+  assert.equal(matches(budget, 'budget provider'), false);
+  assert.equal(matches(budget, 'branch'), false);
+});
+
+test('only changed keys are reported and sent, in schema order', () => {
+  const { schema, settings } = data();
+  assert.deepEqual(changedKeys(schema, settings, settings), []);
+  assert.deepEqual(payload(schema, settings, settings), {});
+  const draft = { ...settings, 'remote.provider': 'azure_devops', 'ui.verbose_mcp': false, 'context.budgetTokens': 8000 };
+  assert.deepEqual(changedKeys(schema, settings, draft), ['ui.verbose_mcp', 'context.budgetTokens', 'remote.provider']);
+  assert.deepEqual(payload(schema, settings, draft), { 'ui.verbose_mcp': false, 'context.budgetTokens': 8000, 'remote.provider': 'azure_devops' });
+  // Clearing a number sends null, not nothing.
+  const cleared = payload(schema, { ...settings, 'context.budgetTokens': 8000 }, settings);
+  assert.deepEqual(cleared, { 'context.budgetTokens': null });
+  assert.equal(unsavedLabel(1), '1 unsaved change');
+  assert.equal(unsavedLabel(3), '3 unsaved changes');
+});
+
+test('obvious mistakes are caught before the request', () => {
+  const budget = def('context.budgetTokens');
+  for (const good of [null, 1000, 64000, 8000]) assert.equal(check(budget, good), null, String(good));
+  assert.equal(check(budget, 999), 'Enter a number from 1000 to 64000.');
+  assert.equal(check(budget, 64001), 'Enter a number from 1000 to 64000.');
+  assert.equal(check(budget, 8000.5), 'Enter a whole number.');
+  assert.equal(check(budget, '8000'), 'Enter a whole number.');
+  assert.equal(check(without(budget, 'nullable'), null), 'Enter a number.');
+  assert.equal(check(without(budget, 'min', 'max'), -5), null);
+
+  assert.equal(check(def('ui.verbose_mcp'), false), null);
+  assert.equal(check(def('ui.verbose_mcp'), 'yes'), 'Choose on or off.');
+  assert.equal(check(def('remote.provider'), 'github'), null);
+  assert.equal(check(def('remote.provider'), 'gitlab'), 'Choose one of the listed values.');
+  assert.equal(check(without(def('remote.provider'), 'options'), 'github'), 'Choose one of the listed values.');
+
+  const org = def('remote.azure_devops.org');
+  assert.equal(check(org, ''), null);
+  assert.equal(check(org, 'x'.repeat(200)), null);
+  assert.equal(check(org, 'x'.repeat(201)), 'Use at most 200 characters.');
+  assert.equal(check(org, 3), 'Enter text.');
+
+  const env: SettingDef = { ...org, type: 'envName' };
+  for (const good of ['AZDO_PAT', '_x9', ' PAT ', 'x'.repeat(64)]) assert.equal(check(env, good), null, good);
+  for (const bad of ['', 'my pat', '1PAT', 'A=B', 'x'.repeat(65), null]) assert.ok(check(env, bad)?.includes('name of the variable'), String(bad));
+
+  const zone: SettingDef = { ...org, type: 'timezone' };
+  for (const good of ['', 'UTC', 'Europe/Amsterdam', 'America/Argentina/Buenos_Aires', 'Etc/GMT+5']) assert.equal(check(zone, good), null, good);
+  for (const bad of ['Europe', 'Not A Zone', '9x/Y', 'a/b/c/d', 'Europe/', 5]) assert.ok(check(zone, bad)?.includes('Europe/Amsterdam'), String(bad));
+});
+
+test('problems cover changed, visible rows only', () => {
+  const { schema, settings } = data();
+  // Unchanged values are never blamed, even when the server holds something odd.
+  assert.deepEqual(problems(schema, { ...settings, 'context.budgetTokens': 5 }, { ...settings, 'context.budgetTokens': 5 }), {});
+  assert.deepEqual(problems(schema, settings, { ...settings, 'context.budgetTokens': 5 }), { 'context.budgetTokens': 'Enter a number from 1000 to 64000.' });
+  // Hidden while the provider is GitHub.
+  const long = 'x'.repeat(300);
+  assert.deepEqual(problems(schema, settings, { ...settings, 'remote.azure_devops.org': long }), {});
+  assert.deepEqual(
+    problems(schema, settings, { ...settings, 'remote.provider': 'azure_devops', 'remote.azure_devops.org': long }),
+    { 'remote.azure_devops.org': 'Use at most 200 characters.' },
+  );
+});
+
+test('a server error is matched to the setting it names', () => {
+  const { schema } = data();
+  assert.equal(errorKey('remote.provider must be one of: azure_devops, github', schema), 'remote.provider');
+  assert.equal(errorKey('remote.azure_devops.org must be text', schema), 'remote.azure_devops.org');
+  assert.equal(errorKey('unknown setting "x"', schema), null);
+  assert.equal(errorKey('remote.providers must be', schema), null);
+  const nested = [{ ...def('remote.provider'), key: 'a' }, { ...def('remote.provider'), key: 'a b' }];
+  assert.equal(errorKey('a b must be text', nested), 'a b');
+});
+
+test('a server error keeps its meaning when the transport puts words in front of it', () => {
+  const { schema } = data();
+  const wrapped = 'Tool error: remote.provider must be one of: azure_devops, github';
+  assert.equal(errorKey(wrapped, schema), 'remote.provider');
+  assert.equal(errorDetail(wrapped, 'remote.provider'), 'Must be one of: azure_devops, github');
+  assert.equal(errorDetail('remote.provider must be text', 'remote.provider'), 'Must be text');
+  assert.equal(errorDetail('something else', 'remote.provider'), 'something else');
+});

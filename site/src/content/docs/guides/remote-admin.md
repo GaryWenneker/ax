@@ -171,6 +171,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
 | | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | One-screen dashboard: savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend, and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation; tokens and cost; the busiest tools and savings advice |
 | System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
+| | Settings | `ax_settings` (admin) | Project settings on the server: agent output, review language, ship and PR provider; and the experience mode of this browser |
 | | Tools | always | Every tool the server offers, with a form built from its input schema |
 
 Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the access level of the active connection: read, write or admin. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
@@ -181,12 +182,12 @@ Rules and Skills are a list with a detail pane. Filter by text, level, on/off an
 
 ### Experience modes
 
-How much of all this you see is your choice, under **Settings** (gear icon, top right) or the mode button at the bottom of the sidebar:
+How much of all this you see is your choice, under **Settings → This browser** (gear icon, top right) or the mode button at the bottom of the sidebar. When the environment or the mode has no Settings page, the gear opens the mode choice directly:
 
 | Mode | | Shows |
 |---|---|---|
 | Novice | *Training wheels on.* | Overview, Rules and Skills (read, switch on and off), Specs & plans (read), Search, Explore and Vault |
-| Pro (default) | *The good stuff, no clutter.* | Adds editing and approving, Capture, Symbol, Architecture, Files, Sessions, Call log, Stats, Usage and Index & sync |
+| Pro (default) | *The good stuff, no clutter.* | Adds editing and approving, Capture, Symbol, Architecture, Files, Sessions, Call log, Stats, Usage, Index & sync and Settings |
 | Hardcore | *Every switch, every wire. You asked for it.* | Everything: Tools and the raw data of every answer |
 
 A mode only hides things; what a connection is allowed to do is decided by the server. The mode is remembered in this browser.
@@ -200,6 +201,25 @@ A mode only hides things; what a connection is allowed to do is decided by the s
 - `ax-admin` can be installed as an app (the install button in the browser's address bar), so it opens in its own window.
 
 Every page belongs to the environment it was opened for. If another window switches `ax-admin` to a different environment, a page that still shows the old one refuses to run anything and reloads.
+
+## Settings
+
+The **Settings** page changes the settings of the project on the server. They apply to every agent that connects to that environment.
+
+| Section | Settings |
+|---|---|
+| Agent output | MCP output, context budget, timezone for log timestamps |
+| Reviews | Language of the comments an agent posts on a pull request |
+| Ship | Target branch, test runner, index scope |
+| PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
+| Status | Read-only: the environment and its embeddings model |
+| This browser | The experience mode. It is kept in the browser; nothing is sent to the server |
+
+An edited row is marked as modified and a bar shows how many changes are unsaved. **Save changes** sends them in one call. If the server refuses a value, nothing is saved and the row says why. **Discard** drops the edits, and the arrow on a row sets it back to its default. Leaving the page with unsaved changes asks first; choosing **Leave** drops them.
+
+The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
+
+Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installs, plugins, the vault mount, passkeys, users, clients and tokens, sharing, policy sync and the Command Center theme.
 
 ## Give a key the admin grant
 

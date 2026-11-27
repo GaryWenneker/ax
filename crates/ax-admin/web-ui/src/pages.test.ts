@@ -85,3 +85,13 @@ test('a page the mode hides falls back to the first visible page', () => {
   const pages = visiblePages(CONTEXT, 'novice');
   assert.equal(pageFromHash('#/code/symbol', pages), 'overview');
 });
+
+test('Settings needs ax_settings and at least Pro mode', () => {
+  assert.equal(visiblePages([...CONTEXT, 'ax_logs']).some((p) => p.id === 'system-settings'), false);
+  assert.deepEqual(visiblePages(['ax_settings']).map((p) => p.id), ['system-settings', 'tools']);
+  assert.deepEqual(visiblePages(['ax_settings'], 'pro').map((p) => p.id), ['system-settings']);
+  assert.deepEqual(visiblePages(['ax_settings'], 'novice').map((p) => p.id), []);
+  assert.equal(hasAdminAccess(['ax_settings']), true);
+  assert.equal(hashFor('system-settings'), '#/system/settings');
+  assert.equal(routeFromHash('#/system/settings', visiblePages(['ax_settings'])).page, 'system-settings');
+});

@@ -13,6 +13,7 @@ import { LogsPage } from './logs';
 import { UsagePage } from './usage';
 import { OverviewPage } from './overview';
 import { PolicyPage } from './policy';
+import { SettingsPage } from './settings';
 import { SpecsPage } from './specs';
 import { ToolsPage } from './tools';
 
@@ -31,6 +32,7 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'policy-specs': return <SpecsPage tools={tools} />;
     case 'shared-capture': return <CapturePage tools={tools} />;
     case 'system-operations': return <OperationsPage tools={tools} />;
+    case 'system-settings': return <SettingsPage />;
     case 'code-files': return <FilesPage />;
     case 'activity-usage': return <UsagePage tools={tools} />;
     case 'activity-logs': return <LogsPage />;
