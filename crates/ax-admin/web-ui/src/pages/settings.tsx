@@ -375,7 +375,7 @@ export function SettingsPage() {
                   <button type="button" className={`stg-nav-item${selected ? ' stg-nav-item--selected' : ''}`} aria-current={selected ? 'true' : undefined} onClick={() => { setFilter(''); setSection(item.id); }}>
                     <Codicon name={item.icon} className="stg-nav-icon" />
                     <span className="stg-nav-label">{item.label}</span>
-                    {item.count > 0 && <span className="stg-nav-count" aria-label={unsavedLabel(item.count)}>{item.count}</span>}
+                    {item.count > 0 && <span className="stg-nav-count" aria-label={unsavedLabel(item.count)}><Codicon name="edit" className="badge-icon" />{item.count}</span>}
                   </button>
                 </li>
               );

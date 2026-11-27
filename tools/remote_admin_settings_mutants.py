@@ -35,7 +35,7 @@ MUTANTS = [
     ("a branch name may contain spaces", TOOL, "c.is_whitespace() || ", "", LIB, "."),
     ("null does not clear the budget", TOOL, 'context.remove("budgetTokens");', "", LIB, "."),
     ("settings are offered without the admin grant", SERVER, 'const CONTEXT_TOOLS: &[&str] = &[', 'const CONTEXT_TOOLS: &[&str] = &[\n    "ax_settings",', REMOTE, "."),
-    ("settings are described as read-only", SERVER, ' | "ax_policy_capture" | "ax_settings"', ' | "ax_policy_capture"', REMOTE, "."),
+    ("settings are described as read-only", SERVER, '| "ax_policy_capture"\n                            | "ax_settings"', '| "ax_policy_capture"', REMOTE, "."),
     ("every setting is sent, changed or not", MODEL, ".filter((key) => draft[key] !== server[key])", ".filter(() => true)", NODE, UI),
     ("a dependent row is always shown", MODEL, "return !def.when || draft[def.when.key] === def.when.equals;", "return true;", NODE, UI),
     ("a number outside the range passes the check", MODEL, "value < min || value > max", "value < min && value > max", NODE, UI),

@@ -115,11 +115,12 @@
 .stg-nav-item--selected .stg-nav-icon { color: var(--stg-accent-text); }
 .stg-nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stg-nav-count {
-  min-width: 18px; height: 16px; padding: 0 5px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border: 1px solid var(--stg-warn); color: var(--stg-text);
-  font-size: 11px; font-variant-numeric: tabular-nums;
+  height: 16px; padding: 0 6px; border-radius: 0;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  border: 1px solid var(--stg-warn); background: transparent; color: #cccccc;
+  font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums;
 }
+.stg-nav-count .badge-icon { font-size: 12px; color: var(--stg-warn); }
 
 .stg-panel { min-width: 0; padding: 20px 24px 24px; overflow-y: auto; }
 .stg-panel > section + section { margin-top: 28px; }
