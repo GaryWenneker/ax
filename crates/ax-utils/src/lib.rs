@@ -8,6 +8,7 @@ pub mod memory;
 pub mod mutex;
 pub mod paths;
 pub mod process;
+pub mod scan_rules;
 pub mod security;
 pub mod text_encoding;
 

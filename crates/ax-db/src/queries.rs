@@ -1326,6 +1326,16 @@ impl QueryBuilder {
         Ok(rows.into_iter().map(|r| r.into_file()).collect())
     }
 
+    /// Whether the index holds a `files` row for this exact path.
+    pub async fn file_row_exists(&self, path: &str) -> Result<bool, AxError> {
+        let hit: Option<i64> = sqlx::query_scalar("SELECT 1 FROM files WHERE path = ? LIMIT 1")
+            .bind(path)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| self.sql_err(e))?;
+        Ok(hit.is_some())
+    }
+
     pub async fn clear_all(&self) -> Result<(), AxError> {
         sqlx::query("DELETE FROM edges WHERE source NOT GLOB 'ax-replica/*'")
             .execute(&self.pool)

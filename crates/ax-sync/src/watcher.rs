@@ -190,16 +190,18 @@ fn now_ms() -> i64 {
 }
 
 pub(crate) fn pending_path_is_kept(root: &std::path::Path, rel: &str) -> bool {
-    if rel.is_empty() || rel.contains("/.ax/") || rel.starts_with(".ax/") || rel == ".ax" {
+    // Same name rules as the full scan (`.git`, `.ax`, other dot dirs, build
+    // dirs), so a path the scan would never take does not become pending.
+    if !ax_utils::scan_rules::keep_rel_path(rel) {
         return false;
     }
-    for segment in rel.split('/') {
-        if matches!(
-            segment,
-            "target" | "target-dev" | "node_modules" | "dist" | ".git"
-        ) {
-            return false;
-        }
+    if rel.split('/').any(|segment| segment == "target-dev") {
+        return false;
+    }
+    // A linked worktree nested in the project is a second copy of the tree.
+    let mut probe = std::collections::HashMap::new();
+    if ax_utils::scan_rules::inside_nested_worktree(root, rel, &mut probe) {
+        return false;
     }
     let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
     let _ = builder.add(root.join(".gitignore"));
@@ -313,6 +315,65 @@ mod tests {
             pending.iter().all(|p| !p.path.starts_with(".ax/")),
             "files under .ax/ must not become pending: {pending:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn edits_under_git_dir_never_become_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join(".git/gk")).unwrap();
+        std::fs::create_dir_all(root.join(".git/objects/fc")).unwrap();
+        std::fs::write(root.join(".git/config"), "[core]\n").unwrap();
+        let mut w = FileWatcher::new(root.clone());
+        w.start(WatcherOptions::default()).await.unwrap();
+
+        std::fs::write(root.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+        std::fs::write(root.join(".git/gk/config"), "[gk]\n").unwrap();
+        std::fs::write(root.join(".git/objects/fc/4062f0e1"), "blob").unwrap();
+        // A real edit too, so we know the watcher saw the burst.
+        std::fs::write(root.join("hello.ts"), "export const x = 1;\n").unwrap();
+
+        let mut pending = Vec::new();
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            pending = w.get_pending_files().await;
+            if pending.iter().any(|p| p.path == "hello.ts") {
+                break;
+            }
+        }
+        w.stop().await;
+        assert!(
+            pending.iter().any(|p| p.path == "hello.ts"),
+            "watcher should still record real edits: {pending:?}"
+        );
+        assert!(
+            pending
+                .iter()
+                .all(|p| p.path != ".git" && !p.path.starts_with(".git/")),
+            "files under .git/ must not become pending: {pending:?}"
+        );
+    }
+
+    #[test]
+    fn scan_name_rules_apply_to_pending_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        for rel in [
+            ".git/gk/config",
+            ".git/logs/refs/heads/main",
+            ".claude/worktrees/w/src/lib.rs",
+            "node_modules/x/index.js",
+            "vendor/lib.go",
+        ] {
+            assert!(!pending_path_is_kept(dir.path(), rel), "{rel}");
+        }
+        assert!(pending_path_is_kept(dir.path(), ".scripts/wcag/Triage.cs"));
+
+        std::fs::create_dir_all(dir.path().join("wt/src")).unwrap();
+        std::fs::write(dir.path().join("wt/.git"), "gitdir: /r/.git/worktrees/wt\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("sub/src")).unwrap();
+        std::fs::write(dir.path().join("sub/.git"), "gitdir: ../.git/modules/sub\n").unwrap();
+        assert!(!pending_path_is_kept(dir.path(), "wt/src/dup.rs"));
+        assert!(pending_path_is_kept(dir.path(), "sub/src/vendored.rs"));
     }
 
     #[test]

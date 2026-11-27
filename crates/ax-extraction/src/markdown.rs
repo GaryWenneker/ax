@@ -377,9 +377,7 @@ fn scan_doc_files(project_root: &Path, exclude: &[String]) -> Vec<ScannedDoc> {
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
-        .filter_entry(|e| {
-            crate::orchestrator::keep_scan_entry_name(&e.file_name().to_string_lossy())
-        })
+        .filter_entry(crate::orchestrator::keep_scan_entry)
         .build();
     let mut files = Vec::new();
     for entry in walker.flatten() {

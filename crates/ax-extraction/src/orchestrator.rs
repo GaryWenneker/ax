@@ -17,32 +17,21 @@ use crate::generated_detection::is_generated;
 use crate::grammars::{extension_map, language_for_extension};
 use crate::parse_pool::{ParsePool, ParseTask};
 
-/// Path segments always skipped during scan (even when not gitignored).
-const BUILTIN_SKIP_DIRS: &[&str] = &[
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    ".git",
-    "vendor",
-    "tmp",
-    "temp",
-    ".ax",
-    ".fastembed_cache",
-];
-
-/// Dot-directories that still contain project source. `ignore` `.hidden(true)`
-/// would skip the whole tree (e.g. `.scripts/wcag`).
-const INDEXED_DOT_DIRS: &[&str] = &[".scripts"];
+use ax_utils::scan_rules::BUILTIN_SKIP_DIRS;
 
 pub(crate) fn keep_scan_entry_name(name: &str) -> bool {
-    if BUILTIN_SKIP_DIRS.contains(&name) {
+    ax_utils::scan_rules::keep_entry_name(name)
+}
+
+/// `filter_entry` for every project walk: the name rules, plus no descent into
+/// a linked git worktree nested below the root (a second copy of the tree).
+pub(crate) fn keep_scan_entry(e: &ignore::DirEntry) -> bool {
+    if !keep_scan_entry_name(&e.file_name().to_string_lossy()) {
         return false;
     }
-    if name.starts_with('.') {
-        return INDEXED_DOT_DIRS.contains(&name);
-    }
-    true
+    !(e.depth() > 0
+        && e.file_type().is_some_and(|t| t.is_dir())
+        && ax_utils::scan_rules::is_linked_worktree(e.path()))
 }
 
 /// A narrow, explicit allowlist: these files have useful exact-source context
@@ -206,7 +195,7 @@ impl ExtractionOrchestrator {
             .git_ignore(true)
             .git_global(true)
             .git_exclude(true)
-            .filter_entry(|e| keep_scan_entry_name(&e.file_name().to_string_lossy()))
+            .filter_entry(keep_scan_entry)
             .build();
         let ext_map = extension_map();
         let plugin_exts = ax_plugins::load_plugins(&self.project_root).extensions();
@@ -561,8 +550,31 @@ impl ExtractionOrchestrator {
         let mut manifest_count = 0;
         let ext_map = extension_map();
         let plugin_exts = ax_plugins::load_plugins(&self.project_root).extensions();
+        // Callers (the file watcher, source resync, damage repair) hand us paths
+        // the scan never saw. Apply the scan's rules here too, or `.git`
+        // internals and ignored build output get a `files` row of their own.
+        let exclude_matcher = build_exclude_matcher(&self.project_root, &opts.exclude);
+        let mut gitignore = GitignoreCache::new(&self.project_root);
+        let mut worktree_dirs = HashMap::new();
         for file_path in file_paths {
             let rel = file_path.replace('\\', "/");
+            let rel = rel.strip_prefix("./").unwrap_or(&rel).to_string();
+            if !ax_utils::scan_rules::keep_rel_path(&rel)
+                || should_skip_path(&rel, exclude_matcher.as_ref())
+                || gitignore.is_ignored(&rel)
+                || ax_utils::scan_rules::inside_nested_worktree(
+                    &self.project_root,
+                    &rel,
+                    &mut worktree_dirs,
+                )
+            {
+                // A row an older binary let in is dropped the next time its
+                // path comes by, instead of living on until a full sync.
+                if queries.file_row_exists(&rel).await? {
+                    queries.clear_file(&rel).await?;
+                }
+                continue;
+            }
             let full_path = self.project_root.join(&rel);
             if !full_path.is_file() {
                 continue;
@@ -796,6 +808,72 @@ fn build_exclude_matcher(project_root: &Path, patterns: &[String]) -> Option<Git
         }
     }
     builder.build().ok()
+}
+
+/// Gitignore checks for single paths, matching what the scan's walker applies:
+/// every `.gitignore` from the path's directory up to the project root (the
+/// deepest decisive match wins), then `.git/info/exclude`. Matchers are cached
+/// per directory so a batch of paths reads each file once.
+struct GitignoreCache {
+    root: PathBuf,
+    by_dir: HashMap<PathBuf, Option<Gitignore>>,
+    info_exclude: Option<Gitignore>,
+}
+
+impl GitignoreCache {
+    fn new(root: &Path) -> Self {
+        let exclude = root.join(".git").join("info").join("exclude");
+        let info_exclude = exclude.is_file().then(|| {
+            let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
+            let _ = builder.add(&exclude);
+            builder.build().ok()
+        });
+        Self {
+            root: root.to_path_buf(),
+            by_dir: HashMap::new(),
+            info_exclude: info_exclude.flatten(),
+        }
+    }
+
+    fn matcher(&mut self, dir: &Path) -> Option<&Gitignore> {
+        self.by_dir
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| {
+                let file = dir.join(".gitignore");
+                if !file.is_file() {
+                    return None;
+                }
+                let (gi, _err) = Gitignore::new(&file);
+                Some(gi)
+            })
+            .as_ref()
+    }
+
+    fn is_ignored(&mut self, rel: &str) -> bool {
+        let full = self.root.join(rel);
+        let mut dir = full.parent().map(Path::to_path_buf);
+        while let Some(d) = dir {
+            if !d.starts_with(&self.root) {
+                break;
+            }
+            if let Some(gi) = self.matcher(&d) {
+                let m = gi.matched_path_or_any_parents(&full, false);
+                if m.is_ignore() {
+                    return true;
+                }
+                if m.is_whitelist() {
+                    return false;
+                }
+            }
+            if d == self.root {
+                break;
+            }
+            dir = d.parent().map(Path::to_path_buf);
+        }
+        self.info_exclude
+            .as_ref()
+            .is_some_and(|gi| gi.matched_path_or_any_parents(&full, false).is_ignore())
+    }
 }
 
 fn should_skip_path(rel: &str, exclude: Option<&Gitignore>) -> bool {
