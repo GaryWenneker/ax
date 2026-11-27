@@ -118,7 +118,7 @@ export const PAGES: readonly PageDef[] = [
   { id: 'activity-stats', mode: 'pro', label: 'Stats', icon: 'pulse', section: 'code', group: 'activity', path: '/activity/stats', tools: ['ax_status', 'ax_cache_status'], hint: 'Index size, languages and caches' },
   { id: 'activity-usage', mode: 'pro', label: 'Usage', icon: 'dashboard', section: 'independence', group: 'activity', path: '/activity/usage', tools: ['ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice'], hint: 'Budget, cost and savings' },
   { id: 'system-operations', mode: 'pro', label: 'Index & sync', icon: 'server-process', section: 'environment', group: 'system', path: '/system/operations', tools: ['ax_sync', 'ax_index', 'ax_policy_index'], hint: 'Re-index and reload policy' },
-  { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings'], hint: 'Project settings on the server' },
+  { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings', 'ax_access'], hint: 'Project settings, people and tokens' },
   { id: 'tools', mode: 'hardcore', label: 'Tools', icon: 'tools', section: 'system', group: 'system', path: '/tools', tools: [], hint: 'Run any tool' },
 ];
 

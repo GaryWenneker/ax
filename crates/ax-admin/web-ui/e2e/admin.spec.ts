@@ -444,6 +444,92 @@ test('settings: an admin changes project settings, sees what is unsaved, and is 
   await expect(nav(page).getByRole('link', { name: 'Tools', exact: true })).toBeVisible();
 });
 
+test('access: an admin adds a member and a client, sees a new token once, and takes it all back', async ({ page }) => {
+  // docs/specs/remote-admin-access/SPEC.md, slice A.
+  await page.goto('/#/system/settings');
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  await sections.getByRole('button', { name: 'Users & roles' }).click();
+  const team = page.getByRole('region', { name: 'Users & roles' });
+  await expect(team).toContainText('whole machine behind Alpha admin');
+
+  // The form says what is missing; an API key is no owner and cannot hand out ownership.
+  await team.getByRole('button', { name: 'Add member' }).click();
+  const add = page.getByRole('dialog', { name: 'Add member' });
+  await add.getByRole('button', { name: 'Add member' }).click();
+  await expect(add.getByRole('alert')).toHaveText('Enter a name.');
+  await add.getByLabel('Name').fill('Eve Example');
+  await expect(add.getByRole('checkbox', { name: 'Owner' })).toBeDisabled();
+  await add.getByRole('checkbox', { name: 'Admin' }).check();
+  await add.getByRole('button', { name: 'Add member' }).click();
+  await expect(add).toHaveCount(0);
+  const eve = team.locator('[data-member="Eve Example"]');
+  await expect(eve).toContainText('active');
+  await expect(eve.getByRole('checkbox', { name: 'Admin' })).toBeChecked();
+
+  // A role change is a draft until it is saved.
+  await eve.getByRole('checkbox', { name: 'Member', exact: true }).uncheck();
+  await eve.getByRole('button', { name: 'Save roles' }).click();
+  await expect(eve.getByRole('button', { name: 'Save roles' })).toHaveCount(0);
+  await expect(eve.getByRole('checkbox', { name: 'Member', exact: true })).not.toBeChecked();
+
+  // A client for her, and its token: shown once.
+  await sections.getByRole('button', { name: 'Clients & tokens' }).click();
+  const clients = page.getByRole('region', { name: 'Clients & tokens' });
+  await clients.getByRole('button', { name: 'Add client' }).click();
+  const addClient = page.getByRole('dialog', { name: 'Add client' });
+  await addClient.getByLabel('Name').fill('Eve CLI');
+  await addClient.getByLabel('Application').selectOption('cli');
+  await addClient.getByLabel('Member').selectOption({ label: 'Eve Example' });
+  await addClient.getByRole('button', { name: 'Add client' }).click();
+  const card = clients.locator('[data-client="Eve CLI"]');
+  await expect(card).toContainText('CLI · Eve Example');
+  await expect(card.getByRole('checkbox', { name: 'memory:write' })).toBeChecked();
+  await expect(card).toContainText('No token issued.');
+  await card.getByRole('button', { name: 'Issue token' }).click();
+  const shown = page.getByRole('dialog', { name: 'New token for Eve CLI' });
+  await expect(shown).toContainText('It is shown once');
+  const token = await shown.getByRole('textbox', { name: 'New token' }).inputValue();
+  expect(token).toMatch(/^axc_[0-9a-f]{64}$/);
+  await shot(page, 'ax-admin-access-token');
+  await shown.getByRole('button', { name: 'I have stored it' }).click();
+  await expect(shown).toHaveCount(0);
+  // Afterwards only its first characters exist anywhere in the page or its storage.
+  await expect(card.getByRole('list', { name: 'Tokens of Eve CLI' })).toContainText(`${token.slice(0, 12)}…`);
+  expect(await page.content()).not.toContain(token);
+  expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain(token);
+  await page.reload();
+  await sections.getByRole('button', { name: 'Clients & tokens' }).click();
+  await expect(card.getByRole('list', { name: 'Tokens of Eve CLI' })).toContainText('active');
+  expect(await page.content()).not.toContain(token);
+  await shot(page, 'ax-admin-access-clients');
+
+  // Revoking asks first and names the environment; Cancel changes nothing.
+  await card.getByRole('button', { name: 'Revoke', exact: true }).click();
+  const revoke = page.getByRole('dialog', { name: 'Revoke this token?' });
+  await expect(revoke).toContainText('lose access to Alpha admin at once');
+  await revoke.getByRole('button', { name: 'Cancel' }).click();
+  await expect(card.getByRole('list', { name: 'Tokens of Eve CLI' })).toContainText('active');
+  await card.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await revoke.getByRole('button', { name: 'Revoke token' }).click();
+  await expect(card.getByRole('list', { name: 'Tokens of Eve CLI' })).toContainText('revoked');
+  await expect(card.getByRole('button', { name: 'Rotate' })).toBeDisabled();
+
+  // Replication: nothing has registered in this sandbox.
+  await sections.getByRole('button', { name: 'Replication' }).click();
+  await expect(page.getByRole('region', { name: 'Replication' })).toContainText('No node has registered.');
+
+  // Removing the member takes her client along.
+  await sections.getByRole('button', { name: 'Users & roles' }).click();
+  await eve.getByRole('button', { name: 'Remove' }).click();
+  const remove = page.getByRole('dialog', { name: 'Remove Eve Example?' });
+  await expect(remove).toContainText('This cannot be undone.');
+  await remove.getByRole('button', { name: 'Remove member' }).click();
+  await expect(eve).toHaveCount(0);
+  await sections.getByRole('button', { name: 'Clients & tokens' }).click();
+  await expect(clients.getByRole('list', { name: 'Clients' })).toBeVisible();
+  await expect(card).toHaveCount(0);
+});
+
 test('E6, E9: every operation asks first, runs on the environment, and its new code is found there only', async ({ page }) => {
   // New code appears in the alpha project on the server.
   writeFileSync(join(ALPHA_DIR, 'added.rs'), 'pub fn added_while_testing() -> u32 { 7 }\n');

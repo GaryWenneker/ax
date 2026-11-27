@@ -32,7 +32,7 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'policy-specs': return <SpecsPage tools={tools} />;
     case 'shared-capture': return <CapturePage tools={tools} />;
     case 'system-operations': return <OperationsPage tools={tools} />;
-    case 'system-settings': return <SettingsPage />;
+    case 'system-settings': return <SettingsPage tools={tools} />;
     case 'code-files': return <FilesPage />;
     case 'activity-usage': return <UsagePage tools={tools} />;
     case 'activity-logs': return <LogsPage />;

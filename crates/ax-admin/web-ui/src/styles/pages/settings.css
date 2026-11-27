@@ -2,7 +2,8 @@
    design system tokens (styles/design.css); the fallbacks only keep the page
    readable if a token is ever renamed. */
 
-.stg {
+/* The names live on the root: dialogs are drawn outside the page element. */
+:root {
   --stg-bg: var(--bg, #1e1e1e);
   --stg-panel: var(--bg-panel, #1e1e1e);
   --stg-side: var(--bg-side, #181818);
@@ -24,7 +25,9 @@
   --stg-danger: var(--danger, #f14c4c);
   --stg-ok: var(--ok, #3fb950);
   --stg-mono: var(--font-mono, ui-monospace, Menlo, Consolas, monospace);
+}
 
+.stg {
   color: var(--stg-text);
 }
 /* The page scrolls as a whole: no part gives up height to another. */
@@ -281,3 +284,63 @@
   .stg-switch-track, .stg-switch-thumb, .stg-row::before { transition: none; }
   .stg-spinner { animation-duration: 2s; }
 }
+
+/* ---------- Access: users, clients, tokens, nodes ---------- */
+.stg-nav-group {
+  display: block; margin: 12px 10px 4px;
+  font-family: var(--stg-mono); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--stg-dim);
+}
+.stg-btn--danger { border-color: color-mix(in srgb, var(--stg-danger) 55%, var(--stg-line-hi)); color: var(--stg-hi); }
+.stg-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--stg-danger) 16%, transparent); border-color: var(--stg-danger); }
+
+.acc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.acc-wide { margin-top: 14px; }
+.acc-wide strong { color: var(--stg-hi); font-weight: 600; }
+.stg-panel .stg-banner + .stg-banner { margin-top: 8px; }
+.acc-list { list-style: none; padding: 0; margin-top: 14px; display: flex; flex-direction: column; gap: 12px; }
+.acc-card {
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 16px; border: 1px solid var(--stg-line); border-radius: var(--stg-radius); background: var(--stg-side);
+}
+.acc-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.acc-card-title { min-width: 0; }
+.acc-card-title h3 { font-family: var(--stg-display); font-size: 16px; font-weight: 600; color: var(--stg-hi); overflow-wrap: anywhere; }
+.acc-card-title p { margin-top: 2px; color: var(--stg-dim); overflow-wrap: anywhere; }
+.acc-sub { display: flex; align-items: baseline; gap: 10px; font-size: 13px; font-weight: 600; color: var(--stg-hi); }
+.acc-sub span { font-weight: 400; font-size: 12px; color: var(--stg-dim); }
+.acc-meta { font-size: 12px; color: var(--stg-dim); }
+.acc-empty { color: var(--stg-dim); }
+li.acc-empty { padding: 24px 4px; }
+
+.acc-checks { display: flex; flex-wrap: wrap; gap: 6px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.acc-check {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border: 1px solid var(--stg-line-hi); border-radius: 999px;
+  color: var(--stg-text); cursor: pointer; user-select: none;
+  transition: border-color var(--t-fast, 140ms) var(--stg-ease), background-color var(--t-fast, 140ms) var(--stg-ease);
+}
+.acc-check input { accent-color: var(--stg-accent); margin: 0; }
+.acc-check:has(input:focus-visible) { outline: 2px solid var(--stg-accent-text); outline-offset: 2px; }
+.acc-check--on { border-color: var(--stg-accent-text); background: color-mix(in srgb, var(--stg-accent) 10%, transparent); color: var(--stg-hi); }
+.acc-check:has(input:disabled) { opacity: 0.55; cursor: default; }
+
+.acc-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.acc-actions--end { justify-content: flex-end; }
+.acc-spacer { flex: 1; }
+
+.acc-tokens { list-style: none; padding: 0; display: flex; flex-direction: column; }
+.acc-tokens li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid var(--stg-line); }
+.acc-tokens code { font-size: 12px; color: var(--stg-hi); }
+.acc-tokens .acc-meta { flex: 1; min-width: 140px; }
+
+.acc-form { display: flex; flex-direction: column; gap: 14px; padding: var(--card-pad-y, 14px) var(--card-pad-x, 18px); color: var(--stg-text); }
+.acc-form label, .acc-form-label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--stg-text); }
+.acc-token { display: flex; gap: 8px; padding: var(--card-pad-y, 14px) var(--card-pad-x, 18px) 6px; }
+.acc-token .stg-input { flex: 1; }
+.acc-token + .stg-panel-about { padding: 0 var(--card-pad-x, 18px) var(--card-pad-y, 14px); color: var(--stg-dim); }
+
+@media (max-width: 820px) {
+  .stg-nav-group { display: none; }
+  .acc-token { flex-direction: column; }
+}
+@media (prefers-reduced-motion: reduce) { .acc-check { transition: none; } }

@@ -171,7 +171,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
 | | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | One-screen dashboard: savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend, and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation; tokens and cost; the busiest tools and savings advice |
 | System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
-| | Settings | `ax_settings` (admin) | Project settings on the server: agent output, review language, ship and PR provider; and the experience mode of this browser |
+| | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship and PR provider. Access: users and roles, clients and tokens, replication nodes. And the experience mode of this browser |
 | | Tools | always | Every tool the server offers, with a form built from its input schema |
 
 Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the access level of the active connection: read, write or admin. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
@@ -213,13 +213,28 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Ship | Target branch, test runner, index scope |
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
 | Status | Read-only: the environment and its embeddings model |
+| Users & roles | Members, their roles, add, disable, enable, remove |
+| Clients & tokens | Applications per member, their permissions, issue, rotate and revoke tokens |
+| Replication | Trusted nodes: block, allow re-enrollment, remove |
 | This browser | The experience mode. It is kept in the browser; nothing is sent to the server |
 
 An edited row is marked as modified and a bar shows how many changes are unsaved. **Save changes** sends them in one call. If the server refuses a value, nothing is saved and the row says why. **Discard** drops the edits, and the arrow on a row sets it back to its default. Leaving the page with unsaved changes asks first; choosing **Leave** drops them.
 
+### Access
+
+The three Access sections manage the access database of the machine behind the environment. A change there applies to **every project on that host**, and each section says so.
+
+They appear for a connection with the admin grant, and for a client token that carries `admin:team`, `admin:clients` or `admin:nodes` (then only the sections its scopes name). Unlike the project settings, these actions apply at once; the ones that take access away ask first and name the environment.
+
+- A new token is shown once, in a dialog with **Copy**. Ax keeps only a hash, so it cannot be shown again; afterwards the page shows its first characters. The admin never stores it.
+- Only an owner can give the owner role or change an owner. A connection made with an API key is no member, so it cannot.
+- The last active owner, your own member and the client you are connected with cannot be disabled, removed or revoked from here.
+
+Setting this Ax up as a replication Primary or Replica, member passwords and passkeys stay in the Command Center on the machine.
+
 The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
 
-Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installs, plugins, the vault mount, passkeys, users, clients and tokens, sharing, policy sync and the Command Center theme.
+Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installs, plugins, the vault mount, passkeys and member passwords, replication setup, sharing, policy sync and the Command Center theme.
 
 ## Give a key the admin grant
 

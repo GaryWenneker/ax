@@ -20,10 +20,13 @@ TOOL = "crates/ax-mcp/src/settings_tool.rs"
 SERVER = "crates/ax-mcp/src/remote/server.rs"
 MODEL = f"{UI}/src/settingsModel.ts"
 GUARD = f"{UI}/src/leaveGuard.ts"
+ACCESS = "crates/ax-mcp/src/access_tool.rs"
+ACCESS_MODEL = f"{UI}/src/accessModel.ts"
 
 LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "settings_tool"]
 REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin"]
-NODE = ["node", "--experimental-strip-types", "--test", "src/settingsModel.test.ts", "src/leaveGuard.test.ts", "src/pages.test.ts"]
+NODE = ["node", "--experimental-strip-types", "--test", "src/settingsModel.test.ts", "src/leaveGuard.test.ts", "src/pages.test.ts", "src/accessModel.test.ts"]
+ACCESS_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "access_tool"]
 
 # (name, file, original text, mutated text, command, working directory)
 MUTANTS = [
@@ -36,6 +39,21 @@ MUTANTS = [
     ("null does not clear the budget", TOOL, 'context.remove("budgetTokens");', "", LIB, "."),
     ("settings are offered without the admin grant", SERVER, 'const CONTEXT_TOOLS: &[&str] = &[', 'const CONTEXT_TOOLS: &[&str] = &[\n    "ax_settings",', REMOTE, "."),
     ("settings are described as read-only", SERVER, '| "ax_policy_capture"\n                            | "ax_settings"', '| "ax_policy_capture"', REMOTE, "."),
+    # Access (docs/specs/remote-admin-access/SPEC.md, slice A)
+    ("anyone may give or change ownership", ACCESS, "if touches_owner && !actor.is_owner() {", "if false && touches_owner && !actor.is_owner() {", ACCESS_LIB, "."),
+    ("a credential that is no member counts as an owner", ACCESS, "self.role == Some(MemberRole::Owner)", "self.role != Some(MemberRole::Admin)", ACCESS_LIB, "."),
+    ("a caller may disable its own member", ACCESS, 'if status == "disabled" && actor.member_id.as_deref() == Some(id) {', 'if false && status == "disabled" && actor.member_id.as_deref() == Some(id) {', ACCESS_LIB, "."),
+    ("a caller may revoke the client it is connected with", ACCESS, "if actor.client_id.as_deref() == Some(client_id) {", "if false && actor.client_id.as_deref() == Some(client_id) {", ACCESS_LIB, "."),
+    ("members are managed without admin:team", ACCESS, 'a if a.starts_with("members.") => Some((TEAM, actor.team)),', 'a if a.starts_with("members.") => Some((TEAM, true)),', ACCESS_LIB, "."),
+    ("tokens are managed without admin:clients", ACCESS, "Some((CLIENTS, actor.clients))", "Some((CLIENTS, true))", ACCESS_LIB, "."),
+    ("a denial is not recorded as a denial", ACCESS, '"authorization.denied",\n            "scope",', '"authorization.checked",\n            "scope",', ACCESS_LIB, "."),
+    ("a status change resets the roles", ACCESS, "access::update_member_roles(pool, id, &current.roles, status)", "access::update_member_roles(pool, id, &[MemberRole::Member], status)", ACCESS_LIB, "."),
+    ("the tool is offered to every client token", ACCESS, "        self.team || self.clients || self.nodes\n", "        true\n", REMOTE, "."),
+    ("the tool is offered without the admin grant", SERVER, "None => admin.then(|| crate::access_tool::Actor::project_admin(principal.id.clone())),", "None => Some(crate::access_tool::Actor::project_admin(principal.id.clone())),", REMOTE, "."),
+    ("an owner's row is open to everyone", ACCESS_MODEL, "return !isOwner(member) || info.caller.role === 'owner';", "return true;", NODE, UI),
+    ("a client may carry any scope", ACCESS_MODEL, "return info.roles.find((r) => r.id === member?.role)?.scopes ?? [];", "return info.scopes;", NODE, UI),
+    ("the last owner can be removed", ACCESS_MODEL, "return isOwner(member) && member.active && !members.some(", "return false && isOwner(member) && member.active && !members.some(", NODE, UI),
+    ("a member can be left without a role", ACCESS_MODEL, "if (next.length === 0) return [...current];", "", NODE, UI),
     ("every setting is sent, changed or not", MODEL, ".filter((key) => draft[key] !== server[key])", ".filter(() => true)", NODE, UI),
     ("a dependent row is always shown", MODEL, "return !def.when || draft[def.when.key] === def.when.equals;", "return true;", NODE, UI),
     ("a number outside the range passes the check", MODEL, "value < min || value > max", "value < min && value > max", NODE, UI),

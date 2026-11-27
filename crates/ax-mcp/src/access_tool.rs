@@ -832,6 +832,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(member_of(&out, &ada)["status"], json!("disabled"));
+        assert_eq!(member_of(&out, &ada)["roles"], json!(["readonly"]));
         // Changing roles keeps the status; changing the status keeps the roles.
         let out = call(
             &f,

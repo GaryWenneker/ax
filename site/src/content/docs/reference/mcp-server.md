@@ -77,6 +77,7 @@ Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror hig
 | `ax_specs` | The project's specs and plans: list, read revisions, save a draft, approve (see [Specs](#specs-ax_specs)) |
 | `ax_logs` | Read-only MCP call log of this project, newest first: time, tool, transport, outcome, duration, response size and the savings estimate (`savingsEligible`, `tokensSaved`, `counterfactualFiles`, `counterfactualTokens`, `counterfactualExactFiles`; `replicaOrigin` for a row copied from another machine). Numbers only: no arguments or result bodies. `limit` (default 100, maximum 500), `before` (the previous page's `nextBefore`) and `tool` (only that tool) are optional |
 | `ax_settings` | Read or change the project settings an admin manages. `action: "get"` (default) returns every value with its schema (type, allowed values, default, group). `action: "set"` with `values` changes only the keys it names. One invalid value fails the whole call and nothing is written. Keys: `ui.verbose_mcp`, `context.budgetTokens`, `ui.timezone`, `reviews.commentLanguage`, `ship.target_branch`, `quality_gate.tests.runner`, `quality_gate.index_mode`, `remote.provider` and `remote.azure_devops.org`, `.project`, `.repo_id`, `.token_env`. The token setting holds the name of an environment variable, never the token. |
+| `ax_access` | Remote MCP only. Manage who may use this Ax machine: members and roles, client applications and scopes, client tokens, and replication nodes (see [Access](#access-ax_access)) |
 
 `ax_sync` is **not** in this list — it is advertised by default, because `prefer-mcp-ops` requires agents to call it after edits rather than running `ax sync` in a shell.
 
@@ -96,7 +97,7 @@ ax_settings({ "action": "set", "values": { "ship.target_branch": "main", "review
 
 ### Management tools over remote MCP
 
-The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs` and `ax_settings`, whatever `AX_MCP_TOOLS` is set to. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
+The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings` and `ax_access`, whatever `AX_MCP_TOOLS` is set to. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
 
 ## Policy tools
 
@@ -167,6 +168,37 @@ ax_memory_manage({ "action": "list", "kind": "decision", "enabled": true, "limit
 ax_memory_manage({ "action": "get", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff" })
 ax_memory_manage({ "action": "update", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff", "title": "Use WAL mode", "tags": ["sqlite"] })
 ax_memory_manage({ "action": "forget", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff" })
+```
+
+### Access: `ax_access`
+
+`ax_access` manages the access database of the machine (`~/.ax/global.db`): it applies to **every project on that host**, not only to the project of the connection. It exists only on the remote MCP server.
+
+It is offered to a credential with the project admin grant, and to a client token (`axc_…`) that carries at least one of `admin:team`, `admin:clients` or `admin:nodes`. A client token gets only the areas its scopes name, and no other admin tool.
+
+| Area | Actions | Client scope |
+|---|---|---|
+| | `describe` (default): what this credential may manage, and the role, scope and client type catalog | any of the three |
+| Members | `members.list`, `members.add`, `members.set_roles`, `members.set_status`, `members.remove` | `admin:team` |
+| Clients | `clients.list`, `clients.add`, `clients.set_scopes`, `clients.revoke` | `admin:clients` |
+| Tokens | `tokens.issue`, `tokens.rotate`, `tokens.revoke` | `admin:clients` |
+| Nodes | `nodes.list`, `nodes.block`, `nodes.allow_reenrollment`, `nodes.remove` | `admin:nodes` |
+
+Rules the server enforces:
+
+- A token is returned once, by `tokens.issue` or `tokens.rotate`. No later call returns it; lists show its first characters.
+- The last active owner cannot be disabled, removed or lose the owner role.
+- Only an owner gives the owner role or changes an owner, an owner's clients or their tokens. An API key or OAuth subject is no member and never counts as an owner.
+- Client scopes cannot exceed what the member's role allows.
+- A client token cannot disable or remove its own member, and cannot revoke, or rotate the tokens of, the client it is connected with.
+- Every change and every refusal for a missing scope is written to the audit table, with the member and client of a token, or the key id or subject of another credential.
+
+```text
+ax_access({})
+ax_access({ "action": "members.add", "display_name": "Ada", "roles": ["member"] })
+ax_access({ "action": "clients.add", "member_id": "<member id>", "display_name": "Ada's laptop", "client_type": "cli", "scopes": ["context:read", "memory:read"] })
+ax_access({ "action": "tokens.issue", "client_id": "<client id>" })
+ax_access({ "action": "tokens.revoke", "id": "<token id>" })
 ```
 
 ### Sessions: `ax_sessions`

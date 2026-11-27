@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ApiError, callTool } from '../api';
+import { ApiError, callTool, type Tool } from '../api';
+import { parseInfo, type AccessInfo } from '../accessModel';
 import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -12,6 +13,7 @@ import {
 import { useMode, useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { PageHero, PageShell } from '../ui/Layout';
+import { AccessPanel, accessSections, type AccessSection } from './settingsAccess';
 import '../styles/pages/settings.css';
 
 const STATUS = 'status';
@@ -28,7 +30,7 @@ type Load =
 /** Settings that stay on the machine itself, so nobody looks for them here. */
 const LOCAL_ONLY: readonly { icon: string; label: string; why: string }[] = [
   { icon: 'device-desktop', label: 'IDEs, plugins and the vault mount', why: 'They install or mount things on that machine.' },
-  { icon: 'shield', label: 'Passkeys, users, clients and tokens', why: 'Credentials are issued next to the server, not over this connection.' },
+  { icon: 'shield', label: 'Passkeys, member passwords and replication setup', why: 'They protect the Command Center login or start services on that machine.' },
   { icon: 'broadcast', label: 'Sharing and policy sync', why: 'They start and stop services on that machine.' },
   { icon: 'color-mode', label: 'Command Center appearance', why: 'It belongs to the Command Center in that browser.' },
 ];
@@ -202,12 +204,18 @@ function BrowserPanel({ locked }: { locked: boolean }) {
   );
 }
 
-export function SettingsPage() {
+const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, warnings: [] };
+
+export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
+  // A credential may have the project settings, the access tools, or both.
+  const hasSettings = tools.some((tool) => tool.name === 'ax_settings');
+  const hasAccess = tools.some((tool) => tool.name === 'ax_access');
   const connection = useActiveConnection();
   const { id: connectionId, changed: connectionChanged } = connection;
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [draft, setDraft] = useState<Record<string, SettingValue>>({});
-  const [section, setSection] = useState('agent');
+  const [section, setSection] = useState(hasSettings ? 'agent' : '');
+  const [access, setAccess] = useState<AccessInfo | null>(null);
   const [filter, setFilter] = useState('');
   const [saving, setSaving] = useState(false);
   const [serverProblems, setServerProblems] = useState<Record<string, string>>({});
@@ -232,6 +240,10 @@ export function SettingsPage() {
 
   const fetchSettings = useCallback(async () => {
     const mine = ++ticket.current;
+    if (!hasSettings) {
+      setLoad({ state: 'ready', data: NO_SETTINGS });
+      return;
+    }
     setLoad({ state: 'loading' });
     try {
       const result = await run({});
@@ -249,7 +261,20 @@ export function SettingsPage() {
     } catch (e) {
       if (mine === ticket.current) setLoad({ state: 'error', message: e instanceof Error ? e.message : 'The settings could not be loaded.' });
     }
-  }, [run]);
+  }, [run, hasSettings]);
+
+  // What this credential may manage under Access; the sections follow from it.
+  useEffect(() => {
+    if (!hasAccess) {
+      setAccess(null);
+      return undefined;
+    }
+    let current = true;
+    callTool(connectionId, 'ax_access', {})
+      .then((result) => { if (current && !result.isError) setAccess(parseInfo(result.structuredContent)); })
+      .catch(() => { if (current) setAccess(null); });
+    return () => { current = false; };
+  }, [hasAccess, connectionId]);
 
   useEffect(() => {
     void fetchSettings();
@@ -367,16 +392,26 @@ export function SettingsPage() {
       <Row key={def.key} def={def} value={draft[def.key] ?? null} saved={server[def.key] ?? null} problem={problemOf(def.key)} onChange={(value) => change(def.key, value)} />
     ));
   const found = query ? sections.map((s) => ({ ...s, defs: s.defs.filter((def) => matches(def, query) && isVisible(def, draft)) })).filter((s) => s.defs.length > 0) : [];
-  const current = sections.find((s) => s.section.id === section);
   const countIn = (defs: readonly SettingDef[]) => defs.filter((def) => changed.includes(def.key)).length;
+  const accessItems = accessSections(access);
+  const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
+    ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
+    ...(hasSettings ? [{ id: STATUS, label: 'Status', icon: 'pulse', count: 0 }] : []),
+    ...accessItems.map((item, index) => ({ ...item, count: 0, ...(index === 0 ? { group: 'Access' } : {}) })),
+    { id: BROWSER, label: 'This browser', icon: 'browser', count: 0, ...(accessItems.length > 0 ? { group: 'Interface' } : {}) },
+  ];
+  // Without project settings the page opens on the first section there is.
+  const shownSection = navItems.some((item) => item.id === section) ? section : navItems[0]?.id ?? BROWSER;
+  const accessSection = accessItems.find((item) => item.id === shownSection)?.id as AccessSection | undefined;
+  const current = sections.find((entry) => entry.section.id === shownSection);
 
   return (
     <PageShell className={`stg${dirty ? ' stg--dirty' : ''}`}>
       <PageHero
         eyebrow="Environment"
         title="Settings"
-        subtitle={`Project settings of ${connection.name}. A change applies on the server, for every agent that connects to it.`}
-        actions={(
+        subtitle={hasSettings ? `Project settings of ${connection.name}. A change applies on the server, for every agent that connects to it.` : `Who may use ${connection.name}, and how this interface looks.`}
+        actions={hasSettings && (
           <dl className="stg-tally" aria-label="Summary">
             <div><dt>Settings</dt><dd>{schema.length}</dd></div>
             <div><dt>Customised</dt><dd>{schema.filter((def) => server[def.key] !== def.default).length}</dd></div>
@@ -391,15 +426,16 @@ export function SettingsPage() {
 
       <div className="stg-body">
         <nav className="stg-nav" aria-label="Settings sections">
-          <label className="stg-filter">
+          {hasSettings && <label className="stg-filter">
             <Icon name="search" />
             <input type="search" placeholder="Filter settings" aria-label="Filter settings" value={filter} onChange={(e) => setFilter(e.target.value)} />
-          </label>
+          </label>}
           <ul className="stg-nav-list">
-            {[...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })), { id: STATUS, label: 'Status', icon: 'pulse', count: 0 }, { id: BROWSER, label: 'This browser', icon: 'browser', count: 0 }].map((item) => {
-              const selected = !query && item.id === section;
+            {navItems.map((item) => {
+              const selected = !query && item.id === shownSection;
               return (
                 <li key={item.id}>
+                  {item.group && <span className="stg-nav-group">{item.group}</span>}
                   <button type="button" className={`stg-nav-item${selected ? ' stg-nav-item--selected' : ''}`} aria-current={selected ? 'true' : undefined} onClick={() => { setFilter(''); setSection(item.id); }}>
                     <Icon name={item.icon} className="stg-nav-icon" />
                     <span className="stg-nav-label">{item.label}</span>
@@ -421,13 +457,15 @@ export function SettingsPage() {
                 <div className="stg-rows">{rows(s.defs)}</div>
               </section>
             ))
-          ) : section === BROWSER ? (
+          ) : accessSection && access ? (
+            <AccessPanel key={accessSection} section={accessSection} info={access} />
+          ) : shownSection === BROWSER ? (
             <section aria-label="This browser">
               <h2 className="stg-panel-title"><Icon name="browser" /> This browser</h2>
               <p className="stg-panel-about">How much of Ax this interface shows you.</p>
               <BrowserPanel locked={dirty} />
             </section>
-          ) : section === STATUS || !current ? (
+          ) : shownSection === STATUS || !current ? (
             <section aria-label="Status">
               <h2 className="stg-panel-title"><Icon name="pulse" /> Status</h2>
               <p className="stg-panel-about">What this environment reports. Nothing here can be changed.</p>

@@ -95,3 +95,8 @@ test('Settings needs ax_settings and at least Pro mode', () => {
   assert.equal(hashFor('system-settings'), '#/system/settings');
   assert.equal(routeFromHash('#/system/settings', visiblePages(['ax_settings'])).page, 'system-settings');
 });
+
+test('Settings is also offered to a credential that only manages access', () => {
+  assert.deepEqual(visiblePages(['ax_access'], 'pro').map((p) => p.id), ['system-settings']);
+  assert.equal(PAGES.find((p) => p.id === 'system-settings')?.tools.includes('ax_access'), true);
+});
