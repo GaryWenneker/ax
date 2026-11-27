@@ -494,7 +494,11 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
 pub const BUDGET_WRITE_ACTIONS: &[&str] = &["set"];
 
 async fn budget_tool(ax: &Ax, params: Value) -> Result<Value, String> {
-    match params.get("action").and_then(Value::as_str).unwrap_or("check") {
+    match params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("check")
+    {
         "check" => {}
         "set" => return budget_set(ax.project_root(), &params),
         other => return Err(format!("unknown action {other:?}: use check or set")),
@@ -545,7 +549,10 @@ fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
     let number = |key: &str| -> Result<Option<f64>, String> {
         match params.get(key) {
             None | Some(Value::Null) => Ok(None),
-            Some(v) => v.as_f64().map(Some).ok_or_else(|| format!("{key} must be a number")),
+            Some(v) => v
+                .as_f64()
+                .map(Some)
+                .ok_or_else(|| format!("{key} must be a number")),
         }
     };
     let enabled = match params.get("enabled") {
@@ -577,14 +584,20 @@ fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
         && patch.usd_per_eur.is_none()
         && patch.working_days.is_none()
     {
-        return Err("set needs at least one of monthly, currency, usdPerEur, workingDays, enabled".into());
+        return Err(
+            "set needs at least one of monthly, currency, usdPerEur, workingDays, enabled".into(),
+        );
     }
     ax_usage::validate_budget_patch(&patch)?;
     let path = ax_usage::save_project_budget(root, &patch)?;
     let settings = ax_usage::load_settings(Some(root));
     let mut note = String::new();
-    if settings.enabled && settings.currency == ax_usage::Currency::Eur && !ax_usage::fx_known(&settings) {
-        note = "The budget is in EUR without usdPerEur, so spend (in USD) is not compared with it.".into();
+    if settings.enabled
+        && settings.currency == ax_usage::Currency::Eur
+        && !ax_usage::fx_known(&settings)
+    {
+        note = "The budget is in EUR without usdPerEur, so spend (in USD) is not compared with it."
+            .into();
     }
     let amount = match settings.currency {
         ax_usage::Currency::Usd => format!("${:.2}", settings.monthly),
@@ -5304,7 +5317,12 @@ mod tests {
             json!({"action": "set", "enabled": "yes"}),
             json!({"action": "drop"}),
         ] {
-            assert!(ToolHandler::call_tool(&mut ax, "ax_budget", bad.clone()).await.is_err(), "{bad}");
+            assert!(
+                ToolHandler::call_tool(&mut ax, "ax_budget", bad.clone())
+                    .await
+                    .is_err(),
+                "{bad}"
+            );
         }
         assert!(!dir.path().join("ax.json").exists());
         std::fs::write(dir.path().join("ax.json"), r#"{"name":"keep"}"#).unwrap();
@@ -5321,9 +5339,13 @@ mod tests {
         assert_eq!(saved["settings"]["enabled"], json!(true));
         let text = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
         assert!(text.contains("\"keep\""), "{text}");
-        let off = ToolHandler::call_tool(&mut ax, "ax_budget", json!({"action": "set", "enabled": false}))
-            .await
-            .unwrap();
+        let off = ToolHandler::call_tool(
+            &mut ax,
+            "ax_budget",
+            json!({"action": "set", "enabled": false}),
+        )
+        .await
+        .unwrap();
         assert_eq!(off["settings"]["enabled"], json!(false));
         assert_eq!(off["settings"]["monthly"], json!(75.5));
     }
@@ -5333,7 +5355,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
-        let empty = ToolHandler::call_tool(&mut ax, "ax_specs", json!({})).await.unwrap();
+        let empty = ToolHandler::call_tool(&mut ax, "ax_specs", json!({}))
+            .await
+            .unwrap();
         assert_eq!(empty["specs"].as_array().map(Vec::len), Some(0));
         for bad in [
             json!({"action": "get", "id": "../x"}),
@@ -5343,7 +5367,12 @@ mod tests {
             json!({"action": "approve", "id": "missing"}),
             json!({"action": "drop"}),
         ] {
-            assert!(ToolHandler::call_tool(&mut ax, "ax_specs", bad.clone()).await.is_err(), "{bad}");
+            assert!(
+                ToolHandler::call_tool(&mut ax, "ax_specs", bad.clone())
+                    .await
+                    .is_err(),
+                "{bad}"
+            );
         }
     }
 
@@ -5353,16 +5382,29 @@ mod tests {
         std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
         let plans = dir.path().join(".claude").join("plans");
         std::fs::create_dir_all(&plans).unwrap();
-        std::fs::write(plans.join("demo-plan.md"), "# Demo plan\n\nShip the admin.\n").unwrap();
+        std::fs::write(
+            plans.join("demo-plan.md"),
+            "# Demo plan\n\nShip the admin.\n",
+        )
+        .unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
-        let imported = ToolHandler::call_tool(&mut ax, "ax_specs", json!({"action": "import"})).await.unwrap();
+        let imported = ToolHandler::call_tool(&mut ax, "ax_specs", json!({"action": "import"}))
+            .await
+            .unwrap();
         assert_eq!(imported["imported"], json!(1));
-        let listed = ToolHandler::call_tool(&mut ax, "ax_specs", json!({})).await.unwrap();
+        let listed = ToolHandler::call_tool(&mut ax, "ax_specs", json!({}))
+            .await
+            .unwrap();
         let spec = &listed["specs"][0];
         let id = spec["id"].as_str().unwrap().to_string();
         let latest = spec["latestVersion"].as_i64().unwrap();
-        let got = ToolHandler::call_tool(&mut ax, "ax_specs", json!({"action": "get", "id": id})).await.unwrap();
-        assert!(got["revisions"][0]["body"].as_str().unwrap().contains("Ship the admin."));
+        let got = ToolHandler::call_tool(&mut ax, "ax_specs", json!({"action": "get", "id": id}))
+            .await
+            .unwrap();
+        assert!(got["revisions"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Ship the admin."));
         let saved = ToolHandler::call_tool(
             &mut ax,
             "ax_specs",
@@ -5372,11 +5414,17 @@ mod tests {
         .unwrap();
         let version = saved["version"].as_i64().unwrap();
         assert!(version > latest);
-        let approved = ToolHandler::call_tool(&mut ax, "ax_specs", json!({"action": "approve", "id": id, "version": version}))
+        let approved = ToolHandler::call_tool(
+            &mut ax,
+            "ax_specs",
+            json!({"action": "approve", "id": id, "version": version}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(approved["version"], json!(version));
+        let after = ToolHandler::call_tool(&mut ax, "ax_specs", json!({}))
             .await
             .unwrap();
-        assert_eq!(approved["version"], json!(version));
-        let after = ToolHandler::call_tool(&mut ax, "ax_specs", json!({})).await.unwrap();
         assert_eq!(after["specs"][0]["approvedVersion"], json!(version));
     }
 
@@ -5386,7 +5434,12 @@ mod tests {
             {"communityId": 1, "size": 5}, {"communityId": 2, "size": 50}, {"communityId": 3, "size": 9}
         ]});
         limit_communities(obj.as_object_mut().unwrap(), 2);
-        let ids: Vec<u64> = obj["communities"].as_array().unwrap().iter().map(|c| c["communityId"].as_u64().unwrap()).collect();
+        let ids: Vec<u64> = obj["communities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["communityId"].as_u64().unwrap())
+            .collect();
         assert_eq!(ids, vec![2, 3]);
         assert_eq!(obj["numCommunities"], json!(3));
         assert_eq!(obj["communitiesTruncated"], json!(true));

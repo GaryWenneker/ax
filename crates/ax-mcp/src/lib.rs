@@ -1,5 +1,6 @@
 //! MCP server for ax.
 
+pub mod access_tool;
 pub mod chat_session;
 pub mod context_budget;
 pub mod daemon;

@@ -409,6 +409,51 @@ async fn project_lock(state: &RemoteState, project: &str) -> Arc<tokio::sync::Rw
         .clone()
 }
 
+/// Who may use `ax_access`, and as what: a client token with at least one
+/// `admin:*` scope, or a credential with the project admin grant.
+fn access_actor(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> Option<crate::access_tool::Actor> {
+    match client {
+        Some(client) => Some(crate::access_tool::Actor::client(client)).filter(|actor| actor.any()),
+        None => admin.then(|| crate::access_tool::Actor::project_admin(principal.id.clone())),
+    }
+}
+
+/// Runs `ax_access` against the machine's access database. It does not go
+/// through the project engine, so its answer (which may hold a new token) is
+/// never written to a trace or the call log.
+async fn access_call(
+    id: Option<Value>,
+    actor: &crate::access_tool::Actor,
+    args: &Value,
+) -> Response {
+    let pool = match ax_global_db::global_db_path() {
+        Ok(path) => ax_global_db::open_and_init(&path).await.ok(),
+        Err(_) => None,
+    };
+    let Some(pool) = pool else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Access database unavailable",
+        );
+    };
+    let result = match crate::access_tool::access_tool(&pool, actor, args).await {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
 pub fn admin_tool_permitted(name: &str, admin: bool) -> bool {
     admin && ADMIN_TOOLS.contains(&name)
 }
@@ -436,6 +481,8 @@ fn client_tool_permitted(
         return true;
     };
     let scope = match name {
+        // Decided by `access_actor`: the admin:* scopes, not a context scope.
+        "ax_access" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -628,6 +675,27 @@ async fn post(
             .unwrap_or_else(|| json!({}));
         if !client_tool_permitted(client.as_ref(), &name, &args) {
             return error(StatusCode::FORBIDDEN, "Insufficient client scope");
+        }
+        if name == "ax_access" {
+            let Some(actor) = access_actor(&principal, client.as_ref(), admin) else {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            };
+            if !args.is_object() {
+                return rpc(
+                    request.id,
+                    Err(("Tool arguments must be an object", -32602)),
+                );
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return access_call(request.id, &actor, &args).await;
         }
         if admin_tool_permitted(&name, admin) {
             timeout = state.admin_timeout;
@@ -907,9 +975,12 @@ async fn post(
                 // An admin grant is the opt-in here, so take them from the full catalog.
                 tools.extend(crate::tools::ToolHandler::tool_definitions(ADMIN_TOOLS));
             }
+            if access_actor(&principal, client.as_ref(), admin).is_some() {
+                tools.push(crate::access_tool::definition());
+            }
             for tool in tools {
                 let name = tool["name"].as_str().unwrap_or("").to_owned();
-                let admin_tool = ADMIN_TOOLS.contains(&name.as_str());
+                let admin_tool = ADMIN_TOOLS.contains(&name.as_str()) || name == "ax_access";
                 let requires_write = WRITE_TOOLS.contains(&name.as_str())
                     || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
                 let policy_capture = name == "ax_policy_capture";
@@ -932,6 +1003,7 @@ async fn post(
                             | "ax_stash"
                             | "ax_policy_capture"
                             | "ax_settings"
+                            | "ax_access"
                     );
                 tool["annotations"] =
                     json!({"readOnlyHint":read_only,"destructiveHint":false,"openWorldHint":false});
@@ -1408,10 +1480,19 @@ mod client_scope_tests {
         assert!(admin_tool_permitted("ax_specs", true));
         assert!(!admin_tool_permitted("ax_specs", false));
         assert!(!tool_permitted("ax_specs", &json!({"action":"list"}), true));
-        for read in [json!({}), json!({"action":"list"}), json!({"action":"get"}), json!({"action":"plan"})] {
+        for read in [
+            json!({}),
+            json!({"action":"list"}),
+            json!({"action":"get"}),
+            json!({"action":"plan"}),
+        ] {
             assert!(!admin_call_mutates("ax_specs", &read), "{read}");
         }
-        for write in [json!({"action":"save"}), json!({"action":"approve"}), json!({"action":"import"})] {
+        for write in [
+            json!({"action":"save"}),
+            json!({"action":"approve"}),
+            json!({"action":"import"}),
+        ] {
             assert!(admin_call_mutates("ax_specs", &write), "{write}");
         }
         let reader = ax_global_db::access::ClientPrincipal {
@@ -1420,8 +1501,16 @@ mod client_scope_tests {
             role: ax_global_db::access::MemberRole::Readonly,
             scopes: vec!["share:read".into()],
         };
-        assert!(client_tool_permitted(Some(&reader), "ax_specs", &json!({"action":"get"})));
-        assert!(!client_tool_permitted(Some(&reader), "ax_specs", &json!({"action":"approve"})));
+        assert!(client_tool_permitted(
+            Some(&reader),
+            "ax_specs",
+            &json!({"action":"get"})
+        ));
+        assert!(!client_tool_permitted(
+            Some(&reader),
+            "ax_specs",
+            &json!({"action":"approve"})
+        ));
     }
 
     #[test]
@@ -1432,6 +1521,9 @@ mod client_scope_tests {
         for read in [json!({}), json!({"action":"check"})] {
             assert!(!admin_call_mutates("ax_budget", &read), "{read}");
         }
-        assert!(admin_call_mutates("ax_budget", &json!({"action":"set","monthly":50})));
+        assert!(admin_call_mutates(
+            "ax_budget",
+            &json!({"action":"set","monthly":50})
+        ));
     }
 }

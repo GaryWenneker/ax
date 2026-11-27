@@ -36,6 +36,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_sessions",
     "ax_specs",
     "ax_settings",
+    "ax_access",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -79,6 +80,8 @@ fn isolate_usage_db() {
     ONCE.call_once(|| {
         let dir = tempfile::tempdir().unwrap().keep();
         std::env::set_var("AX_USAGE_DB", dir.join("usage.db"));
+        // Members, clients and tokens of these tests stay out of the real ~/.ax/global.db.
+        std::env::set_var("AX_GLOBAL_DB", dir.join("global.db"));
         std::env::remove_var("AX_MCP_TOOLS");
     });
 }
@@ -393,6 +396,7 @@ async fn e2_admin_tools_are_described_as_admin_scoped_without_project_arguments(
     assert_eq!(read_only("ax_index"), json!(false));
     assert_eq!(read_only("ax_sync"), json!(false));
     assert_eq!(read_only("ax_settings"), json!(false));
+    assert_eq!(read_only("ax_access"), json!(false));
 }
 
 #[tokio::test]
@@ -2053,4 +2057,271 @@ async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
     .await;
     assert_eq!(body["error"]["code"], json!(-32602), "{body}");
     assert!(!beta.join(".ax/ship.toml").exists());
+}
+
+/// docs/specs/remote-admin-access/SPEC.md, slice A: who may list and call `ax_access`.
+#[tokio::test]
+async fn access_is_managed_with_the_admin_grant_or_a_client_token_with_admin_scopes() {
+    use ax_global_db::access;
+    let (_dir, app) = fixture().await;
+    let db = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let structured = |body: &Value| body["result"]["structuredContent"].clone();
+
+    // Without the admin grant the tool is not offered and not callable.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_access".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"members.list"}),
+            json!({"action":"members.add","display_name":"Mallory","roles":["admin"]}),
+        ] {
+            let (status, body) =
+                call(&app, "alpha", secret, &session, "ax_access", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+    assert!(!access::list_members(&db)
+        .await
+        .unwrap()
+        .iter()
+        .any(|m| m.display_name == "Mallory"));
+
+    // The project admin grant manages all three areas, but is no owner.
+    assert!(tool_names(&app, "alpha", ADMIN_KEY)
+        .await
+        .contains(&"ax_access".to_string()));
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_access", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"team":true,"clients":true,"nodes":true}),
+        "{body}"
+    );
+    assert_eq!(structured(&body)["caller"]["label"], json!("key:adm"));
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"action":"members.add","display_name":"Boss","roles":["owner"]}),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert_eq!(
+        text(&body),
+        "Only an owner can assign ownership or change an owner"
+    );
+
+    // The member id must be a subject of the project for its tokens to connect.
+    let _ = access::create_member(&db, "ann", "Ann Admin", None, access::MemberRole::Admin).await;
+    let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_access", json!({"action":"clients.add","member_id":"ann","display_name":"Ann's CLI","client_type":"cli","scopes":["context:read","admin:clients"]})).await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let manager = structured(&body)["id"].as_str().unwrap().to_string();
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"action":"tokens.issue","client_id":manager}),
+    )
+    .await;
+    let manager_token = structured(&body)["credential"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(manager_token.starts_with("axc_"), "{body}");
+    assert!(text(&body).contains("shown once"));
+    assert!(
+        !text(&body).contains(&manager_token),
+        "the text part must not repeat the token"
+    );
+
+    // No later answer returns the token again.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"action":"clients.list"}),
+    )
+    .await;
+    assert!(!body.to_string().contains(&manager_token));
+    assert!(structured(&body)["credentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["token_prefix"] == manager_token[..12]));
+
+    // A client token with admin:clients: offered, and limited to that area.
+    assert!(tool_names(&app, "alpha", &manager_token)
+        .await
+        .contains(&"ax_access".to_string()));
+    for admin_tool in ["ax_index", "ax_settings", "ax_logs"] {
+        assert!(
+            !tool_names(&app, "alpha", &manager_token)
+                .await
+                .contains(&admin_tool.to_string()),
+            "{admin_tool}"
+        );
+    }
+    let client_session = open(&app, "alpha", &manager_token).await;
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_access",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"team":false,"clients":true,"nodes":false}),
+        "{body}"
+    );
+    assert_eq!(structured(&body)["caller"]["role"], json!("admin"));
+    let (status, body) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_access",
+        json!({"action":"members.list"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["isError"], json!(true));
+    assert_eq!(
+        text(&body),
+        "This credential may not use members.list: it needs admin:team"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_access",
+        json!({"action":"clients.list"}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    // It cannot cut off its own client, and it still gets no other admin tool.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_access",
+        json!({"action":"clients.revoke","id":manager}),
+    )
+    .await;
+    assert_eq!(
+        text(&body),
+        "You cannot revoke the client you are connected with"
+    );
+    let (status, _) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_settings",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // A client token without an admin scope: not offered, not callable.
+    let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_access", json!({"action":"clients.add","member_id":"ann","display_name":"Ann's reader","client_type":"cursor","scopes":["context:read"]})).await;
+    let reader = structured(&body)["id"].as_str().unwrap().to_string();
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"action":"tokens.issue","client_id":reader}),
+    )
+    .await;
+    let reader_token = structured(&body)["credential"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!tool_names(&app, "alpha", &reader_token)
+        .await
+        .contains(&"ax_access".to_string()));
+    let reader_session = open(&app, "alpha", &reader_token).await;
+    let (status, body) = call(
+        &app,
+        "alpha",
+        &reader_token,
+        &reader_session,
+        "ax_access",
+        json!({"action":"clients.list"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "Tool is unavailable remotely");
+
+    // Revoking the manager's client stops its token at once.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"action":"clients.revoke","id":manager}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let (status, _) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_access",
+        json!({"action":"clients.list"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Every change above is in the audit trail under the key that made it.
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT event_type, details FROM security_audit_log WHERE details LIKE '%key:adm%' ORDER BY rowid")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    let events: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(
+        events,
+        [
+            "client.created",
+            "client.token_issued",
+            "client.created",
+            "client.token_issued",
+            "client.revoked"
+        ]
+    );
+    for secret in [&manager_token, &reader_token] {
+        assert!(!format!("{rows:?}").contains(secret.as_str()));
+    }
+    // The project path cannot be chosen by the caller here either.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"projectPath":"/elsewhere"}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
 }
