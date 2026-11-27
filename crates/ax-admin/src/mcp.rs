@@ -28,6 +28,7 @@ pub const ADMIN_TOOLS: &[&str] = &[
     "ax_budget",
     "ax_optimization_advice",
     "ax_logs",
+    "ax_settings",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -503,7 +504,7 @@ mod tests {
     fn admin_tools_get_ten_minutes_and_other_tools_do_not() {
         let limits = Limits::default();
         assert_eq!(ADMIN_CALL_TIMEOUT, Duration::from_secs(600));
-        assert_eq!(ADMIN_TOOLS.len(), 9);
+        assert_eq!(ADMIN_TOOLS.len(), 10);
         for tool in ADMIN_TOOLS {
             assert_eq!(limits.call_timeout(tool), ADMIN_CALL_TIMEOUT, "{tool}");
         }

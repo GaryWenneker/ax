@@ -35,6 +35,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_policy_manage",
     "ax_sessions",
     "ax_specs",
+    "ax_settings",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -391,6 +392,7 @@ async fn e2_admin_tools_are_described_as_admin_scoped_without_project_arguments(
     assert_eq!(read_only("ax_files"), json!(true));
     assert_eq!(read_only("ax_index"), json!(false));
     assert_eq!(read_only("ax_sync"), json!(false));
+    assert_eq!(read_only("ax_settings"), json!(false));
 }
 
 #[tokio::test]
@@ -1958,4 +1960,97 @@ async fn m4_non_admins_cannot_see_sessions_and_other_projects_never_show() {
         let (_, body) = sessions(&app, ADMIN_KEY, json!({"action":"get","id":foreign})).await;
         assert!(text(&body).contains("session not found"), "{body}");
     }
+}
+
+/// docs/specs/remote-admin-settings/SPEC.md, behaviors 1-4 and 9-11 over HTTP.
+#[tokio::test]
+async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
+    let (dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_settings", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(
+        got["settings"]["ship.target_branch"],
+        json!("main"),
+        "{body}"
+    );
+    assert_eq!(got["schema"].as_array().map(Vec::len), Some(12), "{body}");
+
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_settings",
+        json!({"action":"set","values":{"ship.target_branch":"develop","reviews.commentLanguage":"nl"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["changed"],
+        json!(["reviews.commentLanguage", "ship.target_branch"]),
+        "{body}"
+    );
+    let alpha = dir.path().join("alpha");
+    let beta = dir.path().join("beta");
+    assert!(std::fs::read_to_string(alpha.join(".ax/ship.toml"))
+        .unwrap()
+        .contains("target_branch = \"develop\""));
+    assert!(std::fs::read_to_string(alpha.join("ax.json"))
+        .unwrap()
+        .contains("\"commentLanguage\": \"nl\""));
+    assert!(!beta.join(".ax/ship.toml").exists());
+    assert!(!beta.join("ax.json").exists());
+
+    // A wrong value is a tool error that names the key, and nothing is written.
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_settings",
+        json!({"action":"set","values":{"ship.target_branch":"x","quality_gate.index_mode":"sometimes"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(
+        text(&body).contains("quality_gate.index_mode must be one of"),
+        "{body}"
+    );
+    assert!(std::fs::read_to_string(alpha.join(".ax/ship.toml"))
+        .unwrap()
+        .contains("target_branch = \"develop\""));
+
+    // Without the admin grant neither action runs.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"set","values":{"ship.target_branch":"hacked"}}),
+        ] {
+            let (status, body) =
+                call(&app, "alpha", secret, &session, "ax_settings", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+    assert!(std::fs::read_to_string(alpha.join(".ax/ship.toml"))
+        .unwrap()
+        .contains("target_branch = \"develop\""));
+    // The project is the connection's own: a path argument is refused.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_settings",
+        json!({"projectPath": beta, "action":"set","values":{"ship.target_branch":"elsewhere"}}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    assert!(!beta.join(".ax/ship.toml").exists());
 }

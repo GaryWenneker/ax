@@ -22,6 +22,7 @@ pub mod remote;
 pub mod replication_credentials;
 pub mod request_context;
 pub mod server;
+pub mod settings_tool;
 pub mod smart_output;
 pub mod staleness;
 pub mod tool_filter;

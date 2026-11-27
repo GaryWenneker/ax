@@ -68,6 +68,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_policy_manage",
     "ax_sessions",
     "ax_specs",
+    "ax_settings",
 ];
 /// Admin tools that change the project. They run alone on the project and take
 /// an index slot. `ax_policy_manage` reads with `action=get` and is then not one;
@@ -926,7 +927,11 @@ async fn post(
                     && !ADMIN_MUTATING_TOOLS.contains(&name.as_str())
                     && !matches!(
                         name.as_str(),
-                        "ax_session" | "ax_durable" | "ax_stash" | "ax_policy_capture"
+                        "ax_session"
+                            | "ax_durable"
+                            | "ax_stash"
+                            | "ax_policy_capture"
+                            | "ax_settings"
                     );
                 tool["annotations"] =
                     json!({"readOnlyHint":read_only,"destructiveHint":false,"openWorldHint":false});
