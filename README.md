@@ -33,8 +33,11 @@ curl -fsSL https://getax.wenneker.io/install.sh | sh
 # Windows (PowerShell)
 irm https://getax.wenneker.io/install.ps1 | iex
 
-# Linux sandboxes and containers (headless CLI + MCP build)
+# Headless ax (CLI + MCP server): Linux, macOS, WSL2, sandboxes and containers
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
+
+# Headless ax on Windows (PowerShell)
+irm https://getax.wenneker.io/install-slim.ps1 | iex
 
 # ax-admin: separate admin application for a remote Ax (macOS / Linux; Windows: install-admin.ps1)
 curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
@@ -97,9 +100,9 @@ The site is the product guide. This README follows that map.
 - [Token savings](https://getax.wenneker.io/guides/token-savings/)
 - [Smart Output](https://getax.wenneker.io/guides/smart-output/)
 - [Standalone server and replicas](https://getax.wenneker.io/guides/standalone-ax/)
-- [Headless Linux build](https://getax.wenneker.io/guides/headless-linux/) — a smaller CLI + MCP binary for sandboxes and containers (`slim/`)
+- [Headless ax](https://getax.wenneker.io/guides/headless-ax/) — a smaller CLI + MCP binary for Linux, macOS, Windows, WSL2, sandboxes and containers (`slim/`)
 - [Remote MCP and OAuth](https://getax.wenneker.io/guides/remote-mcp/)
-- [Remote admin (ax-admin)](https://getax.wenneker.io/guides/remote-admin/) — a standalone interface that manages any Ax, also the headless build, through its remote MCP address
+- [Remote admin (ax-admin)](https://getax.wenneker.io/guides/remote-admin/) — a standalone interface that manages any Ax, also headless ax, through its remote MCP address
 - [Expose Command Center with Cloudflare](https://getax.wenneker.io/guides/cloudflare/)
 - [Agent budget](https://getax.wenneker.io/guides/budget/)
 - [Pi integration](https://getax.wenneker.io/guides/pi/)

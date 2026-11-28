@@ -17,6 +17,9 @@ test('a pressed button gets one thin lap of light along its edge, on the homepag
   assert.match(css, new RegExp(`animation: ax-sheen-lap ${SHEEN_MS}ms [^;]* forwards;`));
   assert.match(css, /100% \{ --ax-sheen-angle: 360deg; opacity: 0; \}/);
   assert.doesNotMatch(css, /infinite/);
+  // Slow and smooth: a lap of at least 1.5 s on a symmetric ease-in-out curve.
+  assert.ok(SHEEN_MS >= 1500);
+  assert.match(css, /animation: ax-sheen-lap \d+ms cubic-bezier\(0\.37, 0, 0\.63, 1\) forwards;/);
   // Lighter than the frost border on dark; decorative, and on every device (the owner's
   // choice: also with "reduce motion" switched on, as on many phones).
   assert.match(css, /--ax-sheen-light: #e4f4f8;/);
@@ -49,4 +52,21 @@ test('on a light fill the light runs white, so it stays visible', () => {
   assert.equal(isLightFill('rgba(0, 0, 0, 0)'), false);
   assert.equal(isLightFill('rgba(136, 192, 208, 0.1)'), false);
   assert.match(read('src/styles/button-sheen.css'), /\.ax-sheen\[data-surface="fill"\] \{\s*--ax-sheen-light: #ffffff;/);
+});
+
+test('a button can be given the light by another script, for a press whose result shows elsewhere', () => {
+  const script = read('src/scripts/button-sheen.ts');
+  assert.match(script, /doc\.addEventListener\('ax:sheen', onRequest\)/);
+  assert.match(script, /doc\.removeEventListener\('ax:sheen', onRequest\)/);
+  // A requested light runs like a pressed one: on every device, not on a disabled button.
+  assert.match(script, /const play = \(target: HTMLElement\) => \{\s*if \(target\.matches\(':disabled'\)\) return;/);
+  // Phones: choosing a platform copies and closes the menu, so the copy light runs on the main button.
+  const download = read('src/scripts/minimal-download.ts');
+  assert.match(download, /openPanel\(false\);\s*copyCommand\(selected\);[\s\S]{0,300}main\.dispatchEvent\(new CustomEvent\('ax:sheen', \{ bubbles: true \}\)\)/);
+});
+
+test('the main install button gets the amber copy light only when it copies', () => {
+  assert.ok(SHEEN_COPY.includes('[data-ax-download]:not([data-ax-action="choose"])'));
+  assert.ok(!SHEEN_COPY.split(', ').includes('[data-ax-download]'));
+  assert.match(read('src/scripts/minimal-download.ts'), /main\.dataset\.axAction = os \? 'copy' : 'choose';/);
 });

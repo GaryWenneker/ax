@@ -13,7 +13,7 @@ const read = (...p: string[]) => readFileSync(join(...p), 'utf8');
 const job = JSON.parse(read(repo, 'slim', 'azure', 'azuredeploy.json'));
 const server = JSON.parse(read(repo, 'slim', 'azure', 'azuredeploy-server.json'));
 const docs = join(site, 'src', 'content', 'docs');
-const guide = read(docs, 'guides', 'headless-linux.md');
+const guide = read(docs, 'guides', 'headless-ax.md');
 const installation = read(docs, 'getting-started', 'installation.md');
 const byId = Object.fromEntries(cloudDeploys.map((d) => [d.id, d]));
 

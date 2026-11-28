@@ -186,6 +186,29 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Opens `path` for reading while other processes may be replacing it.
+///
+/// On Unix a replace never makes an open fail. On Windows an open that lands
+/// while the file is being replaced is refused with "Access is denied" (os
+/// error 5) for a moment; those refusals are retried like [`replace_file`]
+/// retries a refused replace. Any other error is returned at once.
+pub fn open_shared(path: &Path) -> io::Result<File> {
+    let mut attempt = 0u32;
+    loop {
+        match File::open(path) {
+            Err(error)
+                if cfg!(windows)
+                    && error.kind() == io::ErrorKind::PermissionDenied
+                    && attempt < REPLACE_RETRIES =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5 * u64::from(attempt)));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Moves a finished temporary file over `path`, like
 /// [`tempfile::NamedTempFile::persist`], but closes the file first and
 /// replaces through [`replace_file`], so concurrent readers and writers of
@@ -257,7 +280,7 @@ where
 /// Reads at most `max_bytes` from `path`; a larger file is an error
 /// (`InvalidData`) instead of an unbounded allocation.
 pub fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
+    let file = open_shared(path)?;
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)?;
@@ -499,30 +522,10 @@ mod tests {
         assert!(read_to_end_bounded(&b"abcd"[..], 3).is_err());
     }
 
-    /// Opens `path` for a reader racing writers that replace it. On Windows an
-    /// open can be refused for a moment while a replace of that very file is
-    /// under way (the old file is pending deletion); a real reader would try
-    /// again, so the test does too, for up to about two seconds.
-    fn open_while_replaced(path: &Path) -> File {
-        let mut attempt = 0u32;
-        loop {
-            match File::open(path) {
-                Err(error)
-                    if cfg!(windows)
-                        && error.kind() == io::ErrorKind::PermissionDenied
-                        && attempt < 100 =>
-                {
-                    attempt += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                other => return other.unwrap(),
-            }
-        }
-    }
-
     /// Writers replacing one file while readers keep opening it: every
-    /// replace succeeds (Windows refuses a plain replace of an open file) and
-    /// every read sees one whole version.
+    /// replace succeeds (Windows refuses a plain replace of an open file),
+    /// every open through `open_shared` succeeds (Windows refuses an open
+    /// during a replace for a moment) and every read sees one whole version.
     #[test]
     fn concurrent_replaces_and_reads_of_one_file_all_succeed() {
         let dir = tempfile::tempdir().unwrap();
@@ -551,7 +554,7 @@ mod tests {
                 scope.spawn(move || {
                     barrier.wait();
                     for _ in 0..200 {
-                        let mut file = open_while_replaced(path);
+                        let mut file = open_shared(path).unwrap();
                         let mut bytes = Vec::new();
                         file.read_to_end(&mut bytes).unwrap();
                         assert_eq!(bytes.len(), 4096, "a read saw a partial file");
