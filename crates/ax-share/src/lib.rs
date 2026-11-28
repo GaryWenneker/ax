@@ -11,10 +11,10 @@ pub use auth::microsoft::{
     write_ms_client_id_to_config, DeviceFlowStart, MicrosoftAuthStatus, MicrosoftTokenStore,
 };
 pub use config::{
-    git_token_store_path, load_share_config, load_share_config_with, project_config_path,
-    write_project_share_config, write_project_share_config_with, GithubShareConfig,
+    git_token_store_path, load_share_config, load_share_config_in, project_config_path, vault_key,
+    write_project_share_config, write_project_share_config_in, GithubShareConfig, KeyringVault,
     OneDriveShareConfig, ShareConfig, ShareContentConfig, ShareImportMode, ShareProvider,
-    DEFAULT_ONEDRIVE_SHARE_URL,
+    TokenVault, DEFAULT_ONEDRIVE_SHARE_URL,
 };
 pub use status::{
     load_status as load_share_status, save_status as save_share_status, ShareSyncStatus,

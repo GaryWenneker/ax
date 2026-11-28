@@ -36,10 +36,8 @@ pub async fn run_sync(
 
     let cache = share_cache_dir();
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-    let work = cache.join("work");
-    if work.exists() {
-        std::fs::remove_dir_all(&work).ok();
-    }
+    let run = RunDir::new(&cache)?;
+    let work = run.path().join("work");
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
 
     let (require_review, force) = config.import_mode.import_flags();
@@ -92,7 +90,7 @@ pub async fn run_sync(
     }
 
     if matches!(direction, SyncDirection::Push | SyncDirection::Both) {
-        push_to_remote(project_root, pool, &config).await?;
+        push_to_remote(project_root, pool, &config, run.path()).await?;
     }
 
     status.last_sync_at = Some(now_secs());
@@ -105,11 +103,9 @@ async fn push_to_remote(
     project_root: &Path,
     pool: &SqlitePool,
     config: &ShareConfig,
+    run_dir: &Path,
 ) -> Result<(), String> {
-    let cache = share_cache_dir().join("push");
-    if cache.exists() {
-        std::fs::remove_dir_all(&cache).ok();
-    }
+    let cache = run_dir.join("push");
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
 
     let pack_out = cache.join("policy").join("shared");
@@ -138,7 +134,7 @@ async fn push_to_remote(
             gitlab_api::push_gitlab_api(&config.github, &pack_out, memory_path.as_deref()).await?;
         }
         ShareProvider::Github => {
-            github::push_github(&config.github, &pack_out, memory_path.as_deref())?;
+            github::push_github(&config.github, &pack_out, memory_path.as_deref(), run_dir)?;
         }
     }
     Ok(())
@@ -147,7 +143,11 @@ async fn push_to_remote(
 /// The share config as shown to API clients: `github.hasToken` tells whether
 /// a git API token is stored; the token itself is never included.
 pub fn share_config_for_api(project_root: &Path) -> ShareConfig {
-    let mut config = load_share_config(project_root);
+    redacted_for_api(load_share_config(project_root))
+}
+
+/// `config` without its token, for API clients.
+pub fn redacted_for_api(mut config: ShareConfig) -> ShareConfig {
     config.github.token.clear();
     config
 }
@@ -229,5 +229,51 @@ mod provenance_tests {
             share_origin(&config),
             "OneDrive policy share configured remote"
         );
+    }
+}
+
+/// A scratch directory for one sync run (`<cache>/run-XXXXXX`), removed when
+/// dropped. Each run gets its own, so syncs of different projects, or of one
+/// project from two processes, never delete each other's files.
+pub(crate) struct RunDir {
+    dir: tempfile::TempDir,
+}
+
+impl RunDir {
+    pub(crate) fn new(cache: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(cache).map_err(|e| e.to_string())?;
+        let dir = tempfile::Builder::new()
+            .prefix("run-")
+            .tempdir_in(cache)
+            .map_err(|e| format!("create share scratch directory: {e}"))?;
+        Ok(Self { dir })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+#[cfg(test)]
+mod run_dir_tests {
+    use super::*;
+
+    /// Two syncs (two projects, or two processes) running at once must not
+    /// share, wipe or delete each other's scratch files.
+    #[test]
+    fn concurrent_runs_get_their_own_scratch_directories() {
+        let cache = tempfile::tempdir().unwrap();
+        let one = RunDir::new(cache.path()).unwrap();
+        std::fs::write(one.path().join("pulled.txt"), "one").unwrap();
+        let two = RunDir::new(cache.path()).unwrap();
+        assert_ne!(one.path(), two.path());
+        assert!(
+            one.path().join("pulled.txt").is_file(),
+            "run two wiped run one"
+        );
+        let gone = two.path().to_path_buf();
+        drop(two);
+        assert!(!gone.exists(), "a finished run leaves its scratch behind");
+        assert!(one.path().join("pulled.txt").is_file());
     }
 }

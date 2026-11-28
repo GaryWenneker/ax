@@ -97,21 +97,18 @@ Some managed/SSO-fronted GitLab instances (e.g. `gitlab.hosted-tools.com`) don't
 
 #### GitLab behind an SSO gate (no Bridge-style portal, no working git/SSH)
 
-If your GitLab instance forces SSH and git-HTTP through a browser SSO login (so a plain `git clone`/`push` can never authenticate headlessly) and has no separate SSH key portal like the above, add a personal or project access token instead. The token is kept on your machine in `~/.ax/auth/git-share.json`, keyed by the exact `repoUrl` from `ax.json`:
+If your GitLab instance forces SSH and git-HTTP through a browser SSO login (so a plain `git clone`/`push` can never authenticate headlessly) and has no separate SSH key portal like the above, add a personal or project access token instead. Enter it in the Command Center's policy share settings (**API token**), or send it as `github.token` with `PUT /api/policy/share/config`. ax keeps it in the operating system's credential store (macOS Keychain, Windows Credential Manager, or the Secret Service on Linux), keyed by this project and the `repoUrl`. It is never written to `ax.json` or to another plain-text file, and the settings API only reports whether one is set (`github.tokenSet: true`), never the token itself. The Command Center never shows a saved token again: you can only replace or remove it.
 
-```json
-{
-  "tokens": {
-    "https://gitlab.example.com/group/ax-org-policy.git": "<access token>"
-  }
-}
-```
+Tokens from older versions are picked up and moved:
 
-Create the file yourself and make it readable by you only (`chmod 600 ~/.ax/auth/git-share.json`). ax never writes the token to `ax.json`, which is usually committed. To remove the token, delete its line from the file.
+- A `token` under `share.github` in `ax.json` is moved into the credential store the first time the config is loaded, and removed from `ax.json` (the rest of the file is kept as it was).
+- A token in `~/.ax/auth/git-share.json` (keyed by `repoUrl`) is copied into the credential store for each project that uses that `repoUrl`. Once all those projects have synced, delete the file. Clearing the token in the Command Center also removes its entry from that file.
 
-A `token` under `share.github` in `ax.json` still works and wins over the stored one, but it then sits in a file that is usually committed. Prefer `~/.ax/auth/git-share.json`.
+When the credential store is not available (for example a Linux server without a Secret Service), ax still reads a token from those two older places and logs a warning once, but it refuses to save a new token rather than write it in plain text.
 
 When `token` is set (and `repoUrl` is http/https), ax uses GitLab's `/api/v4` REST API instead of raw git — no SSH key or git credential needed.
+
+Sync runs unattended. git and Git Credential Manager are told never to prompt (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, no stdin), so missing credentials fail the sync with git's error instead of waiting for input. Each git command is stopped after 5 minutes, and each HTTP request (OneDrive, Microsoft sign-in, GitLab API) after 10 seconds to connect or 60 seconds in all. Every sync works in its own scratch folder under `~/.ax/share/cache/run-…`, removed when the sync ends, so syncs of several projects at the same time do not disturb each other.
 
 ---
 
@@ -151,7 +148,7 @@ Edit the `share` block in `ax.json` with any editor. `ax policy share config` sh
 | `importMode` | `review` (stage pending), `merge` (apply without review), or `force` (overwrite conflicts) |
 | `autoSyncMinutes` | Sync interval hint in minutes (default `15`). The CLI does not sync on a timer: run `ax policy share sync` yourself or from a scheduler |
 | `content.rules` / `skills` / `memory` | Which remote artifacts to import |
-| `github.token` | Optional. GitLab personal/project access token, read from `~/.ax/auth/git-share.json`. When set on an http(s) `repoUrl`, sync uses that host's `/api/v4` REST API instead of raw `git` — for instances where SSH/git-HTTP is forced through SSO **and there's no separate SSH key/identity portal**. Leave it out to use normal `git` credentials. Do not set it for `gitlab.hosted-tools.com`, since that instance requires Bridge-managed SSH instead. |
+| `github.token` | Optional. GitLab personal/project access token, kept in the OS credential store (see above), never in `ax.json`. When set on an http(s) `repoUrl`, sync uses that host's `/api/v4` REST API instead of raw `git` — for instances where SSH/git-HTTP is forced through SSO **and there's no separate SSH key/identity portal**. Leave it out to use normal `git` credentials. Do not set it for `gitlab.hosted-tools.com`, since that instance requires Bridge-managed SSH instead. |
 
 Show this project's config:
 

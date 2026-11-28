@@ -121,14 +121,18 @@ pub struct GithubShareConfig {
     /// surface for automation (common on locked-down self-hosted GitLab).
     ///
     /// Accepted on input (settings API, or an older `ax.json`), but never
-    /// serialized: it is kept per repo URL in `~/.ax/auth/git-share.json`
-    /// (owner-only) and filled in when the config is loaded. An empty token
-    /// on save keeps the stored one.
+    /// serialized: it is kept in the OS credential store per project and
+    /// repo URL, and filled in when the config is loaded. An empty token on
+    /// save keeps the stored one.
     #[serde(default, skip_serializing)]
     pub token: String,
     /// Output only: a token is stored for `repo_url`.
     #[serde(default, skip_deserializing)]
     pub has_token: bool,
+    /// Output only: same as `has_token`, under the name the settings API
+    /// documents.
+    #[serde(default, skip_deserializing)]
+    pub token_set: bool,
     /// Input only: remove the stored token for `repo_url` on save.
     #[serde(default, skip_serializing)]
     pub clear_token: bool,
@@ -142,6 +146,7 @@ impl Default for GithubShareConfig {
             subpath: default_subpath(),
             token: String::new(),
             has_token: false,
+            token_set: false,
             clear_token: false,
         }
     }
@@ -223,24 +228,185 @@ fn read_share_section(path: &Path) -> Option<ShareConfigPatch> {
 }
 
 /// Load share config from project `ax.json` (defaults when missing), with the
-/// git API token from the user's token store.
+/// git API token from the OS credential store.
 pub fn load_share_config(project_root: &Path) -> ShareConfig {
-    load_share_config_with(project_root, &git_token_store_path())
+    load_share_config_in(project_root, &KeyringVault, &git_token_store_path())
 }
 
-/// [`load_share_config`] with an explicit token store file.
-pub fn load_share_config_with(project_root: &Path, token_store: &Path) -> ShareConfig {
-    let cfg = ShareConfig::default();
-    let mut cfg = match read_share_section(&project_root.join(CONFIG_FILENAME)) {
-        Some(local) => merge_share(cfg, local),
-        None => cfg,
+/// Where git API tokens are kept: the OS credential store in production.
+pub trait TokenVault {
+    /// `Ok(None)` when no token is stored; `Err` when the store is unavailable.
+    fn get(&self, key: &str) -> Result<Option<String>, String>;
+    fn set(&self, key: &str, token: &str) -> Result<(), String>;
+    /// Removing a token that is not there is not an error.
+    fn delete(&self, key: &str) -> Result<(), String>;
+}
+
+/// The OS credential store (macOS Keychain, Windows Credential Manager,
+/// Linux Secret Service).
+pub struct KeyringVault;
+
+const KEYRING_SERVICE: &str = "io.wenneker.ax.share";
+
+impl KeyringVault {
+    fn entry(key: &str) -> Result<keyring::Entry, String> {
+        let id = blake3::hash(key.as_bytes()).to_hex().to_string();
+        keyring::Entry::new(KEYRING_SERVICE, &id)
+            .map_err(|e| format!("OS credential store unavailable: {e}"))
+    }
+}
+
+impl TokenVault for KeyringVault {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        match Self::entry(key)?.get_password() {
+            Ok(token) => Ok(Some(token)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(format!("OS credential store unavailable: {e}")),
+        }
+    }
+    fn set(&self, key: &str, token: &str) -> Result<(), String> {
+        Self::entry(key)?
+            .set_password(token)
+            .map_err(|e| format!("OS credential store unavailable: {e}"))
+    }
+    fn delete(&self, key: &str) -> Result<(), String> {
+        match Self::entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("OS credential store unavailable: {e}")),
+        }
+    }
+}
+
+/// In-memory vault for tests; `unavailable: true` behaves like a locked or
+/// missing OS credential store.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct MemoryVault {
+    pub tokens: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    pub unavailable: bool,
+}
+
+#[cfg(test)]
+impl TokenVault for MemoryVault {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        if self.unavailable {
+            return Err("credential store unavailable".into());
+        }
+        Ok(self.tokens.lock().unwrap().get(key).cloned())
+    }
+    fn set(&self, key: &str, token: &str) -> Result<(), String> {
+        if self.unavailable {
+            return Err("credential store unavailable".into());
+        }
+        self.tokens
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), token.to_string());
+        Ok(())
+    }
+    fn delete(&self, key: &str) -> Result<(), String> {
+        if self.unavailable {
+            return Err("credential store unavailable".into());
+        }
+        self.tokens.lock().unwrap().remove(key);
+        Ok(())
+    }
+}
+
+/// The vault key for the token of `repo_url` in `project_root`.
+pub fn vault_key(project_root: &Path, repo_url: &str) -> String {
+    let root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    format!("{}\n{}", root.display(), repo_url.trim())
+}
+
+fn warn_vault_unavailable(error: &str) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            "{error}; git share tokens are read from older plain-text settings and new tokens cannot be saved"
+        );
+    });
+}
+
+/// [`load_share_config`] with an explicit vault and older token file.
+///
+/// The token comes from the vault. A token still in `ax.json` (older
+/// versions) is moved into the vault and removed from `ax.json`; one in the
+/// older per-user token file is copied into the vault. When the vault is
+/// unavailable those older tokens are still read, but nothing is written.
+pub fn load_share_config_in(
+    project_root: &Path,
+    vault: &dyn TokenVault,
+    legacy_store: &Path,
+) -> ShareConfig {
+    let config_path = project_root.join(CONFIG_FILENAME);
+    let mut cfg = match read_share_section(&config_path) {
+        Some(local) => merge_share(ShareConfig::default(), local),
+        None => ShareConfig::default(),
     };
     cfg.github.clear_token = false;
-    if cfg.github.token.trim().is_empty() {
-        cfg.github.token = read_git_token(token_store, &cfg.github.repo_url).unwrap_or_default();
+    let from_ax_json = std::mem::take(&mut cfg.github.token).trim().to_string();
+    let repo_url = cfg.github.repo_url.trim().to_string();
+    if !repo_url.is_empty() {
+        let key = vault_key(project_root, &repo_url);
+        cfg.github.token = match vault.get(&key) {
+            Ok(stored) => {
+                if !from_ax_json.is_empty() {
+                    match vault.set(&key, &from_ax_json) {
+                        Ok(()) => {
+                            if let Err(e) = remove_token_from_ax_json(&config_path) {
+                                tracing::warn!(
+                                    "could not remove the git share token from {}: {e}",
+                                    config_path.display()
+                                );
+                            }
+                        }
+                        Err(e) => warn_vault_unavailable(&e),
+                    }
+                    from_ax_json
+                } else if let Some(token) = stored.filter(|t| !t.trim().is_empty()) {
+                    token
+                } else if let Some(token) = read_git_token(legacy_store, &repo_url) {
+                    if let Err(e) = vault.set(&key, &token) {
+                        warn_vault_unavailable(&e);
+                    }
+                    token
+                } else {
+                    String::new()
+                }
+            }
+            Err(e) => {
+                warn_vault_unavailable(&e);
+                if from_ax_json.is_empty() {
+                    read_git_token(legacy_store, &repo_url).unwrap_or_default()
+                } else {
+                    from_ax_json
+                }
+            }
+        };
     }
     cfg.github.has_token = !cfg.github.token.trim().is_empty();
+    cfg.github.token_set = cfg.github.has_token;
     cfg
+}
+
+/// Removes `share.github.token` from `ax.json`, keeping everything else.
+fn remove_token_from_ax_json(path: &Path) -> Result<(), String> {
+    let current = std::fs::read(path).map_err(|e| e.to_string())?;
+    let next = edited_json_object(path, Some(current), |obj| {
+        if let Some(github) = obj
+            .get_mut("share")
+            .and_then(|s| s.get_mut("github"))
+            .and_then(|g| g.as_object_mut())
+        {
+            github.remove("token");
+        }
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    ax_utils::atomic_write(path, &next).map_err(|e| e.to_string())
 }
 
 /// Path to the project share config file (`ax.json`).
@@ -248,7 +414,9 @@ pub fn project_config_path(project_root: &Path) -> PathBuf {
     project_root.join(CONFIG_FILENAME)
 }
 
-/// File holding git API tokens per repo URL, readable by the owner only.
+/// The older per-user token file (`~/.ax/auth/git-share.json`), keyed by
+/// repo URL. ax reads it as input and copies its tokens into the credential
+/// store; it never writes a token to it.
 pub fn git_token_store_path() -> PathBuf {
     crate::paths::auth_dir().join("git-share.json")
 }
@@ -263,69 +431,62 @@ fn read_git_token(store: &Path, repo_url: &str) -> Option<String> {
     root.get("tokens")?
         .get(token_key(repo_url))?
         .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
         .map(str::to_string)
 }
 
-/// Sets (`Some`) or removes (`None`) the token for `repo_url` in `store`.
-fn write_git_token(store: &Path, repo_url: &str, token: Option<&str>) -> Result<(), String> {
-    if let Some(dir) = store.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        restrict(dir, 0o700);
+/// Removes the token for `repo_url` from the older token file, if any.
+fn forget_legacy_git_token(store: &Path, repo_url: &str) -> Result<(), String> {
+    if read_git_token(store, repo_url).is_none() {
+        return Ok(());
     }
     let key = token_key(repo_url);
     update_json_object(store, |obj| {
-        let tokens = obj.entry("tokens").or_insert_with(|| serde_json::json!({}));
-        if !tokens.is_object() {
-            *tokens = serde_json::json!({});
-        }
-        let tokens = tokens.as_object_mut().expect("tokens is an object");
-        match token {
-            Some(t) => {
-                tokens.insert(key, serde_json::Value::String(t.to_string()));
-            }
-            None => {
-                tokens.remove(&key);
-            }
+        if let Some(tokens) = obj.get_mut("tokens").and_then(|t| t.as_object_mut()) {
+            tokens.remove(&key);
         }
         Ok(())
-    })?;
-    restrict(store, 0o600);
-    Ok(())
+    })
 }
 
-#[cfg(unix)]
-fn restrict(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
-}
-
-#[cfg(not(unix))]
-fn restrict(_path: &Path, _mode: u32) {}
-
-/// Save share config to project `ax.json`. A git API token goes to the
-/// user's token store instead, never into `ax.json`.
+/// Save share config to project `ax.json`. A git API token goes to the OS
+/// credential store instead, never into `ax.json` or another plain file.
 pub fn write_project_share_config(
     project_root: &Path,
     config: &ShareConfig,
 ) -> Result<PathBuf, String> {
-    write_project_share_config_with(project_root, config, &git_token_store_path())
+    write_project_share_config_in(project_root, config, &KeyringVault, &git_token_store_path())
 }
 
-/// [`write_project_share_config`] with an explicit token store file.
-pub fn write_project_share_config_with(
+/// [`write_project_share_config`] with an explicit vault and older token file.
+pub fn write_project_share_config_in(
     project_root: &Path,
     config: &ShareConfig,
-    token_store: &Path,
+    vault: &dyn TokenVault,
+    legacy_store: &Path,
 ) -> Result<PathBuf, String> {
     let path = project_config_path(project_root);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let github = &config.github;
+    let repo_url = github.repo_url.trim();
+    let new_token = github.token.trim();
     if github.clear_token {
-        write_git_token(token_store, &github.repo_url, None)?;
-    } else if !github.token.trim().is_empty() {
-        write_git_token(token_store, &github.repo_url, Some(github.token.trim()))?;
+        if !repo_url.is_empty() {
+            vault.delete(&vault_key(project_root, repo_url))?;
+            forget_legacy_git_token(legacy_store, repo_url)?;
+        }
+    } else if !new_token.is_empty() {
+        if repo_url.is_empty() {
+            return Err("set the repository URL before its API token".into());
+        }
+        vault
+            .set(&vault_key(project_root, repo_url), new_token)
+            .map_err(|e| {
+                format!("{e}; the token was not saved (ax never stores it in plain text)")
+            })?;
     }
     write_share_at(&path, config)?;
     Ok(path)
@@ -335,6 +496,7 @@ fn write_share_at(path: &Path, config: &ShareConfig) -> Result<(), String> {
     let mut share = serde_json::to_value(config).map_err(|e| e.to_string())?;
     if let Some(github) = share.get_mut("github").and_then(|g| g.as_object_mut()) {
         github.remove("hasToken");
+        github.remove("tokenSet");
     }
     // The project's ax.json sits in the repository root next to committed
     // files, so it is written atomically without the sibling `.lock` file
@@ -452,9 +614,12 @@ mod tests {
         let project = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
         let store = home.path().join("git-share.json");
+        let vault = MemoryVault::default();
         fs::write(project.path().join(CONFIG_FILENAME), "{}").unwrap();
-        write_project_share_config_with(project.path(), &ShareConfig::default(), &store).unwrap();
-        write_project_share_config_with(project.path(), &ShareConfig::default(), &store).unwrap();
+        write_project_share_config_in(project.path(), &ShareConfig::default(), &vault, &store)
+            .unwrap();
+        write_project_share_config_in(project.path(), &ShareConfig::default(), &vault, &store)
+            .unwrap();
         let names: Vec<String> = fs::read_dir(project.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -657,33 +822,29 @@ mod tests {
         let project = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
         let store = home.path().join("auth/git-share.json");
-        write_project_share_config_with(
+        let vault = MemoryVault::default();
+        write_project_share_config_in(
             project.path(),
             &github_with_token("glpat-secret-1"),
+            &vault,
             &store,
         )
         .unwrap();
         let on_disk = fs::read_to_string(project.path().join(CONFIG_FILENAME)).unwrap();
         assert!(!on_disk.contains("glpat-secret-1"), "{on_disk}");
         assert!(!on_disk.contains("hasToken"), "{on_disk}");
-        let api = serde_json::to_value(load_share_config_with(project.path(), &store)).unwrap();
+        let api =
+            serde_json::to_value(load_share_config_in(project.path(), &vault, &store)).unwrap();
         assert!(!api.to_string().contains("glpat-secret-1"), "{api}");
         assert_eq!(api["github"]["hasToken"], true, "{api}");
         // Sync still gets the token.
         assert_eq!(
-            load_share_config_with(project.path(), &store).github.token,
+            load_share_config_in(project.path(), &vault, &store)
+                .github
+                .token,
             "glpat-secret-1"
         );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&store).unwrap().permissions().mode();
-            assert_eq!(
-                mode & 0o077,
-                0,
-                "token store is readable by others: {mode:o}"
-            );
-        }
+        assert!(!store.exists(), "no plain-text token file is written");
     }
 
     #[test]
@@ -691,19 +852,28 @@ mod tests {
         let project = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
         let store = home.path().join("auth/git-share.json");
-        write_project_share_config_with(project.path(), &github_with_token("glpat-2"), &store)
-            .unwrap();
+        let vault = MemoryVault::default();
+        write_project_share_config_in(
+            project.path(),
+            &github_with_token("glpat-2"),
+            &vault,
+            &store,
+        )
+        .unwrap();
         // The UI saves other settings without a token.
-        write_project_share_config_with(project.path(), &github_with_token(""), &store).unwrap();
+        write_project_share_config_in(project.path(), &github_with_token(""), &vault, &store)
+            .unwrap();
         assert_eq!(
-            load_share_config_with(project.path(), &store).github.token,
+            load_share_config_in(project.path(), &vault, &store)
+                .github
+                .token,
             "glpat-2"
         );
 
         let mut clear = github_with_token("");
         clear.github.clear_token = true;
-        write_project_share_config_with(project.path(), &clear, &store).unwrap();
-        let cfg = load_share_config_with(project.path(), &store);
+        write_project_share_config_in(project.path(), &clear, &vault, &store).unwrap();
+        let cfg = load_share_config_in(project.path(), &vault, &store);
         assert_eq!(cfg.github.token, "");
         assert!(!cfg.github.has_token);
     }
@@ -713,6 +883,7 @@ mod tests {
         let project = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
         let store = home.path().join("auth/git-share.json");
+        let vault = MemoryVault::default();
         write_share_json(
             &project.path().join(CONFIG_FILENAME),
             serde_json::json!({
@@ -720,14 +891,183 @@ mod tests {
                 "github": { "repoUrl": "https://gitlab.example.com/team/policy.git", "token": "glpat-old" }
             }),
         );
-        let cfg = load_share_config_with(project.path(), &store);
+        let cfg = load_share_config_in(project.path(), &vault, &store);
         assert_eq!(cfg.github.token, "glpat-old");
-        write_project_share_config_with(project.path(), &cfg, &store).unwrap();
+        write_project_share_config_in(project.path(), &cfg, &vault, &store).unwrap();
         let on_disk = fs::read_to_string(project.path().join(CONFIG_FILENAME)).unwrap();
         assert!(!on_disk.contains("glpat-old"), "{on_disk}");
         assert_eq!(
-            load_share_config_with(project.path(), &store).github.token,
+            load_share_config_in(project.path(), &vault, &store)
+                .github
+                .token,
             "glpat-old"
         );
+    }
+
+    const REPO: &str = "https://gitlab.example.com/team/policy.git";
+
+    #[test]
+    fn a_saved_token_goes_to_the_credential_store_only() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("auth/git-share.json");
+        let vault = MemoryVault::default();
+        write_project_share_config_in(
+            project.path(),
+            &github_with_token("glpat-k1"),
+            &vault,
+            &legacy,
+        )
+        .unwrap();
+        assert!(!legacy.exists(), "a plain-text token file was written");
+        let on_disk = fs::read_to_string(project.path().join(CONFIG_FILENAME)).unwrap();
+        assert!(!on_disk.contains("glpat-k1"), "{on_disk}");
+        assert_eq!(
+            vault
+                .get(&vault_key(project.path(), REPO))
+                .unwrap()
+                .as_deref(),
+            Some("glpat-k1")
+        );
+        let cfg = load_share_config_in(project.path(), &vault, &legacy);
+        assert_eq!(cfg.github.token, "glpat-k1");
+        let api = serde_json::to_value(crate::sync::redacted_for_api(cfg)).unwrap();
+        assert_eq!(api["github"]["tokenSet"], true, "{api}");
+        assert!(!api.to_string().contains("glpat-k1"), "{api}");
+    }
+
+    #[test]
+    fn tokens_are_kept_per_project_and_repo() {
+        let one = TempDir::new().unwrap();
+        let two = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("git-share.json");
+        let vault = MemoryVault::default();
+        write_project_share_config_in(one.path(), &github_with_token("glpat-one"), &vault, &legacy)
+            .unwrap();
+        write_project_share_config_in(two.path(), &github_with_token(""), &vault, &legacy).unwrap();
+        assert_eq!(
+            load_share_config_in(two.path(), &vault, &legacy)
+                .github
+                .token,
+            ""
+        );
+    }
+
+    #[test]
+    fn a_token_in_ax_json_moves_to_the_credential_store_on_load() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("git-share.json");
+        let path = project.path().join(CONFIG_FILENAME);
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "index": {"exclude": ["target"]},
+                "share": {"provider": "github", "github": {"repoUrl": REPO, "token": "glpat-old"}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let vault = MemoryVault::default();
+        let cfg = load_share_config_in(project.path(), &vault, &legacy);
+        assert_eq!(cfg.github.token, "glpat-old");
+        let on_disk = fs::read_to_string(&path).unwrap();
+        assert!(!on_disk.contains("glpat-old"), "{on_disk}");
+        assert!(on_disk.contains("target"), "other keys are kept: {on_disk}");
+        assert_eq!(
+            vault
+                .get(&vault_key(project.path(), REPO))
+                .unwrap()
+                .as_deref(),
+            Some("glpat-old")
+        );
+    }
+
+    #[test]
+    fn a_token_in_the_old_token_file_is_copied_to_the_credential_store() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("git-share.json");
+        fs::write(
+            &legacy,
+            serde_json::json!({"tokens": {REPO: "glpat-file"}}).to_string(),
+        )
+        .unwrap();
+        write_share_json(
+            &project.path().join(CONFIG_FILENAME),
+            serde_json::json!({"provider": "github", "github": {"repoUrl": REPO}}),
+        );
+        let vault = MemoryVault::default();
+        assert_eq!(
+            load_share_config_in(project.path(), &vault, &legacy)
+                .github
+                .token,
+            "glpat-file"
+        );
+        assert_eq!(
+            vault
+                .get(&vault_key(project.path(), REPO))
+                .unwrap()
+                .as_deref(),
+            Some("glpat-file")
+        );
+    }
+
+    #[test]
+    fn without_a_credential_store_tokens_are_read_but_never_written_in_plain_text() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("git-share.json");
+        let path = project.path().join(CONFIG_FILENAME);
+        write_share_json(
+            &path,
+            serde_json::json!({"provider": "github", "github": {"repoUrl": REPO, "token": "glpat-old"}}),
+        );
+        let vault = MemoryVault {
+            unavailable: true,
+            ..Default::default()
+        };
+        let cfg = load_share_config_in(project.path(), &vault, &legacy);
+        assert_eq!(cfg.github.token, "glpat-old", "the old token keeps working");
+        assert!(fs::read_to_string(&path).unwrap().contains("glpat-old"));
+
+        let err = write_project_share_config_in(
+            project.path(),
+            &github_with_token("glpat-new"),
+            &vault,
+            &legacy,
+        )
+        .unwrap_err();
+        assert!(err.contains("credential store"), "{err}");
+        assert!(!legacy.exists());
+        assert!(!fs::read_to_string(&path).unwrap().contains("glpat-new"));
+    }
+
+    #[test]
+    fn clear_token_removes_it_everywhere() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("git-share.json");
+        fs::write(
+            &legacy,
+            serde_json::json!({"tokens": {REPO: "glpat-file"}}).to_string(),
+        )
+        .unwrap();
+        let vault = MemoryVault::default();
+        write_project_share_config_in(
+            project.path(),
+            &github_with_token("glpat-v"),
+            &vault,
+            &legacy,
+        )
+        .unwrap();
+        let mut clear = github_with_token("");
+        clear.github.clear_token = true;
+        write_project_share_config_in(project.path(), &clear, &vault, &legacy).unwrap();
+        let cfg = load_share_config_in(project.path(), &vault, &legacy);
+        assert_eq!(cfg.github.token, "");
+        assert!(!cfg.github.has_token);
+        assert!(!fs::read_to_string(&legacy).unwrap().contains("glpat-file"));
     }
 }
