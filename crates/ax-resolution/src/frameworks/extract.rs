@@ -46,13 +46,10 @@ impl LineIndex {
     }
 }
 
+/// The persisted id of a framework node; the same function extraction uses
+/// (see [`ax_utils::stable_node_id`]).
 pub fn stable_node_id(file_path: &str, qualified_name: &str) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    file_path.hash(&mut hasher);
-    qualified_name.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    ax_utils::stable_node_id(file_path, qualified_name)
 }
 
 pub fn now_ms() -> i64 {

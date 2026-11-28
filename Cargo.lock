@@ -1241,6 +1241,7 @@ version = "10.1.2"
 dependencies = [
  "anyhow",
  "ax-types",
+ "blake3",
  "dirs",
  "fs2",
  "libc",

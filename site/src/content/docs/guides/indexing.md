@@ -24,6 +24,8 @@ ax sync            # incremental — only changed files
 
 The project-wide passes are scoped too. An incremental sync rescans Markdown and other docs only when a changed file is a doc, and API contracts only when a changed file is a `.proto`, `.graphql`/`.gql`, YAML or JSON file. Links from docs to code in a re-parsed file are kept. A new symbol that an unchanged doc already mentions is linked when that doc changes or on the next full `ax index`. An incremental sync runs SQLite `PRAGMA optimize` instead of a full `ANALYZE`, and the resolution totals in `ax status` come from the last full index.
 
+When an ax upgrade changes how files are extracted, the first `ax sync` after it runs a full index instead, so old and new rows never mix. Node ids are a fixed BLAKE3 hash of the file path and the symbol's qualified name, so the same symbol keeps its id across ax builds and Rust toolchains; the upgrade that introduced this hash re-indexes once and gives every node a new id.
+
 ## Stay fresh automatically
 
 **You don't need to run `ax sync` by hand during an agent session.** When your agent (Claude Code, Cursor, Codex, opencode, Hermes, Gemini, Antigravity, Kiro) launches `ax serve --mcp`, three layers cooperate to keep the index in step with your code — and to never give the agent a quiet wrong answer in the small window between an edit and the next sync.
