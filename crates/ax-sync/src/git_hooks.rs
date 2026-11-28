@@ -155,9 +155,12 @@ fn line_is_ax_invoke(line: &str, rest: &str) -> bool {
     is_binary_word(line[..line.len() - suffix.len()].trim_end())
 }
 
-/// One shell word that names a program: `ax`, an absolute path, or a whole
-/// single- or double-quoted path as `shell_bin` writes it. `echo x` or
-/// `pnpm lint &&` are not, so user lines that end in the same words stay.
+/// One shell word that runs the ax binary: `ax`, or a path or whole
+/// single- or double-quoted path (as `shell_bin` writes it) whose last
+/// component is an ax program (`ax`, `ax-*` or `ax_*`, with an optional
+/// `.exe`; a test binary such as `ax_sync-<hash>` counts too). `echo x`,
+/// `pnpm lint &&` or `/usr/local/bin/mytool` are not, so user lines that end
+/// in the same words stay.
 fn is_binary_word(prefix: &str) -> bool {
     let quoted_by = |q: char| {
         prefix.len() >= 2
@@ -166,24 +169,20 @@ fn is_binary_word(prefix: &str) -> bool {
             && (q == '\'' || !prefix[1..prefix.len() - 1].contains(q))
     };
     if quoted_by('\'') || quoted_by('"') {
-        return true;
+        return names_ax(&prefix[1..prefix.len() - 1]);
     }
     if prefix.contains(char::is_whitespace) {
         return false;
     }
-    let bytes = prefix.as_bytes();
-    let drive = bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    names_ax(prefix) || prefix.starts_with('/') || drive
+    let is_path = prefix.contains(['/', '\\']);
+    prefix == "ax" || prefix == "ax.exe" || (is_path && names_ax(prefix))
 }
 
-/// A path (or bare name) whose last component is the ax binary.
+/// A path (or bare name) whose last component is an ax program.
 fn names_ax(path: &str) -> bool {
-    path == "ax"
-        || path == "ax.exe"
-        || path.ends_with("/ax")
-        || path.ends_with("\\ax")
-        || path.ends_with("/ax.exe")
-        || path.ends_with("\\ax.exe")
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    name == "ax" || name.starts_with("ax-") || name.starts_with("ax_")
 }
 
 fn rewrite_ax_binary_paths(content: &str, bin: &str) -> String {
@@ -891,6 +890,32 @@ mod tests {
             &format_ax_line(&quoted, SYNC_REST),
             SYNC_REST
         ));
+    }
+
+    #[test]
+    fn a_line_from_another_program_with_the_same_arguments_is_not_ax() {
+        for rest in MANAGED_RESTS {
+            for bin in [
+                "/usr/local/bin/mytool",
+                "'/opt/x/tool'",
+                "\"/opt/x/tool\"",
+                "C:/tools/mytool.exe",
+                "/usr/bin/relax",
+            ] {
+                let line = format_ax_line(bin, rest);
+                assert!(!is_ax_line(&line), "{line}");
+            }
+            for bin in [
+                "ax",
+                "/usr/local/bin/ax",
+                "'/Users/o b/ax'",
+                "\"C:/Program Files/ax/ax.exe\"",
+                "/repo/target/debug/deps/ax_sync-0123abcd",
+            ] {
+                let line = format_ax_line(bin, rest);
+                assert!(is_ax_line(&line), "{line}");
+            }
+        }
     }
 
     #[test]

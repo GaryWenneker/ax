@@ -167,7 +167,7 @@ ax bootstrap --json
 
 ### `ax uninit [path]`
 
-Remove the git sync hooks, then delete the `.ax/` directory. This permanently removes everything in `.ax/`: the index and stored memories (`ax.db`), project rules and skills (`policy/`), shared memories (`memory/`) and backups. The command lists what `.ax/` holds and asks before deleting. Without a terminal (a script or CI) it deletes nothing unless `--yes` is given. Only the exact lines ax wrote are removed; your own lines, including your own `ax …` commands with other flags, stay, and a hook without ax lines is not rewritten. When a git hook cannot be cleaned (for example a hook that is not UTF-8 text), the command stops before `.ax/` is touched.
+Remove the git sync hooks, then delete the `.ax/` directory. This permanently removes everything in `.ax/`: the index and stored memories (`ax.db`), project rules and skills (`policy/`), shared memories (`memory/`) and backups. The command lists what `.ax/` holds and asks before deleting. Without a terminal (a script or CI) it deletes nothing unless `--yes` is given. Only lines that run an ax binary (`ax`, or a path to a program named `ax`, `ax-…` or `ax_…`) with exactly the arguments ax writes are removed; your own lines, including your own `ax …` commands with other flags and other programs with the same arguments, stay, and a hook without ax lines is not rewritten. When a git hook cannot be cleaned (for example a hook that is not UTF-8 text), the command stops before `.ax/` is touched.
 
 | Argument | Type | Description |
 |---|---|---|
