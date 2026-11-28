@@ -878,7 +878,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn binary_path_with_shell_metacharacters_is_quoted() {
-        let path = Path::new("/Users/o'brien/$(touch pwned)/a b/`x`;&/ax");
+        let path = Path::new("/Users/o'brien/$(echo sub)/a b/`echo x`;&/ax");
         let quoted = shell_bin(path);
         let out = std::process::Command::new("sh")
             .arg("-c")
