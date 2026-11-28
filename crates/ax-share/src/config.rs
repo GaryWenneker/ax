@@ -651,7 +651,10 @@ mod tests {
             &home.path().join("git-share.json"),
         )
         .unwrap_err();
-        assert!(error.contains(CONFIG_FILENAME), "{error}");
+        assert!(
+            error.contains(CONFIG_FILENAME),
+            "the error does not name the project config"
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), broken);
     }
 
