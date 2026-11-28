@@ -30,9 +30,11 @@ const CLOCK_SKEW_SECS: u64 = 90;
 const HEARTBEAT_SECS: u64 = 10;
 const CHANGE_CHECK_SECS: u64 = 3;
 const MAX_REGISTERED_NODES: usize = 256;
-/// How long the primary reuses a (node, project) push-key lookup. A revoked
-/// credential's heartbeats stop being accepted at the latest this much later.
+/// How long the primary reuses its snapshot of paired nodes' push keys. A
+/// revoked credential's heartbeats stop being accepted at the latest this
+/// much later, and a newly paired node registers at the latest this much later.
 const PUSH_KEY_TTL_SECS: u64 = 5;
+/// Most (node, project) pairs the push-key snapshot holds.
 const MAX_CACHED_PUSH_KEYS: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -318,13 +320,18 @@ async fn bind_primary_socket(http_bind: SocketAddr, udp_port: u16) -> Result<Udp
         .map_err(|e| format!("cannot bind UDP push listener: {e}"))
 }
 
-/// Push keys the primary looked up, per (node, project), reused for
-/// [`PUSH_KEY_TTL_SECS`]. An empty list (no such node, or no access) is
-/// cached too, so a flood of heartbeats for one id costs one query per
-/// lifetime instead of one per datagram.
+/// The push keys of every paired node, per (node, project), read from the
+/// access database in one query and reused for [`PUSH_KEY_TTL_SECS`].
+///
+/// A heartbeat for a node id outside the snapshot is dropped without a
+/// query, so the database load stays at one read per lifetime whatever node
+/// ids a LAN sender makes up, and a flood of made-up ids cannot evict a real
+/// node's keys. A newly paired node registers once the snapshot refreshes.
 #[derive(Default)]
 struct PushKeyCache {
-    entries: HashMap<(String, String), (u64, Vec<String>)>,
+    entries: HashMap<(String, String), Vec<String>>,
+    /// When the snapshot must be read again; 0 before the first read.
+    expires: u64,
     /// Access-database lookups made so far.
     lookups: usize,
 }
@@ -337,25 +344,30 @@ impl PushKeyCache {
         project_id: &str,
         now: u64,
     ) -> Option<Vec<String>> {
-        let id = (node_id.to_owned(), project_id.to_owned());
-        if let Some((expires, keys)) = self.entries.get(&id) {
-            if *expires >= now {
-                return Some(keys.clone());
-            }
-        }
-        self.lookups += 1;
-        let keys = ax_global_db::access::node_push_keys_for_project(access_db, node_id, project_id)
-            .await
-            .ok()?;
-        if self.entries.len() >= MAX_CACHED_PUSH_KEYS {
-            self.entries.retain(|_, (expires, _)| *expires >= now);
-            if self.entries.len() >= MAX_CACHED_PUSH_KEYS {
-                self.entries.clear();
+        if self.lookups == 0 || self.expires < now {
+            self.lookups += 1;
+            // Expire and forget first: a failed read accepts nothing until it
+            // is retried after a lifetime, instead of on every datagram.
+            self.expires = now.saturating_add(PUSH_KEY_TTL_SECS);
+            self.entries.clear();
+            let rows = ax_global_db::access::all_node_push_keys(access_db)
+                .await
+                .ok()?;
+            for (node, project, key) in rows {
+                if self.entries.len() >= MAX_CACHED_PUSH_KEYS
+                    && !self.entries.contains_key(&(node.clone(), project.clone()))
+                {
+                    tracing::warn!(
+                        "more than {MAX_CACHED_PUSH_KEYS} paired node projects; UDP registration ignores the rest"
+                    );
+                    break;
+                }
+                self.entries.entry((node, project)).or_default().push(key);
             }
         }
         self.entries
-            .insert(id, (now.saturating_add(PUSH_KEY_TTL_SECS), keys.clone()));
-        Some(keys)
+            .get(&(node_id.to_owned(), project_id.to_owned()))
+            .cloned()
     }
 }
 
@@ -850,6 +862,51 @@ mod tests {
         .await
         .is_none());
         assert_eq!(cache.lookups, 2);
+    }
+
+    /// Well-formed heartbeats that each claim a different, unknown node id
+    /// must not cost one access-database query apiece: the lookups stay
+    /// bounded per cache lifetime whatever ids a LAN sender makes up, and a
+    /// paired node's heartbeat is still accepted afterwards.
+    #[tokio::test]
+    async fn heartbeats_for_many_unknown_node_ids_do_not_query_per_packet() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = ax_global_db::open_and_init(&dir.path().join("access.db"))
+            .await
+            .unwrap();
+        ax_global_db::access::register_trusted_replica(&db, "replica", "replica", None, "work")
+            .await
+            .unwrap();
+        let credential = ax_global_db::access::issue_node_credential(&db, "replica", None)
+            .await
+            .unwrap()
+            .token;
+        let mut primary = config(NodeRole::Primary);
+        primary.projects = vec![crate::server_config::ProjectRegistration {
+            id: "work".into(),
+            path: dir.path().into(),
+            token_env: "AX_TEST_UNUSED_PUSH_KEY".into(),
+        }];
+        let now = now_seconds();
+        let mut cache = PushKeyCache::default();
+        let mut forger = config(NodeRole::Replica);
+        for i in 0..(MAX_CACHED_PUSH_KEYS + 100) {
+            forger.node_id = format!("made-up-{i}");
+            let raw =
+                serde_json::to_vec(&packet("register", &forger, "work", None, "forged")).unwrap();
+            assert!(accept_registration(&mut cache, &db, &primary, &raw, now)
+                .await
+                .is_none());
+        }
+        assert!(cache.lookups <= 1, "{} lookups", cache.lookups);
+        let mut replica = config(NodeRole::Replica);
+        replica.node_id = "replica".into();
+        let key = ax_global_db::access::node_push_key(&credential);
+        let raw = serde_json::to_vec(&packet("register", &replica, "work", None, &key)).unwrap();
+        assert!(accept_registration(&mut cache, &db, &primary, &raw, now)
+            .await
+            .is_some());
+        assert!(cache.lookups <= 1, "{} lookups", cache.lookups);
     }
 
     /// A replica that pairs, or pairs again, while `ax server run` runs signs

@@ -1205,6 +1205,23 @@ pub async fn node_push_keys_for_project(
     Ok(keys)
 }
 
+/// Every (node, project, push key) that [`node_push_keys_for_project`] would
+/// return, in one query: newest credential first per node.
+pub async fn all_node_push_keys(pool: &SqlitePool) -> Result<Vec<(String, String, String)>> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT nc.node_id, a.project_id, nc.verifier FROM node_credentials nc
+         JOIN replication_nodes rn ON rn.id = nc.node_id
+         JOIN node_project_access a ON a.node_id = nc.node_id
+         WHERE a.revoked_at IS NULL
+           AND rn.trust_state = 'trusted' AND nc.revoked_at IS NULL
+           AND (nc.expires_at IS NULL OR datetime(nc.expires_at) > CURRENT_TIMESTAMP)
+         ORDER BY nc.node_id, nc.created_at DESC, nc.rowid DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 pub async fn revoke_node(pool: &SqlitePool, node_id: &str) -> Result<bool> {
     let mut tx = pool.begin().await?;
     let result = sqlx::query(
