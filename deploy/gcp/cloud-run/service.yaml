@@ -1,0 +1,83 @@
+# ax remote MCP server on Google Cloud Run, as a Knative service for
+#   gcloud run services replace service.yaml --region <REGION>
+# Same service as deploy/terraform/gcp-cloud-run: one always-on instance, CPU always
+# allocated, the image pulled from GHCR through the Artifact Registry remote repository
+# "ghcr", the API key and repository URL from Secret Manager. No volume: the checkout and
+# the index are rebuilt at every start. Replace <REGION>, <PROJECT> and <PROJECT_NUMBER>;
+# README.md next to this file has the commands that create the repository, the secrets and
+# the service account. Deployment centre: https://getax.wenneker.io/deploy/
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: ax-mcp
+  labels:
+    app: ax-mcp
+    part-of: ax
+  annotations:
+    # all: public endpoint (ax checks the bearer key). internal: VPC only.
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      labels:
+        app: ax-mcp
+        part-of: ax
+      annotations:
+        # One writer per project: exactly one instance, always running.
+        autoscaling.knative.dev/minScale: '1'
+        autoscaling.knative.dev/maxScale: '1'
+        # CPU stays allocated between requests (indexing, file watching).
+        run.googleapis.com/cpu-throttling: 'false'
+        run.googleapis.com/startup-cpu-boost: 'true'
+        run.googleapis.com/execution-environment: gen2
+    spec:
+      serviceAccountName: ax-mcp-run@<PROJECT>.iam.gserviceaccount.com
+      # MCP sessions stream over long-lived requests.
+      timeoutSeconds: 3600
+      containers:
+        - name: ax
+          # The ax release this file was published with (deploy/scripts/set-version.mjs).
+          image: <REGION>-docker.pkg.dev/<PROJECT>/ghcr/garywenneker/ax-slim:10.1.2-server
+          ports:
+            - name: http1
+              containerPort: 8080
+          env:
+            # The service's run.app URL (gcloud run services describe ax-mcp prints it),
+            # or a mapped domain.
+            - name: AX_PUBLIC_URL
+              value: https://ax-mcp-<PROJECT_NUMBER>.<REGION>.run.app
+            - name: AX_PROJECT_ID
+              value: project
+            - name: AX_API_KEY_WRITE
+              value: '0'
+            # key is the secret version; pin it and roll it when you rotate the secret.
+            - name: AX_REPO_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ax-mcp-repo-url
+                  key: '1'
+            - name: AX_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ax-mcp-api-key
+                  key: '1'
+          resources:
+            limits:
+              cpu: '1'
+              # The checkout and the index live in the in-memory file system.
+              memory: 2Gi
+          # The first start clones and indexes the repository: 90 x 10 s = 15 minutes.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 90
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3

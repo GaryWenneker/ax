@@ -3,12 +3,15 @@
 # AX_REPO_URL, indexes it and serves https://<service>.onrender.com/projects/project/mcp.
 # Clients send `Authorization: Bearer <AX_API_KEY>`; Render generates the key, and it is shown
 # under the service's Environment tab. See slim/ax-serve-repo.sh for every variable.
+# Deployment centre: https://getax.wenneker.io/deploy/ (registry entry "render"). The image
+# is pinned to a release by deploy/scripts/set-version.mjs; no volume, so the checkout and
+# index are rebuilt when the service restarts.
 services:
   - type: web
     name: ax-mcp
     runtime: image
     image:
-      url: ghcr.io/garywenneker/ax-slim:latest-server
+      url: ghcr.io/garywenneker/ax-slim:10.1.2-server
     plan: starter
     healthCheckPath: /health
     autoDeployTrigger: off
