@@ -88,7 +88,8 @@ wait_for() { # file pattern
 REPLICATION_TOKEN="e2e-replication-$(uuidgen | tr 'A-Z' 'a-z')"
 REPLICATION_CONTROL="e2e-control-$(uuidgen | tr 'A-Z' 'a-z')"
 FULL_BUILD=0
-"$AX_BIN" web --help 2>&1 | grep -q "not included in this headless ax build" || FULL_BUILD=1
+# The `ax server` commands exist in the full build only.
+"$AX_BIN" server --help >/dev/null 2>&1 && FULL_BUILD=1
 AX_COMMAND_CENTER_REPLICATION_TOKEN="$REPLICATION_TOKEN" AX_COMMAND_CENTER_NODE_CONTROL="$REPLICATION_CONTROL" \
   "$AX_BIN" mcp remote serve --config "$WORK/remote-mcp.json" --port 0 > "$WORK/remote.log" 2>&1 &
 PIDS+=($!)

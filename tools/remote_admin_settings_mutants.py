@@ -25,12 +25,19 @@ ACCESS_MODEL = f"{UI}/src/accessModel.ts"
 KEYS = "crates/ax-mcp/src/remote/api_keys.rs"
 AUTH = "crates/ax-mcp/src/remote/auth.rs"
 KEYS_MODEL = f"{UI}/src/apiKeysModel.ts"
+REPL_TOOL = "crates/ax-replication-setup/src/tool.rs"
+REPL_SETUP = "crates/ax-replication-setup/src/setup.rs"
+REPL_MCP = "crates/ax-mcp/src/remote/replication.rs"
+REPL_MODEL = f"{UI}/src/replicationModel.ts"
 
 LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "settings_tool"]
 REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin"]
-NODE = ["node", "--experimental-strip-types", "--test", "src/settingsModel.test.ts", "src/leaveGuard.test.ts", "src/pages.test.ts", "src/accessModel.test.ts", "src/apiKeysModel.test.ts"]
+NODE = ["node", "--experimental-strip-types", "--test", "src/settingsModel.test.ts", "src/leaveGuard.test.ts", "src/pages.test.ts", "src/accessModel.test.ts", "src/apiKeysModel.test.ts", "src/replicationModel.test.ts"]
 ACCESS_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "access_tool"]
 KEYS_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::api_keys"]
+REPL = ["cargo", "test", "-p", "ax-replication-setup", "--features", "test-fake-node"]
+REPL_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--test", "remote_admin", "replication"]
+REPL_LIB = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--lib", "remote::replication"]
 
 # (name, file, original text, mutated text, command, working directory)
 MUTANTS = [
@@ -75,7 +82,7 @@ MUTANTS = [
     ("a new key gets no write access when asked for it", KEYS, '"projects": [project], "write": write});', '"projects": [project], "write": false});', KEYS_LIB, "."),
     ("the temporary file is left behind when saving fails", KEYS, "let _ = std::fs::remove_file(&temporary);", "", KEYS_LIB, "."),
     ("a refusal is not audited", KEYS, "        if let Some(reason) = denied {", "        if let Some(reason) = denied.filter(|_| false) {", KEYS_LIB, "."),
-    ("API keys are offered without the admin grant", SERVER, "        None => admin,\n    };\n    allowed.then", "        None => true,\n    };\n    allowed.then", REMOTE, "."),
+    ("API keys are offered without the admin grant", SERVER, "        None => admin,\n    };\n    allowed.then(||", "        None => true,\n    };\n    allowed.then(||", REMOTE, "."),
     ("every client token may manage API keys", SERVER, "Some(client) => crate::access_tool::Actor::client(client).clients,", "Some(_) => true,", REMOTE, "."),
     ("a removed key keeps working until a restart", AUTH, "for key in self.api_keys.current().iter() {", "for key in self.config.api_keys.iter() {", REMOTE, "."),
     ("a client token counts as holding the admin grant", SERVER, "        write: principal.can_write(project),\n        admin,", "        write: principal.can_write(project),\n        admin: true,", REMOTE, "."),
@@ -85,6 +92,27 @@ MUTANTS = [
     ("a key of other projects is open in the page", KEYS_MODEL, "if (key.projects.length !== 1 || key.projects[0] !== data.project) {", "if (key.projects[0] !== data.project) {", NODE, UI),
     ("anything truthy counts as write access", KEYS_MODEL, "write: k.write === true,", "write: Boolean(k.write),", NODE, UI),
     ("an existing name passes the check", KEYS_MODEL, "if (existing.some((k) => k.id === id)) return 'A key with this name already exists.';", "", NODE, UI),
+    # Replication setup (docs/specs/remote-admin-access/SPEC-C.md)
+    ("a token with only admin:nodes connects a replica", REPL_TOOL, 'if role == "replica" && !caller.admin {', "if false {", REPL, "."),
+    ("a token with only admin:nodes reads the credential", REPL_TOOL, "            if !caller.admin {", "            if false {", REPL, "."),
+    ("a new credential is handed to any caller", REPL_TOOL, "Some(credential) if caller.admin => {", "Some(credential) if caller.admin || true => {", REPL, "."),
+    ("an answer carries the paths of the server machine", REPL_TOOL, 'status["settings"] = json!(setup::saved_summary(root)?);', "", REPL, "."),
+    ("a refusal is not recorded as a refusal", REPL_TOOL, 'event: "replication.denied",', 'event: "replication.checked",', REPL, "."),
+    ("automatic start ignores a deliberate stop", REPL_SETUP, "    if !saved.enabled {", "    if false {", REPL, "."),
+    ("a port below 1024 is accepted", REPL_SETUP, "if request.port != 0 && request.port < 1024 {", "if false {", REPL, "."),
+    ("a change does not take the lock", REPL_SETUP, "    file.try_lock_exclusive()\n", "    Ok::<(), std::io::Error>(())\n", REPL, "."),
+    ("stop leaves the service to be started again automatically", REPL_SETUP, "saved.enabled = false;", "saved.enabled = true;", REPL, "."),
+    ("replication is offered by a server that cannot run it", SERVER, "    state.replication.as_ref()?;\n", "", REPL_REMOTE, "."),
+    ("every client token gets replication", SERVER, "Some(client) => crate::access_tool::Actor::client(client).nodes,", "Some(_) => true,", REPL_REMOTE, "."),
+    ("replication is offered without the admin grant", SERVER, "        None => admin,\n    };\n    allowed.then_some", "        None => true,\n    };\n    allowed.then_some", REPL_REMOTE, "."),
+    ("a client token counts as the admin grant for replication", SERVER, "allowed.then_some(super::replication::Caller { admin })", "allowed.then_some(super::replication::Caller { admin: true })", REPL_REMOTE, "."),
+    ("a change is cancelled together with its request", REPL_MCP, "tokio::spawn(work).await.ok()", "Some(work.await)", REPL_LIB, "."),
+    ("a port below 1024 passes the form", REPL_MODEL, "return value >= 1024 && value <= 65535 ? null", "return value >= 1 && value <= 65535 ? null", NODE, UI),
+    ("a cut-off credential passes the form", REPL_MODEL, "  if (token.length < 32) return 'The credential is at least 32 characters. Copy it in full from the Primary.';\n", "", NODE, UI),
+    ("an address for other nodes is sent without a port", REPL_MODEL, "  if (form.address && !form.port.trim()) return 'Enter a port: other nodes connect to this address.';\n", "", NODE, UI),
+    ("replicas are offered as Primaries", REPL_MODEL, "c.role === 'primary' && text(c.advertised_url)", "text(c.advertised_url)", NODE, UI),
+    ("anything truthy unlocks the credential", REPL_MODEL, "credential: can.credential === true", "credential: Boolean(can.credential)", NODE, UI),
+    ("a stopped node is shown as a failed sync", REPL_MODEL, "if (!status.running) return { label: 'stopped'", "if (!status.running && !status.syncFailed) return { label: 'stopped'", NODE, UI),
     ("every setting is sent, changed or not", MODEL, ".filter((key) => draft[key] !== server[key])", ".filter(() => true)", NODE, UI),
     ("a dependent row is always shown", MODEL, "return !def.when || draft[def.when.key] === def.when.equals;", "return true;", NODE, UI),
     ("a number outside the range passes the check", MODEL, "value < min || value > max", "value < min && value > max", NODE, UI),
