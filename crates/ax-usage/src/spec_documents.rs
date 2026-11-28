@@ -60,7 +60,8 @@ pub async fn document_types(pool: &SqlitePool) -> Result<HashMap<String, String>
     Ok(rows.into_iter().collect())
 }
 
-/// Plans stored under each spec, oldest first. Reading never creates the hierarchy tables.
+/// Plans stored under each spec, oldest first; plans created in the same millisecond
+/// keep the order they were stored in. Reading never creates the hierarchy tables.
 pub async fn plans_by_spec(pool: &SqlitePool) -> Result<HashMap<String, Vec<ListedPlan>>, String> {
     if !table_exists(pool, "plans").await? || !table_exists(pool, "plan_revisions").await? {
         return Ok(HashMap::new());
@@ -70,7 +71,7 @@ pub async fn plans_by_spec(pool: &SqlitePool) -> Result<HashMap<String, Vec<List
          FROM plans AS p
          JOIN plan_revisions AS r ON r.plan_id = p.id
           AND r.version = (SELECT MAX(version) FROM plan_revisions WHERE plan_id = p.id)
-         ORDER BY p.owner_spec_id, p.created_at, p.id",
+         ORDER BY p.owner_spec_id, p.created_at, p.rowid",
     )
     .fetch_all(pool)
     .await
