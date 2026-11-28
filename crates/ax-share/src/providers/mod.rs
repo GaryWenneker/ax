@@ -30,7 +30,9 @@ pub(crate) fn git_command() -> std::process::Command {
 }
 
 /// Runs `command` with captured output, killing it when it takes longer
-/// than `timeout`.
+/// than `timeout`. On unix the command gets its own process group, so the
+/// helpers git starts (git-remote-https, ssh), which hold the output pipes,
+/// are stopped with it; the pipe readers then finish on their own.
 pub(crate) fn run_timed(
     mut command: std::process::Command,
     timeout: std::time::Duration,
@@ -38,6 +40,8 @@ pub(crate) fn run_timed(
     use std::io::Read;
     use std::process::Stdio;
     let program = command.get_program().to_string_lossy().into_owned();
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -64,6 +68,15 @@ pub(crate) fn run_timed(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if std::time::Instant::now() >= deadline => {
+                #[cfg(unix)]
+                if let Ok(pgid) = i32::try_from(child.id()) {
+                    // SAFETY: killpg only sends a signal; the group id is the
+                    // command's own pid because it was started with
+                    // process_group(0), and the child is not reaped yet.
+                    unsafe {
+                        libc::killpg(pgid, libc::SIGKILL);
+                    }
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
@@ -144,6 +157,33 @@ mod tests {
             started.elapsed()
         );
         assert!(err.contains("timed out"), "{err}");
+    }
+
+    /// git runs helpers (git-remote-https, ssh) that inherit its output
+    /// pipes. A timeout stops them too, and returns without waiting for them.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_stops_the_helpers_that_hold_the_output_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("helper-still-running");
+        let mut command = std::process::Command::new("sh");
+        command.args([
+            "-c",
+            &format!("(sleep 2; touch '{}') & sleep 5", marker.display()),
+        ]);
+        let started = Instant::now();
+        let err = run_timed(command, Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "waited for the helper: {:?}",
+            started.elapsed()
+        );
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(
+            !marker.exists(),
+            "a helper of the command outlived the timeout"
+        );
     }
 
     #[cfg(unix)]
