@@ -25,22 +25,34 @@ export function gridAlpha(k: number): number {
 
 /**
  * Focus of the halo, as fractions of the viewport. Landscape: right of centre, as
- * on the deck. Portrait (phones): the upper right, so the copy below stays calm.
+ * on the deck. Portrait (phones, tablets upright): against the right edge, a little
+ * above the middle, so the moving field shows beside and behind the copy instead of
+ * hiding under the header.
  */
 export function gridFocus(aspect: number): { fx: number; fy: number } {
-  return aspect >= 1 ? { fx: 0.78, fy: 0.5 } : { fx: 0.78, fy: 0.24 };
+  return aspect >= 1 ? { fx: 0.78, fy: 0.5 } : { fx: 0.94, fy: 0.42 };
+}
+
+/**
+ * How far the halo reaches, in pixels, before its weight drops to 0 (two thirds of
+ * this length). Landscape: the short side, exactly as on the deck. Portrait: the
+ * short side would make the halo a small patch on a phone, so it reaches along the
+ * height as well, up to 1.75 times the width.
+ */
+export function gridReach(w: number, h: number): number {
+  return w >= h ? h : Math.min(h, w * 1.75);
 }
 
 /**
  * Base weight of the dot at (x, y) pixels: 1 at the focus, falling off over two
- * thirds of the short side. On a landscape screen this is exactly the deck's field;
- * measuring against the short side keeps the halo round and in proportion on a phone.
+ * thirds of the reach. On a landscape screen this is exactly the deck's field; the
+ * halo stays round on every screen.
  */
 export function gridWeight(x: number, y: number, w: number, h: number): number {
   const { fx, fy } = gridFocus(w / h);
   const dx = x - fx * w;
   const dy = y - fy * h;
-  return 1 - (1.5 * Math.sqrt(dx * dx + dy * dy)) / Math.min(w, h);
+  return 1 - (1.5 * Math.sqrt(dx * dx + dy * dy)) / gridReach(w, h);
 }
 
 export function buildGrid(w: number, h: number, k = 1): Grid {

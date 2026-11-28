@@ -129,6 +129,8 @@ export function mountMinimalDownload(): void {
     if (guide) guide.href = installProducts[product].guide;
     status.textContent = '';
     title.textContent = os ? productTitle(product, os) : 'Choose your platform';
+    // Without a platform the main button opens the menu instead of copying.
+    main.dataset.axAction = os ? 'copy' : 'choose';
     summary.textContent = os ? `${osLabel[os]} · ${installerShell(os)}` : 'Select your development computer';
     icon.innerHTML = os ? icons.get(os) || '' : '';
     code.textContent = os ? installerCommand(os, product) : '';
@@ -141,6 +143,10 @@ export function mountMinimalDownload(): void {
     render();
     openPanel(false);
     copyCommand(selected);
+    // The chosen platform button disappears with the menu, so its light would never be
+    // seen; on phones this is the only way to copy. Run the copy light on the main button,
+    // where "Copied" appears.
+    main.dispatchEvent(new CustomEvent('ax:sheen', { bubbles: true }));
   }));
   productButtons.forEach(button => button.addEventListener('click', () => {
     const selected = button.dataset.axProduct;
