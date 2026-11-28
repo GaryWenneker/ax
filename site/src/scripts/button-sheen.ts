@@ -41,7 +41,7 @@ export function isLightFill(background: string): boolean {
 }
 
 /** One lap of the light, in milliseconds. Matches `animation-duration` in button-sheen.css. */
-export const SHEEN_MS = 900;
+export const SHEEN_MS = 1800;
 
 export function mountButtonSheen(doc: Document = document): () => void {
   const onClick = (event: Event) => {

@@ -17,6 +17,9 @@ test('a pressed button gets one thin lap of light along its edge, on the homepag
   assert.match(css, new RegExp(`animation: ax-sheen-lap ${SHEEN_MS}ms [^;]* forwards;`));
   assert.match(css, /100% \{ --ax-sheen-angle: 360deg; opacity: 0; \}/);
   assert.doesNotMatch(css, /infinite/);
+  // Slow and smooth: a lap of at least 1.5 s on a symmetric ease-in-out curve.
+  assert.ok(SHEEN_MS >= 1500);
+  assert.match(css, /animation: ax-sheen-lap \d+ms cubic-bezier\(0\.37, 0, 0\.63, 1\) forwards;/);
   // Lighter than the frost border on dark; decorative, and on every device (the owner's
   // choice: also with "reduce motion" switched on, as on many phones).
   assert.match(css, /--ax-sheen-light: #e4f4f8;/);
