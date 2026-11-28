@@ -164,17 +164,16 @@
       "requiredConfig": [],
       "id": "native-linux-macos",
       "provider": "Ax",
-      "name": "Native install (Linux, macOS, WSL2)",
+      "name": "Native install (Linux, WSL2, macOS)",
       "category": "local",
       "logo": "ax",
-      "description": "One static binary from install-slim.sh. Agents start ax over stdio; no server, no container.",
+      "description": "One static binary from install-slim.sh for Linux and WSL2 (macOS from v10.1.3). Agents start ax over stdio; no server, no container.",
       "profiles": [
         "minimal"
       ],
       "platforms": {
         "os": [
-          "linux",
-          "macos"
+          "linux"
         ],
         "architectures": [
           "amd64",
@@ -210,7 +209,7 @@
         }
       ],
       "status": "verified",
-      "statusReason": "The installer is tested in CI on Linux and macOS for every release (scripts/test-install-slim.sh).",
+      "statusReason": "The installer and the Linux binaries are tested in CI for every release (scripts/test-install-slim.sh); the published v10.1.2 has Linux x64 and arm64.",
       "complexity": "low",
       "storage": {
         "persistent": true,
@@ -229,7 +228,8 @@
         "secretStore": "none needed"
       },
       "limitations": [
-        "Serves agents on the same machine only. For remote agents use a server entry."
+        "Serves agents on the same machine only. For remote agents use a server entry.",
+        "macOS binaries are published from v10.1.3 on; v10.1.2 is Linux only (use Docker or Podman on a Mac until then)."
       ],
       "validation": {
         "methods": [
