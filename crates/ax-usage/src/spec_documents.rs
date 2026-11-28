@@ -65,12 +65,14 @@ pub async fn plans_by_spec(pool: &SqlitePool) -> Result<HashMap<String, Vec<List
     if !table_exists(pool, "plans").await? || !table_exists(pool, "plan_revisions").await? {
         return Ok(HashMap::new());
     }
+    // Plans stored in the same clock tick keep the order they were stored in (rowid), not
+    // their ID order.
     let rows: Vec<(String, String, String, i64, String)> = sqlx::query_as(
         "SELECT p.owner_spec_id, p.id, p.title, r.version, r.status
          FROM plans AS p
          JOIN plan_revisions AS r ON r.plan_id = p.id
           AND r.version = (SELECT MAX(version) FROM plan_revisions WHERE plan_id = p.id)
-         ORDER BY p.owner_spec_id, p.created_at, p.id",
+         ORDER BY p.owner_spec_id, p.created_at, p.rowid",
     )
     .fetch_all(pool)
     .await
