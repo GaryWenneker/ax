@@ -1,0 +1,421 @@
+---
+// Deployment centre. Generated from deploy/registry/registry.json at build time (spec
+// docs/specs/universal-deployment, UD-12/UD-13). Cards, details, statuses and the configurator all
+// read the registry; nothing here is a second list.
+import '../../styles/minimal-home.css';
+import '../../styles/deploy.css';
+import AxMark from '../../components/AxMark.astro';
+import { DOCS_SITE } from '../../lib/brand';
+import { cloudDeploys } from '../../lib/cloud-deploy.mjs';
+import { loadRegistry } from '../../lib/deploy-registry.mjs';
+import {
+	CATEGORY_SHORT,
+	COMPLEXITY_LABEL,
+	HTTPS_LABEL,
+	STATUS_LABEL,
+	deployUrl,
+	fieldsFor,
+	groupByProvider,
+	minResources,
+	packageUrl,
+	primaryAction,
+	searchText,
+	serviceLine,
+	sourceUrl,
+	storageLabel,
+} from '../../lib/deploy-center.mjs';
+import { pageLockScript } from '../../lib/page-lock';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const registry = loadRegistry();
+const { version } = registry;
+const groups = groupByProvider(registry.platforms);
+const categories = registry.categories.filter((c) => groups.some((g) => g.categories.includes(c.id)));
+const profileName = Object.fromEntries(registry.profiles.map((p) => [p.id, p.name]));
+const count = (s: string) => registry.platforms.filter((p) => p.status === s).length;
+const ha = registry.profiles.find((p) => p.id === 'high-availability');
+
+const clientData = {
+	version,
+	profiles: registry.profiles,
+	platforms: registry.platforms.map((p) => ({
+		id: p.id,
+		name: p.name,
+		providerName: p.providerName,
+		provider: p.provider,
+		runtime: p.runtime,
+		profiles: p.profiles,
+		architectures: p.architectures,
+		generator: p.generator,
+		image: p.image,
+		install: p.install,
+		limitations: p.limitations,
+		status: p.status,
+		networking: p.networking,
+		templates: p.templates,
+		fields: fieldsFor(p),
+		packageHref: packageUrl(p, version, base),
+		sourceHref: sourceUrl(p),
+		docs: p.docs,
+	})),
+};
+const dataJson = JSON.stringify(clientData).replace(/</g, '\\u003c');
+const title = 'Deploy ax anywhere — Deployment centre';
+const description = `Run ax ${version} on Docker, Podman, Kubernetes, a NAS, a VM or a cloud provider: ${registry.platforms.length} deployment methods with templates, one-click deploys where providers offer them, and an honest status for each.`;
+const pageLock = pageLockScript();
+---
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script is:inline set:html={pageLock} />
+    <link rel="icon" href={base + '/favicon.svg'} />
+    <title>{title}</title>
+    <link rel="canonical" href={new URL('/deploy/', DOCS_SITE).href} />
+    <meta name="description" content={description} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta name="theme-color" content="#0a0a0a" />
+  </head>
+  <body class="ax-landing ax-deploy-centre">
+    <a class="ax-skip" href="#main">Skip to content</a>
+    <div class="ax-page">
+      <header class="ax-header">
+        <a class="ax-wordmark" href={base + '/'} aria-label="Ax home"><AxMark /></a>
+        <nav class="ax-navigation" aria-label="Primary navigation">
+          <a href={base + '/getting-started/introduction/'}>Docs</a>
+          <a href={base + '/deploy/'} aria-current="page">Deploy</a>
+          <a href="https://github.com/GaryWenneker/ax" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+      </header>
+
+      <main class="ax-main dc-main" id="main">
+        <section class="dc-hero" aria-labelledby="dc-title">
+          <p class="dc-crumb"><a href={base + '/'}>AX</a> <span aria-hidden="true">/</span> Deployment Centre</p>
+          <h1 id="dc-title" class="dc-title">Deploy AX anywhere.</h1>
+          <p class="dc-lede">Run AX on your own hardware, in the cloud or within your enterprise infrastructure. Every template runs ax {version} and deploys into your own account; this page never asks for credentials.</p>
+
+          <div class="dc-search">
+            <label for="dc-q" class="dc-sr">Find a deployment platform</label>
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="dc-search-icon"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <input id="dc-q" type="search" placeholder="Find a deployment platform…" autocomplete="off" spellcheck="false" />
+          </div>
+
+          <div class="dc-filters" role="group" aria-label="Filter by category">
+            <button type="button" class="dc-pill" data-filter="all" aria-pressed="true">All platforms</button>
+            {categories.map((c) => (
+              <button type="button" class="dc-pill" data-filter={c.id} aria-pressed="false" aria-label={c.name} title={c.name}>{CATEGORY_SHORT[c.id] ?? c.name}</button>
+            ))}
+          </div>
+
+          <p class="dc-legend">
+            <span class="dc-status" data-status="validated">Validated · {count('validated')}</span>
+            <span class="dc-status" data-status="experimental">Experimental · {count('experimental')}</span>
+            <span class="dc-status" data-status="unsupported">Unsupported · {count('unsupported')}</span>
+            <a href="#statuses">What the statuses mean</a>
+          </p>
+        </section>
+
+        <section aria-label="Deployment platforms">
+          <ul class="dc-grid" id="dc-grid">
+            {groups.map((g) => {
+              const action = primaryAction(g, cloudDeploys);
+              return (
+                <li class="dc-card" data-categories={g.categories.join(' ')} data-search={searchText(g)} data-provider={g.provider}>
+                  <button type="button" class="dc-card-open" data-open={g.platforms[0].id} aria-haspopup="dialog">
+                    <img class="dc-logo" src={base + g.logo} alt="" width="40" height="40" loading="lazy" decoding="async" />
+                    <span class="dc-card-name">{g.name}</span>
+                    <span class="dc-card-services">{serviceLine(g) || g.platforms[0].description}</span>
+                    <span class="dc-status" data-status={g.status}>{STATUS_LABEL[g.status]}</span>
+                  </button>
+                  {action.href ? (
+                    <a class="dc-card-action" href={action.href} target="_blank" rel="noopener noreferrer" data-ax-deploy={action.platform}>
+                      {action.label}<span aria-hidden="true" class="dc-arrow">↗</span>
+                    </a>
+                  ) : (
+                    <button type="button" class="dc-card-action" data-open={action.platform}>
+                      {action.label}<span aria-hidden="true" class="dc-arrow">→</span>
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <p class="dc-empty" id="dc-empty" hidden>No platform matches. Try “Kubernetes”, “NAS” or a provider name.</p>
+        </section>
+
+        <section class="dc-config" id="configure" aria-labelledby="dc-config-title">
+          <h2 id="dc-config-title">Configure a deployment</h2>
+          <p class="dc-muted">Choose a platform; only settings that apply to it are shown. The configuration is assembled in your browser and never sent anywhere.</p>
+          <form class="dc-form" id="dc-form" autocomplete="off">
+            <label>Platform
+              <select name="platform" id="dc-platform">
+                {groups.map((g) => (
+                  <optgroup label={g.name}>
+                    {g.platforms.map((p) => <option value={p.id} disabled={p.status === 'unsupported'}>{p.name}{p.status === 'unsupported' ? ' (unsupported)' : ''}</option>)}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+            <label>AX version
+              <select name="version"><option value={version}>{version} (latest stable, pinned)</option></select>
+            </label>
+            <label data-field="profile">Profile <select name="profile"></select></label>
+            <label data-field="architecture">CPU architecture <select name="arch"><option value="amd64">x86_64 (amd64)</option><option value="arm64">arm64</option></select></label>
+            <label data-field="publicUrl">Hostname (public HTTPS origin) <input name="publicUrl" type="url" placeholder="https://ax.example.com" inputmode="url" /></label>
+            <label data-field="repo">Repository to serve <input name="repo" type="url" placeholder="https://github.com/OWNER/REPO" inputmode="url" /></label>
+            <label data-field="ref">Branch or tag <input name="ref" type="text" placeholder="default branch" /></label>
+            <label data-field="resources">CPU (vCPU) <input name="cpu" type="number" min="0.5" max="8" step="0.5" value="1" /></label>
+            <label data-field="resources">Memory (GiB) <input name="memory" type="number" min="1" max="32" step="1" value="2" /></label>
+            <label data-field="storage" class="dc-check"><input name="persist" type="checkbox" /> Persistent volume for $HOME/.ax (block storage)</label>
+            <label data-field="network" class="dc-check"><input name="privateNet" type="checkbox" /> Private networking only (no public ingress)</label>
+            <label data-field="writes" class="dc-check"><input name="writes" type="checkbox" /> Let the key write memories and policy</label>
+            <label data-field="generateKey" class="dc-check"><input name="genkey" type="checkbox" /> Generate a key in this browser</label>
+            <label data-field="replica">Role <select name="role"><option value="primary">Primary</option><option value="replica">Replica</option></select></label>
+            <label data-field="replica">Primary URL (replicas) <input name="primaryUrl" type="url" placeholder="https://primary.example.com" /></label>
+            <p class="dc-fixed" data-field="fixed">Authentication: bearer key (no anonymous access). Admin interface: not exposed by these templates — ax-admin connects with a separate admin key. Automatic updates: off; templates pin a release.</p>
+          </form>
+          <div class="dc-output" id="dc-output" aria-live="polite"></div>
+        </section>
+
+        <section class="dc-about" id="statuses" aria-labelledby="dc-status-title">
+          <h2 id="dc-status-title">How platforms are rated</h2>
+          <dl class="dc-statuses">
+            {Object.entries(registry.statuses).map(([id, text]) => (
+              <div><dt><span class="dc-status" data-status={id}>{STATUS_LABEL[id]}</span></dt><dd>{text}</dd></div>
+            ))}
+          </dl>
+          <p class="dc-muted">No platform is marked Verified until it has been deployed and tested end to end. {ha && `High availability: ${ha.description}`}</p>
+          <p class="dc-muted">Source of truth: <a href={base + '/deploy/registry.json'}>registry.json</a> (schema version {registry.schemaVersion}) · <a href="https://github.com/GaryWenneker/ax/tree/main/deploy" target="_blank" rel="noopener noreferrer">deploy/ on GitHub</a> · <a href={base + '/guides/deploy/'}>Deployment guide</a></p>
+        </section>
+      </main>
+
+      <footer class="ax-footer">
+        <span>© Ax · Open source · MIT · Native Rust</span>
+        <div class="ax-footer-links">
+          <a href={base + '/getting-started/installation/'}>Install guide</a>
+          <a href={base + '/guides/headless-linux/'}>Headless ax</a>
+          <a href="https://github.com/GaryWenneker/ax/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
+        </div>
+      </footer>
+    </div>
+
+    <dialog class="dc-dialog" id="dc-dialog" aria-labelledby="dc-dialog-title">
+      <div class="dc-dialog-head">
+        <img id="dc-dialog-logo" alt="" width="32" height="32" />
+        <h2 id="dc-dialog-title"></h2>
+        <button type="button" class="dc-close" id="dc-close" aria-label="Close">×</button>
+      </div>
+      <div class="dc-dialog-body">
+        {registry.platforms.map((p) => {
+          const href = deployUrl(p, cloudDeploys);
+          const pkg = packageUrl(p, version, base);
+          return (
+            <article class="dc-detail" id={p.id} data-provider={p.provider} hidden>
+              <header>
+                <h3>{p.name}</h3>
+                <span class="dc-status" data-status={p.status}>{STATUS_LABEL[p.status]}</span>
+              </header>
+              <p>{p.description}</p>
+              <p class="dc-reason">{p.statusReason}</p>
+              <dl class="dc-facts">
+                <div><dt>Complexity</dt><dd>{COMPLEXITY_LABEL[p.complexity]}</dd></div>
+                <div><dt>Profiles</dt><dd>{p.profiles.length ? p.profiles.map((x) => profileName[x]).join(', ') : '—'}</dd></div>
+                <div><dt>Minimum</dt><dd>{minResources(p)}</dd></div>
+                <div><dt>Storage</dt><dd>{storageLabel(p)}</dd></div>
+                <div><dt>Network</dt><dd>{HTTPS_LABEL[p.networking.https]}{p.networking.privateNetworking ? ' · private option' : ''}</dd></div>
+                <div><dt>Architectures</dt><dd>{p.architectures.join(', ')}</dd></div>
+              </dl>
+              {p.limitations.length > 0 && (
+                <ul class="dc-limits">{p.limitations.map((l) => <li>{l}</li>)}</ul>
+              )}
+              <div class="dc-actions">
+                {href && p.deploy.type !== 'download' && p.deploy.type !== 'none' && (
+                  <a class="dc-btn dc-btn-primary" href={href} target="_blank" rel="noopener noreferrer">{p.deploy.label}<span aria-hidden="true"> ↗</span></a>
+                )}
+                {p.status !== 'unsupported' && <button type="button" class="dc-btn" data-configure={p.id}>Configure</button>}
+                {pkg && <a class="dc-btn" href={pkg} download>Download package</a>}
+                <a class="dc-btn" href={p.docs}>Documentation</a>
+                <a class="dc-btn" href={sourceUrl(p)} target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </dialog>
+
+    <script type="application/json" id="dc-data" set:html={dataJson} />
+    <script>
+      import { generate, applyReplace } from '../../lib/deploy-center.mjs';
+
+      type Platform = {
+        id: string; name: string; providerName: string; provider: string; runtime: string; profiles: string[];
+        architectures: string[]; generator: string; status: string; packageHref?: string; sourceHref: string; docs: string;
+        fields: Record<string, boolean>; [key: string]: unknown;
+      };
+      const data = JSON.parse(document.getElementById('dc-data')!.textContent || '{}') as {
+        version: string; profiles: { id: string; name: string; supported: boolean }[]; platforms: Platform[];
+      };
+      const byId = new Map(data.platforms.map((p) => [p.id, p]));
+      const base = (document.querySelector('.ax-wordmark') as HTMLAnchorElement).getAttribute('href')!.replace(/\/$/, '');
+
+      // ---------- search and filters ----------
+      const q = document.getElementById('dc-q') as HTMLInputElement;
+      const pills = [...document.querySelectorAll<HTMLButtonElement>('.dc-pill')];
+      const cards = [...document.querySelectorAll<HTMLLIElement>('.dc-card')];
+      let filter = 'all';
+      function applyFilter() {
+        const term = q.value.trim().toLowerCase();
+        let shown = 0;
+        for (const card of cards) {
+          const ok = (filter === 'all' || card.dataset.categories!.split(' ').includes(filter)) && (!term || card.dataset.search!.includes(term));
+          card.hidden = !ok;
+          if (ok) shown++;
+        }
+        document.getElementById('dc-empty')!.hidden = shown > 0;
+      }
+      q.addEventListener('input', applyFilter);
+      for (const pill of pills) {
+        pill.addEventListener('click', () => {
+          filter = pill.dataset.filter!;
+          for (const p of pills) p.setAttribute('aria-pressed', String(p === pill));
+          applyFilter();
+        });
+      }
+
+      // ---------- details dialog ----------
+      const dialog = document.getElementById('dc-dialog') as HTMLDialogElement;
+      function openDetails(id: string) {
+        const p = byId.get(id);
+        if (!p) return;
+        for (const a of dialog.querySelectorAll<HTMLElement>('.dc-detail')) a.hidden = a.dataset.provider !== p.provider;
+        const card = document.querySelector<HTMLLIElement>(`.dc-card[data-provider="${p.provider}"]`);
+        (document.getElementById('dc-dialog-logo') as HTMLImageElement).src = card?.querySelector('img')?.getAttribute('src') ?? '';
+        document.getElementById('dc-dialog-title')!.textContent = p.providerName;
+        if (!dialog.open) dialog.showModal();
+        document.getElementById(id)?.scrollIntoView({ block: 'start' });
+        history.replaceState(null, '', `#${id}`);
+      }
+      document.addEventListener('click', (e) => {
+        const t = (e.target as HTMLElement).closest<HTMLElement>('[data-open],[data-configure]');
+        if (!t) return;
+        if (t.dataset.open) openDetails(t.dataset.open);
+        if (t.dataset.configure) {
+          dialog.close();
+          select(t.dataset.configure);
+          document.getElementById('configure')!.scrollIntoView({ block: 'start' });
+        }
+      });
+      document.getElementById('dc-close')!.addEventListener('click', () => dialog.close());
+      dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+      dialog.addEventListener('close', () => history.replaceState(null, '', location.pathname));
+
+      // ---------- configurator ----------
+      const form = document.getElementById('dc-form') as HTMLFormElement;
+      const out = document.getElementById('dc-output')!;
+      const platformSelect = document.getElementById('dc-platform') as HTMLSelectElement;
+      const profileSelect = form.elements.namedItem('profile') as HTMLSelectElement;
+      const archSelect = form.elements.namedItem('arch') as HTMLSelectElement;
+      let key = '';
+
+      function select(id: string) {
+        if (!byId.has(id) || byId.get(id)!.status === 'unsupported') return;
+        platformSelect.value = id;
+        syncFields();
+        render();
+      }
+      function syncFields() {
+        const p = byId.get(platformSelect.value)!;
+        const fields = { ...p.fields, profile: true, fixed: true } as Record<string, boolean>;
+        for (const el of form.querySelectorAll<HTMLElement>('[data-field]')) el.hidden = !fields[el.dataset.field!];
+        const current = profileSelect.value;
+        profileSelect.replaceChildren(...p.profiles.map((id) => new Option(data.profiles.find((x) => x.id === id)?.name ?? id, id)));
+        if (p.profiles.includes(current)) profileSelect.value = current;
+        for (const opt of archSelect.options) opt.disabled = !p.architectures.includes(opt.value);
+        if (archSelect.selectedOptions[0]?.disabled) archSelect.value = p.architectures[0];
+      }
+      function options() {
+        const f = new FormData(form);
+        const p = byId.get(platformSelect.value)!;
+        const genkey = f.get('genkey') === 'on' && p.fields.generateKey;
+        if (genkey && !key) key = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+        if (!genkey) key = '';
+        return {
+          version: data.version, profile: f.get('profile'), publicUrl: f.get('publicUrl'), repo: f.get('repo'), ref: f.get('ref'),
+          arch: f.get('arch'), cpu: f.get('cpu'), memory: f.get('memory'), persist: f.get('persist') === 'on',
+          privateNet: f.get('privateNet') === 'on', writes: f.get('writes') === 'on', key, role: f.get('role'), primaryUrl: f.get('primaryUrl'),
+        };
+      }
+      const el = (tag: string, attrs: Record<string, string> = {}, text?: string) => {
+        const n = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+        if (text !== undefined) n.textContent = text;
+        return n;
+      };
+      async function fileText(file: { content?: string; template?: string; replace?: Record<string, string> }) {
+        if (file.content !== undefined) return file.content;
+        const res = await fetch(`${base}/deploy/templates/${file.template}`);
+        if (!res.ok) throw new Error(`${file.template}: ${res.status}`);
+        return applyReplace(await res.text(), file.replace);
+      }
+      function copyButton(get: () => Promise<string> | string) {
+        const b = el('button', { type: 'button', class: 'dc-btn dc-btn-small' }, 'Copy');
+        b.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(await get()); b.textContent = 'Copied'; } catch { b.textContent = 'Copy failed'; }
+          setTimeout(() => (b.textContent = 'Copy'), 1500);
+        });
+        return b;
+      }
+      let renderToken = 0;
+      async function render() {
+        const token = ++renderToken;
+        const p = byId.get(platformSelect.value)!;
+        const result = generate(p, options());
+        const frag = document.createDocumentFragment();
+        for (const note of result.notes) frag.append(el('p', { class: 'dc-note' }, note));
+        if (result.commands.length) {
+          frag.append(el('h3', {}, 'Commands'));
+          const text = result.commands.join('\n');
+          const block = el('div', { class: 'dc-code' });
+          block.append(el('pre', { tabindex: '0' }, text), copyButton(() => text));
+          frag.append(block);
+        }
+        if (result.files.length) {
+          frag.append(el('h3', {}, 'Configuration'));
+          for (const file of result.files) {
+            const block = el('div', { class: 'dc-code' });
+            const head = el('div', { class: 'dc-code-head' });
+            head.append(el('span', {}, file.name));
+            const dl = el('button', { type: 'button', class: 'dc-btn dc-btn-small' }, 'Download');
+            dl.addEventListener('click', async () => {
+              const blob = new Blob([await fileText(file)], { type: 'text/plain' });
+              const a = el('a', { href: URL.createObjectURL(blob), download: file.name }) as HTMLAnchorElement;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            });
+            head.append(copyButton(() => fileText(file)), dl);
+            const pre = el('pre', { tabindex: '0' }, 'Loading…');
+            block.append(head, pre);
+            frag.append(block);
+            fileText(file).then((t) => { if (token === renderToken) pre.textContent = t; }, (e) => { pre.textContent = String(e); });
+          }
+        }
+        const links = el('div', { class: 'dc-actions' });
+        if (p.packageHref) links.append(Object.assign(el('a', { class: 'dc-btn dc-btn-primary', href: p.packageHref, download: '' }), { textContent: 'Download deployment package' }));
+        links.append(el('a', { class: 'dc-btn', href: p.docs }, 'Documentation'), el('a', { class: 'dc-btn', href: p.sourceHref, target: '_blank', rel: 'noopener noreferrer' }, 'Source on GitHub'));
+        frag.append(links);
+        out.replaceChildren(frag);
+      }
+      platformSelect.addEventListener('change', () => { syncFields(); render(); });
+      form.addEventListener('input', (e) => { if (e.target !== platformSelect) render(); });
+      form.addEventListener('submit', (e) => e.preventDefault());
+
+      syncFields();
+      render();
+      const hash = decodeURIComponent(location.hash.slice(1));
+      if (byId.has(hash)) openDetails(hash);
+    </script>
+  </body>
+</html>

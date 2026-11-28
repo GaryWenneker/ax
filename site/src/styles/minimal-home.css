@@ -391,6 +391,17 @@ body.ax-landing {
 .ax-landing .ax-cloud-deploy-title:hover {
   color: var(--ax-ink);
 }
+.ax-landing .ax-cloud-deploy-all {
+  display: inline-block;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--ax-dim);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ax-landing .ax-cloud-deploy-all:hover {
+  color: var(--ax-ink);
+}
 
 .ax-landing .ax-deploy-row {
   display: flex;

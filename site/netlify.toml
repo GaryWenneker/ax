@@ -63,11 +63,43 @@
   status = 302
   force = true
 
-# "Deploy to Azure" template (scripts/write-azure-template.mjs). The Azure portal fetches it
-# from the browser, so it needs CORS.
+# "Deploy to Azure" templates (scripts/write-azure-template.mjs). The Azure portal fetches them
+# from the browser, so they need CORS. Listed one by one: /deploy/ itself is the deployment
+# centre (HTML) and must not be served as JSON.
 [[headers]]
-  for = "/deploy/*"
+  for = "/deploy/azure-slim.json"
   [headers.values]
     Access-Control-Allow-Origin = "*"
     Content-Type = "application/json; charset=utf-8"
+    Cache-Control = "public, max-age=300"
+
+[[headers]]
+  for = "/deploy/azure-slim-server.json"
+  [headers.values]
+    Access-Control-Allow-Origin = "*"
+    Content-Type = "application/json; charset=utf-8"
+    Cache-Control = "public, max-age=300"
+
+# Machine-readable deployment registry and the template files and packages built from it
+# (../deploy/scripts/render.mjs). Plain text so templates open readably in a browser.
+[[headers]]
+  for = "/deploy/registry.json"
+  [headers.values]
+    Access-Control-Allow-Origin = "*"
+    Content-Type = "application/json; charset=utf-8"
+    Cache-Control = "public, max-age=300"
+
+[[headers]]
+  for = "/deploy/templates/*"
+  [headers.values]
+    Access-Control-Allow-Origin = "*"
+    Content-Type = "text/plain; charset=utf-8"
+    X-Content-Type-Options = "nosniff"
+    Cache-Control = "public, max-age=300"
+
+[[headers]]
+  for = "/deploy/containers/*"
+  [headers.values]
+    Content-Type = "text/plain; charset=utf-8"
+    X-Content-Type-Options = "nosniff"
     Cache-Control = "public, max-age=300"
