@@ -136,7 +136,7 @@ The replica uses its own transient UDP socket, so it can run on the same host as
 
 ## 4. How near-realtime updates work
 
-1. The replica sends an authenticated registration over UDP to the configured primary every 10 seconds.
+1. The replica sends an authenticated registration over UDP to the configured primary every 10 seconds. It reads its node credential again before each one, so a replica that pairs (or pairs again) while `ax server run` is running starts or resumes UDP updates within one heartbeat, without a restart. Until it has a credential it sends nothing and relies on HTTPS polling.
 2. The primary tracks connected project/node IDs and their real UDP source addresses. Missing heartbeats expire after 45 seconds.
 3. Every three seconds the primary checks each project that has a registered replica. It builds a snapshot and compares its revision only when the project database, its WAL, the MCP logs or the usage database changed since the last check.
 4. On a new revision, it sends a **signed UDP change notification** to registered replicas.
@@ -184,7 +184,7 @@ The knowledge envelope retains its 8 MiB and 10,000-record-per-kind limits; its 
 
 `ax server discover --config ./ax-replica.json --seconds 5` lists candidate peers when a primary was started with `--discovery-port 9071 --advertise https://primary.example.com`. Announcements are public hints, never authentication. The replica continues to trust only its configured `primary_url`.
 
-**UDP registration is different**: it uses `--push-port 9072` and messages signed with a key derived from the replica's own node credential, so only a paired node can register and receive change hints. Registration never automatically trusts a new node simply because it answered an announcement. The primary listens for UDP on the same address as `--bind`: with the default loopback bind only replicas on the same computer can register, so bind a private interface (with `--allow-private-http`) for LAN replicas. Each signed message carries a one-time nonce, and a captured message sent again is ignored.
+**UDP registration is different**: it uses `--push-port 9072` and messages signed with a key derived from the replica's own node credential, so only a paired node can register and receive change hints. Registration never automatically trusts a new node simply because it answered an announcement. The primary listens for UDP on the same address as `--bind`: with the default loopback bind only replicas on the same computer can register, so bind a private interface (with `--allow-private-http`) for LAN replicas. Each signed message carries a one-time nonce, and a captured message sent again is ignored. The primary checks a message's shape, cluster and timestamp before it looks up the node's key, and reuses that lookup for 5 seconds, so a flood of junk datagrams does not reach its access database per packet. Heartbeats signed with a revoked credential stop being accepted within those 5 seconds.
 
 ## 7. Docker, hosting and remote clients
 
@@ -218,7 +218,7 @@ For backups, stop the service and back up the complete `primary-project/.ax` sta
 
 Replicas paired before per-node credentials existed sent the shared project key on every request. The Primary now accepts that key only for enrollment, so such a replica stops synchronizing and reports that it has no replication credential. There is no transition period. Pair each existing replica once:
 
-- **CLI replica:** with the project's `token_env` variable set, run `ax server enroll --config ./ax-replica.json`, then restart `ax server run`.
+- **CLI replica:** with the project's `token_env` variable set, run `ax server enroll --config ./ax-replica.json`. A running `ax server run` picks up the new credential on its next sync and heartbeat; no restart is needed.
 - **Command Center replica:** open **Settings → Replication**, choose **Remove local configuration**, and connect to the Primary again with the same shared key.
 
 Pair again the same way when the replica lost its credential file. If the Primary still holds a live credential for that node ID, enrollment answers 409: block the node on the Primary, choose **Allow re-enrollment**, and pair again.
@@ -229,6 +229,7 @@ Blocking a node revokes its credential at once. The shared key still pairs **new
 
 - **401 Unauthorized, or "This node has no replication credential":** the replica has not paired, or the Primary no longer accepts its credential (the node was revoked, or the Primary's database was reset). Pair it again, see [Pair a replica again](#pair-a-replica-again).
 - **"The stored node credential ... is invalid" or "is not a regular file":** the credential file under `~/.ax/server/node-credentials/` is damaged. Pair again; pairing discards the damaged file and stores a new credential. If the Primary still holds a live credential for this node ID it answers 409, see the next item.
+- **Command Center setup failed after pairing:** when a Replica setup pairs and a later step fails (settings, Primary connection or start), the Command Center removes the credential that attempt stored, and the next attempt pairs as a new node. The Primary still lists the node from the failed attempt; block it there if you want the list clean. A credential the node already held before the attempt is kept.
 - **Enrollment returns 403:** the pairing key does not match a project on the Primary, or the node or its project access was blocked.
 - **Enrollment returns 409 ("already paired"):** another credential is live for this node ID. On the Primary, block the node and choose **Allow re-enrollment**, then pair again.
 - **Replica cannot contact the primary:** check the configured HTTPS origin, TLS termination and TCP port; no automatic discovery-based promotion occurs.
