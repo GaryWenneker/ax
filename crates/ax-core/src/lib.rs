@@ -234,7 +234,7 @@ impl Ax {
         mut on_progress: Option<Box<dyn FnMut(IndexProgress) + Send>>,
     ) -> Result<IndexResult, ax_utils::errors::AxError> {
         let _guard = self.index_mutex.lock().await;
-        self.file_lock.acquire()?;
+        self.file_lock.acquire_async().await?;
         let index_opts = self.merge_index_opts(&opts);
         let started = unix_ms();
         let result = self
@@ -291,7 +291,7 @@ impl Ax {
             return self.index_all(opts, on_progress).await;
         }
         let _guard = self.index_mutex.lock().await;
-        self.file_lock.acquire()?;
+        self.file_lock.acquire_async().await?;
         let index_opts = self.merge_index_opts(&opts);
         let result = self
             .orchestrator
@@ -382,7 +382,7 @@ impl Ax {
         lock_wait: std::time::Duration,
         read_path: bool,
     ) -> Result<IndexResult, ax_utils::errors::AxError> {
-        self.file_lock.acquire_wait(lock_wait)?;
+        self.file_lock.acquire_wait_async(lock_wait).await?;
         let index_opts = self.merge_index_opts(&opts);
         let result = self
             .orchestrator

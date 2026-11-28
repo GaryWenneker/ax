@@ -49,7 +49,8 @@ impl FileLock {
         self.acquire_wait(DEFAULT_LOCK_WAIT)
     }
 
-    /// Wait up to `timeout` for an exclusive lock.
+    /// Wait up to `timeout` for an exclusive lock. This blocks the calling
+    /// thread between attempts; async code uses [`FileLock::acquire_wait_async`].
     pub fn acquire_wait(&mut self, timeout: Duration) -> Result<(), AxError> {
         if self.file.is_some() {
             return Ok(());
@@ -63,8 +64,36 @@ impl FileLock {
                     if Instant::now() >= deadline {
                         return Err(self.lock_unavailable_error());
                     }
-                    let sleep_ms = 50u64.saturating_mul((attempt + 1).min(20) as u64);
-                    std::thread::sleep(Duration::from_millis(sleep_ms));
+                    std::thread::sleep(retry_delay(attempt));
+                    attempt = attempt.saturating_add(1);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Async form of [`FileLock::acquire`] for callers on a Tokio runtime.
+    pub async fn acquire_async(&mut self) -> Result<(), AxError> {
+        self.acquire_wait_async(DEFAULT_LOCK_WAIT).await
+    }
+
+    /// Async form of [`FileLock::acquire_wait`]: waits between attempts with
+    /// `tokio::time::sleep`, so the runtime thread keeps running other tasks
+    /// (one of which may be the holder about to release the lock).
+    pub async fn acquire_wait_async(&mut self, timeout: Duration) -> Result<(), AxError> {
+        if self.file.is_some() {
+            return Ok(());
+        }
+        let deadline = Instant::now() + timeout;
+        let mut attempt = 0u32;
+        loop {
+            match self.try_acquire_once() {
+                Ok(()) => return Ok(()),
+                Err(AxError::LockUnavailable(_)) => {
+                    if Instant::now() >= deadline {
+                        return Err(self.lock_unavailable_error());
+                    }
+                    tokio::time::sleep(retry_delay(attempt)).await;
                     attempt = attempt.saturating_add(1);
                 }
                 Err(e) => return Err(e),
@@ -163,6 +192,11 @@ impl Drop for FileLock {
     fn drop(&mut self) {
         let _ = self.release();
     }
+}
+
+/// Back-off between lock attempts: 50 ms, growing to at most 1 s.
+fn retry_delay(attempt: u32) -> Duration {
+    Duration::from_millis(50u64.saturating_mul(u64::from(attempt.saturating_add(1).min(20))))
 }
 
 /// Clear a leftover PID from a lock file nobody holds. Returns true when the
@@ -285,5 +319,42 @@ mod tests {
         assert!(matches!(err, AxError::LockUnavailable(_)), "{err:?}");
         drop(holder);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Waiting for the lock inside async code must not block the runtime
+    /// thread: on a current-thread runtime the holder's task (which releases
+    /// the lock) could otherwise never run, and the wait always timed out.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn acquire_wait_async_lets_other_tasks_release_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut holder = FileLock::new(dir.path());
+        holder.acquire().unwrap();
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(holder);
+        });
+        let mut waiter = FileLock::new(dir.path());
+        waiter
+            .acquire_wait_async(Duration::from_secs(3))
+            .await
+            .expect("the lock is released by the other task while we wait");
+        assert!(waiter.is_held());
+        releaser.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn acquire_wait_async_times_out_while_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut holder = FileLock::new(dir.path());
+        holder.acquire().unwrap();
+        let mut waiter = FileLock::new(dir.path());
+        let err = waiter
+            .acquire_wait_async(Duration::from_millis(200))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AxError::LockUnavailable(_)), "{err:?}");
+        drop(holder);
     }
 }
