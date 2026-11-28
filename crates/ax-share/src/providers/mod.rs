@@ -31,38 +31,39 @@ pub(crate) fn git_command() -> std::process::Command {
 
 /// Runs `command` with captured output, killing it when it takes longer
 /// than `timeout`. On unix the command gets its own process group, so the
-/// helpers git starts (git-remote-https, ssh), which hold the output pipes,
-/// are stopped with it; the pipe readers then finish on their own.
+/// helpers git starts (git-remote-https, ssh) are stopped with it.
+///
+/// Output goes to anonymous temp files, not pipes. A helper that outlives
+/// git and keeps the inherited output open (an ssh ControlPersist master in
+/// its own session, a credential cache daemon) then cannot hold the caller:
+/// the result is read as soon as git itself has exited.
 pub(crate) fn run_timed(
     mut command: std::process::Command,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output, String> {
-    use std::io::Read;
+    use std::io::{Read, Seek};
     use std::process::Stdio;
     let program = command.get_program().to_string_lossy().into_owned();
+    let capture = || -> Result<(std::fs::File, Stdio), String> {
+        let file = tempfile::tempfile()
+            .map_err(|e| format!("failed to capture the output of {program}: {e}"))?;
+        let handle = file
+            .try_clone()
+            .map_err(|e| format!("failed to capture the output of {program}: {e}"))?;
+        Ok((file, Stdio::from(handle)))
+    };
+    let (mut stdout_file, stdout) = capture()?;
+    let (mut stderr_file, stderr) = capture()?;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(stdout)
+        .stderr(stderr)
         .spawn()
         .map_err(|e| format!("failed to run {program}: {e}"))?;
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let out_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(pipe) = stdout.as_mut() {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(pipe) = stderr.as_mut() {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
+    // The spawned command holds its own copies; drop the builder's so no
+    // handle of ours outlives this call.
+    drop(command);
     let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -88,10 +89,16 @@ pub(crate) fn run_timed(
             Err(e) => return Err(format!("failed to wait for {program}: {e}")),
         }
     };
+    let read_back = |file: &mut std::fs::File| {
+        let mut buf = Vec::new();
+        let _ = file.rewind();
+        let _ = file.read_to_end(&mut buf);
+        buf
+    };
     Ok(std::process::Output {
         status,
-        stdout: out_reader.join().unwrap_or_default(),
-        stderr: err_reader.join().unwrap_or_default(),
+        stdout: read_back(&mut stdout_file),
+        stderr: read_back(&mut stderr_file),
     })
 }
 
@@ -184,6 +191,26 @@ mod tests {
             !marker.exists(),
             "a helper of the command outlived the timeout"
         );
+    }
+
+    /// A helper that outlives git and keeps its inherited output open (an ssh
+    /// ControlPersist master, a credential cache daemon) must not hold the
+    /// caller once git itself has finished.
+    #[cfg(unix)]
+    #[test]
+    fn a_lingering_helper_does_not_hold_a_finished_command() {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "(sleep 5) & echo out; echo err >&2"]);
+        let started = Instant::now();
+        let out = run_timed(command, Duration::from_secs(30)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "waited for the lingering helper: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "out\n");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "err\n");
+        assert!(out.status.success());
     }
 
     #[cfg(unix)]
