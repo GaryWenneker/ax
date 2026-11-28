@@ -987,12 +987,12 @@ impl Ax {
         Ok(result)
     }
 
-    /// Remove project copies of rules and skills that the global level already holds.
     /// The global.db this instance reads company policy from.
     pub fn global_db_path(&self) -> Option<&Path> {
         self.global_db.as_deref()
     }
 
+    /// Remove project copies of rules and skills that the global level already holds.
     pub async fn dedup_policy(&self, dry_run: bool) -> policy_dedup::DedupReport {
         let project = Some((self.db.pool(), self.project_root.as_path()));
         let report = match &self.global_db {

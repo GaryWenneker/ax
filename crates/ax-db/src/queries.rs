@@ -1384,7 +1384,6 @@ impl QueryBuilder {
         Ok(rows.into_iter().collect())
     }
 
-    /// Doc nodes grouped by lowercase file extension (`md`, `pdf`, `docx`, …).
     /// Doc nodes per lower-cased extension, taken from the last dot of the
     /// file name (not of the whole path); `(no ext)` when the name has none
     /// or is a dotfile such as `.env`.

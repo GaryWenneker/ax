@@ -48,15 +48,11 @@ pub fn diff_vs_base(repo_path: &Path, base_ref: &str) -> Result<DiffResult, GitE
     let base_ref = checked_ref(base_ref)?;
     let head_branch = current_branch(repo_path)?;
     let head_oid = git_output(repo_path, &["rev-parse", "HEAD"])?;
-    let base_oid = git_output(
-        repo_path,
-        &[
-            "rev-parse",
-            "--end-of-options",
-            &format!("{base_ref}^{{commit}}"),
-        ],
-    )
-    .or_else(|_| git_output(repo_path, &["rev-parse", "--end-of-options", base_ref]))?;
+    // No `--end-of-options` here: rev-parse only knows it since Git 2.30 and
+    // older versions echo it to stdout. `checked_ref` already refuses any
+    // ref that starts with '-'.
+    let base_oid = git_output(repo_path, &["rev-parse", &format!("{base_ref}^{{commit}}")])
+        .or_else(|_| git_output(repo_path, &["rev-parse", base_ref]))?;
 
     let names = git_raw_output(
         repo_path,
@@ -65,7 +61,6 @@ pub fn diff_vs_base(repo_path: &Path, base_ref: &str) -> Result<DiffResult, GitE
             "--no-ext-diff",
             "--name-status",
             "-z",
-            "--end-of-options",
             &format!("{base_ref}...HEAD"),
             "--",
         ],
@@ -105,7 +100,6 @@ fn line_hunks_via_git(repo_path: &Path, base_ref: &str) -> Result<Vec<ChangedHun
             "--unified=0",
             "--src-prefix=a/",
             "--dst-prefix=b/",
-            "--end-of-options",
             &format!("{base_ref}...HEAD"),
             "--",
         ],
