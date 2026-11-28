@@ -33,6 +33,7 @@ pub mod install;
 pub mod lsp;
 pub mod mcp;
 pub mod memory;
+pub mod memory_manage;
 pub mod neural;
 pub mod node;
 pub mod offload;

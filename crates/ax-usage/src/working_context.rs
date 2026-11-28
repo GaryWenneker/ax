@@ -627,6 +627,210 @@ pub(crate) async fn block_with(
     render(&ctx, fingerprint)
 }
 
+/// One chat's stored notes in one project, as `ax_sessions` lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWorkingContext {
+    /// The chat id (the part of the scope before the project root).
+    pub chat: String,
+    pub context: WorkingContext,
+    /// Unix seconds of the last write.
+    pub updated_at: i64,
+}
+
+type StoredRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+);
+
+fn stored_from_row(suffix: &str, row: StoredRow) -> Option<StoredWorkingContext> {
+    let (scope, objective, facts, files, symbols, decisions, open_questions, fingerprint, updated) =
+        row;
+    let chat = scope.strip_suffix(suffix)?;
+    if chat.is_empty() || chat.contains('\u{1f}') {
+        return None;
+    }
+    // A row that does not decode is shown with empty lists rather than failing the page.
+    let list = |raw: &str| decode_list(raw).unwrap_or_default();
+    Some(StoredWorkingContext {
+        chat: chat.to_string(),
+        context: WorkingContext {
+            objective,
+            facts: list(&facts),
+            files: list(&files),
+            symbols: list(&symbols),
+            decisions: list(&decisions),
+            open_questions: list(&open_questions),
+            index_fingerprint: fingerprint,
+        },
+        updated_at: updated,
+    })
+}
+
+const STORED_SELECT: &str = "SELECT scope, objective, facts, files, symbols, decisions, open_questions, index_fingerprint, updated_at
+     FROM mcp_working_context";
+
+/// Rows of this project only: the scope ends in the unit separator and this exact
+/// root, the chat part is not empty and has no separator, and replicas are left out.
+const PROJECT_ROWS: &str = "substr(scope, -length(?1)) = ?1 AND length(scope) > length(?1)
+     AND instr(substr(scope, 1, length(scope) - length(?1)), char(31)) = 0
+     AND scope NOT GLOB 'replica_*'";
+
+pub(crate) async fn list_project_with(
+    pool: &SqlitePool,
+    root: &Path,
+    limit: usize,
+    offset: usize,
+) -> Result<(Vec<StoredWorkingContext>, i64), String> {
+    let suffix = format!("\u{1f}{}", root.display());
+    let total: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM mcp_working_context WHERE {PROJECT_ROWS}"
+    ))
+    .bind(&suffix)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let rows: Vec<StoredRow> = sqlx::query_as(&format!(
+        "{STORED_SELECT} WHERE {PROJECT_ROWS} ORDER BY updated_at DESC, scope DESC LIMIT ?2 OFFSET ?3"
+    ))
+    .bind(&suffix)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok((
+        rows.into_iter()
+            .filter_map(|row| stored_from_row(&suffix, row))
+            .collect(),
+        total,
+    ))
+}
+
+pub(crate) async fn project_context_with(
+    pool: &SqlitePool,
+    root: &Path,
+    chat: &str,
+) -> Result<Option<StoredWorkingContext>, String> {
+    let suffix = format!("\u{1f}{}", root.display());
+    let row: Option<StoredRow> = sqlx::query_as(&format!("{STORED_SELECT} WHERE scope = ?"))
+        .bind(scope(chat, root))
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(row.and_then(|row| stored_from_row(&suffix, row)))
+}
+
+/// Stored notes of every chat of the project at `root`, newest first, with the total.
+/// Never returns a row of another project root.
+pub async fn list_project_working_contexts(
+    root: &Path,
+    limit: usize,
+    offset: usize,
+) -> Result<(Vec<StoredWorkingContext>, i64), String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    list_project_with(&pool, root, limit, offset).await
+}
+
+/// Stored notes of one chat of the project at `root`, if any.
+pub async fn project_working_context(
+    root: &Path,
+    chat: &str,
+) -> Result<Option<StoredWorkingContext>, String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    project_context_with(&pool, root, chat).await
+}
+
+/// What the usage store knows about one session id besides its notes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionActivitySummary {
+    /// Agent name from the agent session log or the activity log.
+    pub agent: Option<String>,
+    /// Model from the agent session log.
+    pub model: Option<String>,
+    /// Activity events of this project recorded with this session id.
+    pub events: i64,
+    /// Unix milliseconds of the newest of those events.
+    pub last_event_ms: Option<i64>,
+}
+
+pub(crate) async fn session_activity_with(
+    pool: &SqlitePool,
+    project_id: &str,
+    session: &str,
+) -> Result<SessionActivitySummary, String> {
+    crate::activity::ensure_activity_schema(pool).await?;
+    let logged: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT agent, model FROM agent_session_log WHERE session_id = ?
+         ORDER BY source_mtime DESC, id DESC LIMIT 1",
+    )
+    .bind(session)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let (events, last, activity_agent): (i64, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT COUNT(*), MAX(timestamp_ms),
+                (SELECT agent FROM ax_activity_event
+                  WHERE project_id = ?1 AND session_id = ?2 AND agent IS NOT NULL AND agent != ''
+                  ORDER BY timestamp_ms DESC LIMIT 1)
+         FROM ax_activity_event WHERE project_id = ?1 AND session_id = ?2",
+    )
+    .bind(project_id)
+    .bind(session)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    let (log_agent, model) = match logged {
+        Some((agent, model)) => (non_empty(Some(agent)), non_empty(model)),
+        None => (None, None),
+    };
+    Ok(SessionActivitySummary {
+        agent: log_agent.or(non_empty(activity_agent)),
+        model,
+        events,
+        last_event_ms: last,
+    })
+}
+
+/// Agent, model and activity of `session` in the project at `root`. Only rows whose
+/// session id equals `session` count; activity rows must also belong to this project.
+pub async fn session_activity(
+    root: &Path,
+    session: &str,
+) -> Result<SessionActivitySummary, String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    session_activity_with(&pool, &crate::context_cache::project_scope(root), session).await
+}
+
+/// [`session_activity`] for many sessions over one connection pool. Opening the store
+/// runs its schema statements, so a list page opens it once instead of once per row.
+pub async fn session_activity_many(
+    root: &Path,
+    sessions: &[String],
+) -> Result<std::collections::HashMap<String, SessionActivitySummary>, String> {
+    let mut out = std::collections::HashMap::with_capacity(sessions.len());
+    if sessions.is_empty() {
+        return Ok(out);
+    }
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let project_id = crate::context_cache::project_scope(root);
+    for session in sessions {
+        if out.contains_key(session) {
+            continue;
+        }
+        let summary = session_activity_with(&pool, &project_id, session).await?;
+        out.insert(session.clone(), summary);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -262,7 +262,9 @@ An IDE that can securely supply a custom Bearer header can alternatively use a l
 }
 ```
 
-This is not a valid literal key hash. Generate and store the original key outside version control. API-key access does not provide the browser login experience and is **not** the ChatGPT authentication route.
+This is not a valid literal key hash. Generate and store the original key outside version control.
+
+A credential with the [admin grant](#admin-access) can also make, change and remove the API keys of its project while the server runs, with the `ax_api_keys` tool or on the Settings page of [`ax-admin`](/guides/remote-admin/#api-keys). The server writes the change to this file, keeping every other field, and applies it without a restart. API-key access does not provide the browser login experience and is **not** the ChatGPT authentication route.
 
 ## Admin access
 

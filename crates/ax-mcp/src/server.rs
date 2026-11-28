@@ -516,7 +516,7 @@ async fn call_tool_and_wrap_as(
             let pending = project_root
                 .map(ax_sync::global_pending_files)
                 .unwrap_or_default();
-            let annotated = crate::staleness::annotate_staleness(&text, value, &pending);
+            let annotated = crate::staleness::annotate_reply(name, &text, value, &pending);
             let is_error = value
                 .get("isError")
                 .and_then(|v| v.as_bool())
@@ -610,6 +610,7 @@ async fn call_tool_and_wrap_as(
                 name.to_string(),
                 annotated,
                 cache_id,
+                project_root.map(std::path::Path::to_path_buf),
             );
             spawn_record_mcp_call(McpCallRecord {
                 tool: name.to_string(),
@@ -872,6 +873,8 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
         }
         // Data tools carry a compact text projection; the JSON would only
         // duplicate it, so omit structuredContent.
+        // The exclusions report has a plain-text summary: its data stays structured.
+        "ax_files" if value.get("builtin").is_some() => Some(value.clone()),
         "ax_search" | "ax_node" | "ax_callers" | "ax_callees" | "ax_impact" | "ax_files"
         | "ax_affected" => None,
         "ax_recall" => Some(crate::smart_output::recall_metadata(value)),
@@ -953,6 +956,13 @@ fn is_policy_tool(name: &str) -> bool {
 #[cfg(test)]
 mod wrap_tests {
     use super::*;
+
+    #[test]
+    fn file_exclusions_keep_their_data_and_the_file_list_stays_text_only() {
+        let report = json!({"text": "10 built-in folders skipped", "builtin": ["target"], "configured": []});
+        assert_eq!(lean_structured("ax_files", &report), Some(report.clone()));
+        assert_eq!(lean_structured("ax_files", &json!({"files": []})), None);
+    }
 
     #[test]
     fn preflight_gets_no_token_budget_banner() {

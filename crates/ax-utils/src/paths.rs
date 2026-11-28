@@ -48,6 +48,18 @@ pub fn home_dir() -> Option<PathBuf> {
     }
 }
 
+pub const AX_REMOTE_RUNTIME_DIR_ENV: &str = "AX_REMOTE_RUNTIME_DIR";
+
+/// Where a running `ax mcp remote serve` announces its loopback address so that
+/// local tools (ax-admin) can find it: `AX_REMOTE_RUNTIME_DIR` when set and
+/// non-empty, else `<home>/.ax/remote-mcp/runtime`. One JSON file per publisher.
+pub fn remote_runtime_dir() -> Option<PathBuf> {
+    match std::env::var_os(AX_REMOTE_RUNTIME_DIR_ENV) {
+        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
+        _ => home_dir().map(|h| h.join(".ax").join("remote-mcp").join("runtime")),
+    }
+}
+
 /// `AX_GLOBAL_DB` when set and non-empty, else `<home>/.ax/global.db`.
 pub fn resolve_global_db_path(home: Option<PathBuf>) -> Option<PathBuf> {
     if let Ok(p) = std::env::var(AX_GLOBAL_DB_ENV) {

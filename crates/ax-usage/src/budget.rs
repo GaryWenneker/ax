@@ -285,13 +285,77 @@ pub fn save_global_budget(patch: &BudgetSectionPatch) -> Result<std::path::PathB
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let mut root: Value = std::fs::read_to_string(&path)
+    write_budget_patch(&path, patch, "config root is not an object")
+}
+
+/// Refuse a budget change that would store an unusable value. Shared by
+/// `ax budget set` and the `ax_budget` tool so both accept the same input.
+pub fn validate_budget_patch(patch: &BudgetSectionPatch) -> Result<(), String> {
+    let positive = |name: &str, v: Option<f64>| match v {
+        Some(v) if !(v.is_finite() && v > 0.0) => Err(format!("{name} must be a positive number")),
+        _ => Ok(()),
+    };
+    positive("monthly", patch.monthly)?;
+    positive("usdPerEur", patch.usd_per_eur)?;
+    positive("hoursPerDay", patch.hours_per_day)?;
+    if patch.hours_per_day.is_some_and(|h| h > 24.0) {
+        return Err("hoursPerDay must be at most 24".into());
+    }
+    if let Some(raw) = patch.currency.as_deref() {
+        if parse_currency(raw).is_none() {
+            return Err(format!("unknown currency {raw:?}: use USD or EUR"));
+        }
+    }
+    if patch.working_days.is_some_and(|d| d == 0 || d > 23) {
+        return Err("workingDays must be between 1 and 23".into());
+    }
+    for (name, v) in [
+        ("warningPercent", patch.warning_percent),
+        ("criticalPercent", patch.critical_percent),
+        ("hardLimitPercent", patch.hard_limit_percent),
+    ] {
+        positive(name, v)?;
+    }
+    if let Some(raw) = patch.mode.as_deref() {
+        if parse_mode(raw).is_none() {
+            return Err(format!("unknown mode {raw:?}: use cheap, balanced or quality"));
+        }
+    }
+    Ok(())
+}
+
+/// Write budget fields into the project's `ax.json` without dropping other keys.
+/// Project settings override `~/.ax/config.json` for this project only.
+pub fn save_project_budget(
+    project_root: &std::path::Path,
+    patch: &BudgetSectionPatch,
+) -> Result<std::path::PathBuf, String> {
+    write_budget_patch(&project_root.join("ax.json"), patch, "ax.json root is not an object")
+}
+
+fn write_budget_patch(
+    path: &std::path::Path,
+    patch: &BudgetSectionPatch,
+    not_object: &str,
+) -> Result<std::path::PathBuf, String> {
+    let mut root: Value = std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| Value::Object(Default::default()));
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| "config root is not an object".to_string())?;
+    let obj = root.as_object_mut().ok_or_else(|| not_object.to_string())?;
+    apply_budget_patch(obj, patch)?;
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(&root).map_err(|e| e.to_string())? + "\n",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(path.to_path_buf())
+}
+
+fn apply_budget_patch(
+    obj: &mut serde_json::Map<String, Value>,
+    patch: &BudgetSectionPatch,
+) -> Result<(), String> {
     {
         let budget = obj
             .entry("budget")
@@ -323,7 +387,7 @@ pub fn save_global_budget(patch: &BudgetSectionPatch) -> Result<std::path::PathB
         if let Some(v) = patch.hard_limit_percent {
             budget.insert("hardLimitPercent".into(), serde_json::json!(v));
         }
-        budget.insert("enabled".into(), Value::Bool(true));
+        budget.insert("enabled".into(), Value::Bool(patch.enabled.unwrap_or(true)));
     }
     if let Some(v) = patch.mode.clone() {
         let agent = obj
@@ -343,12 +407,7 @@ pub fn save_global_budget(patch: &BudgetSectionPatch) -> Result<std::path::PathB
             .ok_or_else(|| "context is not an object".to_string())?;
         context.insert("budgetTokens".into(), serde_json::json!(v));
     }
-    std::fs::write(
-        &path,
-        serde_json::to_string_pretty(&root).map_err(|e| e.to_string())? + "\n",
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(path)
+    Ok(())
 }
 
 /// Write `context.budgetTokens` into the project's `ax.json` and leave every other key alone.
@@ -381,6 +440,8 @@ pub fn save_project_context_budget(
 
 #[derive(Debug, Clone, Default)]
 pub struct BudgetSectionPatch {
+    /// `None` keeps the old behaviour: saving a budget switches it on.
+    pub enabled: Option<bool>,
     pub monthly: Option<f64>,
     pub currency: Option<String>,
     pub usd_per_eur: Option<f64>,
@@ -872,5 +933,40 @@ mod tests {
         assert!(!settings.enabled);
         assert!(text.contains("\"name\": \"keep\"") || text.contains("\"name\":\"keep\""));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn project_budget_save_keeps_other_keys_and_can_switch_off() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"name":"keep","budget":{"warningPercent":60},"context":{"budgetTokens":900}}"#,
+        )
+        .unwrap();
+        let patch = BudgetSectionPatch {
+            monthly: Some(120.0),
+            currency: Some("EUR".into()),
+            usd_per_eur: Some(1.1),
+            ..Default::default()
+        };
+        save_project_budget(dir.path(), &patch).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        let settings = parse_settings(None, Some(&text));
+        assert!(settings.enabled);
+        assert_eq!(settings.monthly, 120.0);
+        assert_eq!(settings.currency, Currency::Eur);
+        assert_eq!(settings.warning_percent, 60.0);
+        assert_eq!(settings.context_budget_tokens, Some(900));
+        assert!(text.contains("\"keep\""));
+
+        let off = BudgetSectionPatch {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        save_project_budget(dir.path(), &off).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        let settings = parse_settings(None, Some(&text));
+        assert!(!settings.enabled);
+        assert_eq!(settings.monthly, 120.0);
     }
 }

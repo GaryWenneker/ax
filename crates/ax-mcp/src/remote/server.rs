@@ -65,8 +65,22 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_budget",
     "ax_optimization_advice",
     "ax_logs",
+    "ax_policy_manage",
+    "ax_sessions",
+    "ax_specs",
+    "ax_settings",
 ];
-const ADMIN_MUTATING_TOOLS: &[&str] = &["ax_sync", "ax_index", "ax_policy_index"];
+/// Admin tools that change the project. They run alone on the project and take
+/// an index slot. `ax_policy_manage` reads with `action=get` and is then not one;
+/// `ax_specs` and `ax_budget` only change something with a write action.
+const ADMIN_MUTATING_TOOLS: &[&str] = &[
+    "ax_sync",
+    "ax_index",
+    "ax_policy_index",
+    "ax_policy_manage",
+    "ax_specs",
+    "ax_budget",
+];
 const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 /// A full index of a large project takes longer than a context query. Kept
 /// under ten minutes so a client that waits ten minutes sees this answer.
@@ -110,6 +124,10 @@ pub struct RemoteState {
     admin_running: Arc<tokio::sync::RwLock<()>>,
     control: Option<String>,
     shutdown: Option<tokio::sync::watch::Sender<bool>>,
+    /// Set when this process can run the replication service; `ax_replication`
+    /// exists only then.
+    #[cfg(feature = "replication")]
+    replication: Option<Arc<super::replication::Host>>,
 }
 
 impl RemoteState {
@@ -125,7 +143,16 @@ impl RemoteState {
             admin_running: Arc::new(tokio::sync::RwLock::new(())),
             control: None,
             shutdown: None,
+            #[cfg(feature = "replication")]
+            replication: None,
         }
+    }
+
+    /// Offers `ax_replication`: this process can run the replication service.
+    #[cfg(feature = "replication")]
+    pub fn with_replication(mut self, host: super::replication::Host) -> Self {
+        self.replication = Some(Arc::new(host));
+        self
     }
 
     /// Takes a project's lock alone, as an index run does, until the guard is
@@ -353,9 +380,34 @@ async fn authorize(
     Ok((principal, project, client))
 }
 
+/// Whether this `ax_memory_manage` call changes a memory. Reads (list, get) need
+/// only the context grant, as `ax_recall` does; changes need write, as `ax_remember`.
+fn memory_manage_writes(args: &Value) -> bool {
+    args.get("action")
+        .and_then(Value::as_str)
+        .is_some_and(|action| crate::tools::MEMORY_MANAGE_WRITE_ACTIONS.contains(&action))
+}
+
+/// Whether this `ax_specs` call changes a spec (save, approve, import).
+fn specs_writes(args: &Value) -> bool {
+    args.get("action")
+        .and_then(Value::as_str)
+        .is_some_and(|action| crate::tools::SPECS_WRITE_ACTIONS.contains(&action))
+}
+
+/// Whether this `ax_budget` call changes the stored budget (`action=set`).
+fn budget_writes(args: &Value) -> bool {
+    args.get("action")
+        .and_then(Value::as_str)
+        .is_some_and(|action| crate::tools::BUDGET_WRITE_ACTIONS.contains(&action))
+}
+
 pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     if name == "ax_policy_capture" && args.get("action").and_then(Value::as_str) == Some("save") {
         return write;
+    }
+    if name == "ax_memory_manage" {
+        return write || !memory_manage_writes(args);
     }
     CONTEXT_TOOLS.contains(&name) || (write && WRITE_TOOLS.contains(&name))
 }
@@ -370,8 +422,253 @@ async fn project_lock(state: &RemoteState, project: &str) -> Arc<tokio::sync::Rw
         .clone()
 }
 
+/// Who may use `ax_access`, and as what: a client token with at least one
+/// `admin:*` scope, or a credential with the project admin grant.
+fn access_actor(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> Option<crate::access_tool::Actor> {
+    match client {
+        Some(client) => Some(crate::access_tool::Actor::client(client)).filter(|actor| actor.any()),
+        None => admin.then(|| crate::access_tool::Actor::project_admin(principal.id.clone())),
+    }
+}
+
+/// Runs `ax_access` against the machine's access database. It does not go
+/// through the project engine, so its answer (which may hold a new token) is
+/// never written to a trace or the call log.
+async fn access_call(
+    id: Option<Value>,
+    actor: &crate::access_tool::Actor,
+    args: &Value,
+) -> Response {
+    let pool = match ax_global_db::global_db_path() {
+        Ok(path) => ax_global_db::open_and_init(&path).await.ok(),
+        Err(_) => None,
+    };
+    let Some(pool) = pool else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Access database unavailable",
+        );
+    };
+    let result = match crate::access_tool::access_tool(&pool, actor, args).await {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
+/// Who may use `ax_api_keys`, and with which grants of its own: a credential
+/// with the project admin grant, or a client token that may manage clients.
+fn api_keys_caller(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    project: &Project,
+    admin: bool,
+) -> Option<super::api_keys::Caller> {
+    let allowed = match client {
+        Some(client) => crate::access_tool::Actor::client(client).clients,
+        None => admin,
+    };
+    allowed.then(|| super::api_keys::Caller {
+        project: project.id.clone(),
+        key_id: principal.id.strip_prefix("key:").map(str::to_owned),
+        write: principal.can_write(project),
+        admin,
+    })
+}
+
+/// Runs `ax_api_keys`. Like `ax_access` it is answered before the project
+/// engine, so a new key never reaches a trace or the call log.
+async fn api_keys_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    caller: super::api_keys::Caller,
+    args: Value,
+) -> Response {
+    let store = state.verifier.api_keys().clone();
+    // The change reads and writes the configuration file.
+    let done = tokio::task::spawn_blocking(move || {
+        let mut audit = Vec::new();
+        let result = store.tool(&caller, &args, &mut audit);
+        (result, audit)
+    })
+    .await;
+    let Ok((result, audit)) = done else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "API keys unavailable");
+    };
+    if !audit.is_empty() {
+        // Best effort, as for `ax_access`: the change stands without its row.
+        let pool = match ax_global_db::global_db_path() {
+            Ok(path) => ax_global_db::open_and_init(&path).await.ok(),
+            Err(_) => None,
+        };
+        if let Some(pool) = pool {
+            for row in audit {
+                let mut details = row.details;
+                details["actor"] = json!(principal.id);
+                details["via"] = json!("remote-mcp");
+                let _ = ax_global_db::access::audit(
+                    &pool,
+                    client.map(|c| c.member_id.as_str()),
+                    client.map(|c| c.client_id.as_str()),
+                    row.event,
+                    "api_key",
+                    &row.key,
+                    &details,
+                )
+                .await;
+            }
+        }
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
+/// Who may use `ax_replication`: a credential with the project admin grant,
+/// or a client token that may manage nodes. `None` also when this server
+/// cannot run the service at all.
+#[cfg(feature = "replication")]
+fn replication_caller(
+    state: &RemoteState,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> Option<super::replication::Caller> {
+    state.replication.as_ref()?;
+    let allowed = match client {
+        Some(client) => crate::access_tool::Actor::client(client).nodes,
+        None => admin,
+    };
+    allowed.then_some(super::replication::Caller { admin })
+}
+
+/// Runs `ax_replication`. Answered before the project engine, so a
+/// credential never reaches a trace or the call log.
+#[cfg(feature = "replication")]
+async fn replication_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    project: &Project,
+    caller: super::replication::Caller,
+    args: Value,
+) -> Response {
+    let Some(host) = state.replication.clone() else {
+        return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+    };
+    let root = project.root.clone();
+    let project_id = project.id.clone();
+    let actor = principal.id.clone();
+    let ids = client.map(|c| (c.member_id.clone(), c.client_id.clone()));
+    // A change runs to its end also when this request is cancelled or times
+    // out: there is never a running service without saved settings.
+    let done = super::replication::detached(async move {
+        let access = match ax_global_db::global_db_path() {
+            Ok(path) => ax_global_db::open_and_init(&path)
+                .await
+                .map_err(|_| "Access database unavailable".to_string()),
+            Err(_) => Err("Access database unavailable".to_string()),
+        };
+        let graph = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.join(".ax/ax.db"))
+                    .read_only(true),
+            )
+            .await;
+        let mut audit = Vec::new();
+        let result = match graph {
+            Ok(graph) => {
+                let result = super::replication::tool(
+                    &host,
+                    &root,
+                    &graph,
+                    access.clone(),
+                    &caller,
+                    &args,
+                    &mut audit,
+                )
+                .await;
+                graph.close().await;
+                result
+            }
+            Err(_) => Err("Cannot open the project database".to_string()),
+        };
+        // Best effort, as for `ax_access`: the change stands without its row.
+        if let Ok(pool) = &access {
+            for row in audit {
+                let mut details = row.details;
+                details["actor"] = json!(actor);
+                details["via"] = json!("remote-mcp");
+                let _ = ax_global_db::access::audit(
+                    pool,
+                    ids.as_ref().map(|i| i.0.as_str()),
+                    ids.as_ref().map(|i| i.1.as_str()),
+                    row.event,
+                    "replication",
+                    &project_id,
+                    &details,
+                )
+                .await;
+            }
+        }
+        result
+    })
+    .await;
+    let result = match done {
+        Some(Ok(mut value)) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Some(Err(message)) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+        None => return error(StatusCode::INTERNAL_SERVER_ERROR, "Replication unavailable"),
+    };
+    rpc(id, Ok(result))
+}
+
 pub fn admin_tool_permitted(name: &str, admin: bool) -> bool {
     admin && ADMIN_TOOLS.contains(&name)
+}
+
+/// Whether this admin call changes the project (see `ADMIN_MUTATING_TOOLS`).
+fn admin_call_mutates(name: &str, args: &Value) -> bool {
+    if name == "ax_policy_manage" && args.get("action").and_then(Value::as_str) == Some("get") {
+        return false;
+    }
+    if name == "ax_specs" && !specs_writes(args) {
+        return false;
+    }
+    if name == "ax_budget" && !budget_writes(args) {
+        return false;
+    }
+    ADMIN_MUTATING_TOOLS.contains(&name)
 }
 
 fn client_tool_permitted(
@@ -383,13 +680,28 @@ fn client_tool_permitted(
         return true;
     };
     let scope = match name {
+        // Decided by `access_actor`: the admin:* scopes, not a context scope.
+        "ax_access" => return true,
+        // Decided by `api_keys_caller`.
+        "ax_api_keys" => return true,
+        // Decided by `replication_caller`.
+        "ax_replication" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
+        "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
+        "ax_memory_manage" => "memory:read",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
             "share:write"
         }
-        "ax_rules" | "ax_skill" | "ax_guard" | "ax_policy_capture" => "share:read",
+        "ax_policy_manage" if args.get("action").and_then(Value::as_str) != Some("get") => {
+            "share:write"
+        }
+        "ax_specs" if specs_writes(args) => "share:write",
+        "ax_specs" => "share:read",
+        "ax_rules" | "ax_skill" | "ax_guard" | "ax_policy_capture" | "ax_policy_manage" => {
+            "share:read"
+        }
         _ => "context:read",
     };
     client.allows(scope)
@@ -567,6 +879,80 @@ async fn post(
         if !client_tool_permitted(client.as_ref(), &name, &args) {
             return error(StatusCode::FORBIDDEN, "Insufficient client scope");
         }
+        if name == "ax_access" {
+            let Some(actor) = access_actor(&principal, client.as_ref(), admin) else {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            };
+            if !args.is_object() {
+                return rpc(
+                    request.id,
+                    Err(("Tool arguments must be an object", -32602)),
+                );
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return access_call(request.id, &actor, &args).await;
+        }
+        if name == "ax_api_keys" {
+            let Some(caller) = api_keys_caller(&principal, client.as_ref(), &project, admin) else {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            };
+            if !args.is_object() {
+                return rpc(
+                    request.id,
+                    Err(("Tool arguments must be an object", -32602)),
+                );
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return api_keys_call(&state, request.id, &principal, client.as_ref(), caller, args)
+                .await;
+        }
+        if name == "ax_replication" {
+            #[cfg(feature = "replication")]
+            if let Some(caller) = replication_caller(&state, client.as_ref(), admin) {
+                if !args.is_object() {
+                    return rpc(
+                        request.id,
+                        Err(("Tool arguments must be an object", -32602)),
+                    );
+                }
+                if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                    return rpc(
+                        request.id,
+                        Err((
+                            "Project and policy session are selected by the authenticated connection",
+                            -32602,
+                        )),
+                    );
+                }
+                return replication_call(
+                    &state,
+                    request.id,
+                    &principal,
+                    client.as_ref(),
+                    &project,
+                    caller,
+                    args,
+                )
+                .await;
+            }
+            return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+        }
         if admin_tool_permitted(&name, admin) {
             timeout = state.admin_timeout;
             // Remotely this tool only re-imports the project's own policy files.
@@ -582,7 +968,7 @@ async fn post(
                     "Only action=index is available remotely",
                 );
             }
-            if ADMIN_MUTATING_TOOLS.contains(&name.as_str()) {
+            if admin_call_mutates(&name, &args) {
                 let Ok(slot) = state.admin_slots.clone().try_acquire_owned() else {
                     return error(
                         StatusCode::TOO_MANY_REQUESTS,
@@ -592,7 +978,10 @@ async fn post(
                 mutation = Some((project_lock(&state, &project.id).await, slot));
             }
         } else if !tool_permitted(&name, &args, write) {
-            if WRITE_TOOLS.contains(&name.as_str()) || name == "ax_policy_capture" {
+            if WRITE_TOOLS.contains(&name.as_str())
+                || name == "ax_policy_capture"
+                || name == "ax_memory_manage"
+            {
                 let auth = format!("Bearer resource_metadata=\"{}\", scope=\"{} {}\", error=\"insufficient_scope\"",
                     state.config.metadata_url(), CONTEXT_SCOPE, WRITE_SCOPE);
                 return rpc(
@@ -606,9 +995,14 @@ async fn post(
             }
             return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
         }
-        if name == "ax_policy_capture" && args.get("action").and_then(Value::as_str) == Some("save")
-        {
-            let fm = &args["rule"]["frontmatter"];
+        let remote_policy_write = match name.as_str() {
+            "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
+                Some(&args["rule"]["frontmatter"])
+            }
+            "ax_policy_manage" => Some(&args["item"]["frontmatter"]),
+            _ => None,
+        };
+        if let Some(fm) = remote_policy_write {
             if fm
                 .get("scope")
                 .and_then(Value::as_str)
@@ -823,17 +1217,41 @@ async fn post(
                         &Value::Null,
                     )
             });
+            // Outside the local default catalog, but a context tool remotely.
+            if tool_permitted("ax_memory_manage", &Value::Null, write)
+                && client_tool_permitted(client.as_ref(), "ax_memory_manage", &Value::Null)
+                && !tools.iter().any(|t| t["name"] == "ax_memory_manage")
+            {
+                tools.extend(crate::tools::ToolHandler::tool_definitions(&[
+                    "ax_memory_manage",
+                ]));
+            }
             if admin {
                 // The local catalog hides heavy tools unless AX_MCP_TOOLS lists them.
                 // An admin grant is the opt-in here, so take them from the full catalog.
                 tools.extend(crate::tools::ToolHandler::tool_definitions(ADMIN_TOOLS));
             }
+            if access_actor(&principal, client.as_ref(), admin).is_some() {
+                tools.push(crate::access_tool::definition());
+            }
+            if api_keys_caller(&principal, client.as_ref(), &project, admin).is_some() {
+                tools.push(super::api_keys::definition());
+            }
+            #[cfg(feature = "replication")]
+            if replication_caller(&state, client.as_ref(), admin).is_some() {
+                tools.push(super::replication::definition());
+            }
             for tool in tools {
                 let name = tool["name"].as_str().unwrap_or("").to_owned();
-                let admin_tool = ADMIN_TOOLS.contains(&name.as_str());
-                let requires_write =
-                    WRITE_TOOLS.contains(&name.as_str()) || (write && name == "ax_policy_capture");
+                let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
+                    || matches!(
+                        name.as_str(),
+                        "ax_access" | "ax_api_keys" | "ax_replication"
+                    );
+                let requires_write = WRITE_TOOLS.contains(&name.as_str())
+                    || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
                 let policy_capture = name == "ax_policy_capture";
+                let memory_manage = name == "ax_memory_manage";
                 let scopes = if admin_tool {
                     vec![CONTEXT_SCOPE, WRITE_SCOPE, ADMIN_SCOPE]
                 } else if requires_write {
@@ -847,7 +1265,14 @@ async fn post(
                     && !ADMIN_MUTATING_TOOLS.contains(&name.as_str())
                     && !matches!(
                         name.as_str(),
-                        "ax_session" | "ax_durable" | "ax_stash" | "ax_policy_capture"
+                        "ax_session"
+                            | "ax_durable"
+                            | "ax_stash"
+                            | "ax_policy_capture"
+                            | "ax_settings"
+                            | "ax_access"
+                            | "ax_api_keys"
+                            | "ax_replication"
                     );
                 tool["annotations"] =
                     json!({"readOnlyHint":read_only,"destructiveHint":false,"openWorldHint":false});
@@ -866,14 +1291,26 @@ async fn post(
                             action["description"] = json!("Re-import the project's policy files");
                         }
                     }
-                    if !write && policy_capture {
+                    if !write && (policy_capture || memory_manage) {
                         // Discovery reflects the same action-level write ACL as invocation.
                         if let Some(actions) = props
                             .get_mut("action")
                             .and_then(|a| a.get_mut("enum"))
                             .and_then(Value::as_array_mut)
                         {
-                            actions.retain(|action| action != "save");
+                            actions.retain(|action| {
+                                action != "save"
+                                    && !action.as_str().is_some_and(|a| {
+                                        memory_manage
+                                            && crate::tools::MEMORY_MANAGE_WRITE_ACTIONS
+                                                .contains(&a)
+                                    })
+                            });
+                        }
+                        if memory_manage {
+                            for key in ["title", "body", "tags"] {
+                                props.remove(key);
+                            }
                         }
                     }
                     props.insert("session".into(), json!({"type":"string","description":"Server-issued chat ID returned by preflight; omit on a new chat"}));
@@ -974,10 +1411,37 @@ pub async fn serve(config: RemoteConfig, port: u16, socket: Option<PathBuf>) -> 
 }
 
 pub async fn serve_on(
+    config: RemoteConfig,
+    host: std::net::IpAddr,
+    port: u16,
+    socket: Option<PathBuf>,
+) -> Result<(), String> {
+    serve_with_launch(config, host, port, socket, None).await
+}
+
+/// Like [`serve_on`]; `config_path` is the file the configuration was loaded
+/// from, recorded so ax-admin on this computer can start the server again.
+pub async fn serve_from_file(
+    config: RemoteConfig,
+    config_path: &std::path::Path,
+    host: std::net::IpAddr,
+    port: u16,
+    socket: Option<PathBuf>,
+) -> Result<(), String> {
+    let launch = super::runtime_file::Launch {
+        config: config_path.to_owned(),
+        bind: host,
+        socket: socket.clone(),
+    };
+    serve_with_launch(config, host, port, socket, Some(launch)).await
+}
+
+async fn serve_with_launch(
     mut config: RemoteConfig,
     host: std::net::IpAddr,
     port: u16,
     socket: Option<PathBuf>,
+    launch: Option<super::runtime_file::Launch>,
 ) -> Result<(), String> {
     config.validate()?;
     if !host.is_loopback() {
@@ -995,6 +1459,11 @@ pub async fn serve_on(
             .map_err(|e| e.to_string())?;
     let config = Arc::new(config);
     let verifier = TokenVerifier::discover(config.clone()).await?;
+    // Started from a file: API key changes can be saved to it.
+    let verifier = match &launch {
+        Some(launch) => verifier.with_api_key_file(launch.config.clone()),
+        None => verifier,
+    };
     let listener = bind_on(host, port).await?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let bridge = start_socket_bridge(socket.as_deref(), addr).await?;
@@ -1040,8 +1509,24 @@ pub async fn serve_on(
         "{}",
         json!({"port":addr.port(),"local_url":format!("http://{addr}"),"public_url":config.public_url,"socket":socket,"projects":config.projects.iter().map(|p| json!({"id":p.id,"url":format!("{}/projects/{}/mcp",config.public_url,p.id)})).collect::<Vec<_>>() })
     );
+    // Lets ax-admin on this computer find the server; removed again on stop.
+    let announcement = super::runtime_file::RuntimeFile::announce(&snapshot, addr, launch.as_ref());
     let (shutdown, mut receiver) = tokio::sync::watch::channel(false);
     let mut state = RemoteState::new(config, verifier);
+    // A full build of ax can run the replication service: offer the tool, and
+    // bring back the services saved for these projects, as `ax web` does.
+    #[cfg(feature = "replication")]
+    if ax_replication_setup::setup::executable().is_ok() {
+        let roots: Vec<_> = state.config.projects.iter().map(|p| p.root.clone()).collect();
+        state = state.with_replication(super::replication::Host::new());
+        tokio::spawn(async move {
+            for root in roots {
+                if let Err(error) = ax_replication_setup::setup::auto_start(&root).await {
+                    tracing::warn!("replication automatic startup failed: {error}");
+                }
+            }
+        });
+    }
     let admin_running = state.admin_running.clone();
     if let Ok(control) = std::env::var("AX_REMOTE_HOST_CONTROL") {
         if control.len() < 32
@@ -1075,6 +1560,7 @@ pub async fn serve_on(
         tracing::warn!("remote MCP stopped while an index operation was still running");
     }
     heartbeat.abort();
+    drop(announcement);
     if let Err(error) =
         ax_global_db::remote_mcp_publications::stop_lease(&catalogue, &snapshot.id, &instance).await
     {
@@ -1278,5 +1764,57 @@ mod client_scope_tests {
             &json!({"action":"save"})
         ));
         assert!(client_tool_permitted(None, "ax_recall", &Value::Null));
+    }
+
+    #[test]
+    fn specs_reads_are_admin_reads_and_saves_or_approvals_are_changes() {
+        assert!(admin_tool_permitted("ax_specs", true));
+        assert!(!admin_tool_permitted("ax_specs", false));
+        assert!(!tool_permitted("ax_specs", &json!({"action":"list"}), true));
+        for read in [
+            json!({}),
+            json!({"action":"list"}),
+            json!({"action":"get"}),
+            json!({"action":"plan"}),
+        ] {
+            assert!(!admin_call_mutates("ax_specs", &read), "{read}");
+        }
+        for write in [
+            json!({"action":"save"}),
+            json!({"action":"approve"}),
+            json!({"action":"import"}),
+        ] {
+            assert!(admin_call_mutates("ax_specs", &write), "{write}");
+        }
+        let reader = ax_global_db::access::ClientPrincipal {
+            member_id: "m1".into(),
+            client_id: "c1".into(),
+            role: ax_global_db::access::MemberRole::Readonly,
+            scopes: vec!["share:read".into()],
+        };
+        assert!(client_tool_permitted(
+            Some(&reader),
+            "ax_specs",
+            &json!({"action":"get"})
+        ));
+        assert!(!client_tool_permitted(
+            Some(&reader),
+            "ax_specs",
+            &json!({"action":"approve"})
+        ));
+    }
+
+    #[test]
+    fn budget_checks_are_admin_reads_and_set_is_a_change() {
+        assert!(admin_tool_permitted("ax_budget", true));
+        assert!(!admin_tool_permitted("ax_budget", false));
+        assert!(!tool_permitted("ax_budget", &json!({"action":"set"}), true));
+        for read in [json!({}), json!({"action":"check"})] {
+            assert!(!admin_call_mutates("ax_budget", &read), "{read}");
+        }
+        assert!(admin_call_mutates(
+            "ax_budget",
+            &json!({"action":"set","monthly":50})
+        ));
     }
 }

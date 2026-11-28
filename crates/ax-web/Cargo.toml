@@ -38,7 +38,8 @@ ax-reasoning = { workspace = true }
 ax-neural = { workspace = true, features = ["neural-runtime"] }
 ax-lsp = { workspace = true }
 ax-plugins = { workspace = true }
-ax-mcp = { workspace = true }
+ax-mcp = { workspace = true, features = ["replication"] }
+ax-replication-setup = { workspace = true }
 ax-docs-catalog = { workspace = true }
 ax-global-db = { workspace = true }
 ax-core = { workspace = true }

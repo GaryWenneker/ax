@@ -32,10 +32,19 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_budget",
     "ax_optimization_advice",
     "ax_logs",
+    "ax_policy_manage",
+    "ax_sessions",
+    "ax_specs",
+    "ax_settings",
+    "ax_access",
+    "ax_api_keys",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
 /// E1 compares against this recorded list, so a leak of any new tool fails.
+/// Phase 2 of docs/specs/ax-admin-pillars/SPEC.md adds `ax_memory_manage`: memories
+/// are project-wide already (`ax_recall`), so the spec gives listing them to the
+/// context grant.
 const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_affected",
     "ax_api",
@@ -51,6 +60,7 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_history",
     "ax_impact",
     "ax_insights",
+    "ax_memory_manage",
     "ax_node",
     "ax_path",
     "ax_policy_capture",
@@ -71,6 +81,8 @@ fn isolate_usage_db() {
     ONCE.call_once(|| {
         let dir = tempfile::tempdir().unwrap().keep();
         std::env::set_var("AX_USAGE_DB", dir.join("usage.db"));
+        // Members, clients and tokens of these tests stay out of the real ~/.ax/global.db.
+        std::env::set_var("AX_GLOBAL_DB", dir.join("global.db"));
         std::env::remove_var("AX_MCP_TOOLS");
     });
 }
@@ -384,6 +396,8 @@ async fn e2_admin_tools_are_described_as_admin_scoped_without_project_arguments(
     assert_eq!(read_only("ax_files"), json!(true));
     assert_eq!(read_only("ax_index"), json!(false));
     assert_eq!(read_only("ax_sync"), json!(false));
+    assert_eq!(read_only("ax_settings"), json!(false));
+    assert_eq!(read_only("ax_access"), json!(false));
 }
 
 #[tokio::test]
@@ -633,17 +647,24 @@ async fn e7_logs_are_newest_first_paged_bounded_scoped_and_without_bodies() {
     for entry in &entries {
         let mut fields: Vec<_> = entry.as_object().unwrap().keys().cloned().collect();
         fields.sort();
+        // Numbers only: what was called and how it went, plus the savings
+        // estimate. Never an argument or answer body.
         assert_eq!(
             fields,
             [
                 "at",
+                "counterfactualExactFiles",
+                "counterfactualFiles",
+                "counterfactualTokens",
                 "durationMs",
                 "id",
                 "ok",
                 "responseChars",
                 "responseTokens",
+                "savingsEligible",
+                "tokensSaved",
                 "tool",
-                "transport"
+                "transport",
             ]
         );
     }
@@ -999,6 +1020,10 @@ async fn index_changing_calls_are_limited_and_reads_are_not() {
         ("ax_sync", json!({})),
         ("ax_index", json!({"force":true})),
         ("ax_policy_index", json!({})),
+        (
+            "ax_policy_manage",
+            json!({"action":"set_enabled","kind":"rule","id":"english-only","enabled":false}),
+        ),
     ] {
         let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, tool, arguments).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{tool}");
@@ -1012,4 +1037,2014 @@ async fn index_changing_calls_are_limited_and_reads_are_not() {
         assert_eq!(status, StatusCode::OK, "{tool}");
         assert_ne!(body["result"]["isError"], json!(true), "{tool}: {body}");
     }
+    // Reading one policy item is not a project change.
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_policy_manage",
+        json!({"action":"get","kind":"skill","id":"no-such-skill"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1 of docs/specs/ax-admin-pillars/SPEC.md: skill list and policy management.
+
+fn structured(body: &Value) -> Value {
+    body["result"]["structuredContent"].clone()
+}
+
+fn is_error(body: &Value) -> bool {
+    body["result"]["isError"] == json!(true) || body.get("error").is_some()
+}
+
+async fn manage(app: &Router, session: &str, arguments: Value) -> (StatusCode, Value) {
+    call(
+        app,
+        "alpha",
+        ADMIN_KEY,
+        session,
+        "ax_policy_manage",
+        arguments,
+    )
+    .await
+}
+
+/// Ids of the rules and skills the next preflight for `prompt` matched: the
+/// delivered ones, plus those its context budget left out (the host's global
+/// policy shares that budget), and the inject text.
+async fn preflight_ids(app: &Router, secret: &str, prompt: &str) -> (Vec<String>, String) {
+    let session = open(app, "alpha", secret).await;
+    let (status, body) = call(
+        app,
+        "alpha",
+        secret,
+        &session,
+        "ax_preflight",
+        json!({ "prompt": prompt }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let meta = structured(&body);
+    let mut ids: Vec<String> = meta["policySources"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| s["id"].as_str().map(str::to_owned))
+        .collect();
+    for omitted in meta["contextBudget"]["omitted"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        if let Some((_, id)) = omitted.as_str().and_then(|o| o.split_once(':')) {
+            ids.push(id.to_owned());
+        }
+    }
+    (ids, text(&body))
+}
+
+#[tokio::test]
+async fn f1_skill_without_name_lists_every_skill_without_bodies() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", CONTEXT_KEY).await;
+    let (status, body) = call(&app, "alpha", CONTEXT_KEY, &session, "ax_skill", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!is_error(&body), "{body}");
+    let skills = structured(&body)["skills"].as_array().cloned().unwrap();
+    assert!(!skills.is_empty(), "{body}");
+    for skill in &skills {
+        for key in [
+            "name",
+            "description",
+            "scope",
+            "enabled",
+            "alwaysApply",
+            "priority",
+            "tags",
+            "status",
+            "group",
+        ] {
+            assert!(skill.get(key).is_some(), "{key} missing in {skill}");
+        }
+        assert!(skill.get("body").is_none(), "no bodies in the list");
+    }
+    let first = skills[0]["name"].as_str().unwrap().to_owned();
+    assert!(text(&body).contains(&first), "{body}");
+
+    // With a name the answer is what ax_skill gave before: the skill row itself.
+    let (_, named) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &session,
+        "ax_skill",
+        json!({ "name": first }),
+    )
+    .await;
+    assert!(!is_error(&named), "{named}");
+    let row = structured(&named);
+    assert_eq!(row["name"], json!(first));
+    assert!(row.get("skills").is_none());
+    let ax = ax_core::Ax::open(&_dir.path().join("alpha")).await.unwrap();
+    let local = ax.get_policy_skill(&first).await.unwrap().unwrap();
+    assert!(text(&named).contains(local.body.trim()), "{named}");
+}
+
+#[tokio::test]
+async fn f2_saved_skill_shows_in_skill_and_preflight_until_disabled_and_deleted() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let skill = json!({
+        "frontmatter": {
+            "name": "remote-managed-skill",
+            "description": "Managed from ax-admin",
+            "triggers": ["zebrafrobnicate"],
+        },
+        "body": "# Remote managed\n\nFirst version.",
+    });
+    let (status, body) = manage(
+        &app,
+        &session,
+        json!({"action":"save","kind":"skill","item":skill}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!is_error(&body), "{body}");
+    let saved = structured(&body);
+    assert_eq!(saved["ok"], json!(true));
+    assert_eq!(saved["kind"], "skill");
+    assert_eq!(saved["id"], "remote-managed-skill");
+    assert_eq!(saved["item"]["frontmatter"]["scope"], "project");
+
+    // Edit the body: visible through ax_skill at once, for a context-only key too.
+    let mut edited = skill.clone();
+    edited["body"] = json!("# Remote managed\n\nSecond version.");
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"save","kind":"skill","item":edited}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    let reader = open(&app, "alpha", CONTEXT_KEY).await;
+    let (_, loaded) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &reader,
+        "ax_skill",
+        json!({"name":"remote-managed-skill"}),
+    )
+    .await;
+    assert!(text(&loaded).contains("Second version."), "{loaded}");
+    let (_, listed) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_skill", json!({})).await;
+    assert!(structured(&listed)["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["name"] == "remote-managed-skill"));
+    let (_, got) = manage(
+        &app,
+        &session,
+        json!({"action":"get","kind":"skill","id":"remote-managed-skill"}),
+    )
+    .await;
+    assert_eq!(
+        structured(&got)["item"]["body"],
+        json!("# Remote managed\n\nSecond version.")
+    );
+    assert!(structured(&got)["item"].get("sourcePath").is_none());
+
+    let prompt = "please zebrafrobnicate the parser";
+    let (ids, _) = preflight_ids(&app, CONTEXT_KEY, prompt).await;
+    assert!(ids.contains(&"remote-managed-skill".to_owned()), "{ids:?}");
+
+    // Disabled: no longer delivered by preflight.
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"set_enabled","kind":"skill","id":"remote-managed-skill","enabled":false}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    assert_eq!(structured(&body)["item"]["frontmatter"]["enabled"], false);
+    let (ids, _) = preflight_ids(&app, CONTEXT_KEY, prompt).await;
+    assert!(!ids.contains(&"remote-managed-skill".to_owned()), "{ids:?}");
+
+    // Deleted: gone from ax_skill.
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"delete","kind":"skill","id":"remote-managed-skill"}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    let (_, gone) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &reader,
+        "ax_skill",
+        json!({"name":"remote-managed-skill"}),
+    )
+    .await;
+    assert!(is_error(&gone), "{gone}");
+    let (_, again) = manage(
+        &app,
+        &session,
+        json!({"action":"delete","kind":"skill","id":"remote-managed-skill"}),
+    )
+    .await;
+    assert!(is_error(&again), "{again}");
+}
+
+#[tokio::test]
+async fn f3_saved_rule_shows_in_rules_and_matching_until_disabled_and_deleted() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let rule = json!({
+        "frontmatter": {
+            "id": "remote-managed-rule",
+            "level": "CRITICAL",
+            "triggers": ["quuxinate"],
+            "scope": "project",
+        },
+        "body": "# Remote rule\n\nQuuxinate carefully.",
+    });
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"save","kind":"rule","item":rule}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    let reader = open(&app, "alpha", CONTEXT_KEY).await;
+    let rule_ids = |body: &Value| -> Vec<String> {
+        structured(body)["rules"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|r| r["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let (_, all) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_rules", json!({})).await;
+    assert!(rule_ids(&all).contains(&"remote-managed-rule".to_owned()));
+    let matching = json!({"prompt":"time to quuxinate the module"});
+    let (_, matched) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &reader,
+        "ax_rules",
+        matching.clone(),
+    )
+    .await;
+    assert!(
+        rule_ids(&matched).contains(&"remote-managed-rule".to_owned()),
+        "{matched}"
+    );
+    // CRITICAL rules are always inside the inject, whatever the budget.
+    let (ids, inject) = preflight_ids(&app, CONTEXT_KEY, "time to quuxinate the module").await;
+    assert!(ids.contains(&"remote-managed-rule".to_owned()), "{ids:?}");
+    assert!(inject.contains("Quuxinate carefully."), "{inject}");
+
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"set_enabled","kind":"rule","id":"remote-managed-rule","enabled":false}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    let (_, matched) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &reader,
+        "ax_rules",
+        matching.clone(),
+    )
+    .await;
+    assert!(
+        !rule_ids(&matched).contains(&"remote-managed-rule".to_owned()),
+        "{matched}"
+    );
+    let (ids, inject) = preflight_ids(&app, CONTEXT_KEY, "time to quuxinate the module").await;
+    assert!(!ids.contains(&"remote-managed-rule".to_owned()), "{ids:?}");
+    assert!(!inject.contains("Quuxinate carefully."));
+
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"delete","kind":"rule","id":"remote-managed-rule"}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    let (_, all) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_rules", json!({})).await;
+    assert!(!rule_ids(&all).contains(&"remote-managed-rule".to_owned()));
+}
+
+#[tokio::test]
+async fn f4_policy_manage_refuses_non_admins_other_scopes_roots_paths_and_bad_ids() {
+    let (dir, app) = fixture().await;
+    let item =
+        |fm: Value| json!({"action":"save","kind":"rule","item":{"frontmatter":fm,"body":"x"}});
+
+    // Not listed and not callable without the admin grant.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_policy_manage".to_owned()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({"action":"get","kind":"rule","id":"x"}),
+            item(json!({"id":"sneaky","level":"INFO"})),
+        ] {
+            let (status, body) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_policy_manage",
+                arguments,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{secret}");
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    // Another scope or a policy root: refused before the tool runs.
+    for fm in [
+        json!({"id":"global-one","level":"INFO","scope":"company"}),
+        json!({"id":"global-two","level":"INFO","scope":"private"}),
+        json!({"id":"rooted","level":"INFO","rootId":"shared"}),
+        json!({"id":"rooted2","level":"INFO","root_id":"shared"}),
+    ] {
+        let (status, body) = manage(&app, &session, item(fm.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{fm}");
+        assert_eq!(
+            body["error"], "Remote policy writes must remain project-local",
+            "{fm}"
+        );
+    }
+    // projectPath, like every admin tool.
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"get","kind":"rule","id":"x","projectPath":dir.path().join("beta")}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    // Ids that could leave the policy folder, or are empty or too long.
+    let long = "a".repeat(129);
+    for id in [
+        "../escape",
+        "a/b",
+        "a\\b",
+        "..",
+        "",
+        long.as_str(),
+        " padded",
+    ] {
+        let (_, body) = manage(
+            &app,
+            &session,
+            json!({"action":"get","kind":"rule","id":id}),
+        )
+        .await;
+        assert!(is_error(&body), "get {id:?}: {body}");
+        assert!(text(&body).contains("invalid id"), "{id:?}: {body}");
+        let (_, body) = manage(&app, &session, item(json!({"id":id,"level":"INFO"}))).await;
+        assert!(text(&body).contains("invalid id"), "save {id:?}: {body}");
+        for action in [
+            json!({"action":"delete","kind":"skill","id":id}),
+            json!({"action":"set_enabled","kind":"skill","id":id,"enabled":true}),
+        ] {
+            let (_, body) = manage(&app, &session, action).await;
+            assert!(text(&body).contains("invalid id"), "{id:?}: {body}");
+        }
+    }
+    assert!(!dir.path().join("escape.mdc").exists());
+    // A caller cannot point a rule at a file of its choosing.
+    let target = dir.path().join("planted.mdc");
+    let (_, body) = manage(
+        &app,
+        &session,
+        item(json!({"id":"sourced","level":"INFO","source":target})),
+    )
+    .await;
+    assert!(text(&body).contains("source cannot be set"), "{body}");
+    assert!(!target.exists());
+    // Unknown action and kind.
+    for arguments in [
+        json!({"action":"rename","kind":"rule","id":"x"}),
+        json!({"action":"get","kind":"memory","id":"x"}),
+    ] {
+        let (_, body) = manage(&app, &session, arguments).await;
+        assert!(is_error(&body), "{body}");
+    }
+    // Admin discovery: admin-scoped, not read-only, no project argument.
+    let (_, _, listed) = send(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "ax_policy_manage")
+        .cloned()
+        .expect("listed for admin");
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(false));
+    assert_eq!(
+        tool["inputSchema"]["properties"]["action"]["enum"],
+        json!(["get", "save", "set_enabled", "delete"])
+    );
+}
+
+#[tokio::test]
+async fn f4_policy_manage_does_not_change_items_outside_the_project_scope() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let reader = open(&app, "alpha", CONTEXT_KEY).await;
+    let (_, all) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_rules", json!({})).await;
+    let Some(foreign) = structured(&all)["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["scope"].as_str().is_some_and(|s| s != "project"))
+        .and_then(|r| r["id"].as_str().map(str::to_owned))
+    else {
+        // This machine has no global rules indexed into the fixture project.
+        return;
+    };
+    for arguments in [
+        json!({"action":"set_enabled","kind":"rule","id":foreign,"enabled":false}),
+        json!({"action":"delete","kind":"rule","id":foreign}),
+        json!({"action":"save","kind":"rule","item":{"frontmatter":{"id":foreign,"level":"INFO"},"body":"x"}}),
+    ] {
+        let (_, body) = manage(&app, &session, arguments).await;
+        assert!(text(&body).contains("only project scope"), "{body}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 of docs/specs/ax-admin-pillars/SPEC.md: persistent memory and sessions.
+
+async fn memory(app: &Router, secret: &str, arguments: Value) -> Value {
+    let session = open(app, "alpha", secret).await;
+    let (status, body) = call(
+        app,
+        "alpha",
+        secret,
+        &session,
+        "ax_memory_manage",
+        arguments,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+async fn remember(app: &Router, arguments: Value) -> String {
+    let session = open(app, "alpha", WRITE_KEY).await;
+    let (status, body) = call(app, "alpha", WRITE_KEY, &session, "ax_remember", arguments).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!is_error(&body), "{body}");
+    // Distinct update times keep "newest first" exact.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    structured(&body)["id"].as_str().unwrap().to_owned()
+}
+
+fn ids(list: &Value) -> Vec<String> {
+    structured(list)["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn m1_context_key_lists_pages_filters_and_opens_memories() {
+    let (_dir, app) = fixture().await;
+    let baseline = structured(&memory(&app, CONTEXT_KEY, json!({"action":"list"})).await)["total"]
+        .as_i64()
+        .unwrap();
+    let decision = remember(
+        &app,
+        json!({"title":"Use WAL mode","body":"SQLite runs in WAL mode for the ZEBRA reader.","kind":"decision","tags":["sqlite"]}),
+    )
+    .await;
+    let long_body = format!("{} END-OF-BODY", "word ".repeat(120));
+    let note = remember(
+        &app,
+        json!({"title":"Long note","body":long_body,"kind":"note","tags":["Pelican"]}),
+    )
+    .await;
+
+    // Listed at once, newest first, without bodies.
+    let list = memory(&app, CONTEXT_KEY, json!({"action":"list"})).await;
+    let data = structured(&list);
+    assert_eq!(data["total"].as_i64().unwrap(), baseline + 2, "{list}");
+    assert_eq!(&ids(&list)[..2], &[note.clone(), decision.clone()]);
+    let first = &data["memories"][0];
+    assert!(first.get("body").is_none(), "{first}");
+    let summary = first["summary"].as_str().unwrap();
+    assert!(summary.chars().count() <= 200 && !summary.contains('\n'));
+    assert!(!summary.contains("END-OF-BODY"));
+    for field in [
+        "id",
+        "kind",
+        "title",
+        "summary",
+        "tags",
+        "files",
+        "confidence",
+        "source",
+        "enabled",
+        "tier",
+        "createdAt",
+        "updatedAt",
+    ] {
+        assert!(first.get(field).is_some(), "{field} missing: {first}");
+    }
+
+    // Pages.
+    let page = memory(
+        &app,
+        CONTEXT_KEY,
+        json!({"action":"list","limit":1,"offset":1}),
+    )
+    .await;
+    assert_eq!(ids(&page), vec![decision.clone()]);
+    assert_eq!(structured(&page)["total"], data["total"]);
+
+    // Filters: kind, text (case-insensitive, title/body/tags), on/off.
+    let by_kind = memory(
+        &app,
+        CONTEXT_KEY,
+        json!({"action":"list","kind":"decision"}),
+    )
+    .await;
+    assert!(ids(&by_kind).contains(&decision) && !ids(&by_kind).contains(&note));
+    let by_body = memory(&app, CONTEXT_KEY, json!({"action":"list","text":"zebra"})).await;
+    assert_eq!(ids(&by_body), vec![decision.clone()]);
+    let by_tag = memory(&app, CONTEXT_KEY, json!({"action":"list","text":"pelican"})).await;
+    assert_eq!(ids(&by_tag), vec![note.clone()]);
+    let off = memory(&app, CONTEXT_KEY, json!({"action":"list","enabled":false})).await;
+    assert!(!ids(&off).contains(&decision));
+
+    // A memory opens with its full text.
+    let got = memory(&app, CONTEXT_KEY, json!({"action":"get","id":note})).await;
+    assert_eq!(structured(&got)["memory"]["body"], json!(long_body));
+    assert_eq!(structured(&got)["memory"]["id"], json!(note));
+
+    // The context key sees the tool with its read actions only.
+    let session = open(&app, "alpha", CONTEXT_KEY).await;
+    let (_, _, listed) = send(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "ax_memory_manage")
+        .cloned()
+        .expect("listed for a context key");
+    assert_eq!(
+        tool["inputSchema"]["properties"]["action"]["enum"],
+        json!(["list", "get"])
+    );
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(true));
+
+    // Ids and filters are checked.
+    for arguments in [
+        json!({"action":"get","id":"../etc/passwd"}),
+        json!({"action":"get","id":"a/b"}),
+        json!({"action":"list","fromSession":"../x"}),
+        json!({"action":"list","enabled":"yes"}),
+        json!({"action":"get","id":"no-such-memory"}),
+    ] {
+        let body = memory(&app, CONTEXT_KEY, arguments.clone()).await;
+        assert!(is_error(&body), "{arguments}: {body}");
+    }
+}
+
+async fn recall_text(app: &Router, query: &str) -> String {
+    let session = open(app, "alpha", WRITE_KEY).await;
+    let (status, body) = call(
+        app,
+        "alpha",
+        WRITE_KEY,
+        &session,
+        "ax_recall",
+        json!({"query":query}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    text(&body)
+}
+
+#[tokio::test]
+async fn m2_write_key_edits_switches_off_and_forgets_and_recall_follows() {
+    let (_dir, app) = fixture().await;
+    let id = remember(
+        &app,
+        json!({"title":"Cache policy","body":"Responses are cached for an hour.","kind":"note"}),
+    )
+    .await;
+
+    // Recall is project-wide, also for a chat that did not store the memory.
+    let before = recall_text(&app, "cache policy").await;
+    assert!(before.contains("Cache policy"), "{before}");
+    // Without write the tool refuses every change and nothing changes.
+    for arguments in [
+        json!({"action":"update","id":id,"title":"Hijacked"}),
+        json!({"action":"set_enabled","id":id,"enabled":false}),
+        json!({"action":"forget","id":id}),
+    ] {
+        let body = memory(&app, CONTEXT_KEY, arguments.clone()).await;
+        assert!(is_error(&body), "{arguments}: {body}");
+        assert!(text(&body).contains("ax:write"), "{body}");
+    }
+    let still = memory(&app, CONTEXT_KEY, json!({"action":"get","id":id})).await;
+    assert_eq!(structured(&still)["memory"]["title"], "Cache policy");
+
+    // Edit: shows in get and in ax_recall.
+    let updated = memory(
+        &app,
+        WRITE_KEY,
+        json!({"action":"update","id":id,"title":"Quokka cache policy","body":"Quokka responses are cached for a day.","tags":["cache"],"kind":"decision"}),
+    )
+    .await;
+    assert!(!is_error(&updated), "{updated}");
+    let memory_row = &structured(&updated)["memory"];
+    assert_eq!(memory_row["title"], "Quokka cache policy");
+    assert_eq!(memory_row["kind"], "decision");
+    assert_eq!(memory_row["tags"], json!(["cache"]));
+    let recalled = recall_text(&app, "quokka cache").await;
+    assert!(recalled.contains("Quokka cache policy"), "{recalled}");
+    for bad in [
+        json!({"action":"update","id":id,"kind":"not-a-kind"}),
+        json!({"action":"update","id":id,"title":""}),
+        json!({"action":"update","id":id}),
+        json!({"action":"update","id":id,"tags":"cache"}),
+    ] {
+        assert!(
+            is_error(&memory(&app, WRITE_KEY, bad.clone()).await),
+            "{bad}"
+        );
+    }
+
+    // Switch off: gone from recall, still listed as off.
+    let off = memory(
+        &app,
+        WRITE_KEY,
+        json!({"action":"set_enabled","id":id,"enabled":false}),
+    )
+    .await;
+    assert!(!is_error(&off), "{off}");
+    assert!(!recall_text(&app, "quokka cache")
+        .await
+        .contains("Quokka cache policy"));
+    let listed = memory(&app, WRITE_KEY, json!({"action":"list","enabled":false})).await;
+    assert!(ids(&listed).contains(&id));
+    memory(
+        &app,
+        WRITE_KEY,
+        json!({"action":"set_enabled","id":id,"enabled":true}),
+    )
+    .await;
+    assert!(recall_text(&app, "quokka cache")
+        .await
+        .contains("Quokka cache policy"));
+
+    // Forget: gone everywhere.
+    let forgot = memory(&app, WRITE_KEY, json!({"action":"forget","id":id})).await;
+    assert!(!is_error(&forgot), "{forgot}");
+    assert!(is_error(
+        &memory(&app, WRITE_KEY, json!({"action":"get","id":id})).await
+    ));
+    assert!(!recall_text(&app, "quokka cache")
+        .await
+        .contains("Quokka cache policy"));
+    assert!(is_error(
+        &memory(&app, WRITE_KEY, json!({"action":"forget","id":id})).await
+    ));
+}
+
+fn chrono_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// Writes notes for `chat` in the project at `root`, as `ax_session` does, and
+/// sets their last update to `updated_at` (Unix seconds).
+async fn session_notes(root: &std::path::Path, chat: &str, notes: Value, updated_at: i64) {
+    // The server names a project by its canonical root, as `Ax::init` stores it.
+    std::fs::create_dir_all(root).unwrap();
+    let root = &root.canonicalize().unwrap();
+    ax_usage::working_context_apply(root, chat, &notes, "fp-test")
+        .await
+        .unwrap();
+    let pool = ax_usage::open_pool().await.unwrap();
+    sqlx::query("UPDATE mcp_working_context SET updated_at = ? WHERE scope = ?")
+        .bind(updated_at)
+        .bind(format!("{chat}\u{1f}{}", root.display()))
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+async fn sessions(app: &Router, secret: &str, arguments: Value) -> (StatusCode, Value) {
+    let session = open(app, "alpha", secret).await;
+    call(app, "alpha", secret, &session, "ax_sessions", arguments).await
+}
+
+#[tokio::test]
+async fn m3_admin_lists_this_projects_sessions_newest_first_and_opens_one() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha").canonicalize().unwrap();
+    // Recent times: snapshots older than 30 days are evicted on the next write.
+    let now = chrono_now();
+    session_notes(
+        &root,
+        "m3-older-chat",
+        json!({"action":"add","objective":"Older objective","facts":["one fact"]}),
+        now - 200,
+    )
+    .await;
+    session_notes(
+        &root,
+        "m3-newer-chat",
+        json!({"action":"add","objective":"Newer objective","facts":["f1","f2"],"decisions":["d1"],"open_questions":["q1"],"files":["lib.rs"],"symbols":["remote_fixture"]}),
+        now - 100,
+    )
+    .await;
+    // A memory stored during the newer session: the turn hook names the session.
+    let turns = root.join(".ax").join("turns");
+    std::fs::create_dir_all(&turns).unwrap();
+    std::fs::write(
+        turns.join("current.json"),
+        json!({"session_id":"m3-newer-chat","turn_id":"turn-1"}).to_string(),
+    )
+    .unwrap();
+    let made = remember(
+        &app,
+        json!({"title":"Made in the newer session","body":"Session memory body."}),
+    )
+    .await;
+    std::fs::remove_file(turns.join("current.json")).unwrap();
+    // What the agent hooks recorded for that session.
+    ax_usage::record_activity(
+        &root,
+        ax_usage::ActivityRecord {
+            idempotency_key: "m3-event-1".into(),
+            source: Some(ax_usage::ActivitySource::Hook),
+            agent: Some("claude".into()),
+            session_id: Some("m3-newer-chat".into()),
+            operation: "turn.finish".into(),
+            status: Some(ax_usage::ActivityStatus::Success),
+            duration_ms: Some(42),
+            summary: "turn finished".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let pool = ax_usage::open_pool().await.unwrap();
+    sqlx::query(
+        "INSERT OR REPLACE INTO agent_session_log (agent, session_id, model, source_mtime) VALUES ('claude', 'm3-newer-chat', 'test-model', 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, list) = sessions(&app, ADMIN_KEY, json!({"action":"list"})).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let data = structured(&list);
+    let rows = data["sessions"].as_array().unwrap();
+    // Connections that only called tools (this test's API clients, ax-admin
+    // itself) are not agent sessions: no preflight, no prompt.
+    let listed: Vec<&str> = rows.iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(&listed[..2], &["m3-newer-chat", "m3-older-chat"], "{list}");
+    let newer = &rows[0];
+    assert_eq!(newer["objective"], "Newer objective");
+    assert_eq!(newer["updatedAt"], json!((now - 100) * 1000));
+    assert_eq!(
+        newer["counts"],
+        json!({"facts":2,"decisions":1,"openQuestions":1,"files":1,"symbols":1})
+    );
+    assert_eq!(newer["memories"], json!(1));
+    assert_eq!(newer["agent"], "claude");
+    assert_eq!(newer["model"], "test-model");
+    assert_eq!(newer["calls"], json!(1));
+    assert!(newer["lastActivityAt"].as_i64().is_some());
+    assert_eq!(rows[1]["memories"], json!(0));
+    assert!(rows[1].get("calls").is_none() && rows[1].get("agent").is_none());
+
+    let page = structured(
+        &sessions(
+            &app,
+            ADMIN_KEY,
+            json!({"action":"list","limit":1,"offset":1}),
+        )
+        .await
+        .1,
+    );
+    assert_eq!(page["sessions"][0]["id"], "m3-older-chat");
+    assert_eq!(page["total"], data["total"]);
+
+    let (status, got) = sessions(
+        &app,
+        ADMIN_KEY,
+        json!({"action":"get","id":"m3-newer-chat"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let got = structured(&got);
+    assert_eq!(got["session"]["facts"], json!(["f1", "f2"]));
+    assert_eq!(got["session"]["decisions"], json!(["d1"]));
+    assert_eq!(got["session"]["openQuestions"], json!(["q1"]));
+    assert_eq!(got["session"]["files"], json!(["lib.rs"]));
+    assert_eq!(got["session"]["symbols"], json!(["remote_fixture"]));
+    assert_eq!(got["session"]["agent"], "claude");
+    assert_eq!(got["memories"][0]["id"], json!(made));
+    assert_eq!(got["memories"][0]["sessionId"], "m3-newer-chat");
+    assert_eq!(
+        got["calls"],
+        json!([{"tool":"turn.finish","at":got["calls"][0]["at"],"ok":true,"durationMs":42}])
+    );
+    // The memory list filters by that session too.
+    let by_session = memory(
+        &app,
+        CONTEXT_KEY,
+        json!({"action":"list","fromSession":"m3-newer-chat"}),
+    )
+    .await;
+    assert_eq!(ids(&by_session), vec![made]);
+
+    for bad in ["../m3-newer-chat", "a/b", "has space", ""] {
+        let (_, body) = sessions(&app, ADMIN_KEY, json!({"action":"get","id":bad})).await;
+        assert!(is_error(&body), "{bad}: {body}");
+    }
+    let (_, body) = sessions(&app, ADMIN_KEY, json!({"action":"get","id":"never-seen"})).await;
+    assert!(text(&body).contains("session not found"), "{body}");
+}
+
+#[tokio::test]
+async fn m4_non_admins_cannot_see_sessions_and_other_projects_never_show() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    session_notes(
+        &root,
+        "m4-own-chat",
+        json!({"action":"add","objective":"Own work"}),
+        chrono_now() - 30,
+    )
+    .await;
+    // Same usage store, other project roots: beta next door, and a root that
+    // merely ends like alpha's.
+    session_notes(
+        &dir.path().join("beta"),
+        "m4-beta-chat",
+        json!({"action":"add","objective":"Beta work"}),
+        chrono_now() - 20,
+    )
+    .await;
+    session_notes(
+        &dir.path().join("x").join("alpha"),
+        "m4-lookalike-chat",
+        json!({"action":"add","objective":"Look-alike work"}),
+        chrono_now() - 10,
+    )
+    .await;
+
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_sessions".to_owned()));
+        let (status, body) = sessions(&app, secret, json!({"action":"list"})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"], "Tool is unavailable remotely");
+    }
+    assert!(!tool_names(&app, "beta", BETA_KEY)
+        .await
+        .contains(&"ax_sessions".to_owned()));
+
+    let (_, list) = sessions(&app, ADMIN_KEY, json!({"action":"list","limit":100})).await;
+    let data = structured(&list);
+    let listed: Vec<&str> = data["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert!(listed.contains(&"m4-own-chat"), "{list}");
+    assert!(!listed.contains(&"m4-beta-chat"), "{list}");
+    assert!(!listed.contains(&"m4-lookalike-chat"), "{list}");
+    assert_eq!(data["total"].as_i64().unwrap(), listed.len() as i64);
+    for foreign in ["m4-beta-chat", "m4-lookalike-chat"] {
+        let (_, body) = sessions(&app, ADMIN_KEY, json!({"action":"get","id":foreign})).await;
+        assert!(text(&body).contains("session not found"), "{body}");
+    }
+}
+
+/// docs/specs/remote-admin-settings/SPEC.md, behaviors 1-4 and 9-11 over HTTP.
+#[tokio::test]
+async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
+    let (dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_settings", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(
+        got["settings"]["ship.target_branch"],
+        json!("main"),
+        "{body}"
+    );
+    assert_eq!(got["schema"].as_array().map(Vec::len), Some(12), "{body}");
+
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_settings",
+        json!({"action":"set","values":{"ship.target_branch":"develop","reviews.commentLanguage":"nl"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["changed"],
+        json!(["reviews.commentLanguage", "ship.target_branch"]),
+        "{body}"
+    );
+    let alpha = dir.path().join("alpha");
+    let beta = dir.path().join("beta");
+    assert!(std::fs::read_to_string(alpha.join(".ax/ship.toml"))
+        .unwrap()
+        .contains("target_branch = \"develop\""));
+    assert!(std::fs::read_to_string(alpha.join("ax.json"))
+        .unwrap()
+        .contains("\"commentLanguage\": \"nl\""));
+    assert!(!beta.join(".ax/ship.toml").exists());
+    assert!(!beta.join("ax.json").exists());
+
+    // A wrong value is a tool error that names the key, and nothing is written.
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_settings",
+        json!({"action":"set","values":{"ship.target_branch":"x","quality_gate.index_mode":"sometimes"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(
+        text(&body).contains("quality_gate.index_mode must be one of"),
+        "{body}"
+    );
+    assert!(std::fs::read_to_string(alpha.join(".ax/ship.toml"))
+        .unwrap()
+        .contains("target_branch = \"develop\""));
+
+    // Without the admin grant neither action runs.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"set","values":{"ship.target_branch":"hacked"}}),
+        ] {
+            let (status, body) =
+                call(&app, "alpha", secret, &session, "ax_settings", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+    assert!(std::fs::read_to_string(alpha.join(".ax/ship.toml"))
+        .unwrap()
+        .contains("target_branch = \"develop\""));
+    // The project is the connection's own: a path argument is refused.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_settings",
+        json!({"projectPath": beta, "action":"set","values":{"ship.target_branch":"elsewhere"}}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    assert!(!beta.join(".ax/ship.toml").exists());
+}
+
+/// docs/specs/remote-admin-access/SPEC.md, slice A: who may list and call `ax_access`.
+#[tokio::test]
+async fn access_is_managed_with_the_admin_grant_or_a_client_token_with_admin_scopes() {
+    use ax_global_db::access;
+    let (_dir, app) = fixture().await;
+    let db = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let structured = |body: &Value| body["result"]["structuredContent"].clone();
+
+    // Without the admin grant the tool is not offered and not callable.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_access".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"members.list"}),
+            json!({"action":"members.add","display_name":"Mallory","roles":["admin"]}),
+        ] {
+            let (status, body) =
+                call(&app, "alpha", secret, &session, "ax_access", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+    assert!(!access::list_members(&db)
+        .await
+        .unwrap()
+        .iter()
+        .any(|m| m.display_name == "Mallory"));
+
+    // The project admin grant manages all three areas, but is no owner.
+    assert!(tool_names(&app, "alpha", ADMIN_KEY)
+        .await
+        .contains(&"ax_access".to_string()));
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_access", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"team":true,"clients":true,"nodes":true}),
+        "{body}"
+    );
+    assert_eq!(structured(&body)["caller"]["label"], json!("key:adm"));
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"action":"members.add","display_name":"Boss","roles":["owner"]}),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert_eq!(
+        text(&body),
+        "Only an owner can assign ownership or change an owner"
+    );
+
+    // The member id must be a subject of the project for its tokens to connect.
+    let _ = access::create_member(&db, "ann", "Ann Admin", None, access::MemberRole::Admin).await;
+    let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_access", json!({"action":"clients.add","member_id":"ann","display_name":"Ann's CLI","client_type":"cli","scopes":["context:read","admin:clients"]})).await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let manager = structured(&body)["id"].as_str().unwrap().to_string();
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"action":"tokens.issue","client_id":manager}),
+    )
+    .await;
+    let manager_token = structured(&body)["credential"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(manager_token.starts_with("axc_"), "{body}");
+    assert!(text(&body).contains("shown once"));
+    assert!(
+        !text(&body).contains(&manager_token),
+        "the text part must not repeat the token"
+    );
+
+    // No later answer returns the token again.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"action":"clients.list"}),
+    )
+    .await;
+    assert!(!body.to_string().contains(&manager_token));
+    assert!(structured(&body)["credentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["token_prefix"] == manager_token[..12]));
+
+    // A client token with admin:clients: offered, and limited to that area.
+    assert!(tool_names(&app, "alpha", &manager_token)
+        .await
+        .contains(&"ax_access".to_string()));
+    for admin_tool in ["ax_index", "ax_settings", "ax_logs"] {
+        assert!(
+            !tool_names(&app, "alpha", &manager_token)
+                .await
+                .contains(&admin_tool.to_string()),
+            "{admin_tool}"
+        );
+    }
+    let client_session = open(&app, "alpha", &manager_token).await;
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_access",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"team":false,"clients":true,"nodes":false}),
+        "{body}"
+    );
+    assert_eq!(structured(&body)["caller"]["role"], json!("admin"));
+    let (status, body) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_access",
+        json!({"action":"members.list"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["isError"], json!(true));
+    assert_eq!(
+        text(&body),
+        "This credential may not use members.list: it needs admin:team"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_access",
+        json!({"action":"clients.list"}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    // It cannot cut off its own client, and it still gets no other admin tool.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_access",
+        json!({"action":"clients.revoke","id":manager}),
+    )
+    .await;
+    assert_eq!(
+        text(&body),
+        "You cannot revoke the client you are connected with"
+    );
+    let (status, _) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_settings",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // A client token without an admin scope: not offered, not callable.
+    let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_access", json!({"action":"clients.add","member_id":"ann","display_name":"Ann's reader","client_type":"cursor","scopes":["context:read"]})).await;
+    let reader = structured(&body)["id"].as_str().unwrap().to_string();
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"action":"tokens.issue","client_id":reader}),
+    )
+    .await;
+    let reader_token = structured(&body)["credential"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!tool_names(&app, "alpha", &reader_token)
+        .await
+        .contains(&"ax_access".to_string()));
+    let reader_session = open(&app, "alpha", &reader_token).await;
+    let (status, body) = call(
+        &app,
+        "alpha",
+        &reader_token,
+        &reader_session,
+        "ax_access",
+        json!({"action":"clients.list"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "Tool is unavailable remotely");
+
+    // Revoking the manager's client stops its token at once.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"action":"clients.revoke","id":manager}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let (status, _) = call(
+        &app,
+        "alpha",
+        &manager_token,
+        &client_session,
+        "ax_access",
+        json!({"action":"clients.list"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Every change above is in the audit trail under the key that made it.
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT event_type, details FROM security_audit_log WHERE details LIKE '%key:adm%' ORDER BY rowid")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    let events: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(
+        events,
+        [
+            "client.created",
+            "client.token_issued",
+            "client.created",
+            "client.token_issued",
+            "client.revoked"
+        ]
+    );
+    for secret in [&manager_token, &reader_token] {
+        assert!(!format!("{rows:?}").contains(secret.as_str()));
+    }
+    // The project path cannot be chosen by the caller here either.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_access",
+        json!({"projectPath":"/elsewhere"}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+}
+
+/// Like `fixture`, but the server knows the file its configuration came from,
+/// as `serve --config` does, so API keys can be saved. The admin key is
+/// called `boss` here, so its audit rows stay apart from those of other tests.
+async fn file_fixture() -> (tempfile::TempDir, Router, std::path::PathBuf) {
+    isolate_usage_db();
+    let dir = tempfile::tempdir().unwrap();
+    let mut alpha = project(dir.path(), "alpha").await;
+    alpha.subjects.push("ann".into());
+    alpha.write_subjects.push("ann".into());
+    alpha.admin_subjects = vec!["alpha".into()];
+    let mut config = base_config(
+        vec![alpha, project(dir.path(), "beta").await],
+        vec![
+            key("ctx", CONTEXT_KEY, "alpha", false, false),
+            key("wr", WRITE_KEY, "alpha", true, false),
+            key("boss", ADMIN_KEY, "alpha", true, true),
+            key("beta", BETA_KEY, "beta", false, false),
+        ],
+    );
+    let file = dir.path().join("remote-mcp.json");
+    std::fs::write(&file, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+    config.validate().unwrap();
+    let config = Arc::new(config);
+    let verifier = TokenVerifier::with_keys(
+        config.clone(),
+        signing().jwks.clone(),
+        reqwest::Client::new(),
+    )
+    .with_api_key_file(file.clone());
+    (dir, router(RemoteState::new(config, verifier)), file)
+}
+
+/// docs/specs/remote-admin-access/SPEC.md, slice B: API keys are managed for
+/// the project of the connection and apply to the running server at once.
+#[tokio::test]
+async fn api_keys_are_managed_for_this_project_and_apply_without_a_restart() {
+    use ax_global_db::access;
+    let (_dir, app, file) = file_fixture().await;
+    let structured = |body: &Value| body["result"]["structuredContent"].clone();
+    let ids = |body: &Value| -> Vec<String> {
+        body["result"]["structuredContent"]["keys"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no keys in {body}"))
+            .iter()
+            .map(|k| k["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let on_disk =
+        || -> Value { serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap() };
+
+    // Without the admin grant the tool is not offered and not callable.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_api_keys".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"create","id":"mallory","write":true,"admin":true}),
+            json!({"action":"remove","id":"boss"}),
+        ] {
+            let (status, body) =
+                call(&app, "alpha", secret, &session, "ax_api_keys", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+    assert_eq!(on_disk()["api_keys"].as_array().unwrap().len(), 4);
+
+    // The admin key sees alpha's keys only, and no hash.
+    let tools = {
+        let session = open(&app, "alpha", ADMIN_KEY).await;
+        let (_, _, body) = send(
+            &app,
+            "alpha",
+            ADMIN_KEY,
+            Some(&session),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        )
+        .await;
+        body["result"]["tools"].as_array().unwrap().clone()
+    };
+    let listed = tools
+        .iter()
+        .find(|t| t["name"] == "ax_api_keys")
+        .expect("offered to an admin");
+    assert_eq!(listed["annotations"]["readOnlyHint"], json!(false));
+    assert_eq!(
+        listed["securitySchemes"][0]["scopes"],
+        json!(["ax:context", "ax:write", "ax:admin"])
+    );
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let write_session = open(&app, "alpha", WRITE_KEY).await;
+    let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_api_keys", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&body), ["ctx", "wr", "boss"]);
+    assert_eq!(structured(&body)["writable"], json!(true));
+    assert_eq!(structured(&body)["project"], json!("alpha"));
+    assert!(!body.to_string().contains("sha256"));
+    assert!(!body
+        .to_string()
+        .contains(&hex::encode(Sha256::digest(ADMIN_KEY.as_bytes()))));
+    let own = structured(&body)["keys"][2].clone();
+    assert_eq!(
+        (own["id"].clone(), own["current"].clone()),
+        (json!("boss"), json!(true))
+    );
+
+    // A new key: returned once, not in the text part, and it works on the next request.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_api_keys",
+        json!({"action":"create","id":"ci","write":true}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let secret = structured(&body)["key"].as_str().unwrap().to_string();
+    assert!(secret.starts_with("axk_"), "{body}");
+    assert!(
+        !text(&body).contains(&secret),
+        "the text part must not repeat the key"
+    );
+    assert!(text(&body).contains("shown once"));
+    let ci_session = open(&app, "alpha", &secret).await;
+    assert!(tool_names(&app, "alpha", &secret)
+        .await
+        .contains(&"ax_remember".to_string()));
+    assert!(!tool_names(&app, "alpha", &secret)
+        .await
+        .contains(&"ax_api_keys".to_string()));
+    // The file holds its hash, never the key.
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(!saved.contains(&secret));
+    assert!(saved.contains(&hex::encode(Sha256::digest(secret.as_bytes()))));
+    // A key made on alpha does not open beta.
+    let (status, _, _) = send(
+        &app,
+        "beta",
+        &secret,
+        None,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"admin-test","version":"1"}}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // No later answer repeats it.
+    let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_api_keys", json!({})).await;
+    assert_eq!(ids(&body), ["ctx", "wr", "boss", "ci"]);
+    assert!(!body.to_string().contains(&secret));
+
+    // A grant change reaches the key's open session: no restart, no reconnect.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_api_keys",
+        json!({"action":"set_grants","id":"ci","write":true,"admin":true}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let (status, body) = call(
+        &app,
+        "alpha",
+        &secret,
+        &ci_session,
+        "ax_api_keys",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), ["ctx", "wr", "boss", "ci"]);
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_api_keys",
+        json!({"action":"set_grants","id":"ci","write":true,"admin":false}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let (status, _) = call(
+        &app,
+        "alpha",
+        &secret,
+        &ci_session,
+        "ax_api_keys",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // A removed key is refused on its next request; other sessions stay open.
+    let (status, _) = call(
+        &app,
+        "alpha",
+        WRITE_KEY,
+        &write_session,
+        "ax_status",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_api_keys",
+        json!({"action":"remove","id":"wr"}),
+    )
+    .await;
+    assert_eq!(ids(&body), ["ctx", "boss", "ci"]);
+    let (status, _) = call(
+        &app,
+        "alpha",
+        WRITE_KEY,
+        &write_session,
+        "ax_status",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = call(&app, "alpha", &secret, &ci_session, "ax_status", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, "alpha", ADMIN_KEY, &session, "ax_status", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // beta's key cannot be reached from alpha, and the caller keeps its own key.
+    for (arguments, expected) in [
+        (
+            json!({"action":"remove","id":"beta"}),
+            "This key also covers other projects; change it in the server's configuration file",
+        ),
+        (
+            json!({"action":"set_grants","id":"beta","write":true,"admin":true}),
+            "This key also covers other projects; change it in the server's configuration file",
+        ),
+        (
+            json!({"action":"remove","id":"boss"}),
+            "You cannot remove the key you are connected with",
+        ),
+        (
+            json!({"action":"set_grants","id":"boss","write":true,"admin":false}),
+            "You cannot take the admin grant from the key you are connected with",
+        ),
+    ] {
+        let (status, body) =
+            call(&app, "alpha", ADMIN_KEY, &session, "ax_api_keys", arguments).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], json!(true), "{body}");
+        assert_eq!(text(&body), expected);
+    }
+    let beta_session = open(&app, "beta", BETA_KEY).await;
+    let (status, _) = call(
+        &app,
+        "beta",
+        BETA_KEY,
+        &beta_session,
+        "ax_status",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // beta's key has no admin grant on beta, so it cannot manage keys there either.
+    let (status, _) = call(
+        &app,
+        "beta",
+        BETA_KEY,
+        &beta_session,
+        "ax_api_keys",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The project path cannot be chosen by the caller.
+    for arguments in [
+        json!({"projectPath":"/elsewhere"}),
+        json!({"project_path":"/elsewhere"}),
+    ] {
+        let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_api_keys", arguments).await;
+        assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    }
+
+    // A client token with admin:clients manages keys, but cannot hand out the
+    // admin grant it does not hold; one without that scope gets nothing.
+    let db = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let _ = access::create_member(&db, "ann", "Ann Admin", None, access::MemberRole::Admin).await;
+    let mut tokens = Vec::new();
+    for scopes in [
+        json!(["context:read", "memory:write", "admin:clients"]),
+        json!(["context:read", "admin:team"]),
+    ] {
+        let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_access", json!({"action":"clients.add","member_id":"ann","display_name":"Ann's tool","client_type":"cli","scopes":scopes})).await;
+        assert_ne!(body["result"]["isError"], json!(true), "{body}");
+        let client = structured(&body)["id"].as_str().unwrap().to_string();
+        let (_, body) = call(
+            &app,
+            "alpha",
+            ADMIN_KEY,
+            &session,
+            "ax_access",
+            json!({"action":"tokens.issue","client_id":client}),
+        )
+        .await;
+        tokens.push((
+            client,
+            structured(&body)["credential"]["token"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        ));
+    }
+    let (manager_client, manager) = tokens[0].clone();
+    let (_, team_only) = tokens[1].clone();
+    assert!(!tool_names(&app, "alpha", &team_only)
+        .await
+        .contains(&"ax_api_keys".to_string()));
+    let team_session = open(&app, "alpha", &team_only).await;
+    let (status, _) = call(
+        &app,
+        "alpha",
+        &team_only,
+        &team_session,
+        "ax_api_keys",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(tool_names(&app, "alpha", &manager)
+        .await
+        .contains(&"ax_api_keys".to_string()));
+    let manager_session = open(&app, "alpha", &manager).await;
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager,
+        &manager_session,
+        "ax_api_keys",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"write":true,"admin":false}),
+        "{body}"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager,
+        &manager_session,
+        "ax_api_keys",
+        json!({"action":"create","id":"up","write":true,"admin":true}),
+    )
+    .await;
+    assert_eq!(
+        text(&body),
+        "Only a caller with the admin grant can give a key the admin grant"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager,
+        &manager_session,
+        "ax_api_keys",
+        json!({"action":"remove","id":"boss"}),
+    )
+    .await;
+    assert_eq!(
+        text(&body),
+        "This key holds a grant you do not have yourself"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager,
+        &manager_session,
+        "ax_api_keys",
+        json!({"action":"create","id":"by-ann","write":true}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let by_ann = structured(&body)["key"].as_str().unwrap().to_string();
+
+    // The audit trail: who did what, and never a key or a hash.
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as("SELECT event_type, subject_id, details, actor_client_id FROM security_audit_log WHERE subject_type = 'api_key' ORDER BY rowid")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    let trail: Vec<(&str, &str)> = rows.iter().map(|r| (r.0.as_str(), r.1.as_str())).collect();
+    assert_eq!(
+        trail,
+        [
+            ("api_key.created", "ci"),
+            ("api_key.grants_changed", "ci"),
+            ("api_key.grants_changed", "ci"),
+            ("api_key.removed", "wr"),
+            ("api_key.denied", "beta"),
+            ("api_key.denied", "beta"),
+            ("api_key.denied", "boss"),
+            ("api_key.denied", "boss"),
+            ("api_key.denied", "up"),
+            ("api_key.denied", "boss"),
+            ("api_key.created", "by-ann"),
+        ]
+    );
+    for row in &rows[..8] {
+        let details: Value = serde_json::from_str(&row.2).unwrap();
+        assert_eq!(details["actor"], json!("key:boss"), "{row:?}");
+        assert_eq!(details["via"], json!("remote-mcp"));
+        assert_eq!(row.3, None);
+    }
+    assert_eq!(rows[10].3.as_deref(), Some(manager_client.as_str()));
+    let everything = format!("{rows:?}");
+    for value in [&secret, &by_ann] {
+        assert!(!everything.contains(value.as_str()));
+        assert!(!everything.contains(&hex::encode(Sha256::digest(value.as_bytes()))));
+    }
+
+    // What is on disk is what a restarted server would load, and nothing else moved.
+    let disk = on_disk();
+    assert_eq!(disk["projects"].as_array().unwrap().len(), 2);
+    assert_eq!(disk["public_url"], json!("https://ax.example.com"));
+    let loaded = RemoteConfig::load(&file).unwrap();
+    assert_eq!(
+        loaded
+            .api_keys
+            .iter()
+            .map(|k| k.id.as_str())
+            .collect::<Vec<_>>(),
+        ["ctx", "boss", "beta", "ci", "by-ann"]
+    );
+}
+
+/// Slice B rule 6: a server that was not started from a file lists its keys and changes none.
+#[tokio::test]
+async fn api_keys_cannot_be_saved_without_a_configuration_file() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_api_keys", json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["writable"],
+        json!(false),
+        "{body}"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_api_keys",
+        json!({"action":"remove","id":"wr"}),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], json!(true));
+    assert_eq!(
+        text(&body),
+        "This server was not started from a configuration file, so API keys cannot be saved"
+    );
+    let write_session = open(&app, "alpha", WRITE_KEY).await;
+    let (status, _) = call(
+        &app,
+        "alpha",
+        WRITE_KEY,
+        &write_session,
+        "ax_status",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// docs/specs/remote-admin-access/SPEC-C.md: who may list and call
+/// `ax_replication`, and that a server which cannot run the service has no such tool.
+#[cfg(feature = "replication")]
+#[tokio::test]
+async fn replication_is_offered_only_where_it_can_run_and_only_to_the_right_credentials() {
+    use ax_global_db::access;
+    use ax_mcp::remote::replication::Host;
+    let structured = |body: &Value| body["result"]["structuredContent"].clone();
+    let has = |names: Vec<String>| names.contains(&"ax_replication".to_string());
+
+    // Rule 8: a server that cannot run the service (the headless build) has no such tool.
+    let (_plain_dir, plain) = fixture().await;
+    assert!(!has(tool_names(&plain, "alpha", ADMIN_KEY).await));
+    let session = open(&plain, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(
+        &plain,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_replication",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "Tool is unavailable remotely");
+
+    let (dir, app) = fixture_with(|state| state.with_replication(Host::new())).await;
+    let settings = dir.path().join("alpha/.ax/command-center-node.json");
+
+    // Without the admin grant: not offered, not callable.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!has(tool_names(&app, "alpha", secret).await));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"credential"}),
+            json!({"action":"start","role":"primary"}),
+        ] {
+            let (status, body) =
+                call(&app, "alpha", secret, &session, "ax_replication", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+
+    // The admin grant: offered as an admin tool that changes things.
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (_, _, listed) = send(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "ax_replication")
+        .expect("offered")
+        .clone();
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(false));
+    assert_eq!(
+        tool["securitySchemes"][0]["scopes"],
+        json!(["ax:context", "ax:write", "ax:admin"])
+    );
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_replication",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(structured(&body)["settings"], Value::Null, "{body}");
+    assert_eq!(structured(&body)["running"], json!(false));
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"credential":true,"replica":true})
+    );
+    assert_eq!(text(&body), "Replication is not set up for this project");
+    // No path of the server machine in an answer.
+    assert!(!body.to_string().contains(dir.path().to_str().unwrap()));
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_replication",
+        json!({"action":"credential"}),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], json!(true));
+    assert_eq!(text(&body), "No local replication configuration");
+    // Bad input reaches the checks of the setup code and saves nothing.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_replication",
+        json!({"action":"start","role":"primary","port":80}),
+    )
+    .await;
+    assert_eq!(text(&body), "Choose a service port between 1024 and 65535");
+    for arguments in [
+        json!({"projectPath":"/elsewhere"}),
+        json!({"action":"start","role":"primary","project_path":"/elsewhere"}),
+    ] {
+        let (_, body) = call(
+            &app,
+            "alpha",
+            ADMIN_KEY,
+            &session,
+            "ax_replication",
+            arguments,
+        )
+        .await;
+        assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    }
+    assert!(!settings.exists());
+
+    // Client tokens: admin:nodes gets the tool without the credential or a
+    // replica; another admin scope gets nothing.
+    let db = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let _ = access::create_member(&db, "ann", "Ann Admin", None, access::MemberRole::Admin).await;
+    let mut tokens = Vec::new();
+    for scopes in [
+        json!(["context:read", "admin:nodes"]),
+        json!(["context:read", "admin:clients"]),
+    ] {
+        let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_access", json!({"action":"clients.add","member_id":"ann","display_name":"Ann's node tool","client_type":"cli","scopes":scopes})).await;
+        assert_ne!(body["result"]["isError"], json!(true), "{body}");
+        let client = structured(&body)["id"].as_str().unwrap().to_string();
+        let (_, body) = call(
+            &app,
+            "alpha",
+            ADMIN_KEY,
+            &session,
+            "ax_access",
+            json!({"action":"tokens.issue","client_id":client}),
+        )
+        .await;
+        tokens.push((
+            client,
+            structured(&body)["credential"]["token"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        ));
+    }
+    let (nodes_client, nodes_token) = tokens[0].clone();
+    let (_, clients_token) = tokens[1].clone();
+    assert!(!has(tool_names(&app, "alpha", &clients_token).await));
+    let other = open(&app, "alpha", &clients_token).await;
+    let (status, _) = call(
+        &app,
+        "alpha",
+        &clients_token,
+        &other,
+        "ax_replication",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    assert!(has(tool_names(&app, "alpha", &nodes_token).await));
+    for admin_tool in ["ax_index", "ax_settings", "ax_api_keys"] {
+        assert!(
+            !tool_names(&app, "alpha", &nodes_token)
+                .await
+                .contains(&admin_tool.to_string()),
+            "{admin_tool}"
+        );
+    }
+    let nodes_session = open(&app, "alpha", &nodes_token).await;
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &nodes_token,
+        &nodes_session,
+        "ax_replication",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"credential":false,"replica":false}),
+        "{body}"
+    );
+    let replica = json!({"action":"start","role":"replica","primary_url":"https://primary.example.com","token":"a-primary-credential-0123456789-abcdefghij"});
+    for (arguments, expected) in [
+        (
+            json!({"action":"credential"}),
+            "Reading the replication credential needs the admin grant",
+        ),
+        (
+            replica,
+            "Connecting this project as a replica needs the admin grant",
+        ),
+    ] {
+        let (status, body) = call(
+            &app,
+            "alpha",
+            &nodes_token,
+            &nodes_session,
+            "ax_replication",
+            arguments,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], json!(true), "{body}");
+        assert_eq!(text(&body), expected);
+    }
+    assert!(!settings.exists());
+
+    // The refusals are in the audit trail as the client that asked, without the credential it sent.
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as("SELECT event_type, subject_id, details, actor_client_id FROM security_audit_log WHERE subject_type = 'replication' ORDER BY rowid")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    let mine: Vec<_> = rows
+        .iter()
+        .filter(|r| r.3.as_deref() == Some(nodes_client.as_str()))
+        .collect();
+    assert_eq!(mine.len(), 2, "{rows:?}");
+    for row in &mine {
+        assert_eq!(row.0, "replication.denied");
+        assert_eq!(row.1, "alpha");
+        let details: Value = serde_json::from_str(&row.2).unwrap();
+        assert_eq!(details["via"], json!("remote-mcp"));
+        assert_eq!(details["actor"], json!(format!("client:{nodes_client}")));
+    }
+    assert!(!format!("{rows:?}").contains("a-primary-credential"));
 }

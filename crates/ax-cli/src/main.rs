@@ -371,6 +371,16 @@ enum Commands {
         #[command(subcommand)]
         action: SessionCliAction,
     },
+    /// All agent sessions of this project (same engine as ax_sessions MCP)
+    Sessions {
+        #[command(subcommand)]
+        action: SessionsCommands,
+    },
+    /// Specs and plans of this project: list, read, save a draft, approve (same engine as ax_specs MCP)
+    Specs {
+        #[command(subcommand)]
+        action: SpecsCommands,
+    },
     /// Durable transcript and tasks (same engine as ax_durable MCP)
     Durable {
         #[command(subcommand)]
@@ -1307,8 +1317,12 @@ enum BudgetAction {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Store budget fields in ~/.ax/config.json
+    /// Store budget fields in ~/.ax/config.json (or the project's ax.json with --project)
     Set {
+        #[arg(long, help = "Write to this project's ax.json instead of ~/.ax/config.json")]
+        project: bool,
+        #[arg(long, help = "true | false: check spend against the budget (saving switches it on)")]
+        enabled: Option<bool>,
         #[arg(long)]
         monthly: Option<f64>,
         #[arg(long)]
@@ -1550,6 +1564,134 @@ enum MemoryCommands {
             help = "Delete the matched memories. Without it, only report what would go."
         )]
         apply: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List memories, newest first (same as ax_memory_manage list)
+    List {
+        #[arg(long, help = "Only this kind, e.g. decision, fix, convention, note")]
+        kind: Option<String>,
+        #[arg(long, help = "Only memories whose title, text or tags contain this")]
+        text: Option<String>,
+        #[arg(long = "from-session", help = "Only memories stored by this session")]
+        from_session: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "off",
+            help = "Only memories that are switched on"
+        )]
+        on: bool,
+        #[arg(long, help = "Only memories that are switched off")]
+        off: bool,
+        #[arg(long, help = "At most this many (default 50, at most 100)")]
+        limit: Option<u32>,
+        #[arg(long, help = "Skip this many (paging)")]
+        offset: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one memory with its full text (same as ax_memory_manage get)
+    Get {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change a memory's title, text, kind or tags (same as ax_memory_manage update)
+    Edit {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, conflicts_with = "body_stdin")]
+        body: Option<String>,
+        #[arg(long = "body-stdin", help = "Read the new text from standard input")]
+        body_stdin: bool,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long, help = "Comma-separated; replaces the tags")]
+        tags: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Switch a memory on again, so agents recall it
+    Enable {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Switch a memory off: kept, but agents no longer recall it
+    Disable {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a memory for every agent; cannot be undone (needs --yes)
+    Forget {
+        id: String,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionsCommands {
+    /// Agent sessions of this project, newest first (same as ax_sessions list)
+    List {
+        #[arg(long, help = "At most this many (default 50, at most 100)")]
+        limit: Option<u32>,
+        #[arg(long, help = "Skip this many (paging)")]
+        offset: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// One session: its working context, memories and activity (same as ax_sessions get)
+    Get {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SpecsCommands {
+    /// Registered specs, newest first (same as ax_specs list)
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Every revision of one spec (same as ax_specs get)
+    Get {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Every revision of one plan (same as ax_specs plan)
+    Plan {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save a Markdown file as a new draft revision (same as ax_specs save)
+    Save {
+        id: String,
+        #[arg(long, help = "The version the edit starts from")]
+        based_on: i64,
+        #[arg(long, help = "Markdown file with the full new text")]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Register the finished plans in this project's agent plan folders (same as ax_specs import)
+    Import {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Approve one revision as a person (same as ax_specs approve)
+    Approve {
+        id: String,
+        #[arg(long)]
+        version: i64,
         #[arg(long)]
         json: bool,
     },
@@ -2590,6 +2732,83 @@ async fn async_main() {
             MemoryCommands::PruneFileChanges { apply, json } => {
                 commands::memory::run_prune_file_changes(apply, json).await
             }
+            MemoryCommands::List {
+                kind,
+                text,
+                from_session,
+                on,
+                off,
+                limit,
+                offset,
+                json,
+            } => {
+                let enabled = if on { Some(true) } else if off { Some(false) } else { None };
+                commands::memory_manage::run_list(
+                    commands::memory_manage::ListArgs {
+                        kind,
+                        text,
+                        from_session,
+                        enabled,
+                        limit,
+                        offset,
+                    },
+                    json,
+                )
+                .await
+            }
+            MemoryCommands::Get { id, json } => commands::memory_manage::run_get(id, json).await,
+            MemoryCommands::Edit {
+                id,
+                title,
+                body,
+                body_stdin,
+                kind,
+                tags,
+                json,
+            } => {
+                commands::memory_manage::run_edit(
+                    commands::memory_manage::EditArgs {
+                        id,
+                        title,
+                        body,
+                        body_stdin,
+                        kind,
+                        tags,
+                    },
+                    json,
+                )
+                .await
+            }
+            MemoryCommands::Enable { id, json } => {
+                commands::memory_manage::run_set_enabled(id, true, json).await
+            }
+            MemoryCommands::Disable { id, json } => {
+                commands::memory_manage::run_set_enabled(id, false, json).await
+            }
+            MemoryCommands::Forget { id, yes, json } => {
+                commands::memory_manage::run_forget(id, yes, json).await
+            }
+        },
+        Some(Commands::Specs { action }) => match action {
+            SpecsCommands::List { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "list"}), json).await,
+            SpecsCommands::Get { id, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "get", "id": id}), json).await,
+            SpecsCommands::Plan { id, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "plan", "id": id}), json).await,
+            SpecsCommands::Save { id, based_on, file, json } => match std::fs::read_to_string(&file) {
+                Ok(body) => commands::memory_manage::run_specs(serde_json::json!({"action": "save", "id": id, "basedOn": based_on, "body": body}), json).await,
+                Err(error) => Err(format!("cannot read {}: {error}", file.display())),
+            },
+            SpecsCommands::Import { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "import"}), json).await,
+            SpecsCommands::Approve { id, version, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "approve", "id": id, "version": version}), json).await,
+        },
+        Some(Commands::Sessions { action }) => match action {
+            SessionsCommands::List {
+                limit,
+                offset,
+                json,
+            } => commands::memory_manage::run_sessions_list(limit, offset, json).await,
+            SessionsCommands::Get { id, json } => {
+                commands::memory_manage::run_sessions_get(id, json).await
+            }
         },
         Some(Commands::Node { name }) => commands::node::run(name).await,
         Some(Commands::Spec { spec }) => commands::spec::show(spec).await,
@@ -3565,6 +3784,8 @@ async fn async_main() {
                 .await
             }
             Some(BudgetAction::Set {
+                project,
+                enabled,
                 monthly,
                 currency,
                 usd_per_eur,
@@ -3575,18 +3796,22 @@ async fn async_main() {
                 hard,
                 mode,
                 context_tokens,
-            }) => commands::budget_cmd::run_set(ax_usage::BudgetSectionPatch {
-                monthly,
-                currency,
-                usd_per_eur,
-                working_days,
-                hours_per_day: hours,
-                warning_percent: warning,
-                critical_percent: critical,
-                hard_limit_percent: hard,
-                mode,
-                context_budget_tokens: context_tokens,
-            }),
+            }) => commands::budget_cmd::run_set(
+                project,
+                ax_usage::BudgetSectionPatch {
+                    enabled,
+                    monthly,
+                    currency,
+                    usd_per_eur,
+                    working_days,
+                    hours_per_day: hours,
+                    warning_percent: warning,
+                    critical_percent: critical,
+                    hard_limit_percent: hard,
+                    mode,
+                    context_budget_tokens: context_tokens,
+                },
+            ),
         },
         Some(Commands::DocsCatalog { action }) => match action {
             DocsCatalogAction::Sync {
@@ -3649,13 +3874,13 @@ async fn async_main() {
                         Err(error) => Err(error),
                     }
                 }
-                RemoteMcpAction::Serve { config, port, bind, socket } => {
-                    match ax_mcp::remote::RemoteConfig::load(&config) {
+                RemoteMcpAction::Serve { config: config_path, port, bind, socket } => {
+                    match ax_mcp::remote::RemoteConfig::load(&config_path) {
                         Ok(config) => {
                             for project in &config.projects {
                                 start_replication(&project.root).await;
                             }
-                            ax_mcp::remote::serve_on(config, bind, port, socket).await
+                            ax_mcp::remote::serve_from_file(config, &config_path, bind, port, socket).await
                         }
                         Err(error) => Err(error),
                     }
@@ -3841,6 +4066,8 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Context { .. }) => Some("context".into()),
         Some(Commands::Preflight { .. }) => Some("preflight".into()),
         Some(Commands::Session { .. }) => Some("session".into()),
+        Some(Commands::Sessions { .. }) => Some("sessions".into()),
+        Some(Commands::Specs { .. }) => Some("specs".into()),
         Some(Commands::Durable { .. }) => Some("durable".into()),
         Some(Commands::Turn { .. }) => Some("turn".into()),
         Some(Commands::Cache { .. }) => Some("cache".into()),

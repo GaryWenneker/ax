@@ -1,5 +1,6 @@
 //! MCP server for ax.
 
+pub mod access_tool;
 pub mod chat_session;
 pub mod context_budget;
 pub mod daemon;
@@ -19,9 +20,9 @@ pub mod proxy;
 pub mod proxy_pump;
 pub mod query_pool;
 pub mod remote;
-pub mod replication_credentials;
 pub mod request_context;
 pub mod server;
+pub mod settings_tool;
 pub mod smart_output;
 pub mod staleness;
 pub mod tool_filter;

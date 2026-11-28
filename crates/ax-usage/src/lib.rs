@@ -24,6 +24,7 @@ pub mod replay_validation;
 pub mod replication;
 mod reuse_cache;
 mod savings;
+mod session_turns;
 mod spec_documents;
 mod spec_hierarchy;
 mod spec_registry;
@@ -38,9 +39,11 @@ pub use activity::{
     ActivityRecord, ActivitySource, ActivityStatus, TokenMetrics, ACTIVITY_SCHEMA_VERSION,
 };
 pub use budget::{
-    banner, cycle_stats, daily_plan, display_amount, format_money, global_config_path, level_for,
+    banner, cycle_stats, daily_plan, display_amount, format_money, fx_known, global_config_path,
+    level_for,
     load_settings, monthly_budget_usd, parse_mode, parse_settings, price_band, project_budget,
-    save_global_budget, save_project_context_budget, simulate, working_schedule, BudgetDecision,
+    save_global_budget, save_project_budget, save_project_context_budget, simulate,
+    validate_budget_patch, working_schedule, BudgetDecision,
     BudgetLevel, BudgetMode, BudgetSectionPatch, BudgetSettings, BudgetSnapshot, Currency,
     CycleStats, DailyPlan, DaySpend, PriceBand, Simulation,
 };
@@ -51,7 +54,7 @@ pub use cache_status::{
 pub use context_cache::{
     cache_enabled, cache_oversized_reply, cache_project_reply, cache_threshold, expand_cached,
     expand_project_cached, format_catalog, format_session_ledger, ingest_jsonl_oversized,
-    note_session_event, project_scope, recent_catalog, recent_session_catalog, session_ledger,
+    note_session_event, project_scope, project_session_activity, ProjectSessionActivity, recent_catalog, recent_session_catalog, session_ledger,
     spawn_note_session_event, stash_project_text, stash_text, tool_chunks_from_jsonl, CacheOutcome,
     CatalogEntry, ExpandPage, StashReceipt,
 };
@@ -71,7 +74,7 @@ pub use continuity::{
 };
 pub use cost::{calculate, Cost, CostComponent, CostConfidence, CostUsage};
 pub use cost_report::{
-    budget_check, build_report, collect_report, color_cost_banner, format_summary, load_events,
+    budget_check, budget_status, build_report, collect_report, color_cost_banner, format_summary, load_events,
     quote_recorded, today_iso, CostReport, RecordedUsage,
 };
 pub use cursor_state::{
@@ -152,6 +155,10 @@ pub use spec_registry::{
     save_revision, show_spec, spec_context_block, spec_pointer_for, sync_markdown, SpecHistoryRow,
     SpecListItem, SpecPointer, SpecRevision,
 };
+pub use session_turns::{
+    group_session_turns, session_index_events, session_turns, session_turns_many, SessionIndexEvent,
+    SessionTurn,
+};
 pub use store::{open_pool, usage_db_path};
 pub use tokenizer::{
     count_file_tokens, count_tokens, token_cache_status, tokenize_text, tokenizer_available,
@@ -165,6 +172,8 @@ pub use turn_lifecycle::{
     TurnState, TURN_SOURCE_CLI,
 };
 pub use working_context::{
-    fork_working_context, handoff_working_context, session_nudge, working_context_apply,
-    working_context_block, NUDGE_AFTER_TURNS, WORKING_CONTEXT_TOKENS,
+    fork_working_context, handoff_working_context, list_project_working_contexts,
+    project_working_context, session_activity, session_activity_many, session_nudge, working_context_apply,
+    working_context_block, SessionActivitySummary, StoredWorkingContext, WorkingContext,
+    NUDGE_AFTER_TURNS, WORKING_CONTEXT_TOKENS,
 };
