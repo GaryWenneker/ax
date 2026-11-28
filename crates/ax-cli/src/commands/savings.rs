@@ -144,7 +144,7 @@ pub async fn run_summary(
             println!(
                 "  {} {} — read:{} grep:{} ax:{} (input tokens: {}{}) {}",
                 s.agent,
-                &s.session_id[..s.session_id.len().min(8)],
+                short_id(&s.session_id),
                 s.read_calls,
                 s.grep_calls,
                 s.ax_calls,
@@ -318,6 +318,21 @@ fn format_num(n: i64) -> String {
         out.push(c);
     }
     out.chars().rev().collect()
+}
+
+/// The first 8 characters of a session id, never cut inside a character.
+fn short_id(id: &str) -> &str {
+    id.char_indices().nth(8).map_or(id, |(cut, _)| &id[..cut])
+}
+
+#[cfg(test)]
+mod short_id_tests {
+    #[test]
+    fn short_session_ids_never_split_a_character() {
+        assert_eq!(super::short_id("abcdefghij"), "abcdefgh");
+        assert_eq!(super::short_id("abc"), "abc");
+        assert_eq!(super::short_id("sessión-é-ü-123"), "sessión-");
+    }
 }
 
 #[cfg(test)]
