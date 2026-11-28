@@ -868,12 +868,21 @@ mod tests {
 
     /// Promote measures the installed ONNX model through the embed bake-off.
     /// The registered checksum is not the file's, so the promote is refused
-    /// whether or not a model is installed, but only after the measurement.
+    /// after the measurement, with the checksum the measurement read. Without
+    /// an installed model nothing is measured, so the test skips.
     #[cfg(feature = "neural-ort")]
     #[tokio::test(flavor = "current_thread")]
     async fn promote_measures_the_installed_model_off_the_runtime_thread() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        let Ok((path, tokenizer)) = crate::onnx_embed::model_paths() else {
+            eprintln!("skip: no home directory");
+            return;
+        };
+        if !path.is_file() || !tokenizer.is_file() {
+            eprintln!("skip: model not present at {}", path.display());
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let database = open(dir.path()).await;
         let pool = database.pool();
@@ -902,7 +911,13 @@ mod tests {
         let result = handle(dir.path(), "promote", &args, Some(pool)).await;
         let seen = ticks.load(Ordering::SeqCst);
         ticker.abort();
-        assert!(result.unwrap_err().contains("promotion refused"));
+        // This refusal comes from comparing the measured file's checksum, so
+        // the measurement (and its bake-off) ran.
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("registered with blake3:not-the-installed-file"),
+            "{error}"
+        );
         assert!(seen > 0, "promote held the runtime thread");
         assert_eq!(
             crate::embed_bakeoff::RAN_ON_THIS_THREAD.with(|count| count.get()),
