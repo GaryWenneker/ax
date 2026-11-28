@@ -166,51 +166,166 @@ async fn bounded_body(
 /// document or, as the Streamable HTTP transport allows, with a
 /// `text/event-stream` whose `data:` lines carry the message. `id` is the id
 /// of the request this replies to.
+///
+/// An event stream is read one chunk at a time and the reply is returned as
+/// soon as the event that holds it is complete: a server may keep the stream
+/// open after the response (keep-alives, later notifications), so waiting for
+/// the end would run into the request timeout. `limit` counts every byte
+/// read from the stream so far.
 async fn mcp_reply(
     response: reqwest::Response,
     limit: usize,
     id: Option<&Value>,
 ) -> Result<Value, String> {
+    let invalid = || "Invalid Remote MCP response".to_string();
     let event_stream = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|h| h.to_str().ok())
         .is_some_and(|t| t.trim_start().starts_with("text/event-stream"));
-    let bytes = bounded_body(response, limit, "Remote MCP").await?;
-    let message = if event_stream {
-        event_stream_message(&String::from_utf8_lossy(&bytes), id)
-    } else {
-        serde_json::from_slice(&bytes).ok()
-    };
-    message.ok_or_else(|| "Invalid Remote MCP response".to_string())
-}
-
-/// The JSON-RPC response in an event stream: the first event whose data is a
-/// response (has `result` or `error`) to the request with `id` (to any
-/// request when `id` is `None`). Notifications and server-to-client requests
-/// are skipped, and a stream that ends without the response gives `None`, so
-/// the caller reports an error instead of passing on a notification as the
-/// reply.
-fn event_stream_message(text: &str, id: Option<&Value>) -> Option<Value> {
-    let normalized = text.replace("\r\n", "\n");
-    for event in normalized.split("\n\n") {
-        let data: Vec<&str> = event
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(|d| d.strip_prefix(' ').unwrap_or(d))
-            .collect();
-        if data.is_empty() {
-            continue;
+    if !event_stream {
+        let bytes = bounded_body(response, limit, "Remote MCP").await?;
+        return serde_json::from_slice(&bytes).map_err(|_| invalid());
+    }
+    let mut response = response
+        .error_for_status()
+        .map_err(|_| "Remote MCP service returned an error".to_string())?;
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err("Remote MCP response is too large".into());
+    }
+    let mut stream = EventStream::default();
+    let mut read = 0usize;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Cannot read Remote MCP response".to_string())?
+    {
+        if chunk.len() > limit.saturating_sub(read) {
+            return Err("Remote MCP response is too large".into());
         }
-        let Ok(value) = serde_json::from_str::<Value>(&data.join("\n")) else {
-            continue;
-        };
-        let is_response = value.get("result").is_some() || value.get("error").is_some();
-        if is_response && id.is_none_or(|id| value.get("id") == Some(id)) {
-            return Some(value);
+        read += chunk.len();
+        if let Some(reply) = stream
+            .push(&chunk)
+            .iter()
+            .find_map(|data| reply_in_event(data, id))
+        {
+            return Ok(reply);
         }
     }
+    stream
+        .finish()
+        .iter()
+        .find_map(|data| reply_in_event(data, id))
+        .ok_or_else(invalid)
+}
+
+/// An incremental `text/event-stream` parser. Lines end with `\r\n`, `\n` or
+/// a bare `\r`, as the SSE format allows; a blank line ends an event. Only
+/// the `data` field matters here.
+#[derive(Default)]
+struct EventStream {
+    /// Bytes after the last complete line.
+    pending: Vec<u8>,
+    /// The data of the event being read; `None` until its first `data` line.
+    data: Option<String>,
+}
+
+impl EventStream {
+    /// Adds `bytes` and returns the data of every event they complete.
+    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.pending.extend_from_slice(bytes);
+        let mut events = Vec::new();
+        let mut start = 0;
+        let mut i = 0;
+        while i < self.pending.len() {
+            let byte = self.pending[i];
+            if byte != b'\n' && byte != b'\r' {
+                i += 1;
+                continue;
+            }
+            // A `\r` at the end may be the first half of a `\r\n` that the
+            // next chunk completes.
+            if byte == b'\r' && i + 1 == self.pending.len() {
+                break;
+            }
+            let line = String::from_utf8_lossy(&self.pending[start..i]).into_owned();
+            self.line(&line, &mut events);
+            i += if byte == b'\r' && self.pending[i + 1] == b'\n' {
+                2
+            } else {
+                1
+            };
+            start = i;
+        }
+        self.pending.drain(..start);
+        events
+    }
+
+    /// Ends the stream and returns the data of the events still open.
+    fn finish(&mut self) -> Vec<String> {
+        let mut events = Vec::new();
+        let rest = std::mem::take(&mut self.pending);
+        let rest = rest.strip_suffix(b"\r").unwrap_or(&rest);
+        if !rest.is_empty() {
+            self.line(&String::from_utf8_lossy(rest), &mut events);
+        }
+        events.extend(self.data.take());
+        events
+    }
+
+    fn line(&mut self, line: &str, events: &mut Vec<String>) {
+        if line.is_empty() {
+            events.extend(self.data.take());
+            return;
+        }
+        let (field, value) = match line.split_once(':') {
+            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+            None => (line, ""),
+        };
+        if field != "data" {
+            return;
+        }
+        match &mut self.data {
+            Some(data) => {
+                data.push('\n');
+                data.push_str(value);
+            }
+            None => self.data = Some(value.to_owned()),
+        }
+    }
+}
+
+/// The reply in one event's `data` to the request with `id` (to any request
+/// when `id` is `None`): a response (has `result` or `error`) with that id,
+/// or an error with id `null`, which a server sends when it cannot tell the
+/// request id (a parse error, an invalid request). That error is given the
+/// request's id so the IDE can match it. Notifications, server-to-client
+/// requests and responses to other requests give `None`.
+fn reply_in_event(data: &str, id: Option<&Value>) -> Option<Value> {
+    let mut value: Value = serde_json::from_str(data).ok()?;
+    if value.get("result").is_none() && value.get("error").is_none() {
+        return None;
+    }
+    let Some(id) = id else {
+        return Some(value);
+    };
+    if value.get("id") == Some(id) {
+        return Some(value);
+    }
+    if value.get("error").is_some() && value.get("id") == Some(&Value::Null) {
+        value["id"] = id.clone();
+        return Some(value);
+    }
     None
+}
+
+/// The reply to the request with `id` in a complete event stream `text`.
+#[cfg(test)]
+fn event_stream_message(text: &str, id: Option<&Value>) -> Option<Value> {
+    let mut stream = EventStream::default();
+    let mut events = stream.push(text.as_bytes());
+    events.extend(stream.finish());
+    events.iter().find_map(|data| reply_in_event(data, id))
 }
 
 async fn discover(url: &str) -> Result<(ResourceMetadata, OAuthMetadata), String> {
@@ -1965,6 +2080,86 @@ mod proxy_tests {
         assert_eq!(event_stream_message(&text, Some(&json!(2))), Some(mine));
         let only_other = format!("data: {other}\n\n");
         assert_eq!(event_stream_message(&only_other, Some(&json!(2))), None);
+    }
+
+    #[test]
+    fn an_event_stream_error_with_id_null_is_the_reply_to_the_request() {
+        let error =
+            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}});
+        let text = format!("data: {error}\n\n");
+        let reply = event_stream_message(&text, Some(&json!(2))).expect("the error is passed on");
+        assert_eq!(reply["id"], 2, "{reply}");
+        assert_eq!(reply["error"]["code"], -32700, "{reply}");
+        assert_eq!(reply["error"]["message"], "Parse error", "{reply}");
+    }
+
+    #[test]
+    fn an_event_stream_with_bare_carriage_returns_is_parsed() {
+        let mine = json!({"jsonrpc":"2.0","id":2,"result":{"ok":true}});
+        let text = format!(": ping\r\revent: message\rdata: {mine}\r\r");
+        assert_eq!(event_stream_message(&text, Some(&json!(2))), Some(mine));
+    }
+
+    #[test]
+    fn an_event_split_across_chunks_is_parsed_once_it_is_complete() {
+        let mine = json!({"jsonrpc":"2.0","id":2,"result":{"ok":true}});
+        let text = format!("data: {mine}\r\n\r\n");
+        let (head, tail) = text.split_at(text.len() - 3);
+        let mut stream = EventStream::default();
+        assert!(stream.push(head.as_bytes()).is_empty());
+        let events = stream.push(tail.as_bytes());
+        assert_eq!(events, vec![mine.to_string()]);
+        assert!(stream.finish().is_empty());
+    }
+
+    /// Answers one POST with a `text/event-stream` that carries the
+    /// response to request id 1 and then stays open without closing.
+    async fn serve_event_stream_held_open() -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!(
+            "http://{}/projects/demo/mcp",
+            listener.local_addr().unwrap()
+        );
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 16 * 1024];
+            let _ = socket.read(&mut request).await;
+            let reply = json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}});
+            let event = format!("data: {reply}\n\n");
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+            let chunk = format!("{:x}\r\n{event}\r\n", event.len());
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(chunk.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            // Keep the stream open, as a server that sends keep-alives would.
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if socket.write_all(b"d\r\n: keepalive\n\n\r\n").await.is_err() {
+                    break;
+                }
+            }
+        });
+        (url, task)
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_held_open_after_the_response_returns_the_response() {
+        let (url, task) = serve_event_stream_held_open().await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            verify_connection(&http_client().unwrap(), &url, "fresh"),
+        )
+        .await
+        .expect("the reply is returned without waiting for the stream to end");
+        assert!(
+            result.is_ok(),
+            "{:?}",
+            result.err().map(Verify::into_message)
+        );
+        task.abort();
     }
 
     #[tokio::test]
