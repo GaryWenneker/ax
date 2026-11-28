@@ -1,15 +1,27 @@
-# ax slim — headless Linux build
+# ax slim — headless build
 
-A smaller build of the same `ax` binary for Linux sandboxes and containers
-(Vercel Sandbox, Azure Container Apps, CI runners). It is not a fork: it is
-`crates/ax-cli` built with `--no-default-features --features "minimal-grammars mimalloc"`
-and the size-focused `release-slim` profile. The normal ax distribution is
-unchanged.
+The headless build is ax going forward: the CLI and the MCP server, without a
+built-in interface. It runs on Linux, macOS and Windows, in WSL2, and in
+sandboxes and containers (Vercel Sandbox, Azure Container Apps, CI runners). It
+is not a fork: it is `crates/ax-cli` built with
+`--no-default-features --features "minimal-grammars mimalloc"` and the
+size-focused `release-slim` profile. The full ax distribution is unchanged and
+is being phased out.
+
+| System | Release asset | How |
+|---|---|---|
+| Linux x86_64 / arm64 | `ax-slim-linux-x64.tar.gz`, `ax-slim-linux-arm64.tar.gz` (static musl) | `install-slim.sh` |
+| WSL2 on Windows | the Linux assets | `install-slim.sh` inside the distribution |
+| macOS Apple silicon / Intel | `ax-slim-darwin-arm64.tar.gz`, `ax-slim-darwin-x64.tar.gz` | `install-slim.sh` |
+| Windows x64 / arm64 | `ax-slim-win32-x64.zip`, `ax-slim-win32-arm64.zip` | `install-slim.ps1` |
+| Containers | `ghcr.io/garywenneker/ax-slim` images, `linux/amd64` and `linux/arm64` | `docker run` / `podman run` |
 
 ## Install
 
 Releases from v10.1.1 on publish `ax-slim-linux-x64.tar.gz` and
-`ax-slim-linux-arm64.tar.gz` (in `SHA256SUMS`) and the images
+`ax-slim-linux-arm64.tar.gz`; releases after v10.1.2 add
+`ax-slim-darwin-arm64.tar.gz`, `ax-slim-darwin-x64.tar.gz`,
+`ax-slim-win32-x64.zip` and `ax-slim-win32-arm64.zip` (all in `SHA256SUMS`). Every release also publishes the images
 `ghcr.io/garywenneker/ax-slim:<version>` (distroless) and
 `ghcr.io/garywenneker/ax-slim:<version>-ubuntu` (with `git` and
 `ax-index-repo`) and `ghcr.io/garywenneker/ax-slim:<version>-server` (the same
@@ -20,14 +32,44 @@ newest release is also tagged `latest`, `latest-ubuntu` and `latest-server`.
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 ```
 
-`install-slim.sh` (repository root, served from the website) resolves the
-newest release that has the asset for the host's CPU through the GitHub API,
-verifies the checksum and installs one binary to `/usr/local/bin` (root) or
-`~/.local/bin`. It works with curl or wget and needs `tar` and `sha256sum`
-(or `shasum`). Options: `--version`, `--bin-dir`, `--force` (replace a full ax)
-and `--uninstall`. The Release workflow builds the binaries natively on x64 and
-arm64 runners (`build-slim`) and pushes the images from those same binaries
-(`publish-slim-image`, `slim/Dockerfile.release`).
+`install-slim.sh` (repository root, served from the website) runs on Linux,
+in WSL2 and on macOS. It resolves the newest release that has the asset for the
+host's system and CPU through the GitHub API, verifies the checksum and installs
+one binary to `/usr/local/bin` (root) or `~/.local/bin`. It works with curl or
+wget and needs `tar` and `sha256sum` (or `shasum`). Options: `--version`,
+`--bin-dir`, `--force` (replace a full ax) and `--uninstall`.
+
+- A download that does not run on the host is not installed; an existing `ax`
+  stays in place.
+- When another `ax` comes first on `PATH` (a full ax from `install.sh` or
+  Homebrew), the installer names it.
+- WSL: the installer installs the Linux binary and reminds you to keep projects
+  on the Linux filesystem, not under `/mnt/c`. WSL 1 gets a warning; only WSL2
+  is supported.
+- macOS: a shell under Rosetta on Apple silicon gets the arm64 binary.
+  `~/.local/bin` is not on the default `PATH`; add it to `~/.zprofile` or
+  install with `sudo` to `/usr/local/bin`.
+- Any other system (Git Bash, MSYS, Cygwin) is refused with a pointer to
+  `install-slim.ps1` and to WSL2.
+
+On Windows, `install-slim.ps1` (PowerShell) does the same: `irm
+https://getax.wenneker.io/install-slim.ps1 | iex`. It installs
+`%LOCALAPPDATA%\ax-slim\bin\ax.exe`, adds that folder to the user `PATH`,
+and replaces an `ax.exe` that is running by renaming it aside. Options:
+`-Version`, `-Uninstall`, `AX_SLIM_INSTALL_DIR`.
+
+`scripts/test-install-slim.sh [AX_BINARY]` checks the shell installer against a
+local release directory, with a stand-in `uname` for each system, and
+`scripts/test-install-slim-ps1.sh [AX_BINARY]` checks the PowerShell installer
+under PowerShell 7 (not its `PATH` change, which is Windows-only). CI runs both
+on Linux and macOS, and checks that the headless feature set compiles on Linux,
+macOS and Windows.
+
+The Release workflow builds the Linux binaries natively on x64 and arm64
+runners (`build-slim`) and pushes the images from those same binaries
+(`publish-slim-image`, `slim/Dockerfile.release`). `build-slim-macos` builds
+both macOS targets on a macOS runner, and `build-slim-windows` both Windows
+targets on a Windows runner, with the same features and profile.
 
 ## What is in it
 
@@ -183,6 +225,14 @@ VM, pass `AX_LTO=thin`; the Linux numbers above were built that way.
 
 ## Build
 
+For the machine you are on (macOS, Linux or WSL2) with Rust installed, copied
+to `slim/dist/ax-<system>-<arch>`. On macOS this is the only way to build a
+macOS binary:
+
+```bash
+slim/build.sh native
+```
+
 Static Linux binary through a container (Docker with BuildKit, or Podman),
 copied to `slim/dist/ax-linux-<arch>`:
 
@@ -211,13 +261,14 @@ and `ship`:
 docker build -f slim/Dockerfile --target ubuntu -t "ax-slim:$(git rev-parse --short HEAD)-ubuntu" .
 ```
 
-Without containers, on a Linux host with Rust installed:
+`slim/build.sh native` runs this cargo command (`AX_FEATURES` and `AX_LTO`
+apply to it as well):
 
 ```bash
 cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc" --profile release-slim
 ```
 
-That binary links glibc dynamically. For a static binary add
+On Linux that binary links glibc dynamically. For a static binary add
 `--target x86_64-unknown-linux-musl` (or `aarch64-unknown-linux-musl`) after
 `rustup target add`, with a musl C toolchain and the `CFLAGS` from the
 Dockerfile (sqlite-vec uses BSD integer type names that musl lacks).
@@ -269,7 +320,7 @@ sandbox exec -w /vercel/proj ax-test -- bash -c "time ax init . && ax status"
 
 Point the agent's MCP configuration at `ax serve --mcp` (stdio), started in
 the project directory. `sandbox remove ax-test` deletes the sandbox. The guide
-on the website (Guides → Headless Linux build) has the full walkthrough,
+on the website (Guides → Headless build) has the full walkthrough,
 including an MCP check and the SDK call.
 
 ### Hosted remote MCP server (Azure, Render, Koyeb)
@@ -298,7 +349,7 @@ docker run --rm -p 8080:8080 -e AX_REPO_URL=https://github.com/<owner>/<repo> -e
 
 ### Azure Container Apps
 
-**One click:** the website's guide (Guides → Headless Linux build) has a
+**One click:** the website's guide (Guides → Headless build) has a
 *Deploy to Azure* button. It opens `slim/azure/azuredeploy.json` in the Azure
 portal; the site serves a copy at `/deploy/azure-slim.json` whose `axVersion`
 default is the newest release (`site/scripts/write-azure-template.mjs`, run by

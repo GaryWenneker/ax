@@ -11,7 +11,7 @@ This page describes the CLI of the headless ax: the CLI and the MCP server, with
 
 ## Which build has which command
 
-There are two builds of `ax`. The headless build has the CLI and the MCP server. The full ax adds the Command Center, the desktop client and self-update. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). Today the headless build is released for Linux only ([Headless Linux build](/guides/headless-linux/)); on macOS and Windows the released ax is the full ax, and its CLI and MCP server are the same commands.
+There are two builds of `ax`. The headless build has the CLI and the MCP server. The full ax adds the Command Center, the desktop client and self-update. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). The headless build is released for Linux, macOS, Windows and WSL2 ([Headless build](/guides/headless-linux/)); the CLI and MCP server of the full ax are the same commands.
 
 Every command on this page is in both builds, except these:
 
@@ -1061,7 +1061,7 @@ ax --version
 
 Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
-To upgrade a headless build, run its installer again or pull a newer image; see [Headless Linux build](/guides/headless-linux/#install).
+To upgrade a headless build, run its installer again or pull a newer image; see [Headless build](/guides/headless-linux/#install).
 
 Self-update from GitHub Releases, with [getax.wenneker.io/releases](https://getax.wenneker.io/releases/latest.txt) as the fallback. Non-interactive — no confirmation prompt.
 

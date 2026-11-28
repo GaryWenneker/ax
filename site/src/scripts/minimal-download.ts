@@ -1,5 +1,5 @@
 import {
-  detectInstallOS, INSTALL_ADMIN_UNIX, INSTALL_ADMIN_WINDOWS, INSTALL_SLIM, INSTALL_UNIX, INSTALL_WINDOWS,
+  detectInstallOS, INSTALL_ADMIN_UNIX, INSTALL_ADMIN_WINDOWS, INSTALL_SLIM, INSTALL_SLIM_WINDOWS, INSTALL_UNIX, INSTALL_WINDOWS,
   type InstallOS,
 } from '../lib/install-command.ts';
 
@@ -25,9 +25,9 @@ export const installProducts: Record<Product, { platforms: InstallOS[]; guide: s
     help: 'The installer selects the correct CPU architecture.',
   },
   slim: {
-    platforms: ['linux'],
+    platforms: ['macos', 'linux', 'windows', 'wsl2'],
     guide: '/guides/headless-linux/',
-    help: 'Static headless build for Linux servers, containers and sandboxes; x64 and arm64.',
+    help: 'Headless ax, the CLI and MCP server, for macOS, Linux, Windows and WSL2; x64 and arm64.',
   },
   admin: {
     platforms: ['macos', 'linux', 'windows'],
@@ -37,7 +37,7 @@ export const installProducts: Record<Product, { platforms: InstallOS[]; guide: s
 };
 const commands: Record<Product, Partial<Record<InstallOS, string>>> = {
   ax: { macos: INSTALL_UNIX, linux: INSTALL_UNIX, wsl2: INSTALL_UNIX, windows: INSTALL_WINDOWS },
-  slim: { linux: INSTALL_SLIM },
+  slim: { macos: INSTALL_SLIM, linux: INSTALL_SLIM, wsl2: INSTALL_SLIM, windows: INSTALL_SLIM_WINDOWS },
   admin: { macos: INSTALL_ADMIN_UNIX, linux: INSTALL_ADMIN_UNIX, windows: INSTALL_ADMIN_WINDOWS },
 };
 /** The install command for a product on a platform it supports. */
@@ -53,7 +53,7 @@ export function platformFor(product: Product, os: InstallOS | null): InstallOS |
 }
 const productTitle = (product: Product, os: InstallOS): string =>
   product === 'ax' ? `Copy ${osLabel[os]} install command`
-  : product === 'slim' ? 'Copy headless Linux install command'
+  : product === 'slim' ? `Copy headless ${osLabel[os]} install command`
   : `Copy ax-admin ${osLabel[os]} install command`;
 export const installerShell = (os: InstallOS): string => os === 'windows' ? 'PowerShell' : os === 'wsl2' ? 'your WSL2 Linux terminal' : os === 'macos' ? 'Terminal' : 'your Linux shell';
 

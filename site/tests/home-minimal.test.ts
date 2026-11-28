@@ -156,14 +156,16 @@ test('installer offers commands with manual OS selection and keeps optional rele
   assert.equal(getDefaultArch('windows'), 'x64');
 });
 
-test('homepage installer offers Ax, headless Linux and the admin app with their own commands', () => {
+test('homepage installer offers Ax, headless ax and the admin app with their own commands', () => {
   assert.deepEqual(Object.keys(installProducts), ['ax', 'slim', 'admin']);
   assert.deepEqual(installProducts.ax.platforms, ['macos', 'linux', 'windows', 'wsl2']);
-  assert.deepEqual(installProducts.slim.platforms, ['linux']);
+  assert.deepEqual(installProducts.slim.platforms, ['macos', 'linux', 'windows', 'wsl2']);
   assert.deepEqual(installProducts.admin.platforms, ['macos', 'linux', 'windows']);
   assert.equal(installerCommand('macos'), 'curl -fsSL https://getax.wenneker.io/install.sh | sh');
   assert.equal(installerCommand('windows', 'ax'), 'irm https://getax.wenneker.io/install.ps1 | iex');
-  assert.equal(installerCommand('linux', 'slim'), 'curl -fsSL https://getax.wenneker.io/install-slim.sh | sh');
+  for (const os of ['macos', 'linux', 'wsl2'] as const) {
+    assert.equal(installerCommand(os, 'slim'), 'curl -fsSL https://getax.wenneker.io/install-slim.sh | sh');
+  }
   assert.equal(installerCommand('macos', 'admin'), 'curl -fsSL https://getax.wenneker.io/install-admin.sh | sh');
   assert.equal(installerCommand('linux', 'admin'), 'curl -fsSL https://getax.wenneker.io/install-admin.sh | sh');
   assert.equal(installerCommand('windows', 'admin'), 'irm https://getax.wenneker.io/install-admin.ps1 | iex');
@@ -175,8 +177,10 @@ test('homepage installer offers Ax, headless Linux and the admin app with their 
     }
   }
   // A platform the product does not support moves to one it does.
-  assert.equal(platformFor('slim', 'macos'), 'linux');
-  assert.equal(platformFor('slim', 'windows'), 'linux');
+  assert.equal(platformFor('slim', 'macos'), 'macos');
+  assert.equal(platformFor('slim', 'wsl2'), 'wsl2');
+  assert.equal(platformFor('slim', 'windows'), 'windows');
+  assert.equal(installerCommand('windows', 'slim'), 'irm https://getax.wenneker.io/install-slim.ps1 | iex');
   assert.equal(platformFor('admin', 'wsl2'), 'linux');
   assert.equal(platformFor('admin', 'windows'), 'windows');
   assert.equal(platformFor('ax', 'wsl2'), 'wsl2');
@@ -254,16 +258,17 @@ test('choosing a product limits the platforms, keeps the menu open and copies it
     assert.equal(parts['data-ax-platform-panel'].hidden, false, 'choosing a product keeps the menu open');
     assert.equal(slim.attrs['aria-pressed'], 'true');
     assert.equal(ax.attrs['aria-pressed'], 'false');
-    assert.deepEqual(platforms.map(b => b.hidden), [true, false, true, true]);
-    assert.equal(linux.attrs['aria-pressed'], 'true');
+    assert.deepEqual(platforms.map(b => b.hidden), [false, false, false, false]);
+    assert.equal(macos.attrs['aria-pressed'], 'true', 'macOS stays selected because headless ax supports it');
     assert.equal(parts['data-ax-install-code'].textContent, 'curl -fsSL https://getax.wenneker.io/install-slim.sh | sh');
-    assert.match(parts['data-ax-download-label'].textContent, /headless Linux/i);
+    assert.match(parts['data-ax-download-label'].textContent, /headless macOS/i);
     assert.equal(parts['data-ax-guide'].href, '/guides/headless-linux/');
     assert.equal(copied.length, 0, 'choosing a product does not copy yet');
 
     click(admin);
     assert.deepEqual(platforms.map(b => b.hidden), [false, false, false, true]);
-    assert.equal(linux.attrs['aria-pressed'], 'true', 'Linux stays selected because ax-admin supports it');
+    assert.equal(macos.attrs['aria-pressed'], 'true', 'macOS stays selected because ax-admin supports it');
+    void linux;
     click(windows);
     await Promise.resolve();
     assert.equal(parts['data-ax-platform-panel'].hidden, true);

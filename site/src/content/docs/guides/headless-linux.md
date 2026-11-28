@@ -1,12 +1,12 @@
 ---
-title: Headless Linux build
-description: Install or build headless ax, the CLI and MCP server without a built-in interface, for Linux servers, sandboxes and containers.
+title: Headless build
+description: Install or build headless ax, the CLI and MCP server without a built-in interface, on Linux, macOS, Windows and WSL2, and in sandboxes and containers.
 ---
 
-The headless build is ax going forward: the CLI and the MCP server, without a built-in interface. It runs anywhere, including places with no screen and no browser: a server, a Vercel Sandbox, an Azure Container Apps job, a CI runner. Its interface is [ax-admin](/guides/remote-admin/), a separate application on your own computer.
+The headless build is ax going forward: the CLI and the MCP server, without a built-in interface. It runs on Linux, macOS and Windows, in WSL2 and in containers, including places with no screen and no browser: a server, a Vercel Sandbox, an Azure Container Apps job, a CI runner. Its interface is [ax-admin](/guides/remote-admin/), a separate application on your own computer.
 
 :::note[Direction]
-The full ax is being phased out. This headless build becomes ax on every platform, with [ax-admin](/guides/remote-admin/) as the only visual interface. Today it is released for Linux x86_64 and arm64 only. On macOS and Windows the only released ax is still the full ax from `install.sh` / `install.ps1`; its CLI and MCP server are the same commands. See [Headless ax and ax-admin](/guides/phase-out/).
+The full ax is being phased out. This headless build is ax on Linux, macOS, Windows and WSL2 and in containers, with [ax-admin](/guides/remote-admin/) as the only visual interface. See [Headless ax and ax-admin](/guides/phase-out/).
 :::
 
 It keeps the CLI, MCP over stdio (`ax serve --mcp`), `ax mcp remote serve`, indexing, graph queries, policy, specs, sessions and the memory vault. It leaves out `ax web`, `ax share`, `ax desktop`, `ax ship --watch`, `ax upgrade` and `ax server`. The first five still parse and exit with a message that they are not part of this build; `ax server` is removed entirely.
@@ -41,7 +41,7 @@ Indexing is as fast as with the full ax; see [Speed](#speed).
 
 ## Install
 
-Releases from v10.1.1 on include static headless binaries for Linux x86_64 and arm64 (`ax-slim-linux-x64.tar.gz`, `ax-slim-linux-arm64.tar.gz`) and container images. The installer picks the newest release that has them, verifies the SHA-256 checksum and installs a single binary:
+One shell installer covers Linux, WSL2 and macOS; Windows has its own [PowerShell installer](#windows). Each picks the newest release that has a binary for your system and CPU, verifies the SHA-256 checksum and installs a single binary:
 
 ```bash
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
@@ -59,9 +59,82 @@ As root it installs to `/usr/local/bin`, otherwise to `~/.local/bin`. Options: `
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --bin-dir /opt/ax/bin
 ```
 
-The installer does not touch agent configuration or create an `~/.ax` install tree, and the headless build never updates itself: run the installer again to upgrade. It refuses to replace a full ax at the same path unless you pass `--force`.
+The installer does not touch agent configuration or create an `~/.ax` install tree, and the headless build never updates itself: run the installer again to upgrade. It refuses to replace a full ax at the same path unless you pass `--force`. A download that does not run on the machine is not installed, so an existing `ax` keeps working.
 
-Container images, for `linux/amd64` and `linux/arm64`, are tagged with the release version without the `v`, and the newest release also as `latest`, `latest-ubuntu` and `latest-server`:
+| System | Release asset | Released |
+|---|---|---|
+| Linux x86_64, and WSL2 on Windows x64 | `ax-slim-linux-x64.tar.gz` (static) | from v10.1.1 |
+| Linux arm64, and WSL2 on Windows arm64 | `ax-slim-linux-arm64.tar.gz` (static) | from v10.1.1 |
+| macOS, Apple silicon | `ax-slim-darwin-arm64.tar.gz` | in releases after v10.1.2 |
+| macOS, Intel | `ax-slim-darwin-x64.tar.gz` | in releases after v10.1.2 |
+| Windows x64 | `ax-slim-win32-x64.zip` | in releases after v10.1.2 |
+| Windows arm64 | `ax-slim-win32-arm64.zip` | in releases after v10.1.2 |
+
+After installing, connect your agent with `ax install` and set up a project with `ax init`, as in [Installation](/getting-started/installation/#2-run-ax-install).
+
+### Linux
+
+The Linux binary is static, so it runs on any distribution, including Alpine and distroless images. Nothing else is needed; `ax diff`, `ax affected` and `ax ship` call `git`.
+
+### Windows
+
+Run this in PowerShell:
+
+```powershell
+irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+It installs `%LOCALAPPDATA%\ax-slim\bin\ax.exe` and adds that folder to your user `PATH`; open a new terminal afterwards. Run it again to upgrade. If `ax.exe` is running at that moment, for example as an agent's MCP server, the new program is put in place and the running one keeps the old version until it restarts.
+
+With options, download the script first: `.\install-slim.ps1 -Version vX.Y.Z` pins a release (or set `AX_VERSION`), `-Uninstall` removes the program and its `PATH` entry, and `AX_SLIM_INSTALL_DIR` picks another folder.
+
+A full ax from `install.ps1` is in another folder and stays where it is. When it comes first on `PATH`, the installer names the `ax` your shell will run.
+
+`ax diff`, `ax affected` and `ax ship` call `git`, so they need Git for Windows on `PATH`. The program is not code-signed.
+
+### WSL2 on Windows
+
+To run ax inside WSL2 instead, for projects that live there, install the Linux binary in the distribution.
+
+1. If you have no distribution yet, install one from PowerShell with `wsl --install` and restart.
+2. Check that it uses WSL2: `wsl -l -v` shows `2` in the `VERSION` column. Convert a WSL 1 distribution with `wsl --set-version <distribution> 2`.
+3. Open the distribution's terminal (for example Ubuntu) and run the installer there, not in PowerShell or Git Bash.
+
+```bash
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
+```
+
+Keep your projects, and with them each project's `.ax/` folder, on the Linux filesystem (`~/…`). Under `/mnt/c/…` every file access crosses to Windows: indexing is much slower and SQLite's file locks are not reliable there. The installer prints this reminder in WSL, and a warning in WSL 1, which is not supported.
+
+Run `ax install` inside the distribution to connect the agents installed there. If you also run ax on Windows itself, give each side its own checkout, or at least do not open one project's `.ax/` from both.
+
+### macOS
+
+Run the same command in Terminal. The installer picks the Apple silicon or the Intel binary; in a terminal that runs under Rosetta on an Apple silicon Mac it still installs the Apple silicon one.
+
+```bash
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
+```
+
+Without `sudo` the binary goes to `~/.local/bin`, which macOS does not put on `PATH`. Add it once:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+```
+
+To install to `/usr/local/bin` instead, which is on `PATH` already:
+
+```bash
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sudo sh
+```
+
+A full ax from `install.sh` or Homebrew stays where it is. When it comes before the headless one on `PATH`, the installer names the `ax` your shell will run. Put the headless directory first, or remove the full ax (`brew uninstall ax`, or its installer with `--uninstall`).
+
+The binary is not notarized. The installer downloads it with curl, which macOS does not quarantine. If you download the archive with a browser instead, remove the quarantine mark before the first run: `xattr -d com.apple.quarantine ax`.
+
+### Container images
+
+Docker Desktop and Podman on macOS and Windows run Linux containers, so the same images work there. Container images, for `linux/amd64` and `linux/arm64`, are tagged with the release version without the `v`, and the newest release also as `latest`, `latest-ubuntu` and `latest-server`:
 
 | Image | Contents |
 |---|---|
@@ -83,9 +156,17 @@ By default the headless build links only the core tree-sitter grammars: Rust, Py
 AX_FEATURES=mimalloc slim/build.sh
 ```
 
-## Build a static Linux binary
+## Build it yourself
 
-To build it yourself instead of installing a release: the repository's `slim/` directory holds the Dockerfile and a build script. With Docker or Podman installed, run from the repository root:
+To build it yourself instead of installing a release: the repository's `slim/` directory holds the Dockerfile and a build script.
+
+On macOS, or on Linux or WSL2 with Rust installed, build for the machine you are on. The binary lands in `slim/dist/ax-<system>-<cpu>`:
+
+```bash
+slim/build.sh native
+```
+
+For a static Linux binary, with Docker or Podman installed, run from the repository root:
 
 ```bash
 slim/build.sh
@@ -97,7 +178,7 @@ The script builds a static musl binary for the container engine's architecture a
 slim/build.sh linux/amd64
 ```
 
-Without containers, on a Linux machine with Rust:
+`slim/build.sh native` runs this cargo command, which you can also run directly; on Windows it is the way to build:
 
 ```bash
 cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc" --profile release-slim
@@ -139,7 +220,7 @@ Several ax processes can share one project: an index, `ax sync`, the MCP server 
 
 ## Test it remotely
 
-The binary is static, so any Linux machine can run it. The installer picks the right architecture. To test a local build instead, copy the binary that matches `uname -m` on the remote side: `x86_64` needs `ax-linux-x86_64`, `aarch64` needs `ax-linux-aarch64` (`slim/build.sh linux/amd64` builds x86_64, slowly under emulation on an arm64 Mac).
+The Linux binary is static, so any Linux machine can run it. The installer picks the right architecture. To test a local build instead, copy the binary that matches `uname -m` on the remote side: `x86_64` needs `ax-linux-x86_64`, `aarch64` needs `ax-linux-aarch64` (`slim/build.sh linux/amd64` builds x86_64, slowly under emulation on an arm64 Mac).
 
 Keep the project and its `.ax/` folder on the machine's own disk. On a network or shared mount, SQLite's `fsync` makes indexing several times slower.
 
