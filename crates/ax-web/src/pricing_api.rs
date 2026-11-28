@@ -10,7 +10,8 @@ use axum::{
 use serde::Deserialize;
 
 use ax_usage::{
-    list_coding_agents, list_latest_prices, price_history, pricing_status, sync_pricing,
+    catalog_with_builtin_rows, list_coding_agents, list_latest_prices, price_history,
+    pricing_status, sync_pricing,
 };
 
 #[derive(Deserialize)]
@@ -52,7 +53,9 @@ async fn handle_catalog(Query(q): Query<ListQuery>) -> impl IntoResponse {
             StatusCode::OK,
             Json(serde_json::json!({
                 "status": status,
-                "models": models,
+                // The built-in Cursor rows come from the Savings price table, so the
+                // Prices page never shows a second, stale copy of those rates.
+                "models": catalog_with_builtin_rows(q.source.as_deref(), models),
             })),
         )
             .into_response(),
