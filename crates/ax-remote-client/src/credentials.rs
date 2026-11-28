@@ -183,9 +183,17 @@ pub fn save(connection: Connection, tokens: &Tokens) -> Result<(), String> {
     // Read the metadata first: a secret stored while the list cannot be read
     // or written would have no entry that lets a command find and remove it.
     let entry = entry(&connection.url)?;
-    let list = merged(read_connections()?, connection);
+    let existing = read_connections()?;
+    let listed = existing.iter().any(|c| c.url == connection.url);
+    let list = merged(existing, connection);
     write_tokens(&entry, tokens)?;
-    write_connections(&list)
+    let written = write_connections(&list);
+    if written.is_err() && !listed {
+        // No entry points to the new secret, so take it out again (best
+        // effort). A listed address keeps its secret: logout still finds it.
+        let _ = entry.delete_credential();
+    }
+    written
 }
 
 fn write_tokens(entry: &keyring::Entry, tokens: &Tokens) -> Result<(), String> {
@@ -514,6 +522,37 @@ pub(crate) mod store_tests {
         std::fs::remove_file(&path).unwrap();
         save(connection(), &tokens()).unwrap();
         assert!(has_secret(URL));
+        assert_eq!(connections().unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_removes_the_new_secret_again_when_the_metadata_write_fails() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_guard, _home) = temp_home();
+        // A first save creates the metadata file and the lock file.
+        save(connection(), &tokens()).unwrap();
+        let parent = metadata_path().unwrap().parent().unwrap().to_path_buf();
+        // The list can still be read, but no new file can be created.
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let other = "https://ax.example/projects/other-store/mcp";
+        let mut second = connection();
+        second.url = other.into();
+        let result = save(second, &tokens());
+        // A renewed sign-in for a known address keeps its secret: the entry
+        // that lets logout find it is still there.
+        let renewed = save(connection(), &tokens());
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err(), "the metadata write was expected to fail");
+        assert!(
+            !has_secret(other),
+            "a secret was left that no metadata entry points to"
+        );
+        assert!(renewed.is_err());
+        assert!(
+            has_secret(URL),
+            "the secret of a listed address was removed"
+        );
         assert_eq!(connections().unwrap().len(), 1);
     }
 
