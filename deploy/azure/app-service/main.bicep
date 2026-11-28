@@ -1,6 +1,6 @@
 // ax remote MCP server on Azure App Service for Containers: a Linux App Service plan and one
 // Web App running ghcr.io/garywenneker/ax-slim:<axVersion>-server, HTTPS only on
-// <name>.azurewebsites.net. Deployment centre: https://getax.wenneker.io/deploy/
+// <name>.azurewebsites.net. Deployment Center: https://getax.wenneker.io/deploy/
 //
 //   az deployment group create --resource-group <rg> --template-file main.bicep \
 //     --parameters repoUrl=<git url> apiKey="$(openssl rand -hex 32)"

@@ -1,6 +1,6 @@
 # ax remote MCP server on a NAS
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 Synology, QNAP and TrueNAS SCALE run the Compose package:
 [`../docker/compose.yaml`](../docker/compose.yaml), [`../docker/Caddyfile`](../docker/Caddyfile)

@@ -1,6 +1,6 @@
 # ax remote MCP server on Fly.io
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 [`fly.toml`](fly.toml) runs `ghcr.io/garywenneker/ax-slim:10.1.2-server` on one shared-CPU
 Machine with 1 GB, always on (`auto_stop_machines = "off"`, `min_machines_running = 1`),

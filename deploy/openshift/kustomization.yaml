@@ -1,6 +1,6 @@
 # OpenShift overlay for the ax headless remote MCP server (ax-mcp): the Kustomize base,
 # adapted to the restricted-v2 SCC, plus a Route with edge TLS that redirects HTTP to HTTPS.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 #
 # Limitation: restricted-v2 runs the pod with a random uid from the namespace range and
 # assigns the fsGroup itself, so runAsUser, runAsGroup and fsGroup are removed here. The

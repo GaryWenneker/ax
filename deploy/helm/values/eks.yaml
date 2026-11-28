@@ -1,6 +1,6 @@
 # Amazon EKS values for the ax-mcp Helm chart (ax headless remote MCP server): an EBS gp3
 # volume (needs the EBS CSI driver add-on and a gp3 StorageClass) and an optional ALB ingress.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 #
 #   kubectl create namespace ax
 #   kubectl -n ax create secret generic ax-mcp \

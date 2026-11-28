@@ -1,9 +1,9 @@
 # Koyeb
 
 Deploys the ax remote MCP server image (`ghcr.io/garywenneker/ax-slim:10.1.2-server`) as a
-Koyeb web service. Deployment centre: <https://getax.wenneker.io/deploy/#koyeb>.
+Koyeb web service. Deployment Center: <https://getax.wenneker.io/deploy/#koyeb>.
 
-The **Deploy to Koyeb** button on the deployment centre opens Koyeb's deploy page with the
+The **Deploy to Koyeb** button on the Deployment Center opens Koyeb's deploy page with the
 image, port 8080, the health path and the variables filled in. The link is the `deploy.url`
 of the `koyeb` entry in [`../registry/registry.json`](../registry/registry.json).
 

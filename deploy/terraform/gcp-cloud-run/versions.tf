@@ -1,5 +1,5 @@
 # Provider pins of the Cloud Run module for the ax remote MCP server (Terraform and OpenTofu).
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 
 terraform {
   required_version = ">= 1.6.0"

@@ -25,7 +25,7 @@ const out = `#cloud-config
 # deploy/scripts/render-cloud-init.mjs from the Quadlet units and install-host.sh; edit
 # those, not this file. Needs Ubuntu 24.04+, Debian 13+, Fedora 39+ or RHEL 9.3+.
 #
-# Replace the three values in /etc/ax-mcp/ax.env below (the deployment centre at
+# Replace the three values in /etc/ax-mcp/ax.env below (the Deployment Center at
 # https://getax.wenneker.io/deploy/ fills them in for you), point the domain at the VM
 # and open ports 80 and 443. The server refuses to start until AX_API_KEY is set.
 # User data is readable through the VM's metadata service: rotate the key after the

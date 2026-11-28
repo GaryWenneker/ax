@@ -3,7 +3,7 @@
 // sshSourceAddress) and a public IP with a DNS name. cloud-init
 // (deploy/cloud-init/user-data.yaml) installs Podman and runs ax and Caddy as systemd
 // services; the checkout, the index and user state live on the VM's disk.
-// Deployment centre: https://getax.wenneker.io/deploy/
+// Deployment Center: https://getax.wenneker.io/deploy/
 //
 //   az deployment group create --resource-group <rg> --template-file main.bicep \
 //     --parameters repoUrl=<git url> apiKey="$(openssl rand -hex 32)" \

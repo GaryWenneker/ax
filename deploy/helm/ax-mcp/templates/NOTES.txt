@@ -1,5 +1,5 @@
 ax headless remote MCP server ({{ include "ax-mcp.fullname" . }}) is installed in namespace {{ .Release.Namespace }}.
-Deployment centre: https://getax.wenneker.io/deploy/
+Deployment Center: https://getax.wenneker.io/deploy/
 
 1. The pod reads AX_REPO_URL and AX_API_KEY from the Secret "{{ .Values.existingSecret }}". If it does not exist yet:
 

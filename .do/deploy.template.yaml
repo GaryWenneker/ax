@@ -3,7 +3,7 @@
 # button reads this file from the repository; the spec is deploy/digitalocean/app.yaml,
 # wrapped under "spec:". Replace AX_REPO_URL and AX_API_KEY in the form before you create
 # the app: with the placeholders the server refuses to start. App Platform has no volumes,
-# so the checkout and the index are rebuilt at every start. Deployment centre:
+# so the checkout and the index are rebuilt at every start. Deployment Center:
 # https://getax.wenneker.io/deploy/
 spec:
   name: ax-mcp

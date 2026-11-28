@@ -1,7 +1,7 @@
 # Enterprise overlay for the ax headless remote MCP server (ax-mcp): the base plus a
 # private Ingress with TLS (class "internal", host ax.internal.example.com, TLS Secret
 # ax-mcp-tls) and a stricter NetworkPolicy (egress only to DNS in kube-system and HTTPS).
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 #
 # Before applying: create the Secret "ax-mcp" (AX_REPO_URL, AX_API_KEY) and the TLS Secret
 # "ax-mcp-tls" yourself, change the host and ingress class below to yours, then:

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { providerLogo } from '../src/lib/provider-logos.mjs';
 import { axEnv, build, hasResources, needsHostname, newKey, userData, zip } from '../src/scripts/deploy-centre.ts';
 
-// The deployment centre (/deploy/) and its configurator, generated from deploy/registry.
+// The Deployment Center (/deploy/) and its configurator, generated from deploy/registry.
 const site = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repo = path.resolve(site, '..');
 const data = JSON.parse(readFileSync(path.join(site, 'src/generated/deploy-registry.json'), 'utf8'));
@@ -108,8 +108,11 @@ test('keys come from the cryptographic generator and the package is a valid ZIP'
   assert.equal(execFileSync('unzip', ['-p', file, 'ax/a.txt'], { encoding: 'utf8' }), 'hello\n');
 });
 
-test('the deployment centre is in the docs navigation and nothing is posted anywhere', () => {
-  assert.match(readFileSync(path.join(site, 'astro.config.mjs'), 'utf8'), /label: 'Deployment centre', link: '\/deploy\/'/);
+test('the Deployment Center is in the docs navigation and nothing is posted anywhere', () => {
+  assert.match(readFileSync(path.join(site, 'astro.config.mjs'), 'utf8'), /label: 'Deployment Center', link: '\/deploy\/'/);
+  // The top navigation of the homepage and of the docs links it.
+  assert.match(readFileSync(path.join(site, 'src/components/MinimalHome.astro'), 'utf8'), /<a href=\{base \+ '\/deploy\/'\} aria-label="Deployment Center"><span class="ax-nav-full">Deployment Center<\/span>/);
+  assert.match(readFileSync(path.join(site, 'src/components/SocialIcons.astro'), 'utf8'), /href=\{`\$\{base\}\/deploy\/`\}>Deployment Center<\/a>/);
   const script = readFileSync(path.join(site, 'src/scripts/deploy-centre.ts'), 'utf8');
   assert.doesNotMatch(script, /method:\s*'POST'|sendBeacon|XMLHttpRequest|localStorage/);
   assert.match(script, /crypto\.getRandomValues/);

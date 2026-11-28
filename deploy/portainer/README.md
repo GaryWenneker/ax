@@ -1,6 +1,6 @@
 # ax remote MCP server on Portainer
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 Two files:
 

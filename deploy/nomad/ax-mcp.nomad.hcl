@@ -1,7 +1,7 @@
 # Nomad job for the ax headless remote MCP server (ax-mcp): one Docker task with the pinned
 # -server image, state on the host volume "ax-data" at /home/ax, the repository URL and API
 # key from Nomad Variables, and a Nomad service with an HTTP check on /health.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 #
 # 1. On the client that runs ax, declare the host volume in the client configuration and
 #    give the directory to uid/gid 10001 (the image's ax user):

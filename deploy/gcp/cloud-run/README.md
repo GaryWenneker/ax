@@ -1,6 +1,6 @@
 # ax remote MCP server on Google Cloud Run (gcloud)
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 [`service.yaml`](service.yaml) is the Cloud Run service of
 [`../../terraform/gcp-cloud-run/`](../../terraform/gcp-cloud-run/) as Knative YAML. Use one

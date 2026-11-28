@@ -1,4 +1,4 @@
-/* Deployment centre (/deploy/). Uses the docs theme tokens (theme.css): monochrome, thin
+/* Deployment Center (/deploy/). Uses the docs theme tokens (theme.css): monochrome, thin
    lines, one accent. No animation, transitions, shadows or gradients. */
 .dc {
   --dc-line: var(--sl-color-hairline, var(--sl-color-gray-5));

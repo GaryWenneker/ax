@@ -1,6 +1,6 @@
 # Shared by the VM modules (hetzner, digitalocean, gcp-compute): turns the generic cloud-init
 # user data of the ax remote MCP server (deploy/cloud-init/user-data.yaml) into the user data
-# for one server by filling in /etc/ax-mcp/ax.env. Deployment centre:
+# for one server by filling in /etc/ax-mcp/ax.env. Deployment Center:
 # https://getax.wenneker.io/deploy/
 #
 # The placeholder lines below must match deploy/cloud-init/user-data.yaml exactly (six spaces,

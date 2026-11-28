@@ -1,6 +1,6 @@
 # ax remote MCP server on Railway
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 Railway runs the published server image directly. There is no file to import: Railway
 templates live in a Railway account and cannot be published from this repository, so these

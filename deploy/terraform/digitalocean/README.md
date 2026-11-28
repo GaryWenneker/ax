@@ -1,6 +1,6 @@
 # ax remote MCP server on a DigitalOcean Droplet (Terraform / OpenTofu)
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 Creates one Droplet (Ubuntu 24.04, `s-1vcpu-2gb`, monitoring agent on), a tag, a cloud
 firewall attached through that tag (80/tcp, 443/tcp, 443/udp in; 22/tcp only from

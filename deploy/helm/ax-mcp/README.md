@@ -4,7 +4,7 @@
 Runs the ax headless remote MCP server (`ghcr.io/garywenneker/ax-slim:<version>-server`) for
 one git repository: it clones the repository, indexes it and serves MCP at
 `<publicUrl>/projects/<projectId>/mcp` with `Authorization: Bearer <AX_API_KEY>`.
-Deployment centre: <https://getax.wenneker.io/deploy/>.
+Deployment Center: <https://getax.wenneker.io/deploy/>.
 
 ## Install
 

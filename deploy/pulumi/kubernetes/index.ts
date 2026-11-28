@@ -2,7 +2,7 @@
 // Kubernetes cluster: a namespace, the Secret "ax-mcp" built from Pulumi secret config
 // (repoUrl, apiKey) and the Helm chart in deploy/helm/ax-mcp (one replica, ReadWriteOnce
 // volume, ClusterIP Service, NetworkPolicy). The kubeconfig comes from the environment or the
-// kubernetes:kubeconfig config. Deployment centre: https://getax.wenneker.io/deploy/
+// kubernetes:kubeconfig config. Deployment Center: https://getax.wenneker.io/deploy/
 import * as path from "path";
 import * as pulumi from "@pulumi/pulumi";
 import * as k8s from "@pulumi/kubernetes";

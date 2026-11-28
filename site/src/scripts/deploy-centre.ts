@@ -1,4 +1,4 @@
-// Deployment centre (/deploy/): filters the platform cards and runs the configurator. The
+// Deployment Center (/deploy/): filters the platform cards and runs the configurator. The
 // configurator only shows settings the chosen platform supports, makes the API key with
 // crypto.getRandomValues, fills in the settings files, and builds the download package as a
 // ZIP in the browser from the published templates. Nothing is sent to any server: the only
@@ -47,7 +47,7 @@ export function axEnv(template: string, s: Settings): string {
 		.replace(/^AX_REPO_URL=.*$/m, `AX_REPO_URL=${s.repoUrl || 'https://github.com/OWNER/REPO'}`)
 		.replace(/^AX_API_KEY=.*$/m, `AX_API_KEY=${s.apiKey}`);
 	const extra = [s.write ? 'AX_API_KEY_WRITE=1' : '', s.projectId && s.projectId !== 'project' ? `AX_PROJECT_ID=${s.projectId}` : ''].filter(Boolean);
-	if (extra.length) text += `\n# Set by the deployment centre:\n${extra.join('\n')}\n`;
+	if (extra.length) text += `\n# Set by the Deployment Center:\n${extra.join('\n')}\n`;
 	return text;
 }
 

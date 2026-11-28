@@ -1,7 +1,7 @@
 // ax remote MCP server on Azure Container Apps: a Log Analytics workspace, a Container Apps
 // environment (public, or VNet-internal with internalOnly) and one Container App running
 // ghcr.io/garywenneker/ax-slim:<axVersion>-server behind the platform's HTTPS ingress.
-// Deployment centre: https://getax.wenneker.io/deploy/
+// Deployment Center: https://getax.wenneker.io/deploy/
 //
 //   az deployment group create --resource-group <rg> --template-file main.bicep \
 //     --parameters repoUrl=<git url> apiKey="$(openssl rand -hex 32)"

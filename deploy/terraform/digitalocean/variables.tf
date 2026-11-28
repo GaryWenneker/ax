@@ -1,5 +1,5 @@
 # Inputs of the DigitalOcean Droplet module for the ax remote MCP server.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 
 variable "do_token" {
   description = "DigitalOcean API token. Prefer the DIGITALOCEAN_TOKEN environment variable and leave this unset."

@@ -1,7 +1,7 @@
 # Deploying ax
 
 Every way to run ax is listed in [`registry/registry.json`](registry/registry.json)
-(schema: [`registry/schema.json`](registry/schema.json)). The website's deployment centre
+(schema: [`registry/schema.json`](registry/schema.json)). The website's Deployment Center
 (<https://getax.wenneker.io/deploy/>), the docs and the validation workflow read that file.
 Do not keep another list. The specification is
 [`docs/specs/universal-deployment/SPEC.md`](../docs/specs/universal-deployment/SPEC.md).

@@ -1,5 +1,5 @@
 # Inputs of the Hetzner Cloud module for the ax remote MCP server.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 
 variable "hcloud_token" {
   description = "Hetzner Cloud API token (read and write). Prefer the HCLOUD_TOKEN environment variable and leave this unset."

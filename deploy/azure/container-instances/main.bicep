@@ -2,7 +2,7 @@
 // containers, ax (ghcr.io/garywenneker/ax-slim:<axVersion>-server on localhost:8080) and
 // Caddy, which gets a certificate for <dnsNameLabel>.<location>.azurecontainer.io and proxies
 // HTTPS to ax. Only ports 80 and 443 are public.
-// Deployment centre: https://getax.wenneker.io/deploy/
+// Deployment Center: https://getax.wenneker.io/deploy/
 //
 //   az deployment group create --resource-group <rg> --template-file main.bicep \
 //     --parameters repoUrl=<git url> apiKey="$(openssl rand -hex 32)"

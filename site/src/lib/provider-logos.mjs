@@ -1,4 +1,4 @@
-// Provider marks for the deployment centre, keyed by the registry's `logo` field. Brand
+// Provider marks for the Deployment Center, keyed by the registry's `logo` field. Brand
 // marks come from simple-icons (CC0, the brands' own shapes); providers that simple-icons
 // does not carry (Microsoft, Amazon, Oracle, cloud-init) get a plain monogram rather than a
 // redrawn logo. Everything is rendered in the text colour (monochrome design).

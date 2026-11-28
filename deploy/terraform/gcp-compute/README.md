@@ -1,6 +1,6 @@
 # ax remote MCP server on Google Compute Engine (Terraform / OpenTofu)
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 Creates one shielded VM (Ubuntu 24.04 LTS, default `e2-small`, 20 GB `pd-balanced` boot
 disk), a static external IP, a firewall rule for 80/tcp, 443/tcp and 443/udp on the VM's

@@ -5,7 +5,7 @@
 #   doctl apps create --spec deploy/digitalocean/app.yaml
 # after setting AX_REPO_URL and AX_API_KEY below (or in the control panel). With the
 # placeholders the server refuses to start. The same spec, wrapped for the Deploy to
-# DigitalOcean button, is .do/deploy.template.yaml. Deployment centre:
+# DigitalOcean button, is .do/deploy.template.yaml. Deployment Center:
 # https://getax.wenneker.io/deploy/
 name: ax-mcp
 region: ams

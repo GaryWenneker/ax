@@ -1,6 +1,6 @@
 # ax remote MCP server on DigitalOcean
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 Two ways, with different storage:
 
@@ -24,7 +24,7 @@ first.
 doctl apps create --spec deploy/digitalocean/app.yaml
 ```
 
-Or use the Deploy to DigitalOcean button on the deployment centre, which reads
+Or use the Deploy to DigitalOcean button on the Deployment Center, which reads
 `.do/deploy.template.yaml` from the repository and shows the variables in a form.
 
 Agents connect to `https://<app>.ondigitalocean.app/projects/project/mcp` with

@@ -1,5 +1,5 @@
 // Publishes the deployment templates from ../deploy (the single source) into public/deploy/
-// so the deployment centre can link and download them, and so the Deploy to Azure buttons
+// so the Deployment Center can link and download them, and so the Deploy to Azure buttons
 // find their ARM templates. Also writes src/generated/deploy-registry.json for the pages.
 // Run by `npm run build` and `npm test`; the copies are not committed (see .gitignore).
 //
@@ -78,7 +78,7 @@ const compat = {
 };
 for (const [name, from] of Object.entries(compat)) copy(path.join(deploy, from), path.join(out, 'containers', name));
 
-// The deployment centre reads the registry plus the text of the files it can fill in.
+// The Deployment Center reads the registry plus the text of the files it can fill in.
 const fill = ['docker/ax.env.example', 'cloud-init/user-data.yaml'];
 const files = Object.fromEntries(fill.map((p) => [p, readFileSync(path.join(deploy, p), 'utf8')]));
 mkdirSync(path.join(site, 'src/generated'), { recursive: true });
