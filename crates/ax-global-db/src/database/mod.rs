@@ -34,6 +34,7 @@ pub async fn initialize_schema(pool: &SqlitePool) -> Result<()> {
         add_level_column(pool, table).await?;
     }
     add_column_if_missing(pool, "team_members", "avatar_image", "TEXT").await?;
+    add_column_if_missing(pool, "node_credentials", "push_key", "TEXT").await?;
     widen_member_role_check(pool).await?;
     repair_admin_role_projection(pool).await?;
     Ok(())
