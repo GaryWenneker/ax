@@ -224,18 +224,28 @@ pub fn promotion_allowed(
 pub async fn measure_installed_model() -> Result<InstalledModel, String> {
     #[cfg(feature = "neural-ort")]
     {
-        tokio::task::spawn_blocking(|| {
+        measure_off_runtime(|| {
             installed_from_report(&crate::embed_bakeoff::run_embed_bakeoff(
                 crate::CODING_FIXTURE,
             )?)
         })
         .await
-        .map_err(|error| format!("neural task failed: {error}"))?
     }
     #[cfg(not(feature = "neural-ort"))]
     {
         Err("promotion refused: this ax build has no ONNX runtime (feature neural-ort), so it cannot measure the installed model".into())
     }
+}
+
+/// Runs a blocking measurement without holding an async runtime thread.
+#[cfg_attr(not(any(test, feature = "neural-ort")), allow(dead_code))]
+async fn measure_off_runtime<F>(measure: F) -> Result<InstalledModel, String>
+where
+    F: FnOnce() -> Result<InstalledModel, String> + Send + 'static,
+{
+    tokio::task::spawn_blocking(measure)
+        .await
+        .map_err(|error| format!("neural task failed: {error}"))?
 }
 
 /// The ONNX candidate of an embed bake-off report.
@@ -261,16 +271,62 @@ fn installed_from_report(report: &Value) -> Result<InstalledModel, String> {
     let checksum = candidate["checksum"]
         .as_str()
         .ok_or("promotion refused: the bake-off did not report the model checksum")?;
-    let admitted = candidate["admitted"].as_bool() == Some(true);
-    let reason = candidate["admissionNote"]
+    let mut admitted = candidate["admitted"].as_bool() == Some(true);
+    let mut reason = candidate["admissionNote"]
         .as_str()
         .unwrap_or("paraphrase recall@3 does not beat hash-v1")
         .to_string();
+    if admitted {
+        let hash = report["candidates"]
+            .as_array()
+            .and_then(|candidates| candidates.iter().find(|c| c["id"] == "hash-v1"))
+            .unwrap_or(&Value::Null);
+        if let Some(regression) = locked_family_regression(candidate, hash) {
+            admitted = false;
+            reason = regression;
+        }
+    }
     Ok(InstalledModel {
         checksum: checksum.to_string(),
         admitted,
         reason,
     })
+}
+
+/// The locked families a promoted model must not regress. Paraphrase is the
+/// family the model is meant to improve, so the admission rule covers it.
+const PROMOTION_LOCKED_FAMILIES: [&str; 3] = ["named_trigger", "abstention", "delivery_budget"];
+
+/// Why the candidate regresses a locked family against hash-v1 in the same
+/// bake-off report, or None when it scores the same questions and hits at
+/// least as many in every locked family. Missing per-family evidence on
+/// either side is a refusal: the gate never passes on absent data.
+#[cfg_attr(not(any(test, feature = "neural-ort")), allow(dead_code))]
+fn locked_family_regression(candidate: &Value, hash: &Value) -> Option<String> {
+    for family in PROMOTION_LOCKED_FAMILIES {
+        let counts = |side: &Value| {
+            let summary = &side["families"][family];
+            Some((summary["scored"].as_u64()?, summary["hits"].as_u64()?))
+        };
+        let (Some((scored, hits)), Some((hash_scored, hash_hits))) =
+            (counts(candidate), counts(hash))
+        else {
+            return Some(format!(
+                "the bake-off did not report locked family {family} for the model and hash-v1"
+            ));
+        };
+        if scored == 0 || scored != hash_scored {
+            return Some(format!(
+                "locked family {family} scored {scored} questions, hash-v1 scored {hash_scored}"
+            ));
+        }
+        if hits < hash_hits {
+            return Some(format!(
+                "regresses locked family {family}: {hits} of {scored} against hash-v1 {hash_hits} of {scored}"
+            ));
+        }
+    }
+    None
 }
 
 /// Deterministic train/validation split. `validation_ratio` in (0,1); seed makes it reproducible.
@@ -618,13 +674,19 @@ mod tests {
 
     #[test]
     fn the_onnx_candidate_is_read_from_the_bakeoff_report() {
-        let report = |candidate: Value| json!({ "candidates": [{ "id": "hash-v1" }, candidate] });
+        let families = json!({
+            "named_trigger": { "scored": 1, "hits": 1 },
+            "abstention": { "scored": 1, "hits": 0 },
+            "delivery_budget": { "scored": 1, "hits": 1 }
+        });
+        let report = |candidate: Value| json!({ "candidates": [{ "id": "hash-v1", "families": families }, candidate] });
         let admitted = report(json!({
             "id": "onnx-runtime-cpu",
             "kind": "measured",
             "checksum": "blake3:aa",
             "admitted": true,
-            "admissionNote": "paraphrase > hash"
+            "admissionNote": "paraphrase > hash",
+            "families": families
         }));
         assert_eq!(
             installed_from_report(&admitted),
@@ -655,6 +717,93 @@ mod tests {
             let error = installed_from_report(&report(candidate)).unwrap_err();
             assert!(error.contains(expected), "{error}");
         }
+    }
+
+    #[test]
+    fn an_admitted_model_that_regresses_a_locked_family_is_not_promoted() {
+        let families = |named: u64, abstention: u64, delivery: u64| {
+            json!({
+                "named_trigger": { "scored": 1, "hits": named },
+                "paraphrase": { "scored": 1, "hits": 1 },
+                "abstention": { "scored": 1, "hits": abstention },
+                "delivery_budget": { "scored": 1, "hits": delivery }
+            })
+        };
+        let report = |onnx: Value| {
+            json!({ "candidates": [
+                { "id": "hash-v1", "kind": "measured", "families": families(1, 0, 1) },
+                {
+                    "id": "onnx-runtime-cpu",
+                    "kind": "measured",
+                    "checksum": "blake3:aa",
+                    "admitted": true,
+                    "admissionNote": "paraphrase > hash",
+                    "families": onnx
+                }
+            ]})
+        };
+        // No worse than hash-v1 on every locked family: admitted stands.
+        let ok = installed_from_report(&report(families(1, 0, 1))).unwrap();
+        assert!(ok.admitted, "{}", ok.reason);
+        for (onnx, family) in [
+            (families(0, 0, 1), "named_trigger"),
+            (families(1, 0, 0), "delivery_budget"),
+        ] {
+            let measured = installed_from_report(&report(onnx)).unwrap();
+            assert!(!measured.admitted, "{family}");
+            assert!(measured.reason.contains(family), "{}", measured.reason);
+            let error = promotion_allowed("blake3:aa", &measured).unwrap_err();
+            assert!(error.contains(family), "{error}");
+        }
+        // hash-v1 abstains here and the model does not: a locked-family regression.
+        let mut hash_abstains = report(families(1, 0, 1));
+        hash_abstains["candidates"][0]["families"]["abstention"]["hits"] = json!(1);
+        assert!(!installed_from_report(&hash_abstains).unwrap().admitted);
+        // A report without the per-family evidence cannot clear the gate.
+        let mut missing = report(families(1, 0, 1));
+        missing["candidates"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("families");
+        let measured = installed_from_report(&missing).unwrap();
+        assert!(!measured.admitted);
+        assert!(
+            measured.reason.contains("locked family"),
+            "{}",
+            measured.reason
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_measurement_runs_off_the_runtime_thread() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let runtime_thread = std::thread::current().id();
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counter = ticks.clone();
+        let ticker = tokio::spawn(async move {
+            loop {
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+            }
+        });
+        let measured_on = Arc::new(std::sync::Mutex::new(None));
+        let record = measured_on.clone();
+        let result = measure_off_runtime(move || {
+            *record.lock().unwrap() = Some(std::thread::current().id());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Err("measured".into())
+        })
+        .await;
+        let seen = ticks.load(Ordering::SeqCst);
+        ticker.abort();
+        assert_eq!(result.unwrap_err(), "measured");
+        assert_ne!(
+            *measured_on.lock().unwrap(),
+            Some(runtime_thread),
+            "the measurement ran on the runtime thread"
+        );
+        assert!(seen > 0, "the measurement held the runtime thread");
     }
 
     #[cfg(not(feature = "neural-ort"))]

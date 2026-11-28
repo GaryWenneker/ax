@@ -866,6 +866,51 @@ mod tests {
         assert!(bakeoff > 0, "embed bake-off ran on the runtime thread");
     }
 
+    /// Promote measures the installed ONNX model through the embed bake-off.
+    /// The registered checksum is not the file's, so the promote is refused
+    /// whether or not a model is installed, but only after the measurement.
+    #[cfg(feature = "neural-ort")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn promote_measures_the_installed_model_off_the_runtime_thread() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let database = open(dir.path()).await;
+        let pool = database.pool();
+        let model = json!({
+            "modelId": crate::learning::MEASURABLE_MODEL_ID,
+            "version": "1",
+            "checksum": "blake3:not-the-installed-file"
+        });
+        handle(dir.path(), "register", &model, Some(pool))
+            .await
+            .unwrap();
+        crate::embed_bakeoff::RAN_ON_THIS_THREAD.with(|count| count.set(0));
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counter = ticks.clone();
+        let ticker = tokio::spawn(async move {
+            loop {
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+            }
+        });
+        let args = json!({
+            "modelId": crate::learning::MEASURABLE_MODEL_ID,
+            "version": "1",
+            "explicit": true
+        });
+        let result = handle(dir.path(), "promote", &args, Some(pool)).await;
+        let seen = ticks.load(Ordering::SeqCst);
+        ticker.abort();
+        assert!(result.unwrap_err().contains("promotion refused"));
+        assert!(seen > 0, "promote held the runtime thread");
+        assert_eq!(
+            crate::embed_bakeoff::RAN_ON_THIS_THREAD.with(|count| count.get()),
+            0,
+            "promote ran the bake-off on the runtime thread"
+        );
+    }
+
     #[tokio::test]
     async fn passed_edges_are_a_preview_that_stores_nothing() {
         let dir = tempfile::tempdir().unwrap();
