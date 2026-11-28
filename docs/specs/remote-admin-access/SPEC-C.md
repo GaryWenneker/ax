@@ -1,6 +1,6 @@
 # SPEC: Local replication setup in the remote admin (slice C)
 
-Status: **draft, revision 3 of slice C, not approved.** It replaces the section "Slice C" of `SPEC.md` (revision 2, approved). Everything else in `SPEC.md` stays as approved: decision 3 ("include local setup"), the authorization rule and the scope table. Tier 3: it starts and stops a network service, hands out the credential that lets another machine copy this project's knowledge, and can replace local knowledge with a Primary's.
+Status: **approved by the owner ("Approve, limit it"), revision 3 of slice C.** It replaces the section "Slice C" of `SPEC.md` (revision 2, approved). Everything else in `SPEC.md` stays as approved: decision 3 ("include local setup"), the authorization rule and the scope table. Tier 3: it starts and stops a network service, hands out the credential that lets another machine copy this project's knowledge, and can replace local knowledge with a Primary's.
 
 Why a new revision: revision 2 left one point open ("who owns the child process") and said the service is "managed by the process that started it". Reading the code showed that this is not how the existing service works. The owner chose option A ("shared control") and asked for this revision.
 
@@ -42,7 +42,7 @@ It acts on **the project of the connection**. A call cannot name another project
 
 ### Rules
 
-1. **Authorization** as approved in `SPEC.md`: the project admin grant, or a client token whose role and scopes allow `admin:nodes`. Without either the tool is not listed and answers `Tool is unavailable remotely`. The owner-at-the-machine rule stays for the `ax web` handlers.
+1. **Authorization.** The project admin grant allows every action. A client token whose role and scopes allow `admin:nodes`, without the admin grant, gets `status`, `interfaces`, `discover`, `stop`, `remove` and `start` as a Primary. **`credential` and `start` as a replica need the admin grant** (owner's decision "limit it"); a new Primary's generated credential is likewise returned only to a caller with the admin grant, and a caller without it is told to read it with an admin credential. Without either grant the tool is not listed and answers `Tool is unavailable remotely`. The owner-at-the-machine rule stays for the `ax web` handlers.
 2. **Same behavior as the original.** Every check of the original applies unchanged: port 1024 or higher, an advertised address must be a private interface of this machine with the service port, a Primary URL passes the existing trusted-origin policy, a replica enrolls at the Primary before anything is saved, a running service must be stopped before its role or Primary changes, an occupied port is never taken over and an unrelated service is never stopped.
 3. **One implementation.** The logic moves to a crate that both `ax-web` and `ax-mcp` use. `ax web` keeps its pages, addresses and answers.
 4. **Shared control (C1).** A service started through the tool shows as running in the Command Center and can be stopped there, and the other way round. Both go through the same lock; a second change at the same moment is refused with "another change is in progress", not queued.
@@ -64,7 +64,7 @@ Stated plainly, because decision 3 lifts a protection:
 - read the credential with which another machine can copy this project's memories, rules and skills;
 - connect the project as a replica, after which the Primary's knowledge is applied to it automatically.
 
-A caller with the admin grant can already read and change that knowledge through other tools. A client token with `admin:nodes` but without the admin grant could not; with this slice it can. That follows from the approved authorization rule. **If `admin:nodes` alone should not be enough for `credential` and for `start` as a replica, say so and I limit those two to the admin grant.**
+A caller with the admin grant can already read and change that knowledge through other tools. A client token with `admin:nodes` but without the admin grant cannot, so the last two are limited to the admin grant (rule 1).
 
 ## Admin UI
 
@@ -84,6 +84,7 @@ In Settings under Access, the **Replication** section gets a card **This node** 
 | What can go wrong | Guard | Check |
 |---|---|---|
 | A weaker credential sees or calls the tool | Rule 1 | Remote test per credential kind |
+| A token with only `admin:nodes` reads the credential or connects a replica | Rule 1 | Unit test per action and caller; remote test with a real client token |
 | A caller binds the service to a public interface | Rule 2, the original's checks unchanged | The original's tests move with the code; remote test with a public address |
 | A credential leaks | Rule 6 | Scan of later answers, the text part, audit rows, the call log, both process logs, page content and browser storage |
 | A service runs with no saved settings, or settings point at a dead service | Rule 5 | Test that cancels the request during `start`; test that fails the save after the spawn |
@@ -125,5 +126,5 @@ In Settings under Access, the **Replication** section gets a card **This node** 
 
 ## Open points for the owner
 
-1. `admin:nodes` alone for `credential` and for `start` as a replica: allowed as approved, or limited to the admin grant? (See "What a remote caller can now do".)
+1. Settled: `credential` and `start` as a replica are limited to the admin grant.
 2. The OS credential store on macOS: the remote server reads what `ax web` saved. It is the same binary, so no prompt is expected. This is checked in the first step and reported before the tool is built.
