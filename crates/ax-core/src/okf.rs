@@ -328,16 +328,23 @@ fn render_index(exported: usize, by_kind: &BTreeMap<String, usize>, out_rel: &st
 /// two symbols of one kind map to the same file name (overloads, names that
 /// differ only in characters `sanitize` replaces, or only in case on a
 /// case-insensitive disk), the first keeps the plain name and the others
-/// get a short hash of their id appended.
+/// get a short hash of their id appended. Should that name be taken too
+/// (another symbol's plain name), a counter follows until the name is free,
+/// so no two symbols ever share a page.
 fn page_paths<'a>(symbols: &[&'a Node]) -> HashMap<&'a str, PathBuf> {
     let mut taken: HashSet<(String, String)> = HashSet::new();
     let mut out = HashMap::new();
     for n in symbols {
         let kind = n.kind.as_str().to_string();
-        let mut stem = sanitize(&n.qualified_name);
-        if !taken.insert((kind.clone(), stem.to_lowercase())) {
-            stem = format!("{stem}_{}", short_hash(&n.id));
-            taken.insert((kind.clone(), stem.to_lowercase()));
+        let plain = sanitize(&n.qualified_name);
+        let mut stem = plain.clone();
+        let mut attempt = 0usize;
+        while !taken.insert((kind.clone(), stem.to_lowercase())) {
+            stem = match attempt {
+                0 => format!("{plain}_{}", short_hash(&n.id)),
+                k => format!("{plain}_{}_{k}", short_hash(&n.id)),
+            };
+            attempt += 1;
         }
         out.insert(
             n.id.as_str(),
@@ -930,6 +937,25 @@ mod tests {
             return_type: None,
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn page_paths_never_share_a_page_when_a_hashed_name_is_already_taken() {
+        let first = sample_node("id-a", "foo", NodeKind::Function);
+        let dup = sample_node("id-b", "foo", NodeKind::Function);
+        // A symbol whose plain name equals the hashed name `dup` would get.
+        let generated = sample_node(
+            "id-c",
+            &format!("foo_{}", short_hash("id-b")),
+            NodeKind::Function,
+        );
+        let symbols = [&first, &generated, &dup];
+        let pages = page_paths(&symbols);
+        let unique: HashSet<String> = pages
+            .values()
+            .map(|p| p.to_string_lossy().to_lowercase())
+            .collect();
+        assert_eq!(unique.len(), 3, "{pages:?}");
     }
 
     #[test]
