@@ -187,7 +187,6 @@ Full re-index from scratch (scan → extract → resolve). Use when the watcher 
 | `path` | optional | Project root |
 | `--force` | flag | Clear the database before indexing |
 | `--quiet` | flag | No progress bar or summary |
-| `--verbose` | flag | Reserved for extra diagnostics |
 | `--all` | flag | Index every workspace member listed in root `ax.json` |
 
 ```bash
@@ -287,7 +286,7 @@ Full-text symbol search (FTS5). For natural-language questions use `ax explore`.
 | Argument / flag | Type | Description |
 |---|---|---|
 | `text` | required | Search string |
-| `--kind` | string | Filter by node kind (`function`, `class`, `file`, …) |
+| `--kind` | string | Only nodes of this kind (`function`, `method`, `class`, `struct`, `file`, …); an unknown kind is an error |
 | `--limit` | number | Max results |
 | `--json` | flag | JSON array output |
 
@@ -330,12 +329,11 @@ List indexed files and detected languages.
 
 | Flag | Type | Description |
 |---|---|---|
-| `--format` | string | Output format (e.g. `tree` when supported) |
 | `--json` | flag | JSON with paths and languages |
 
 ```bash
 ax files
-ax files --format tree --json
+ax files --json
 ```
 
 ### `ax context <task>`

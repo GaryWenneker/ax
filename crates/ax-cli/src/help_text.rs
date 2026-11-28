@@ -170,8 +170,7 @@ pub const FILES_LONG: &str = "List indexed files and detected languages.
 
 Examples:
   ax files                   Plain list
-  ax files --json            JSON with paths and languages
-  ax files --format tree     Tree-style listing when supported";
+  ax files --json            JSON with paths and languages";
 
 pub const CONTEXT_LONG: &str = "Build task-oriented markdown context for a coding task.
 

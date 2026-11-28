@@ -116,8 +116,6 @@ enum Commands {
         force: bool,
         #[arg(long)]
         quiet: bool,
-        #[arg(long)]
-        verbose: bool,
         #[arg(long = "all", help = "Index every workspace member from ax.json")]
         all_members: bool,
     },
@@ -348,8 +346,6 @@ enum Commands {
     /// List project files
     #[command(long_about = help_text::FILES_LONG)]
     Files {
-        #[arg(long)]
-        format: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -2218,9 +2214,8 @@ async fn async_main() {
             path,
             force,
             quiet,
-            verbose,
             all_members,
-        }) => commands::index::run(path, force, quiet, verbose, all_members).await,
+        }) => commands::index::run(path, force, quiet, all_members).await,
         Some(Commands::Sync {
             path,
             quiet,
@@ -2351,7 +2346,7 @@ async fn async_main() {
         Some(Commands::ReplayStatus { run_id }) => commands::replay::status(run_id).await,
         Some(Commands::ReplayPilotPrepare { dir }) => commands::replay::pilot_prepare(dir),
         Some(Commands::ReplayPilotScore { dir }) => commands::replay::pilot_score(dir),
-        Some(Commands::Files { format, json }) => commands::files::run(format, json).await,
+        Some(Commands::Files { json }) => commands::files::run(json).await,
         Some(Commands::Context { task }) => commands::context::run(task).await,
         Some(Commands::Preflight {
             path,
@@ -3356,6 +3351,16 @@ mod option_value_tests {
             .unwrap()
             .join()
             .unwrap()
+    }
+
+    /// Options that did nothing are gone, so clap refuses them instead of
+    /// letting the user believe they were applied.
+    #[test]
+    fn options_that_were_ignored_are_refused() {
+        assert!(parses(&["ax", "files", "--json"]));
+        assert!(!parses(&["ax", "files", "--format", "tree"]));
+        assert!(parses(&["ax", "index", "--quiet"]));
+        assert!(!parses(&["ax", "index", "--verbose"]));
     }
 
     #[test]
