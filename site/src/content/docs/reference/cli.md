@@ -50,7 +50,7 @@ A command given a `path` uses that path. Without one, a command that reads or up
 | `AX_FORCE_COLOR=1` | Force ANSI colors |
 | `AX_UNICODE=1` | Force Unicode spinners/glyphs on Windows |
 | `AX_ASCII=1` | Force ASCII glyphs everywhere |
-| `NO_COLOR` | Disable ANSI colors. Without it, output to a pipe or file is not colored either: stdout and stderr are colored only when that stream is a terminal |
+| `NO_COLOR` | Disable ANSI colors. Without it, output to a pipe or file is not colored either. Ax's own styled messages (status lines, warnings and errors) are colored only when both stdout and stderr are terminals, so `ax status 2>/dev/null` and `ax status \| less` print them plain. Progress bars and clap's help and usage errors follow each stream on its own: they are colored when the stream they go to is a terminal |
 | `AX_NO_UPDATE_CHECK=1` | Skip background upgrade notices after commands |
 | `AX_NO_POLICY=1` | Skip policy injection in prompt-hook |
 | `AX_NO_POLICY_CAPTURE=1` | Skip directive capture hints in prompt-hook |
