@@ -122,6 +122,8 @@ ax uninstall
 
 Initialize a project: create `.ax/` (database, lock, `ship.toml`), index the project, install git hooks, install the Cursor savings hook (`ax savings hook install`), import Claude and Cursor savings logs (`ax savings import --all`), then offer the agent installer. A workspace init runs the savings steps once, after every member.
 
+The git hooks (`post-commit`, `post-merge`, `post-checkout`) go where Git reads them: `.git/hooks` in a normal checkout, the shared hooks folder of the main repository in a linked `git worktree` or submodule. Lines you already have in a hook stay; ax adds its own lines below them, with the path to the ax binary in single quotes so any character in that path is safe for the shell. A hook that cannot be read as UTF-8 text is never rewritten: init reports it and leaves the file as it is. When `core.hooksPath` is set (husky, lefthook and similar tools), ax writes no hooks and prints a warning; add `ax sync --quiet` to that tool's hooks yourself, or rely on the [file watcher](/guides/indexing/#stay-fresh-automatically).
+
 On **first init**, runs a full index. If `.ax/ax.db` already exists, runs an incremental `ax sync` instead — use `ax index` when you need a full rebuild.
 
 `ax init` also writes `.ax/.gitignore`, so only `.ax/.gitignore` and the team policy in `.ax/policy/` can be committed. The database, logs, backups and `ship.toml` stay local. Lines you add yourself are kept and take precedence: add `!ship.toml` to share the quality-gate config. Your project's own `.gitignore` is not touched.
@@ -165,7 +167,7 @@ ax bootstrap --json
 
 ### `ax uninit [path]`
 
-Remove the git sync hooks, then delete the `.ax/` directory. This permanently removes everything in `.ax/`: the index and stored memories (`ax.db`), project rules and skills (`policy/`), shared memories (`memory/`) and backups. The command lists what `.ax/` holds and asks before deleting. Without a terminal (a script or CI) it deletes nothing unless `--yes` is given. When a git hook cannot be cleaned, the command stops before `.ax/` is touched.
+Remove the git sync hooks, then delete the `.ax/` directory. This permanently removes everything in `.ax/`: the index and stored memories (`ax.db`), project rules and skills (`policy/`), shared memories (`memory/`) and backups. The command lists what `.ax/` holds and asks before deleting. Without a terminal (a script or CI) it deletes nothing unless `--yes` is given. Only the exact lines ax wrote are removed; your own lines, including your own `ax …` commands with other flags, stay, and a hook without ax lines is not rewritten. When a git hook cannot be cleaned (for example a hook that is not UTF-8 text), the command stops before `.ax/` is touched.
 
 | Argument | Type | Description |
 |---|---|---|
