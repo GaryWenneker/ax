@@ -1,24 +1,38 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ADMIN_TOOLS, MODES, NAV_GROUPS, PAGES, hasAdminAccess, hashFor, modeAllows, modeFrom, pageFromHash, routeFromHash, visibleGroups, visiblePages, visibleSections } from './pages.ts';
+import { MODES, NAV_GROUPS, PAGES, hasAdminAccess, hashFor, modeAllows, modeFrom, pageFromHash, routeFromHash, visibleGroups, visiblePages, visibleSections } from './pages.ts';
+
+/** Tools a remote server lists only with an admin grant (a fixture; the UI itself asks the server). */
+const MANAGEMENT_TOOLS = [
+  'ax_sync', 'ax_index', 'ax_policy_index', 'ax_files',
+  'ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice', 'ax_logs',
+  'ax_policy_manage', 'ax_sessions', 'ax_specs', 'ax_settings',
+];
+const tool = (name: string, admin = false) => ({ name, admin });
 
 const CONTEXT = ['ax_preflight', 'ax_status', 'ax_search', 'ax_node', 'ax_explore', 'ax_rules', 'ax_skill', 'ax_recall', 'ax_session'];
 
 test('a context-only server shows the pillars it has tools for and no environment pages', () => {
   const ids = visiblePages(CONTEXT).map((p) => p.id);
   assert.deepEqual(ids, ['overview', 'shared-rules', 'shared-skills', 'code-search', 'code-symbol', 'code-explore', 'memory-vault', 'memory-sessions', 'activity-stats', 'tools']);
-  assert.equal(hasAdminAccess(CONTEXT), false);
+  assert.equal(hasAdminAccess(CONTEXT.map((name) => tool(name))), false);
   const groups = visibleGroups(visiblePages(CONTEXT)).map((g) => g.id);
   assert.deepEqual(groups, ['home', 'policy', 'code', 'reference', 'activity', 'system']);
   assert.ok(visibleSections(visiblePages(CONTEXT)).length > 0);
 });
 
 test('an admin grant adds the environment pages', () => {
-  const pages = visiblePages([...CONTEXT, ...ADMIN_TOOLS]);
+  const pages = visiblePages([...CONTEXT, ...MANAGEMENT_TOOLS]);
   for (const id of ['system-operations', 'code-files', 'activity-usage', 'activity-logs', 'policy-specs'] as const) assert.ok(pages.some((p) => p.id === id), id);
   assert.ok(visibleSections(pages).some((s) => s.id === 'environment'));
-  assert.equal(hasAdminAccess([...CONTEXT, 'ax_logs']), true);
-  assert.equal(hasAdminAccess([...CONTEXT, 'ax_policy_manage']), true);
+});
+
+test('admin access follows what the server says about its tools, not their names', () => {
+  // A tool this version has never heard of, marked as admin by the server.
+  assert.equal(hasAdminAccess([tool('ax_status'), tool('ax_compact', true)]), true);
+  // A management tool name the server does not mark as admin.
+  assert.equal(hasAdminAccess([tool('ax_status'), tool('ax_logs')]), false);
+  assert.equal(hasAdminAccess([]), false);
 });
 
 test('one listed tool is enough for its page, and Tools is always there', () => {
@@ -35,7 +49,14 @@ test('the sidebar follows the Command Center: policy, code, reference, activity,
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   // Managing rules, skills and sessions happens inside the pages that list them.
   const inside = ['ax_policy_manage', 'ax_sessions'];
-  for (const tool of ADMIN_TOOLS.filter((t) => !inside.includes(t))) assert.ok(PAGES.some((p) => p.tools.includes(tool)), `${tool} has a page`);
+  for (const name of MANAGEMENT_TOOLS.filter((t) => !inside.includes(t))) assert.ok(PAGES.some((p) => p.tools.includes(name)), `${name} has a page`);
+});
+
+test('every management tool belongs to one page at most', () => {
+  for (const name of MANAGEMENT_TOOLS) {
+    const owners = PAGES.filter((p) => p.tools.includes(name));
+    assert.ok(owners.length <= 1, name);
+  }
 });
 
 test('addresses select a page and an item, and old addresses still work', () => {
@@ -48,7 +69,7 @@ test('addresses select a page and an item, and old addresses still work', () => 
   assert.equal(pageFromHash('#memory', pages), 'memory-vault');
   assert.equal(pageFromHash('', pages), 'overview');
   assert.equal(pageFromHash('#/activity/logs', pages), 'overview', 'a page that is not visible falls back');
-  const all = visiblePages([...CONTEXT, ...ADMIN_TOOLS]);
+  const all = visiblePages([...CONTEXT, ...MANAGEMENT_TOOLS]);
   assert.equal(pageFromHash('#/environment/logs', all), 'activity-logs', 'addresses from before the regroup still work');
   assert.equal(pageFromHash('#/code/index', all), 'activity-stats');
   assert.equal(pageFromHash('#/operations', pages), 'overview');
@@ -64,7 +85,7 @@ test('hashFor and routeFromHash round-trip', () => {
 });
 
 test('modes show more as they go up, and every page is reachable in hardcore', () => {
-  const all = [...CONTEXT, ...ADMIN_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status'];
+  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status'];
   const novice = visiblePages(all, 'novice').map((p) => p.id);
   const pro = visiblePages(all, 'pro').map((p) => p.id);
   const hardcore = visiblePages(all, 'hardcore').map((p) => p.id);
@@ -91,7 +112,7 @@ test('Settings needs ax_settings and at least Pro mode', () => {
   assert.deepEqual(visiblePages(['ax_settings']).map((p) => p.id), ['system-settings', 'tools']);
   assert.deepEqual(visiblePages(['ax_settings'], 'pro').map((p) => p.id), ['system-settings']);
   assert.deepEqual(visiblePages(['ax_settings'], 'novice').map((p) => p.id), []);
-  assert.equal(hasAdminAccess(['ax_settings']), true);
+  assert.equal(hasAdminAccess([tool('ax_settings', true)]), true);
   assert.equal(hashFor('system-settings'), '#/system/settings');
   assert.equal(routeFromHash('#/system/settings', visiblePages(['ax_settings'])).page, 'system-settings');
 });

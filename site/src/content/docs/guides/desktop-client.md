@@ -1,6 +1,9 @@
 ---
 title: Desktop Client
 description: Native wgpu Command Center (egui/eframe) that embeds ax-web in-process.
+banner:
+  content: |
+    This page describes part of the full ax, which is being phased out. <a href="/guides/phase-out/">ax-admin becomes the only visual interface</a>.
 ---
 
 **ax** ships a browser Command Center via `ax web`. The **desktop client** is a separate native window (`egui` / `eframe` over **wgpu**) that embeds the same `ax-web` server in-process and talks to the identical `/api` JSON + SSE surface — no browser required.
@@ -57,7 +60,8 @@ The window title is **ax — Command Center (desktop)**. Closing it stops the em
 |-----------------|---------|-------------|
 | `[path]` | current directory | Project root containing `.ax/ax.db` |
 | `--port` | `7070` | Listen port for the embedded `ax-web` server |
-| `--bind` | `127.0.0.1` | Bind address |
+| `--bind` | `127.0.0.1` | Bind address. Anything other than loopback needs Command Center sign-in, or the server refuses to start |
+| `--allow-anonymous-lan` | off | Start on a non-loopback `--bind` without sign-in (also `AX_WEB_ALLOW_ANONYMOUS_LAN=1`). Anyone who can reach the address can read and change the project |
 
 ## Pages
 

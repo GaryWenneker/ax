@@ -1,3 +1,5 @@
+import { apiFetch } from './api.ts';
+
 const SHARE = '/api/policy/share';
 const MS_AUTH = '/api/auth/microsoft';
 
@@ -18,8 +20,21 @@ export interface GithubShareConfig {
   repoUrl: string;
   branch: string;
   subpath: string;
-  /** Optional API token (e.g. GitLab PAT) for hosts that gate raw git behind SSO. */
+  /**
+   * Optional API token (e.g. GitLab PAT) for hosts that gate raw git behind SSO.
+   * Write-only: the server stores it in the OS credential store and never returns it. An empty
+   * value on save keeps the stored token.
+   */
   token: string;
+  /** Set by the server: a token is stored for this repo URL. */
+  tokenSet?: boolean;
+  /**
+   * Set by the server: the OS credential store refused to read the token (locked or busy), so
+   * whether one is stored is unknown. Git sync fails until the store is unlocked.
+   */
+  tokenUnreadable?: boolean;
+  /** Send `true` on save to remove the stored token. */
+  clearToken?: boolean;
 }
 
 export interface ShareConfig {
@@ -79,23 +94,8 @@ export interface DevicePollResponse {
 
 export type SyncDirection = 'pull' | 'push' | 'both';
 
-interface ApiErrorBody {
-  error?: string;
-}
-
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-    ...init,
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as ApiErrorBody;
-    throw new Error(body.error ?? `HTTP ${res.status}`);
-  }
-  if (res.status === 204) {
-    return undefined as T;
-  }
-  return res.json() as Promise<T>;
+function request<T>(url: string, init?: RequestInit): Promise<T> {
+  return apiFetch<T>(url, init);
 }
 
 export function fetchShareConfig(): Promise<ShareConfigResponse> {

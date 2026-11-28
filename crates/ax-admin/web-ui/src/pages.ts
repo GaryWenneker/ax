@@ -122,13 +122,6 @@ export const PAGES: readonly PageDef[] = [
   { id: 'tools', mode: 'hardcore', label: 'Tools', icon: 'tools', section: 'system', group: 'system', path: '/tools', tools: [], hint: 'Run any tool' },
 ];
 
-/** Tools that exist only for an admin grant on the remote server. */
-export const ADMIN_TOOLS: readonly string[] = [
-  'ax_sync', 'ax_index', 'ax_policy_index', 'ax_files',
-  'ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice', 'ax_logs',
-  'ax_policy_manage', 'ax_sessions', 'ax_specs', 'ax_settings',
-];
-
 /** Pages the server has tools for and the mode shows (all of them without a mode). */
 export function visiblePages(toolNames: readonly string[], mode: Mode = 'hardcore'): PageDef[] {
   const offered = new Set(toolNames);
@@ -145,8 +138,9 @@ export function visibleGroups(pages: readonly PageDef[]): NavGroupDef[] {
   return NAV_GROUPS.filter((group) => pages.some((page) => page.group === group.id));
 }
 
-export function hasAdminAccess(toolNames: readonly string[]): boolean {
-  return toolNames.some((name) => ADMIN_TOOLS.includes(name));
+/** True when the server lists a tool that needs its admin grant (see `Tool.admin`). */
+export function hasAdminAccess(tools: readonly { admin: boolean }[]): boolean {
+  return tools.some((tool) => tool.admin);
 }
 
 /** Addresses from before the pillars, so bookmarks keep working. */

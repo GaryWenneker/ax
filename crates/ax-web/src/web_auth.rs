@@ -5,7 +5,7 @@ use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use ax_global_db::{access, global_db_path, open_and_init};
+use ax_global_db::access;
 use axum::{
     extract::{ConnectInfo, Path, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
@@ -33,6 +33,20 @@ const PUBLIC_RECOVERY_DENIED: &str = "Invalid recovery code";
 fn err(status: StatusCode, reason: &'static str) -> ErrorResponse {
     (status, Json(serde_json::json!({"error":reason})))
 }
+/// Logs the cause of a server-side failure and answers with `reason` only:
+/// the response names no path, SQL or library error.
+fn internal<E: std::fmt::Display>(reason: &'static str) -> impl FnOnce(E) -> ErrorResponse {
+    move |error| {
+        tracing::error!("web auth: {reason}: {error}");
+        err(StatusCode::INTERNAL_SERVER_ERROR, reason)
+    }
+}
+/// A security event that could not be recorded is logged instead of dropped.
+fn log_audit<T, E: std::fmt::Display>(result: Result<T, E>) {
+    if let Err(error) = result {
+        tracing::warn!("web auth: security audit record not written: {error}");
+    }
+}
 fn hash(s: &str) -> String {
     blake3::hash(s.as_bytes()).to_hex().to_string()
 }
@@ -47,78 +61,31 @@ fn cookie_value(headers: &HeaderMap) -> Option<&str> {
         .split(';')
         .find_map(|part| part.trim().strip_prefix("ax_web_session="))
 }
-fn forwarded_client_is_remote(headers: &HeaderMap) -> bool {
-    let Some(value) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-    let client = value.split(',').next().unwrap_or("").trim();
-    client
-        .parse::<std::net::IpAddr>()
-        .map(|ip| !ip.is_loopback())
-        .unwrap_or(!client.is_empty())
-}
-
 fn local_owner_can_manage_without_session(trusted_local: bool, local: bool) -> bool {
     trusted_local && local
 }
 
-fn loopback_host(headers: &HeaderMap, port: u16) -> bool {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    host == format!("127.0.0.1:{port}")
-        || host == format!("localhost:{port}")
-        || host == format!("[::1]:{port}")
-}
-
+/// The person at this computer: a loopback socket peer with no proxy header,
+/// on the loopback address. A reverse proxy or tunnel on this computer
+/// forwards other people, so its requests need a signed-in session.
 fn local_request(headers: &HeaderMap, peer: SocketAddr, port: u16) -> bool {
-    // Opening the loopback URL is the person at this computer, even if a
-    // proxy header is also present. A public hostname stays untrusted when
-    // it forwards someone else's address.
-    peer.ip().is_loopback()
-        && crate::local_owner::browser_serves(headers, port)
-        && (loopback_host(headers, port) || !forwarded_client_is_remote(headers))
+    crate::request_guard::peer_is_local(Some(peer), headers)
+        && crate::local_owner::loopback_browser(headers, port)
 }
 
-fn proxied_browser(headers: &HeaderMap, peer: SocketAddr, port: u16) -> bool {
-    // The reverse proxy runs on this computer and forwards the operator's
-    // browser. The public host is accepted only when that browser names it.
-    peer.ip().is_loopback()
-        && !loopback_host(headers, port)
-        && crate::local_owner::browser_serves(headers, port)
-}
-
-fn served_operator(headers: &HeaderMap, peer: SocketAddr, port: u16) -> bool {
-    local_request(headers, peer, port) || proxied_browser(headers, peer, port)
-}
-
-fn password_owner_without_session(
-    local_only: bool,
-    proxied: bool,
-    trusted_local: bool,
-    local: bool,
-) -> bool {
-    local_owner_can_manage_without_session(trusted_local, local) || (local_only && proxied)
-}
 async fn db() -> Result<SqlitePool, ErrorResponse> {
-    let path = global_db_path()
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Database unavailable"))?;
-    open_and_init(&path)
-        .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Database unavailable"))
+    crate::global_pool::global_pool().await.map_err(|e| {
+        // The cause stays in the log; the response names no path or SQL.
+        tracing::error!("global database unavailable: {e}");
+        err(StatusCode::INTERNAL_SERVER_ERROR, "Database unavailable")
+    })
 }
 async fn enabled(pool: &SqlitePool) -> Result<bool, ErrorResponse> {
     sqlx::query_scalar::<_, i64>("SELECT enabled FROM web_auth_settings WHERE singleton=1")
         .fetch_optional(pool)
         .await
         .map(|v| v.unwrap_or(0) != 0)
-        .map_err(|_| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Authentication configuration unavailable",
-            )
-        })
+        .map_err(internal("Authentication configuration unavailable"))
 }
 pub(crate) async fn web_login_enabled(pool: &SqlitePool) -> bool {
     // A database error must never silently disable protection.
@@ -128,42 +95,91 @@ pub(crate) async fn session_member(
     pool: &SqlitePool,
     headers: &HeaderMap,
 ) -> Option<(String, access::MemberRole)> {
-    let id = member_for_session(pool, headers).await?;
-    let members = access::list_members(pool).await.ok()?;
-    let role = members
-        .into_iter()
-        .find(|m| m.id == id && m.status == "active")?
-        .role;
-    Some((id, role))
-}
-async fn member_for_session(pool: &SqlitePool, headers: &HeaderMap) -> Option<String> {
     let token = cookie_value(headers)?;
     if token.len() != 64 || !token.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    let member_id: Option<(String,)> = sqlx::query_as(
-        "SELECT s.member_id FROM web_sessions s JOIN team_members m ON m.id=s.member_id
+    let token_hash = hash(token);
+    let (id, role, last_seen): (String, String, i64) = sqlx::query_as(
+        "SELECT s.member_id, m.role, s.last_seen_at FROM web_sessions s
+         JOIN team_members m ON m.id=s.member_id
          WHERE s.token_hash=? AND s.revoked_at IS NULL AND m.status='active'
          AND s.expires_at > unixepoch() AND s.last_seen_at > unixepoch()-1800",
     )
-    .bind(hash(token))
+    .bind(&token_hash)
     .fetch_optional(pool)
     .await
-    .ok()?;
-    let id = member_id?.0;
-    let _ = sqlx::query("UPDATE web_sessions SET last_seen_at=unixepoch() WHERE token_hash=?")
-        .bind(hash(token))
-        .execute(pool)
-        .await;
-    Some(id)
+    .ok()??;
+    // The idle timeout counts in minutes, so one write a minute is enough;
+    // a write on every request competes for global.db's write lock.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    if now - last_seen >= LAST_SEEN_EVERY_SECS {
+        let _ = sqlx::query("UPDATE web_sessions SET last_seen_at=unixepoch() WHERE token_hash=?")
+            .bind(&token_hash)
+            .execute(pool)
+            .await;
+    }
+    let role = [
+        access::MemberRole::Owner,
+        access::MemberRole::Approver,
+        access::MemberRole::Admin,
+        access::MemberRole::Member,
+        access::MemberRole::Readonly,
+    ]
+    .into_iter()
+    .find(|r| r.as_str() == role)?;
+    Some((id, role))
+}
+/// How often a session's `last_seen_at` is written.
+const LAST_SEEN_EVERY_SECS: i64 = 60;
+async fn member_for_session(pool: &SqlitePool, headers: &HeaderMap) -> Option<String> {
+    session_member(pool, headers).await.map(|(id, _)| id)
+}
+/// The active member a sign-in identity names: an exact id first, then an
+/// email, then a display name.
+async fn resolve_identity<'c, E>(exec: E, identity: &str) -> Result<Option<String>, sqlx::Error>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
+{
+    // Display names are not unique: one that names more than one active
+    // member names nobody.
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT id, CASE WHEN id=? THEN 0 WHEN email=? THEN 1 ELSE 2 END AS rank
+         FROM team_members WHERE status='active'
+         AND (id=? OR email=? OR display_name=?)
+         ORDER BY rank, id LIMIT 2",
+    )
+    .bind(identity)
+    .bind(identity)
+    .bind(identity)
+    .bind(identity)
+    .bind(identity)
+    .fetch_all(exec)
+    .await?;
+    Ok(match rows.as_slice() {
+        [(id, rank), ..] if *rank < 2 => Some(id.clone()),
+        [(id, _)] => Some(id.clone()),
+        _ => None,
+    })
 }
 fn trusted_local_mode(hub: &WebHub) -> bool {
     // A TLS/public canonical origin can be proxied into a loopback listener.
     // That cannot act as proof of local Owner identity before sign-in.
     hub.local_only
-        && std::env::var("AX_WEB_AUTH_ORIGIN")
-            .ok()
-            .is_none_or(|configured| configured.starts_with("http://localhost:"))
+        && configured_origin_is_local(std::env::var("AX_WEB_AUTH_ORIGIN").ok().as_deref())
+}
+/// No `AX_WEB_AUTH_ORIGIN`, or one on a loopback host over plain http.
+fn configured_origin_is_local(configured: Option<&str>) -> bool {
+    configured.is_none_or(|configured| {
+        Url::parse(configured).is_ok_and(|url| url.scheme() == "http" && loopback_host(&url))
+    })
+}
+/// `localhost`, `127.0.0.1` or `[::1]`: the hosts a local origin may name.
+fn loopback_host(url: &Url) -> bool {
+    // `host_str` keeps the brackets of an IPv6 host and normalizes the rest.
+    matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
 }
 async fn require_recent_login(pool: &SqlitePool, headers: &HeaderMap) -> Result<(), ErrorResponse> {
     let token = cookie_value(headers).unwrap_or("");
@@ -174,7 +190,7 @@ async fn require_recent_login(pool: &SqlitePool, headers: &HeaderMap) -> Result<
     .bind(hash(token))
     .fetch_optional(pool)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Session unavailable"))?;
+    .map_err(internal("Session unavailable"))?;
     if recent.is_none() {
         return Err(err(
             StatusCode::FORBIDDEN,
@@ -202,16 +218,14 @@ async fn browser_member(
         return Ok(id);
     }
     // The person at this computer can set a password before any web session
-    // exists. The reverse proxy on this machine is that same person.
-    if password_owner_without_session(
-        hub.local_only,
-        proxied_browser(headers, peer, hub.port),
+    // exists.
+    if local_owner_can_manage_without_session(
         trusted_local_mode(hub),
         local_request(headers, peer, hub.port),
     ) {
         return access::list_members(pool)
             .await
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Members unavailable"))?
+            .map_err(internal("Members unavailable"))?
             .into_iter()
             .find(|m| m.role == access::MemberRole::Owner && m.status == "active")
             .map(|m| m.id)
@@ -225,7 +239,7 @@ async fn require_owner(pool: &SqlitePool, member_id: &str) -> Result<(), ErrorRe
             .bind(member_id)
             .fetch_optional(pool)
             .await
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Members unavailable"))?;
+            .map_err(internal("Members unavailable"))?;
     if owner.is_some_and(|(role,)| role == "owner") {
         Ok(())
     } else {
@@ -271,7 +285,7 @@ async fn establish(
     let token = fresh_secret();
     sqlx::query("INSERT INTO web_sessions (id,token_hash,member_id,expires_at) VALUES (?,?,?,unixepoch()+28800)")
         .bind(Uuid::new_v4().to_string()).bind(hash(&token)).bind(member_id).execute(pool).await
-        .map_err(|_|err(StatusCode::INTERNAL_SERVER_ERROR,"Cannot establish session"))?;
+        .map_err(internal("Cannot establish session"))?;
     Ok(cookie_response(
         serde_json::json!({"authenticated":true}),
         session_cookie(&token, secure),
@@ -307,6 +321,34 @@ fn page_origin(headers: &HeaderMap) -> Result<Url, ErrorResponse> {
     origin()
 }
 
+/// Whether the request's `Origin` is the page this server serves. That page
+/// is `AX_WEB_AUTH_ORIGIN` when set, else the request's own `Host` (checked
+/// by [`crate::request_guard::guard`]) over HTTPS, or over HTTP too unless a
+/// proxy reports HTTPS. The `Origin` value itself never decides what is
+/// trusted, so a sibling subdomain cannot pass.
+fn own_page_origin(headers: &HeaderMap, authority: Option<&str>) -> bool {
+    let Some(sent) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    if let Ok(value) = std::env::var("AX_WEB_AUTH_ORIGIN") {
+        return parse_origin(&value).is_ok_and(|url| sent == url.as_str().trim_end_matches('/'));
+    }
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or(authority)
+        .filter(|host| !host.is_empty())
+    else {
+        return false;
+    };
+    let https_proxy = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        == Some("https");
+    sent.eq_ignore_ascii_case(&format!("https://{host}"))
+        || (!https_proxy && sent.eq_ignore_ascii_case(&format!("http://{host}")))
+}
+
 fn origin() -> Result<Url, ErrorResponse> {
     let value =
         std::env::var("AX_WEB_AUTH_ORIGIN").unwrap_or_else(|_| "http://localhost:7070".to_string());
@@ -318,8 +360,7 @@ fn parse_origin(value: &str) -> Result<Url, ErrorResponse> {
         .map_err(|_| err(StatusCode::BAD_REQUEST, "Invalid AX_WEB_AUTH_ORIGIN"))?;
     let host = url.host_str().unwrap_or("");
     if host.is_empty()
-        || !(url.scheme() == "https"
-            || (url.scheme() == "http" && matches!(host, "localhost" | "127.0.0.1" | "::1")))
+        || !(url.scheme() == "https" || (url.scheme() == "http" && loopback_host(&url)))
     {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -335,12 +376,7 @@ fn webauthn(headers: &HeaderMap) -> Result<Webauthn, ErrorResponse> {
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "RP ID missing"))?;
     WebauthnBuilder::new(rp_id, &url)
         .and_then(|builder| builder.build())
-        .map_err(|_| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "WebAuthn configuration invalid",
-            )
-        })
+        .map_err(internal("WebAuthn configuration invalid"))
 }
 fn secure_origin(headers: &HeaderMap) -> bool {
     page_origin(headers).is_ok_and(|u| u.scheme() == "https")
@@ -349,9 +385,158 @@ fn passkey_ceremonies() -> &'static Mutex<HashMap<String, (Instant, Ceremony)>> 
     static STORE: OnceLock<Mutex<HashMap<String, (Instant, Ceremony)>>> = OnceLock::new();
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
-fn login_attempts() -> &'static Mutex<HashMap<String, (u32, Instant)>> {
-    static STORE: OnceLock<Mutex<HashMap<String, (u32, Instant)>>> = OnceLock::new();
-    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+/// How long a failed sign-in attempt counts against its keys.
+const ATTEMPT_WINDOW: Duration = Duration::from_secs(300);
+/// Attempts for one identity from one address within the window.
+const ATTEMPTS_PER_IDENTITY: u32 = 5;
+/// Attempts from one address within the window, whatever identity they name.
+/// Not applied to a reverse proxy or tunnel on this computer: all its clients
+/// share its address, so one client could lock everyone out.
+const ATTEMPTS_PER_ADDRESS: u32 = 30;
+/// Most keys tracked at once. When full, new attempts are refused.
+const MAX_TRACKED_KEYS: usize = 10_000;
+
+/// Sign-in attempt counters. An attempt is counted before the password is
+/// checked, so parallel requests cannot all pass the limit at once.
+#[derive(Default)]
+struct AttemptLimiter {
+    entries: HashMap<String, (u32, Instant)>,
+}
+
+impl AttemptLimiter {
+    fn prune(&mut self, now: Instant) {
+        self.entries
+            .retain(|_, (_, first)| now.saturating_duration_since(*first) < ATTEMPT_WINDOW);
+    }
+
+    fn count(&self, key: &str) -> u32 {
+        self.entries.get(key).map_or(0, |(count, _)| *count)
+    }
+
+    /// Counts one attempt against every `(key, limit)` pair, or against none
+    /// when any key is at its limit or the table is full.
+    fn reserve(&mut self, keys: &[(&str, u32)], now: Instant) -> bool {
+        self.prune(now);
+        if keys.iter().any(|(key, limit)| self.count(key) >= *limit) {
+            return false;
+        }
+        let new_keys = keys
+            .iter()
+            .filter(|(key, _)| !self.entries.contains_key(*key))
+            .count();
+        if self.entries.len() + new_keys > MAX_TRACKED_KEYS {
+            return false;
+        }
+        for (key, _) in keys {
+            self.entries.entry((*key).to_string()).or_insert((0, now)).0 += 1;
+        }
+        true
+    }
+
+    /// A successful sign-in clears its identity key and returns its attempt to
+    /// the address.
+    fn forgive(&mut self, identity_key: &str, address_key: Option<&str>) {
+        self.entries.remove(identity_key);
+        let Some(address_key) = address_key else {
+            return;
+        };
+        if let Some(entry) = self.entries.get_mut(address_key) {
+            entry.0 = entry.0.saturating_sub(1);
+            if entry.0 == 0 {
+                self.entries.remove(address_key);
+            }
+        }
+    }
+}
+
+fn login_attempts() -> &'static Mutex<AttemptLimiter> {
+    static STORE: OnceLock<Mutex<AttemptLimiter>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(AttemptLimiter::default()))
+}
+
+/// The rate-limit keys of one sign-in kind (`login` or `recovery`).
+struct AttemptKeys {
+    identity: String,
+    /// `None` for a reverse proxy or tunnel on this computer.
+    address: Option<String>,
+}
+
+impl AttemptKeys {
+    fn limits(&self) -> Vec<(&str, u32)> {
+        let mut limits = vec![(self.identity.as_str(), ATTEMPTS_PER_IDENTITY)];
+        if let Some(address) = &self.address {
+            limits.push((address.as_str(), ATTEMPTS_PER_ADDRESS));
+        }
+        limits
+    }
+}
+
+fn attempt_keys(kind: &str, peer: SocketAddr, headers: &HeaderMap, identity: &str) -> AttemptKeys {
+    let ip = peer.ip().to_canonical();
+    let proxied = crate::request_guard::peer_is_local_proxy(Some(peer), headers);
+    AttemptKeys {
+        identity: format!("{kind}:{ip}:{}", hash(identity)),
+        address: (!proxied).then(|| format!("{kind}-address:{ip}")),
+    }
+}
+
+async fn reserve_attempt(keys: &AttemptKeys) -> bool {
+    login_attempts()
+        .lock()
+        .await
+        .reserve(&keys.limits(), Instant::now())
+}
+
+async fn forgive_attempt(keys: &AttemptKeys) {
+    login_attempts()
+        .lock()
+        .await
+        .forgive(&keys.identity, keys.address.as_deref());
+}
+
+/// Argon2 work at once. Each run takes tens of milliseconds of CPU and about
+/// 19 MB, so a burst of sign-ins waits here instead of starving the server.
+fn hashing_slots() -> &'static tokio::sync::Semaphore {
+    static SLOTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    SLOTS.get_or_init(|| tokio::sync::Semaphore::new(4))
+}
+
+/// Runs Argon2 work on the blocking pool, a few at a time, so the async
+/// workers keep serving other requests.
+async fn run_argon2<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ErrorResponse> {
+    let failed = || err(StatusCode::INTERNAL_SERVER_ERROR, "Password check failed");
+    let _slot = hashing_slots().acquire().await.map_err(|_| failed())?;
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| failed())
+}
+
+/// Checks `password` against a stored Argon2 hash, or against the unusable
+/// dummy hash when `digest` is `None` so unknown identities take as long.
+async fn verify_password(password: String, digest: Option<String>) -> Result<bool, ErrorResponse> {
+    run_argon2(move || {
+        let digest = digest.as_deref().unwrap_or_else(|| dummy_password_hash());
+        PasswordHash::new(digest).ok().is_some_and(|parsed| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &parsed)
+                .is_ok()
+        })
+    })
+    .await
+}
+
+/// A new Argon2 hash of `password`.
+async fn hash_new_password(password: String) -> Result<String, ErrorResponse> {
+    run_argon2(move || {
+        let salt = SaltString::generate(&mut OsRng);
+        Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map(|hash| hash.to_string())
+    })
+    .await?
+    .map_err(internal("Password setup failed"))
 }
 fn dummy_password_hash() -> &'static str {
     static DUMMY: OnceLock<String> = OnceLock::new();
@@ -375,12 +560,31 @@ enum Ceremony {
 async fn store_challenge(ceremony: Ceremony) -> String {
     let id = fresh_secret();
     let mut map = passkey_ceremonies().lock().await;
-    map.retain(|_, (created, _)| created.elapsed() < Duration::from_secs(180));
-    if map.len() >= 1000 {
-        map.clear();
-    }
-    map.insert(id.clone(), (Instant::now(), ceremony));
+    insert_bounded(&mut map, id.clone(), ceremony, MAX_CEREMONIES);
     id
+}
+const MAX_CEREMONIES: usize = 1000;
+/// Adds one live ceremony, dropping expired ones first.
+fn insert_bounded<T>(
+    map: &mut std::collections::HashMap<String, (Instant, T)>,
+    id: String,
+    value: T,
+    cap: usize,
+) {
+    map.retain(|_, (created, _)| created.elapsed() < Duration::from_secs(180));
+    // Unauthenticated callers can fill the store; dropping everything would
+    // cancel the sign-ins of real users, so only the oldest ones go.
+    while map.len() >= cap {
+        let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, (created, _))| *created)
+            .map(|(id, _)| id.clone())
+        else {
+            break;
+        };
+        map.remove(&oldest);
+    }
+    map.insert(id, (Instant::now(), value));
 }
 async fn consume_challenge(id: &str) -> Option<Ceremony> {
     let (when, state) = passkey_ceremonies().lock().await.remove(id)?;
@@ -446,15 +650,14 @@ async fn session(headers: HeaderMap) -> Result<Json<serde_json::Value>, ErrorRes
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Sign in required"))?;
     let user = access::list_members(&pool)
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Members unavailable"))?
+        .map_err(internal("Members unavailable"))?
         .into_iter()
         .find(|m| m.id == id)
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Invalid session"))?;
-    let mut member = serde_json::to_value(&user)
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Members unavailable"))?;
+    let mut member = serde_json::to_value(&user).map_err(internal("Members unavailable"))?;
     let avatar = access::member_avatar(&pool, &id)
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Members unavailable"))?;
+        .map_err(internal("Members unavailable"))?;
     member["avatar"] = serde_json::json!(avatar);
     Ok(Json(
         serde_json::json!({"authenticated":true,"member":member}),
@@ -470,7 +673,7 @@ async fn setup(
     if enabled(&pool).await? {
         return Err(err(StatusCode::FORBIDDEN, "Already enabled"));
     }
-    if hub.readonly || !hub.local_only || !served_operator(&headers, peer, hub.port) {
+    if hub.readonly || !hub.local_only || !local_request(&headers, peer, hub.port) {
         return Err(err(StatusCode::FORBIDDEN, "Local Owner required"));
     }
     if body.password.len() < 12 || body.password.len() > 1024 {
@@ -481,15 +684,11 @@ async fn setup(
     }
     let owner = access::list_members(&pool)
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Members unavailable"))?
+        .map_err(internal("Members unavailable"))?
         .into_iter()
         .find(|m| m.role == access::MemberRole::Owner && m.status == "active")
         .ok_or_else(|| err(StatusCode::FORBIDDEN, "Owner required"))?;
-    let salt = SaltString::generate(&mut OsRng);
-    let verifier = Argon2::default()
-        .hash_password(body.password.as_bytes(), &salt)
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Password setup failed"))?
-        .to_string();
+    let verifier = hash_new_password(body.password).await?;
     sqlx::query(
         "INSERT INTO web_password_credentials(member_id,password_hash) VALUES (?,?)
                  ON CONFLICT(member_id) DO UPDATE SET password_hash=excluded.password_hash",
@@ -498,7 +697,7 @@ async fn setup(
     .bind(verifier)
     .execute(&pool)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Password setup failed"))?;
+    .map_err(internal("Password setup failed"))?;
     Ok(Json(
         serde_json::json!({"configured":true,"member_id":owner.id}),
     ))
@@ -516,7 +715,7 @@ async fn configure(
     let current = enabled(&pool).await?;
     let actor = browser_member(&pool, &headers, peer, &hub).await?;
     require_owner(&pool, &actor).await?;
-    if !hub.local_only || !served_operator(&headers, peer, hub.port) {
+    if !hub.local_only || !local_request(&headers, peer, hub.port) {
         return Err(err(
             StatusCode::FORBIDDEN,
             "Change authentication only at local Command Center",
@@ -528,19 +727,14 @@ async fn configure(
             "SELECT COUNT(*) FROM web_password_credentials w JOIN team_members m ON m.id=w.member_id
              WHERE m.role='owner' AND m.status='active'"
         ).fetch_one(&pool).await
-            .map_err(|_|err(StatusCode::INTERNAL_SERVER_ERROR,"Owner credentials unavailable"))?;
+            .map_err(internal("Owner credentials unavailable"))?;
         let keys: (i64,) = sqlx::query_as(
             "SELECT COUNT(*) FROM web_passkeys p JOIN team_members m ON m.id=p.member_id
              WHERE m.role='owner' AND m.status='active' AND p.revoked_at IS NULL",
         )
         .fetch_one(&pool)
         .await
-        .map_err(|_| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Owner passkeys unavailable",
-            )
-        })?;
+        .map_err(internal("Owner passkeys unavailable"))?;
         if count.0 + keys.0 == 0 {
             return Err(err(
                 StatusCode::CONFLICT,
@@ -557,7 +751,7 @@ async fn configure(
         .bind(hash(cookie_value(&headers).unwrap_or("")))
         .fetch_optional(&pool)
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Session unavailable"))?;
+        .map_err(internal("Session unavailable"))?;
         if recent.is_none() {
             return Err(err(
                 StatusCode::FORBIDDEN,
@@ -565,12 +759,10 @@ async fn configure(
             ));
         }
     }
-    let mut transaction = pool.begin().await.map_err(|_| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Cannot update authentication",
-        )
-    })?;
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(internal("Cannot update authentication"))?;
     sqlx::query(
         "INSERT INTO web_auth_settings(singleton,enabled) VALUES (1,?)
                  ON CONFLICT(singleton) DO UPDATE SET enabled=excluded.enabled",
@@ -578,32 +770,27 @@ async fn configure(
     .bind(body.enabled)
     .execute(&mut *transaction)
     .await
-    .map_err(|_| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Cannot update authentication",
-        )
-    })?;
+    .map_err(internal("Cannot update authentication"))?;
     sqlx::query("UPDATE web_sessions SET revoked_at=unixepoch() WHERE revoked_at IS NULL")
         .execute(&mut *transaction)
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Cannot revoke sessions"))?;
-    transaction.commit().await.map_err(|_| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Cannot finalize authentication change",
+        .map_err(internal("Cannot revoke sessions"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(internal("Cannot finalize authentication change"))?;
+    log_audit(
+        access::audit(
+            &pool,
+            Some(&actor),
+            None,
+            "web_auth.config_updated",
+            "installation",
+            "1",
+            &serde_json::json!({"enabled":body.enabled}),
         )
-    })?;
-    let _ = access::audit(
-        &pool,
-        Some(&actor),
-        None,
-        "web_auth.config_updated",
-        "installation",
-        "1",
-        &serde_json::json!({"enabled":body.enabled}),
-    )
-    .await;
+        .await,
+    );
     Ok(Json(serde_json::json!({"enabled":body.enabled})))
 }
 async fn password_login(
@@ -619,51 +806,33 @@ async fn password_login(
     if identity.is_empty() || body.password.len() > 1024 {
         return Err(err(StatusCode::UNAUTHORIZED, PUBLIC_LOGIN_DENIED));
     }
-    let limit_key = format!("{}:{}", peer.ip(), hash(identity));
-    {
-        let attempts = login_attempts().lock().await;
-        if attempts
-            .get(&limit_key)
-            .is_some_and(|(count, first)| *count >= 5 && first.elapsed() < Duration::from_secs(300))
-        {
-            return Err(err(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many login attempts",
-            ));
-        }
+    let keys = attempt_keys("login", peer, &headers, identity);
+    if !reserve_attempt(&keys).await {
+        return Err(err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many login attempts",
+        ));
     }
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT m.id, c.password_hash FROM team_members m
-         JOIN web_password_credentials c ON c.member_id=m.id
-         WHERE m.status='active' AND (m.id=? OR m.email=? OR m.display_name=?) LIMIT 1",
-    )
-    .bind(identity)
-    .bind(identity)
-    .bind(identity)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Sign-in unavailable"))?;
+    let member = resolve_identity(&pool, identity)
+        .await
+        .map_err(internal("Sign-in unavailable"))?;
+    let row: Option<(String, String)> = match member {
+        Some(id) => sqlx::query_as(
+            "SELECT member_id, password_hash FROM web_password_credentials WHERE member_id=?",
+        )
+        .bind(id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(internal("Sign-in unavailable"))?,
+        None => None,
+    };
     // Always run Argon2, even for unknown identities, to avoid timing
     // differences that disclose account existence.
-    let digest = row
-        .as_ref()
-        .map(|(_, hash)| hash.as_str())
-        .unwrap_or_else(|| dummy_password_hash());
-    let valid = PasswordHash::new(digest).ok().is_some_and(|parsed| {
-        Argon2::default()
-            .verify_password(body.password.as_bytes(), &parsed)
-            .is_ok()
-    });
-    if !valid {
-        let mut attempts = login_attempts().lock().await;
-        let entry = attempts.entry(limit_key).or_insert((0, Instant::now()));
-        if entry.1.elapsed() >= Duration::from_secs(300) {
-            *entry = (0, Instant::now());
-        }
-        entry.0 += 1;
+    let digest = row.as_ref().map(|(_, hash)| hash.clone());
+    if !verify_password(body.password, digest).await? {
         return Err(err(StatusCode::UNAUTHORIZED, PUBLIC_LOGIN_DENIED));
     }
-    login_attempts().lock().await.remove(&limit_key);
+    forgive_attempt(&keys).await;
     establish(
         &pool,
         &row.expect("valid account has a password").0,
@@ -692,7 +861,6 @@ async fn user_password(
         .get(header::ORIGIN)
         .and_then(|value| value.to_str().ok());
     let trusted = local_request(&headers, peer, hub.port)
-        || proxied_browser(&headers, peer, hub.port)
         || origin().is_ok_and(|url| req_origin == Some(url.as_str().trim_end_matches('/')));
     if !trusted {
         return Err(err(StatusCode::FORBIDDEN, "Untrusted request origin"));
@@ -708,19 +876,15 @@ async fn user_password(
             .bind(&target)
             .fetch_optional(&pool)
             .await
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "User lookup failed"))?;
+            .map_err(internal("User lookup failed"))?;
     if exists.is_none() {
         return Err(err(StatusCode::NOT_FOUND, "Active user not found"));
     }
-    let salt = SaltString::generate(&mut OsRng);
-    let verifier = Argon2::default()
-        .hash_password(body.password.as_bytes(), &salt)
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Password setup failed"))?
-        .to_string();
+    let verifier = hash_new_password(body.password).await?;
     let mut tx = pool
         .begin()
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Password update failed"))?;
+        .map_err(internal("Password update failed"))?;
     sqlx::query(
         "INSERT INTO web_password_credentials(member_id,password_hash) VALUES (?,?)
          ON CONFLICT(member_id) DO UPDATE SET password_hash=excluded.password_hash",
@@ -729,27 +893,29 @@ async fn user_password(
     .bind(verifier)
     .execute(&mut *tx)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Password update failed"))?;
+    .map_err(internal("Password update failed"))?;
     sqlx::query(
         "UPDATE web_sessions SET revoked_at=unixepoch() WHERE member_id=? AND revoked_at IS NULL",
     )
     .bind(&target)
     .execute(&mut *tx)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Sessions unavailable"))?;
+    .map_err(internal("Sessions unavailable"))?;
     tx.commit()
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Password update failed"))?;
-    let _ = access::audit(
-        &pool,
-        Some(&actor),
-        None,
-        "web_auth.password_reset",
-        "member",
-        &target,
-        &serde_json::json!({}),
-    )
-    .await;
+        .map_err(internal("Password update failed"))?;
+    log_audit(
+        access::audit(
+            &pool,
+            Some(&actor),
+            None,
+            "web_auth.password_reset",
+            "member",
+            &target,
+            &serde_json::json!({}),
+        )
+        .await,
+    );
     Ok(Json(serde_json::json!({"updated":true})))
 }
 #[derive(Deserialize)]
@@ -773,14 +939,14 @@ async fn list_sessions(
     .bind(member)
     .fetch_all(&pool)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Sessions unavailable"))?;
+    .map_err(internal("Sessions unavailable"))?;
     let current_hash = hash(cookie_value(&headers).unwrap_or(""));
     let current_id: Option<(String,)> =
         sqlx::query_as("SELECT id FROM web_sessions WHERE token_hash=? AND revoked_at IS NULL")
             .bind(current_hash)
             .fetch_optional(&pool)
             .await
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Sessions unavailable"))?;
+            .map_err(internal("Sessions unavailable"))?;
     let active = current_id.map(|(id,)| id);
     Ok(Json(serde_json::json!({"sessions":rows.into_iter()
         .map(|(id,created_at,last_seen_at,expires_at)|serde_json::json!({
@@ -805,20 +971,22 @@ async fn revoke_session(
     .bind(&actor)
     .execute(&pool)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Cannot revoke session"))?;
+    .map_err(internal("Cannot revoke session"))?;
     if result.rows_affected() == 0 {
         return Err(err(StatusCode::NOT_FOUND, "Session unavailable"));
     }
-    let _ = access::audit(
-        &pool,
-        Some(&actor),
-        None,
-        "web_auth.session_revoked",
-        "web_session",
-        &id,
-        &serde_json::json!({}),
-    )
-    .await;
+    log_audit(
+        access::audit(
+            &pool,
+            Some(&actor),
+            None,
+            "web_auth.session_revoked",
+            "web_session",
+            &id,
+            &serde_json::json!({}),
+        )
+        .await,
+    );
     Ok(Json(serde_json::json!({"revoked":true})))
 }
 async fn rotate_recovery(
@@ -829,22 +997,15 @@ async fn rotate_recovery(
     let pool = db().await?;
     let actor = browser_member(&pool, &headers, peer, &hub).await?;
     require_recent_if_enabled(&pool, &headers).await?;
-    let mut tx = pool.begin().await.map_err(|_| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Recovery storage unavailable",
-        )
-    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(internal("Recovery storage unavailable"))?;
     sqlx::query("DELETE FROM web_recovery_codes WHERE member_id=?")
         .bind(&actor)
         .execute(&mut *tx)
         .await
-        .map_err(|_| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Recovery storage unavailable",
-            )
-        })?;
+        .map_err(internal("Recovery storage unavailable"))?;
     let mut codes = Vec::with_capacity(10);
     for _ in 0..10 {
         let code = format!("axr-{}", fresh_secret());
@@ -853,30 +1014,24 @@ async fn rotate_recovery(
             .bind(hash(&code))
             .execute(&mut *tx)
             .await
-            .map_err(|_| {
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Recovery storage unavailable",
-                )
-            })?;
+            .map_err(internal("Recovery storage unavailable"))?;
         codes.push(code);
     }
-    tx.commit().await.map_err(|_| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Recovery storage unavailable",
+    tx.commit()
+        .await
+        .map_err(internal("Recovery storage unavailable"))?;
+    log_audit(
+        access::audit(
+            &pool,
+            Some(&actor),
+            None,
+            "web_auth.recovery_rotated",
+            "member",
+            &actor,
+            &serde_json::json!({"count":10}),
         )
-    })?;
-    let _ = access::audit(
-        &pool,
-        Some(&actor),
-        None,
-        "web_auth.recovery_rotated",
-        "member",
-        &actor,
-        &serde_json::json!({"count":10}),
-    )
-    .await;
+        .await,
+    );
     Ok(Json(serde_json::json!({"codes":codes})))
 }
 async fn recover_login(
@@ -892,31 +1047,19 @@ async fn recover_login(
     if !body.code.starts_with("axr-") || body.code.len() > 100 || identity.is_empty() {
         return Err(err(StatusCode::UNAUTHORIZED, PUBLIC_RECOVERY_DENIED));
     }
-    let limit_key = format!("recovery:{}:{}", peer.ip(), hash(identity));
-    {
-        let attempts = login_attempts().lock().await;
-        if attempts
-            .get(&limit_key)
-            .is_some_and(|(count, since)| *count >= 5 && since.elapsed() < Duration::from_secs(300))
-        {
-            return Err(err(StatusCode::TOO_MANY_REQUESTS, "Too many attempts"));
-        }
+    let keys = attempt_keys("recovery", peer, &headers, identity);
+    if !reserve_attempt(&keys).await {
+        return Err(err(StatusCode::TOO_MANY_REQUESTS, "Too many attempts"));
     }
     let verifier = hash(&body.code);
     let mut tx = pool
         .begin()
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Recovery unavailable"))?;
-    let member: Option<(String,)> = sqlx::query_as(
-        "SELECT id FROM team_members WHERE status='active'
-         AND (id=? OR email=? OR display_name=?) LIMIT 1",
-    )
-    .bind(identity)
-    .bind(identity)
-    .bind(identity)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Recovery unavailable"))?;
+        .map_err(internal("Recovery unavailable"))?;
+    let member: Option<(String,)> = resolve_identity(&mut *tx, identity)
+        .await
+        .map_err(internal("Recovery unavailable"))?
+        .map(|id| (id,));
     let code_holder: Option<(String,)> = sqlx::query_as(
         "SELECT member_id FROM web_recovery_codes
          WHERE verifier=? AND consumed_at IS NULL LIMIT 1",
@@ -924,18 +1067,10 @@ async fn recover_login(
     .bind(&verifier)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Recovery unavailable"))?;
+    .map_err(internal("Recovery unavailable"))?;
     let member_id = match (member, code_holder) {
         (Some((id,)), Some((code_member,))) if id == code_member => id,
-        _ => {
-            let mut attempts = login_attempts().lock().await;
-            let attempt = attempts.entry(limit_key).or_insert((0, Instant::now()));
-            if attempt.1.elapsed() >= Duration::from_secs(300) {
-                *attempt = (0, Instant::now());
-            }
-            attempt.0 += 1;
-            return Err(err(StatusCode::UNAUTHORIZED, PUBLIC_RECOVERY_DENIED));
-        }
+        _ => return Err(err(StatusCode::UNAUTHORIZED, PUBLIC_RECOVERY_DENIED)),
     };
     let updated = sqlx::query(
         "UPDATE web_recovery_codes SET consumed_at=unixepoch()
@@ -945,23 +1080,26 @@ async fn recover_login(
     .bind(&verifier)
     .execute(&mut *tx)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Recovery unavailable"))?;
+    .map_err(internal("Recovery unavailable"))?;
     if updated.rows_affected() != 1 {
         return Err(err(StatusCode::UNAUTHORIZED, PUBLIC_RECOVERY_DENIED));
     }
     tx.commit()
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Recovery unavailable"))?;
-    let _ = access::audit(
-        &pool,
-        Some(&member_id),
-        None,
-        "web_auth.recovery_used",
-        "member",
-        &member_id,
-        &serde_json::json!({}),
-    )
-    .await;
+        .map_err(internal("Recovery unavailable"))?;
+    log_audit(
+        access::audit(
+            &pool,
+            Some(&member_id),
+            None,
+            "web_auth.recovery_used",
+            "member",
+            &member_id,
+            &serde_json::json!({}),
+        )
+        .await,
+    );
+    forgive_attempt(&keys).await;
     establish(&pool, &member_id, &headers, secure_origin(&headers)).await
 }
 async fn logout(headers: HeaderMap) -> Result<Response, ErrorResponse> {
@@ -971,7 +1109,7 @@ async fn logout(headers: HeaderMap) -> Result<Response, ErrorResponse> {
             .bind(hash(token))
             .execute(&pool)
             .await
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Logout failed"))?;
+            .map_err(internal("Logout failed"))?;
     }
     Ok(cookie_response(
         serde_json::json!({"authenticated":false}),
@@ -988,7 +1126,7 @@ async fn passkeys(
     let rows: Vec<(String,String,String,Option<i64>)> = sqlx::query_as(
         "SELECT id,label,created_at,revoked_at FROM web_passkeys WHERE member_id=? ORDER BY created_at"
     ).bind(actor).fetch_all(&pool).await
-        .map_err(|_|err(StatusCode::INTERNAL_SERVER_ERROR,"Passkeys unavailable"))?;
+        .map_err(internal("Passkeys unavailable"))?;
     Ok(Json(
         serde_json::json!({"passkeys":rows.into_iter().map(|(id,label,created_at,revoked_at)|
         serde_json::json!({"id":id,"label":label,"created_at":created_at,"revoked":revoked_at.is_some()})).collect::<Vec<_>>()}),
@@ -1004,7 +1142,7 @@ async fn register_start(
     require_recent_if_enabled(&pool, &headers).await?;
     let user = access::list_members(&pool)
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Members unavailable"))?
+        .map_err(internal("Members unavailable"))?
         .into_iter()
         .find(|m| m.id == actor)
         .ok_or_else(|| err(StatusCode::FORBIDDEN, "Unknown user"))?;
@@ -1060,24 +1198,23 @@ async fn register_finish(
     .bind(&id)
     .bind(&actor)
     .bind(URL_SAFE_NO_PAD.encode(passkey.cred_id()))
-    .bind(
-        serde_json::to_string(&passkey)
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Passkey storage failed"))?,
-    )
+    .bind(serde_json::to_string(&passkey).map_err(internal("Passkey storage failed"))?)
     .bind("Passkey")
     .execute(&pool)
     .await
     .map_err(|_| err(StatusCode::CONFLICT, "Passkey already registered"))?;
-    let _ = access::audit(
-        &pool,
-        Some(&actor),
-        None,
-        "web_auth.passkey_added",
-        "passkey",
-        &id,
-        &serde_json::json!({}),
-    )
-    .await;
+    log_audit(
+        access::audit(
+            &pool,
+            Some(&actor),
+            None,
+            "web_auth.passkey_added",
+            "passkey",
+            &id,
+            &serde_json::json!({}),
+        )
+        .await,
+    );
     Ok(Json(serde_json::json!({"id":id,"created":true})))
 }
 fn discoverable_challenge(mut options: RequestChallengeResponse) -> serde_json::Value {
@@ -1136,16 +1273,11 @@ async fn auth_finish(
             .bind(&id)
             .fetch_optional(&pool)
             .await
-            .map_err(|_| {
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Credential lookup failed",
-                )
-            })?;
+            .map_err(internal("Credential lookup failed"))?;
             let (record_id, json, member_id) =
                 stored.ok_or_else(|| err(StatusCode::UNAUTHORIZED, "No available passkey"))?;
-            let passkey: Passkey = serde_json::from_str(&json)
-                .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Stored key malformed"))?;
+            let passkey: Passkey =
+                serde_json::from_str(&json).map_err(internal("Stored key malformed"))?;
             let verified = webauthn(&headers)?
                 .finish_discoverable_authentication(
                     &credential,
@@ -1169,14 +1301,11 @@ async fn auth_finish(
         return Err(err(StatusCode::UNAUTHORIZED, "Passkey identity mismatch"));
     }
     sqlx::query("UPDATE web_passkeys SET credential_json=?,last_used_at=unixepoch() WHERE id=?")
-        .bind(
-            serde_json::to_string(&passkey)
-                .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Cannot update passkey"))?,
-        )
+        .bind(serde_json::to_string(&passkey).map_err(internal("Cannot update passkey"))?)
         .bind(record_id)
         .execute(&pool)
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Cannot update passkey"))?;
+        .map_err(internal("Cannot update passkey"))?;
     establish(&pool, &member_id, &headers, secure_origin(&headers)).await
 }
 /// Atomically revoke an authenticator only if the last active Owner keeps
@@ -1206,7 +1335,7 @@ async fn revoke_passkey_in_db(
     .bind(id)
     .execute(pool)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Cannot revoke passkey"))?;
+    .map_err(internal("Cannot revoke passkey"))?;
     Ok(result.rows_affected() == 1)
 }
 async fn remove_key(
@@ -1224,16 +1353,18 @@ async fn remove_key(
             "Passkey not found or final Owner login method",
         ));
     }
-    let _ = access::audit(
-        &pool,
-        Some(&actor),
-        None,
-        "web_auth.passkey_revoked",
-        "passkey",
-        &id,
-        &serde_json::json!({}),
-    )
-    .await;
+    log_audit(
+        access::audit(
+            &pool,
+            Some(&actor),
+            None,
+            "web_auth.passkey_revoked",
+            "passkey",
+            &id,
+            &serde_json::json!({}),
+        )
+        .await,
+    );
     Ok(Json(serde_json::json!({"revoked":true})))
 }
 async fn rename_key(
@@ -1256,7 +1387,7 @@ async fn rename_key(
     .bind(actor)
     .execute(&pool)
     .await
-    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Cannot rename passkey"))?;
+    .map_err(internal("Cannot rename passkey"))?;
     if result.rows_affected() != 1 {
         return Err(err(StatusCode::NOT_FOUND, "Passkey not found"));
     }
@@ -1277,7 +1408,7 @@ async fn save_avatar(
     };
     access::set_member_avatar(&pool, &id, image)
         .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Cannot save photo"))?;
+        .map_err(internal("Cannot save photo"))?;
     Ok(Json(serde_json::json!({"saved": true})))
 }
 
@@ -1299,7 +1430,6 @@ fn excluded(path: &str) -> bool {
         || path.starts_with("/api/web-auth/users/")
         || path == "/api/web-auth/passkeys"
         || path.starts_with("/api/web-auth/passkeys/")
-        || path.starts_with("/api/auth/")
         || path.starts_with("/mcp")
         || path.starts_with("/api/share")
 }
@@ -1313,6 +1443,24 @@ fn is_vault_path(path: &str) -> bool {
         || path.starts_with("/api/dav/")
 }
 pub async fn gate(State(hub): State<WebHub>, mut req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    // All JSON data routes require the gate. The static SPA shell itself can
+    // load to display a login without exposing any indexed project data, so
+    // it is served before any database work and even when global.db is down.
+    if excluded(path) || (!is_vault_path(path) && !path.starts_with("/api/") && path != "/api") {
+        return next.run(req).await;
+    }
+    // Client credentials (`axc_`) are not browser sessions. The share-token
+    // middleware inside this gate authenticates them and applies their scopes
+    // (`http_scope`), whether or not web login is on.
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| value.starts_with("Bearer axc_"));
+    if bearer && path.starts_with("/api/") {
+        return next.run(req).await;
+    }
     let pool = match db().await {
         Ok(pool) => pool,
         Err((s, j)) => return (s, j).into_response(),
@@ -1321,26 +1469,6 @@ pub async fn gate(State(hub): State<WebHub>, mut req: Request, next: Next) -> Re
         Ok(value) => value,
         Err((s, j)) => return (s, j).into_response(),
     };
-    let path = req.uri().path();
-    // All JSON data routes require the gate. The static SPA shell itself can
-    // load to display a login without exposing any indexed project data.
-    if excluded(path) || (!is_vault_path(path) && !path.starts_with("/api/") && path != "/api") {
-        // Static SPA assets and its unauthenticated login shell contain no user data;
-        // every data API remains behind the server-side gate.
-        return next.run(req).await;
-    }
-    // Machine bearer clients keep scope checks in their dedicated resource routers.
-    let bearer = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|value| value.starts_with("Bearer axc_"));
-    if bearer && path.starts_with("/api/access/") {
-        return next.run(req).await;
-    }
-    if bearer && path.starts_with("/api/") && !active {
-        return next.run(req).await;
-    }
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -1360,22 +1488,15 @@ pub async fn gate(State(hub): State<WebHub>, mut req: Request, next: Next) -> Re
     {
         return next.run(req).await;
     }
-    let Some(member_id) = member_for_session(&pool, req.headers()).await else {
+    let Some((member_id, role)) = session_member(&pool, req.headers()).await else {
         return err(StatusCode::UNAUTHORIZED, "Sign in required").into_response();
     };
     if req.method() != Method::GET && req.method() != Method::HEAD {
-        let expected = page_origin(req.headers()).ok();
-        let req_origin = req
-            .headers()
-            .get(header::ORIGIN)
-            .and_then(|v| v.to_str().ok());
-        // Reject cross-site mutations. Require an exact Origin from modern browsers.
-        // Local command center accepts either loopback spelling for non-WebAuthn endpoints.
+        // Reject mutations from any other page, same-site ones included.
+        // The local Command Center accepts either loopback spelling.
         let local_origin = peer.is_some_and(|addr| local_request(req.headers(), addr, hub.port));
         if !local_origin
-            && expected
-                .as_ref()
-                .is_none_or(|url| req_origin != Some(url.as_str().trim_end_matches('/')))
+            && !own_page_origin(req.headers(), req.uri().authority().map(|a| a.as_str()))
         {
             return err(StatusCode::FORBIDDEN, "Untrusted request origin").into_response();
         }
@@ -1383,10 +1504,15 @@ pub async fn gate(State(hub): State<WebHub>, mut req: Request, next: Next) -> Re
     // Coarse Command Center permissions are enforced here before resource-level ACLs.
     // All write operations require a writable human role, and management APIs
     // require Admin or Owner. Client token scopes remain independent.
-    let Some((_, role)) = session_member(&pool, req.headers()).await else {
-        return err(StatusCode::UNAUTHORIZED, "Sign in required").into_response();
-    };
-    let admin_path = path.starts_with("/api/remote-mcp/")
+    // Routes that act on this computer (agent CLIs and their terminal,
+    // language servers, OS drive mounts, sign-in setup) are management too.
+    let admin_path = path == "/api/agent"
+        || path.starts_with("/api/agent/")
+        || path.starts_with("/api/lsp/")
+        || path == "/api/dav/mount"
+        || path.starts_with("/api/dav/mount/")
+        || path.starts_with("/api/auth/microsoft")
+        || path.starts_with("/api/remote-mcp/")
         || path.starts_with("/api/access/")
         || path.starts_with("/api/ops/")
         || path.starts_with("/api/ship/")
@@ -1398,13 +1524,24 @@ pub async fn gate(State(hub): State<WebHub>, mut req: Request, next: Next) -> Re
     if admin_path && !role.permits("admin:team") {
         return err(StatusCode::FORBIDDEN, "Administrative role required").into_response();
     }
-    if req.method() != Method::GET && req.method() != Method::HEAD && !role.permits("memory:write")
-    {
+    // A WebSocket opens with GET but carries a live session that can change
+    // things, so it counts as a write.
+    let websocket = req
+        .headers()
+        .get(header::UPGRADE)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let write = websocket || (req.method() != Method::GET && req.method() != Method::HEAD);
+    if write && !role.permits("memory:write") {
         return err(StatusCode::FORBIDDEN, "Write permission required").into_response();
     }
     req.extensions_mut().insert(member_id);
+    req.extensions_mut().insert(SignedIn);
     next.run(req).await
 }
+
+/// Set by [`gate`] on a request that passed web sign-in and its role rules.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SignedIn;
 async fn no_store(req: Request, next: Next) -> Response {
     let mut response = next.run(req).await;
     response
@@ -1441,10 +1578,204 @@ pub fn router(hub: WebHub) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_loopback_origin_counts_as_local() {
+        assert!(configured_origin_is_local(None));
+        for origin in [
+            "http://localhost:7070",
+            "http://127.0.0.1:7070",
+            "http://[::1]:7070",
+        ] {
+            assert!(configured_origin_is_local(Some(origin)), "{origin}");
+            assert!(parse_origin(origin).is_ok(), "{origin}");
+        }
+        for origin in [
+            "https://ax.example.com",
+            "http://example.com:7070",
+            "http://localhost.example.com:7070",
+            "https://localhost:7070",
+            "not a url",
+        ] {
+            assert!(!configured_origin_is_local(Some(origin)), "{origin}");
+        }
+    }
+
+    #[test]
+    fn a_full_ceremony_store_drops_only_the_oldest() {
+        let mut map = HashMap::new();
+        for n in 0..3u32 {
+            insert_bounded(&mut map, format!("c{n}"), n, 3);
+        }
+        insert_bounded(&mut map, "c3".into(), 3, 3);
+        assert_eq!(map.len(), 3);
+        assert!(!map.contains_key("c0"), "the oldest ceremony goes");
+        for id in ["c1", "c2", "c3"] {
+            assert!(map.contains_key(id), "{id} was dropped");
+        }
+    }
+
+    async fn auth_pool() -> (tempfile::TempDir, SqlitePool) {
+        let directory = tempfile::tempdir().unwrap();
+        let pool = ax_global_db::open_and_init(&directory.path().join("auth.db"))
+            .await
+            .unwrap();
+        (directory, pool)
+    }
+
+    #[tokio::test]
+    async fn sign_in_identity_prefers_id_then_email_and_refuses_a_shared_display_name() {
+        let (_dir, pool) = auth_pool().await;
+        access::bootstrap_owner(&pool, "owner", "Owner", Some("owner@example.com"))
+            .await
+            .unwrap();
+        // Another member whose display name is the owner's email and id.
+        access::create_member(
+            &pool,
+            "m1",
+            "owner@example.com",
+            None,
+            access::MemberRole::Member,
+        )
+        .await
+        .unwrap();
+        access::create_member(&pool, "m2", "owner", None, access::MemberRole::Member)
+            .await
+            .unwrap();
+        access::create_member(&pool, "m3", "Sam", None, access::MemberRole::Member)
+            .await
+            .unwrap();
+        access::create_member(&pool, "m4", "Sam", None, access::MemberRole::Member)
+            .await
+            .unwrap();
+        for _ in 0..5 {
+            assert_eq!(
+                resolve_identity(&pool, "owner@example.com")
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some("owner")
+            );
+            assert_eq!(
+                resolve_identity(&pool, "owner").await.unwrap().as_deref(),
+                Some("owner")
+            );
+        }
+        assert_eq!(resolve_identity(&pool, "Sam").await.unwrap(), None);
+        assert_eq!(
+            resolve_identity(&pool, "m3").await.unwrap().as_deref(),
+            Some("m3")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_lookup_writes_last_seen_at_most_once_a_minute() {
+        let (_dir, pool) = auth_pool().await;
+        access::bootstrap_owner(&pool, "owner", "Owner", None)
+            .await
+            .unwrap();
+        let token = "a".repeat(64);
+        sqlx::query(
+            "INSERT INTO web_sessions (id,token_hash,member_id,expires_at,last_seen_at)
+             VALUES ('s1',?,'owner',unixepoch()+3600,unixepoch()-30)",
+        )
+        .bind(hash(&token))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("ax_web_session={token}").parse().unwrap(),
+        );
+        let seen = || async {
+            sqlx::query_scalar::<_, i64>("SELECT last_seen_at FROM web_sessions WHERE id='s1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let before = seen().await;
+        let (id, role) = session_member(&pool, &headers).await.expect("signed in");
+        assert_eq!((id.as_str(), role), ("owner", access::MemberRole::Owner));
+        assert_eq!(seen().await, before, "a fresh session is not rewritten");
+        sqlx::query("UPDATE web_sessions SET last_seen_at=unixepoch()-120")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stale = seen().await;
+        session_member(&pool, &headers).await.expect("signed in");
+        assert!(seen().await > stale, "an older session is refreshed");
+    }
+    #[test]
+    fn attempts_older_than_the_window_are_dropped() {
+        let mut limiter = AttemptLimiter::default();
+        let start = Instant::now();
+        for n in 0..100 {
+            let key = format!("login:198.51.100.1:{n}");
+            assert!(limiter.reserve(&[(&key, 5)], start));
+        }
+        assert_eq!(limiter.entries.len(), 100);
+        let later = start + ATTEMPT_WINDOW + Duration::from_secs(1);
+        assert!(limiter.reserve(&[("login:198.51.100.2:x", 5)], later));
+        assert_eq!(limiter.entries.len(), 1, "expired keys are pruned");
+    }
+
+    #[test]
+    fn a_full_table_refuses_new_keys_but_not_known_ones() {
+        let mut limiter = AttemptLimiter::default();
+        let now = Instant::now();
+        for n in 0..MAX_TRACKED_KEYS {
+            limiter.entries.insert(format!("k{n}"), (1, now));
+        }
+        assert!(!limiter.reserve(&[("new", 5)], now));
+        assert!(limiter.reserve(&[("k1", 5)], now));
+        assert_eq!(limiter.entries.len(), MAX_TRACKED_KEYS);
+    }
+
+    #[test]
+    fn a_limited_key_counts_nothing_and_success_forgives() {
+        let mut limiter = AttemptLimiter::default();
+        let now = Instant::now();
+        for _ in 0..5 {
+            assert!(limiter.reserve(&[("id", 5), ("ip", 30)], now));
+        }
+        assert!(!limiter.reserve(&[("id", 5), ("ip", 30)], now));
+        assert_eq!(limiter.count("ip"), 5, "a refused attempt is not counted");
+        limiter.forgive("id", Some("ip"));
+        assert_eq!(limiter.count("id"), 0);
+        assert_eq!(limiter.count("ip"), 4);
+    }
+
+    /// Behind a tunnel every visitor arrives from 127.0.0.1. Failures under
+    /// many identities must not lock sign-in for a different identity.
+    #[test]
+    fn failures_through_a_local_proxy_do_not_block_other_identities() {
+        let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        let mut proxied = HeaderMap::new();
+        proxied.insert("cf-connecting-ip", "198.51.100.9".parse().unwrap());
+        let mut limiter = AttemptLimiter::default();
+        let now = Instant::now();
+        for n in 0..ATTEMPTS_PER_ADDRESS * 2 {
+            let keys = attempt_keys("login", peer, &proxied, &format!("guess-{}", n % 10));
+            assert!(keys.address.is_none());
+            limiter.reserve(&keys.limits(), now);
+        }
+        let owner = attempt_keys("login", peer, &proxied, "owner");
+        assert!(limiter.reserve(&owner.limits(), now));
+        // A direct peer still has its address-wide limit.
+        let direct: SocketAddr = "203.0.113.7:40000".parse().unwrap();
+        for n in 0..ATTEMPTS_PER_ADDRESS {
+            let keys = attempt_keys("login", direct, &HeaderMap::new(), &format!("u{n}"));
+            assert!(limiter.reserve(&keys.limits(), now));
+        }
+        let next = attempt_keys("login", direct, &HeaderMap::new(), "owner");
+        assert!(!limiter.reserve(&next.limits(), now));
+    }
+
     #[tokio::test]
     async fn revoking_two_owner_passkeys_preserves_one() {
         let directory = tempfile::tempdir().unwrap();
-        let pool = open_and_init(&directory.path().join("auth.db"))
+        let pool = ax_global_db::open_and_init(&directory.path().join("auth.db"))
             .await
             .unwrap();
         access::bootstrap_owner(&pool, "owner", "Local owner", None)
@@ -1479,33 +1810,6 @@ mod tests {
         assert!(!revoke_passkey_in_db(&pool, "owner", "key-a").await.unwrap());
         assert!(!revoke_passkey_in_db(&pool, "owner", "key-b").await.unwrap());
     }
-    #[tokio::test]
-    async fn recovery_verifiers_are_consumed_once() {
-        let directory = tempfile::tempdir().unwrap();
-        let pool = open_and_init(&directory.path().join("auth.db"))
-            .await
-            .unwrap();
-        access::bootstrap_owner(&pool, "owner", "Owner", None)
-            .await
-            .unwrap();
-        let code = "axr-this-is-only-a-test-code";
-        sqlx::query("INSERT INTO web_recovery_codes(member_id,verifier) VALUES ('owner',?)")
-            .bind(hash(code))
-            .execute(&pool)
-            .await
-            .unwrap();
-        for expected in [1, 0] {
-            let result = sqlx::query(
-                "UPDATE web_recovery_codes SET consumed_at=unixepoch()
-                 WHERE verifier=? AND consumed_at IS NULL",
-            )
-            .bind(hash(code))
-            .execute(&pool)
-            .await
-            .unwrap();
-            assert_eq!(result.rows_affected(), expected);
-        }
-    }
     #[test]
     fn discoverable_sign_in_challenge_names_no_account() {
         let url = Url::parse("http://localhost:7070").unwrap();
@@ -1523,12 +1827,6 @@ mod tests {
         assert!(value.get("mediation").is_none());
     }
     #[test]
-    fn local_owner_can_set_a_password_without_a_web_session() {
-        assert!(local_owner_can_manage_without_session(true, true));
-        assert!(!local_owner_can_manage_without_session(true, false));
-        assert!(!local_owner_can_manage_without_session(false, true));
-    }
-    #[test]
     fn public_login_and_recovery_use_single_denial_messages() {
         assert_eq!(PUBLIC_LOGIN_DENIED, "Invalid credentials");
         assert_eq!(PUBLIC_RECOVERY_DENIED, "Invalid recovery code");
@@ -1544,8 +1842,11 @@ mod tests {
         headers.insert(header::HOST, "localhost:7070".parse().unwrap());
         let peer = "127.0.0.1:23456".parse().unwrap();
         assert!(local_request(&headers, peer, 7070));
+        // A proxy on this computer forwarding someone else is not local,
+        // even when it sets the loopback Host.
         headers.insert("x-forwarded-for", "203.0.113.7".parse().unwrap());
-        assert!(local_request(&headers, peer, 7070));
+        assert!(!local_request(&headers, peer, 7070));
+        headers.remove("x-forwarded-for");
         headers.insert(header::HOST, "admin.example.com".parse().unwrap());
         headers.insert(header::ORIGIN, "https://admin.example.com".parse().unwrap());
         assert!(!local_request(&headers, peer, 7070));
@@ -1558,31 +1859,22 @@ mod tests {
     }
 
     #[test]
-    fn reverse_proxy_browser_can_set_a_password_without_a_session() {
+    fn reverse_proxy_browser_needs_a_session_to_set_a_password() {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, "admin.example.com".parse().unwrap());
         headers.insert(header::ORIGIN, "https://admin.example.com".parse().unwrap());
         headers.insert("x-forwarded-for", "203.0.113.7".parse().unwrap());
         headers.insert("x-forwarded-proto", "https".parse().unwrap());
         let peer = "127.0.0.1:23456".parse().unwrap();
-        assert!(proxied_browser(&headers, peer, 7070));
-        assert!(served_operator(&headers, peer, 7070));
         assert!(!local_request(&headers, peer, 7070));
-        assert!(password_owner_without_session(true, true, false, false));
-        assert!(!password_owner_without_session(false, true, false, false));
-        assert!(!password_owner_without_session(true, false, false, false));
+        let mut tunnel = HeaderMap::new();
+        tunnel.insert(header::HOST, "127.0.0.1:7070".parse().unwrap());
+        tunnel.insert("x-forwarded-proto", "https".parse().unwrap());
+        assert!(!local_request(&tunnel, peer, 7070));
         let mut local = HeaderMap::new();
         local.insert(header::HOST, "127.0.0.1:7070".parse().unwrap());
-        assert!(!proxied_browser(&local, peer, 7070));
-        headers.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
-        assert!(!proxied_browser(&headers, peer, 7070));
-        headers.remove(header::ORIGIN);
-        headers.insert("sec-fetch-site", "cross-site".parse().unwrap());
-        assert!(!proxied_browser(&headers, peer, 7070));
-        assert!(!proxied_browser(
-            &headers,
-            "203.0.113.7:23456".parse().unwrap(),
-            7070
-        ));
+        assert!(local_request(&local, peer, 7070));
+        local.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(!local_request(&local, peer, 7070));
     }
 }

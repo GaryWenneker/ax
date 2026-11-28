@@ -239,7 +239,8 @@ export default function Shell(props: Props) {
     () => (ready ? { id: ready.connection.id, name: ready.connection.name, changed } : null),
     [ready, changed],
   );
-  const access = hasAdminAccess(names) ? 'admin' : names.includes('ax_remember') ? 'write' : 'read';
+  // Admin access follows the server's own marking of its tools (ax:admin scope), not names.
+  const access = hasAdminAccess(tools) ? 'admin' : names.includes('ax_remember') ? 'write' : 'read';
   // Until the server's tools are known no page is chosen yet; show none rather than the fallback.
   const currentPage = remote.state === 'ready' ? PAGES.find((p) => p.id === route.page) : undefined;
   const currentGroup = NAV_GROUPS.find((g) => g.id === currentPage?.group);

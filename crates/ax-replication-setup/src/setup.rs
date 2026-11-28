@@ -14,9 +14,16 @@ use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
-use tokio::process::{Child, Command};
+use tokio::{
+    process::{Child, Command},
+    sync::Mutex,
+};
 
 const TOKEN_ENV: &str = "AX_COMMAND_CENTER_REPLICATION_TOKEN";
 const CONFIG_FILE: &str = "command-center-node.json";
@@ -32,6 +39,9 @@ pub struct ManagedNode {
     control: Option<String>,
     /// The Ax executable to run instead of this process's own. For tests.
     executable: Option<PathBuf>,
+    /// Set while a start request enrolls, applies and launches a node. The
+    /// long steps run without holding the node state, so status stays responsive.
+    setup: Arc<AtomicBool>,
 }
 
 impl ManagedNode {
@@ -42,7 +52,24 @@ impl ManagedNode {
             ..Self::default()
         }
     }
+    /// True while a start request sets up the node.
+    pub fn setting_up(&self) -> bool {
+        self.setup.load(Ordering::SeqCst)
+    }
+    /// Mark setup as running; `None` when another setup already runs.
+    fn begin_setup(&self) -> Option<SetupGuard> {
+        (!self.setup.swap(true, Ordering::SeqCst)).then(|| SetupGuard(self.setup.clone()))
+    }
 }
+/// Clears the setup flag when the start request finishes or is dropped.
+struct SetupGuard(Arc<AtomicBool>);
+impl Drop for SetupGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+const SETUP_RUNNING: &str =
+    "Replication setup is already running; wait for it to finish and try again";
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -520,18 +547,24 @@ async fn running(node: &mut ManagedNode) -> bool {
 }
 
 /// `pool` is the project's graph database, `access` the machine's access database.
+/// The node state is held only for a short check, so status answers while a
+/// start request sets up the node.
 pub async fn status(
     project: &Path,
     pool: &sqlx::SqlitePool,
     access: &sqlx::SqlitePool,
-    managed: &mut ManagedNode,
+    managed: &Mutex<ManagedNode>,
 ) -> Result<serde_json::Value, Failure> {
     let root = project.to_owned();
     let pool = pool.clone();
     let counts: (i64,i64,i64) = match sqlx::query_as("SELECT (SELECT COUNT(*) FROM memories),(SELECT COUNT(*) FROM policy_rules),(SELECT COUNT(*) FROM policy_skills)").fetch_one(&pool).await {
         Ok(counts)=>counts, Err(_)=>return Err(fail(StatusCode::INTERNAL_SERVER_ERROR,"Cannot verify existing project data")),
     };
-    let owned_active = running(&mut *managed).await;
+    let (owned_active, managed_root, setting_up) = {
+        let mut managed = managed.lock().await;
+        let owned_active = running(&mut managed).await;
+        (owned_active, managed.root.clone(), managed.setting_up())
+    };
     let saved = match read_saved(&root) {
         Ok(saved) => saved,
         Err(error) => return Err(fail(StatusCode::BAD_REQUEST, &error)),
@@ -548,8 +581,8 @@ pub async fn status(
     } else {
         false
     };
-    let active = external_active || (owned_active && managed.root.as_ref() == Some(&root));
-    let active_project = external_active || (owned_active && managed.root.as_ref() == Some(&root));
+    let active = external_active || (owned_active && managed_root.as_ref() == Some(&root));
+    let active_project = active;
     let sync = saved.as_ref().and_then(|node| {
         if node.config.validate().is_err() {
             return None;
@@ -580,32 +613,46 @@ pub async fn status(
         }
     };
     let access_db = access.clone();
-    let active_replicas: i64 = if let Some(saved) = &saved {
-        sqlx::query_scalar("SELECT COUNT(DISTINCT n.id) FROM replication_nodes n JOIN node_project_access a ON a.node_id=n.id WHERE a.project_id=? AND n.role='replica' AND n.trust_state='trusted' AND n.last_seen_at>=datetime('now','-120 seconds')").bind(&saved.config.projects[0].id).fetch_one(&access_db).await.unwrap_or(0)
+    // A hand-edited settings file can list no project; it then has no replicas.
+    let project = saved
+        .as_ref()
+        .and_then(|saved| saved.config.projects.first());
+    let active_replicas: i64 = if let Some(project) = project {
+        sqlx::query_scalar("SELECT COUNT(DISTINCT n.id) FROM replication_nodes n JOIN node_project_access a ON a.node_id=n.id WHERE a.project_id=? AND n.role='replica' AND n.trust_state='trusted' AND n.last_seen_at>=datetime('now','-120 seconds')").bind(&project.id).fetch_one(&access_db).await.unwrap_or(0)
     } else {
         0
     };
     Ok(
-        serde_json::json!({"settings":saved,"running":active,"active_project":active_project,"active_replicas":active_replicas,"sync":sync,"runtime_error":runtime_error,"datasets":dataset_counts,"safety":{"mode":"preserve_and_exchange","memories":counts.0,"rules":counts.1,"skills":counts.2,"review_required":review,"sync_failed":failed}}),
+        serde_json::json!({"settings":saved,"running":active,"active_project":active_project,"active_replicas":active_replicas,"sync":sync,"runtime_error":runtime_error,"setting_up":setting_up,"datasets":dataset_counts,"safety":{"mode":"preserve_and_exchange","memories":counts.0,"rules":counts.1,"skills":counts.2,"review_required":review,"sync_failed":failed}}),
     )
 }
 
 pub async fn start(
     project: &Path,
-    managed: &mut ManagedNode,
+    managed: &Mutex<ManagedNode>,
     mut request: SetupRequest,
 ) -> Result<serde_json::Value, Failure> {
     let root = project.to_owned();
+    // Only a short check runs under the node state lock. Enrollment, the
+    // Primary snapshot apply and the launch run without it, guarded by the
+    // setup flag and the cross-process operation lock.
+    let (_setup, test_executable) = {
+        let mut managed = managed.lock().await;
+        let Some(setup) = managed.begin_setup() else {
+            return Err(fail(StatusCode::CONFLICT, SETUP_RUNNING));
+        };
+        if running(&mut managed).await && managed.root.as_ref() == Some(&root) {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "Stop the running managed node before changing its role or Primary",
+            ));
+        }
+        (setup, managed.executable.clone())
+    };
     let _lock = match operation_lock(&root) {
         Ok(lock) => lock,
         Err(error) => return Err(fail(StatusCode::CONFLICT, &error)),
     };
-    if running(&mut *managed).await && managed.root.as_ref() == Some(&root) {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "Stop the running managed node before changing its role or Primary",
-        ));
-    }
     let previous = match read_saved(&root) {
         Ok(v) => v,
         Err(e) => return Err(fail(StatusCode::BAD_REQUEST, &e)),
@@ -674,7 +721,7 @@ pub async fn start(
         Ok(saved) => saved,
         Err(error) => return Err(fail(StatusCode::BAD_REQUEST, &error)),
     };
-    let exe = match managed.executable.clone().map_or_else(executable, Ok) {
+    let exe = match test_executable.map_or_else(executable, Ok) {
         Ok(v) => v,
         Err(e) => return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, &e)),
     };
@@ -777,6 +824,7 @@ pub async fn start(
         return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, &e));
     }
     // Keep a handle for immediate shutdown; the service survives web/MCP exit.
+    let mut managed = managed.lock().await;
     managed.child = Some(child);
     managed.root = Some(root);
     managed.credential = Some(token.clone());
@@ -792,13 +840,20 @@ fn managed_runtime(node: &mut ManagedNode, file: PathBuf) {
     node.runtime_file = Some(file);
 }
 
-pub async fn stop(project: &Path, managed: &mut ManagedNode) -> Result<serde_json::Value, Failure> {
+pub async fn stop(
+    project: &Path,
+    managed: &Mutex<ManagedNode>,
+) -> Result<serde_json::Value, Failure> {
     let root = project.to_owned();
+    if managed.lock().await.setting_up() {
+        return Err(fail(StatusCode::CONFLICT, SETUP_RUNNING));
+    }
     let _lock = match operation_lock(&root) {
         Ok(lock) => lock,
         Err(error) => return Err(fail(StatusCode::CONFLICT, &error)),
     };
-    if let Err(error) = stop_service(&root, &mut *managed).await {
+    let mut managed = managed.lock().await;
+    if let Err(error) = stop_service(&root, &mut managed).await {
         return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, &error));
     }
     if let Ok(Some(mut saved)) = read_saved(&root) {
@@ -897,9 +952,12 @@ fn remove_saved(root: &Path) -> Result<(), String> {
 pub async fn remove(
     project: &Path,
     access: Result<sqlx::SqlitePool, String>,
-    managed: &mut ManagedNode,
+    managed: &Mutex<ManagedNode>,
 ) -> Result<serde_json::Value, Failure> {
     let root = project.to_owned();
+    if managed.lock().await.setting_up() {
+        return Err(fail(StatusCode::CONFLICT, SETUP_RUNNING));
+    }
     let _lock = match operation_lock(&root) {
         Ok(lock) => lock,
         Err(error) => return Err(fail(StatusCode::CONFLICT, &error)),
@@ -908,7 +966,8 @@ pub async fn remove(
         Ok(saved) => saved,
         Err(error) => return Err(fail(StatusCode::BAD_REQUEST, &error)),
     };
-    if let Err(error) = stop_service(&root, &mut *managed).await {
+    let mut managed = managed.lock().await;
+    if let Err(error) = stop_service(&root, &mut managed).await {
         return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, &error));
     }
     if let Some(saved) = saved {
@@ -1081,5 +1140,66 @@ mod tests {
         assert!(operation_lock(dir.path()).is_err());
         drop(first);
         assert!(operation_lock(dir.path()).is_ok());
+    }
+    /// A Primary that answers enrollment only after a delay, to keep setup busy.
+    async fn slow_primary() -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 4096];
+                    let _ = stream.read(&mut buffer).await;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        port
+    }
+    #[tokio::test]
+    async fn a_running_setup_does_not_hold_the_node_state_and_rejects_a_second_start() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".ax")).unwrap();
+        let root = dir.path().to_path_buf();
+        let managed = Arc::new(Mutex::new(ManagedNode::default()));
+        let primary = slow_primary().await;
+        let replica = move || SetupRequest {
+            role: NodeRole::Replica,
+            cluster_id: String::new(),
+            project_id: String::new(),
+            primary_url: Some(format!("http://127.0.0.1:{primary}/")),
+            token: Some("r".repeat(40)),
+            port: 0,
+            advertise: None,
+        };
+        let first = tokio::spawn({
+            let (root, managed) = (root.clone(), managed.clone());
+            async move { start(&root, &managed, replica()).await }
+        });
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        {
+            let node = managed
+                .try_lock()
+                .expect("setup must not hold the node state while it waits on the Primary");
+            assert!(node.setting_up());
+        }
+        let second = start(&root, &managed, replica()).await.unwrap_err();
+        assert_eq!(second.status, StatusCode::CONFLICT);
+        assert!(second.message.contains("setup is already running"));
+        let stopped = stop(&root, &managed).await.unwrap_err();
+        assert_eq!(stopped.status, StatusCode::CONFLICT);
+        assert_eq!(
+            first.await.unwrap().unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(!managed.try_lock().unwrap().setting_up());
     }
 }

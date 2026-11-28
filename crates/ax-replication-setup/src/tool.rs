@@ -105,8 +105,7 @@ async fn state(
     caller: &Caller,
 ) -> Result<Value, String> {
     let access = access.as_ref().map_err(Clone::clone)?;
-    let mut node = host.node.lock().await;
-    let mut status = setup::status(root, graph, access, &mut node)
+    let mut status = setup::status(root, graph, access, &host.node)
         .await
         .map_err(|failure| failure.message)?;
     status["settings"] = json!(setup::saved_summary(root)?);
@@ -198,12 +197,9 @@ pub async fn tool(
             }
             let request: setup::SetupRequest = request(params)?;
             store_usable(root).await?;
-            let started = {
-                let mut node = host.node.lock().await;
-                setup::start(root, &mut node, request)
-                    .await
-                    .map_err(|failure| failure.message)?
-            };
+            let started = setup::start(root, &host.node, request)
+                .await
+                .map_err(|failure| failure.message)?;
             audit.push(Audit {
                 event: "replication.started",
                 details: json!({"role": role}),
@@ -214,12 +210,9 @@ pub async fn tool(
             Ok(with_text(out, text))
         }
         "stop" => {
-            {
-                let mut node = host.node.lock().await;
-                setup::stop(root, &mut node)
-                    .await
-                    .map_err(|failure| failure.message)?;
-            }
+            setup::stop(root, &host.node)
+                .await
+                .map_err(|failure| failure.message)?;
             audit.push(Audit {
                 event: "replication.stopped",
                 details: json!({}),
@@ -248,12 +241,9 @@ pub async fn tool(
             ))
         }
         "remove" => {
-            {
-                let mut node = host.node.lock().await;
-                setup::remove(root, access.clone(), &mut node)
-                    .await
-                    .map_err(|failure| failure.message)?;
-            }
+            setup::remove(root, access.clone(), &host.node)
+                .await
+                .map_err(|failure| failure.message)?;
             audit.push(Audit {
                 event: "replication.removed",
                 details: json!({}),

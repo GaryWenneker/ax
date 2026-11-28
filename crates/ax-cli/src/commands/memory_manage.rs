@@ -9,7 +9,7 @@ use std::io::Read;
 use serde_json::{json, Map, Value};
 
 use super::preflight::invoke_shared_tool;
-use crate::commands::resolve_path;
+use crate::commands::resolve_project_root;
 
 /// What `ax memory list` filters on. Each field maps to the MCP argument of the same meaning.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -108,7 +108,8 @@ fn print(result: &Value, json_out: bool) -> Result<(), String> {
 }
 
 async fn call(tool: &str, params: Value, json_out: bool) -> Result<(), String> {
-    let root = resolve_path(None);
+    // Same project-root rule as every other command that reads a project (cli-006).
+    let root = resolve_project_root(None);
     let result = invoke_shared_tool(&root, tool, params).await?;
     print(&result, json_out)
 }

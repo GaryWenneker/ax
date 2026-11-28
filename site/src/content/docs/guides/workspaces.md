@@ -18,7 +18,7 @@ This scans for:
 - Cargo workspace members (`Cargo.toml` `[workspace].members`)
 - Nested directories that already contain `.ax/`
 
-It writes a `members` array into root `ax.json` (`.ax.json` is also accepted as an alias when reading):
+It writes a `members` array into root `ax.json`. A folder that has `.ax.json` and no `ax.json` uses `.ax.json` instead, for every setting ax reads or writes there (members, `policySync`, the `policy` section). When both files exist, `ax.json` wins:
 
 ```json
 {
@@ -46,7 +46,7 @@ Each member keeps an independent SQLite graph under `<member>/.ax/ax.db`.
 ax policy pull https://github.com/acme/ax-org-policy.git
 ```
 
-Clones into `.ax/policy/vendored/<name>/`, copies rules/skills into the project policy tree, and re-indexes.
+Clones into `.ax/policy/vendored/<name>/`, merges rules and skills into the project's agents folder, and re-indexes. Local rules and skills that differ from the remote copy are kept unless you pass `--force`; symlinks in the remote repository are never followed. See [`ax policy pull`](/reference/cli/#ax-policy-pull-git-url-path).
 
 ## External / sibling-repo policy roots
 
@@ -99,7 +99,7 @@ Company and private scopes are never exported by `ax policy pack export`.
 
 ### API contract federation
 
-During `ax sync` / `ax index`, OpenAPI (YAML/JSON), `.proto`, and `.graphql` / `.gql` files become `Doc` + `Route` nodes with stable ids such as `contract:openapi:GET:/users`. Matching operations across files are linked with inferred `References` edges.
+During `ax sync` / `ax index`, OpenAPI (YAML/JSON), `.proto`, and `.graphql` / `.gql` files become `Doc` + `Route` nodes. Each operation gets one node per file, with an id such as `contract:openapi:openapi.yaml:GET:/users`; its signature holds the shared key `contract:openapi:GET:/users`. Operations with the same key in different files are linked with inferred `References` edges. A YAML or JSON file counts as OpenAPI when its name says so (`openapi`, `swagger`, `api.yaml`) or its first 400 bytes contain an `openapi` or `swagger` key. The `exclude` patterns in `ax.json` apply with the same gitignore rules as the code scan.
 
 ## Shared memory sync
 
@@ -111,6 +111,8 @@ ax memory export
 # commit .ax/memory/shared.jsonl
 ax memory import   # on other machines / after git pull
 ```
+
+The export holds every enabled memory tagged `shared` (not `local`, `noshare`, or `private`), ordered by id, and replaces the file in one step. Import adds new ids. It updates an existing memory only when the shared copy is newer than the local one, and keeps the shared copy's timestamp; a newer local edit is never overwritten. A file with a malformed line is rejected before anything is written.
 
 Set `"memorySync": true` in root `ax.json` to install post-commit export and post-merge import hook lines.
 
@@ -125,4 +127,4 @@ See the [CLI reference](/reference/cli/) for all formats.
 
 ## Further reading
 
-Monorepo federation, `ship --ci`, plugins, LSP enrich, and `ax share` are all available. Memory embeddings are the local hash model `hash-v1`. See [`docs/ROADMAP.md`](https://github.com/GaryWenneker/ax/blob/main/docs/ROADMAP.md).
+Monorepo federation, `ship --ci`, plugins, and LSP enrich are all available. Memory embeddings are the local hash model `hash-v1`. See [`docs/ROADMAP.md`](https://github.com/GaryWenneker/ax/blob/main/docs/ROADMAP.md).

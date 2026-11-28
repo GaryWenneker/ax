@@ -72,8 +72,7 @@ pub(crate) async fn status(
         Ok(pool) => pool,
         Err(error) => return fail(StatusCode::INTERNAL_SERVER_ERROR, &error),
     };
-    let mut managed = hub.replication.lock().await;
-    respond(setup::status(&root, &pool, &access, &mut managed).await)
+    respond(setup::status(&root, &pool, &access, &hub.replication).await)
 }
 
 pub(crate) async fn start(
@@ -88,8 +87,7 @@ pub(crate) async fn start(
         );
     }
     let root = hub.read().await.project_root.clone();
-    let mut managed = hub.replication.lock().await;
-    respond(setup::start(&root, &mut managed, request).await)
+    respond(setup::start(&root, &hub.replication, request).await)
 }
 
 pub(crate) async fn stop(
@@ -103,8 +101,7 @@ pub(crate) async fn stop(
         );
     }
     let root = hub.read().await.project_root.clone();
-    let mut managed = hub.replication.lock().await;
-    respond(setup::stop(&root, &mut managed).await)
+    respond(setup::stop(&root, &hub.replication).await)
 }
 
 pub(crate) async fn credential(
@@ -133,8 +130,7 @@ pub(crate) async fn remove(
     }
     let root = hub.read().await.project_root.clone();
     let access = crate::access_api::pool().await;
-    let mut managed = hub.replication.lock().await;
-    respond(setup::remove(&root, access, &mut managed).await)
+    respond(setup::remove(&root, access, &hub.replication).await)
 }
 
 pub(crate) async fn discover(
