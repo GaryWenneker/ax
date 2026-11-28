@@ -258,7 +258,10 @@ mod token_tests {
         assert!(require_readable_token(&config).is_ok());
         config.github.token_unreadable = true;
         let err = require_readable_token(&config).expect_err("must not sync without the token");
-        assert!(err.contains("credential store"), "{err}");
+        assert!(
+            err.contains("credential store"),
+            "the error does not name the credential store"
+        );
         // OneDrive does not use the git token.
         config.provider = ShareProvider::Onedrive;
         assert!(require_readable_token(&config).is_ok());
