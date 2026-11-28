@@ -127,7 +127,6 @@ const pageLock = pageLockScript();
 											<div class="dc-card-head">
 												<div class="dc-card-title">
 													<h4><a href={`#${e.id}`}>{e.name}</a></h4>
-													<p>{categoryName[e.category]}</p>
 												</div>
 												<span class="dc-status" data-status={e.status}>{statusLabel[e.status]}</span>
 											</div>
@@ -141,7 +140,7 @@ const pageLock = pageLockScript();
 											<p class="dc-reason">{e.statusReason}</p>
 											<div class="dc-actions">
 												{e.deploy && e.deploy.url && (
-													<a class="dc-button dc-primary" href={e.deploy.url} target={isExternal(e.deploy.url) ? '_blank' : undefined} rel={isExternal(e.deploy.url) ? 'noopener noreferrer' : undefined}>{e.deploy.label}</a>
+													<a class="dc-button dc-primary" href={e.deploy.url} target={isExternal(e.deploy.url) ? '_blank' : undefined} rel={isExternal(e.deploy.url) ? 'noopener noreferrer' : undefined}>{e.deploy.label}{isExternal(e.deploy.url) && <span aria-hidden="true">↗</span>}</a>
 												)}
 												{e.deploy?.kind === 'command' && !e.deploy.url && (e.commands ?? []).length > 0 && (
 													<button type="button" class="dc-button dc-primary" data-copy={e.commands.map((cmd: any) => cmd.run).join('\n')}>{e.deploy.label}</button>
