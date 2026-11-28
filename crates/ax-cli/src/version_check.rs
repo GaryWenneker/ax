@@ -15,6 +15,10 @@ const CDN_LATEST_URL: &str = "https://getax.wenneker.io/releases/latest.txt";
 const DEFAULT_REPO: &str = "GaryWenneker/ax";
 const DEFAULT_CACHE_HOURS: u64 = 24;
 const REQUEST_TIMEOUT_SECS: u64 = 8;
+/// Longest a passive update notice may add to a command.
+const PASSIVE_DEADLINE: Duration = Duration::from_secs(3);
+/// How long a failed check is remembered before the next try.
+const FAILURE_BACKOFF: Duration = Duration::from_secs(3600);
 
 /// Base URLs the release resolver talks to (overridable so tests can use a local server).
 #[derive(Debug, Clone)]
@@ -64,6 +68,10 @@ impl std::fmt::Display for ResolveError {
 struct UpdateCheckCache {
     checked_at: i64,
     latest: String,
+    /// When the last check failed. A passive check waits [`FAILURE_BACKOFF`]
+    /// after a failure before it tries the network again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_at: Option<i64>,
 }
 
 /// `major.minor.patch`; the derived order compares the fields in that order.
@@ -392,13 +400,42 @@ fn save_cache_to(path: &std::path::Path, latest: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let cache = UpdateCheckCache {
-        checked_at: now_secs(),
-        latest: normalize_version(latest),
-    };
-    if let Ok(json) = serde_json::to_string_pretty(&cache) {
-        let _ = std::fs::write(path, json);
+    write_cache(
+        path,
+        &UpdateCheckCache {
+            checked_at: now_secs(),
+            latest: normalize_version(latest),
+            failed_at: None,
+        },
+    );
+}
+
+fn write_cache(path: &std::path::Path, cache: &UpdateCheckCache) {
+    if let Ok(json) = serde_json::to_string_pretty(cache) {
+        let _ = ax_utils::fs_safe::atomic_write(path, json.as_bytes());
     }
+}
+
+/// Remember a failed check, keeping the last known version.
+fn record_failure_to(path: &std::path::Path) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut cache = load_cache_from(path).unwrap_or(UpdateCheckCache {
+        checked_at: 0,
+        latest: String::new(),
+        failed_at: None,
+    });
+    cache.failed_at = Some(now_secs());
+    write_cache(path, &cache);
+}
+
+/// A check failed less than [`FAILURE_BACKOFF`] ago.
+fn recently_failed(cache: &UpdateCheckCache) -> bool {
+    cache.failed_at.is_some_and(|failed| {
+        let age = now_secs().saturating_sub(failed);
+        age >= 0 && Duration::from_secs(age as u64) < FAILURE_BACKOFF
+    })
 }
 
 fn cache_is_fresh(cache: &UpdateCheckCache) -> bool {
@@ -695,19 +732,50 @@ async fn latest_with_cache_opts(
     force_refresh: bool,
     use_gh_cli: bool,
 ) -> Option<String> {
-    if let Some(cache) = load_cache() {
+    latest_with_cache_at(&cache_path(), force_refresh, || {
+        resolve_latest_version(repo, use_gh_cli)
+    })
+    .await
+}
+
+/// The latest version from the cache at `path`, or from `resolve` when the
+/// cache is stale (or `force_refresh`).
+///
+/// `resolve` gets one overall deadline ([`PASSIVE_DEADLINE`]), so an
+/// unreachable network delays the command by a few seconds at most. A failure
+/// is remembered, and checks that are not forced skip the network until
+/// [`FAILURE_BACKOFF`] has passed.
+async fn latest_with_cache_at<F, Fut>(
+    path: &std::path::Path,
+    force_refresh: bool,
+    resolve: F,
+) -> Option<String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<String, ResolveError>>,
+{
+    let known = |cache: UpdateCheckCache| Some(cache.latest).filter(|v| !v.is_empty());
+    if let Some(cache) = load_cache_from(path) {
         if use_cached_latest(force_refresh, cache_is_fresh(&cache)) {
-            return Some(cache.latest);
+            return known(cache);
+        }
+        if !force_refresh && recently_failed(&cache) {
+            return known(cache);
         }
     }
-    match resolve_latest_version(repo, use_gh_cli).await {
+    let outcome = match tokio::time::timeout(PASSIVE_DEADLINE, resolve()).await {
+        Ok(outcome) => outcome,
+        Err(_) => Err(ResolveError::Failed("update check timed out".into())),
+    };
+    match outcome {
         Ok(latest) => {
-            save_cache(&latest);
+            save_cache_to(path, &latest);
             Some(latest)
         }
         Err(e) => {
             tracing::debug!("update check skipped: {e}");
-            load_cache().map(|c| c.latest)
+            record_failure_to(path);
+            load_cache_from(path).and_then(known)
         }
     }
 }
@@ -1016,6 +1084,39 @@ mod tests {
         assert_eq!(err, ResolveError::NoReleases);
     }
 
+    /// A failed check is remembered: the next commands do not go to the
+    /// network again until a short back-off has passed.
+    #[tokio::test]
+    async fn a_failed_check_is_not_retried_by_every_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-check.json");
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let failing = || async {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err::<String, _>(ResolveError::Failed("offline".into()))
+        };
+        assert_eq!(latest_with_cache_at(&path, false, failing).await, None);
+        assert_eq!(latest_with_cache_at(&path, false, failing).await, None);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // An explicit refresh still goes to the network.
+        latest_with_cache_at(&path, true, failing).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// The passive check after a command gives up after a short deadline.
+    #[tokio::test]
+    async fn the_passive_check_has_one_overall_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-check.json");
+        let started = std::time::Instant::now();
+        let hanging = || async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok::<_, ResolveError>("v99.0.0".to_string())
+        };
+        assert_eq!(latest_with_cache_at(&path, false, hanging).await, None);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
     #[test]
     fn huge_version_components_compare_without_wrapping() {
         assert!(is_update_available("1.0.0", "4000000000.0.0"));
@@ -1154,6 +1255,7 @@ mod tests {
         let at = |checked_at| UpdateCheckCache {
             checked_at,
             latest: "v1.0.0".into(),
+            failed_at: None,
         };
         let now = 1_000_000;
         assert!(cache_is_fresh_at(&at(now), now, day));
