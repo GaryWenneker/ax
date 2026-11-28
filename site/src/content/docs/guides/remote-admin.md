@@ -170,6 +170,14 @@ Every page belongs to the environment it was opened for. If another window switc
 
 ## Give a key the admin grant
 
+On the server, one command creates a key with the admin grant, adds its hash to the remote MCP configuration and prints the token to paste into `ax-admin`:
+
+```bash
+ax mcp remote key --config /absolute/path/remote-mcp.json
+```
+
+The token is shown once. Restart `ax mcp remote serve` to load the key. `--id` names the key (default `admin`) and `--project` limits it to one project. To change an existing key by hand instead:
+
 Management tools are off unless the server's remote MCP configuration grants them. Add `"admin": true` to an API key; it also needs `"write": true`:
 
 ```json
