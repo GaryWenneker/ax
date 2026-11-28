@@ -229,11 +229,9 @@ pub async fn measure_installed_model() -> Result<InstalledModel, String> {
         measure_off_runtime(|| {
             // A long-running server keeps the model it loaded first; measure the
             // file that is installed now, not that one.
-            crate::onnx_embed::reload_if_model_changed()
-                .map_err(|e| format!("promotion refused: cannot load the installed model: {e}"))?;
-            installed_from_report(&crate::embed_bakeoff::run_embed_bakeoff(
-                crate::CODING_FIXTURE,
-            )?)
+            measure_with_one_model(crate::onnx_embed::reload_if_model_changed, || {
+                crate::embed_bakeoff::run_embed_bakeoff(crate::CODING_FIXTURE)
+            })
         })
         .await
     }
@@ -241,6 +239,37 @@ pub async fn measure_installed_model() -> Result<InstalledModel, String> {
     {
         Err("promotion refused: this ax build has no ONNX runtime (feature neural-ort), so it cannot measure the installed model".into())
     }
+}
+
+/// Serializes promotion measurements. Only a measurement reloads the cached ONNX
+/// backend, so while one holds this lock no other promote can swap the model in
+/// the middle of its bake-off.
+#[cfg_attr(not(any(test, feature = "neural-ort")), allow(dead_code))]
+static MEASURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Reloads the installed model when it changed on disk, then runs the bake-off on
+/// it, one measurement at a time. The checksum the reload loaded must be the one
+/// the bake-off reports, so every embedding came from that one model; a model
+/// swapped during the bake-off refuses the promotion instead of recording a
+/// checksum for a mixed measurement.
+#[cfg_attr(not(any(test, feature = "neural-ort")), allow(dead_code))]
+fn measure_with_one_model(
+    reload: impl FnOnce() -> Result<String, String>,
+    bakeoff: impl FnOnce() -> Result<Value, String>,
+) -> Result<InstalledModel, String> {
+    let _one_at_a_time = MEASURE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let loaded =
+        reload().map_err(|e| format!("promotion refused: cannot load the installed model: {e}"))?;
+    let installed = installed_from_report(&bakeoff()?)?;
+    if installed.checksum != loaded {
+        return Err(format!(
+            "promotion refused: the installed model changed while it was measured (loaded {loaded}, bake-off reported {}); run the promotion again",
+            installed.checksum
+        ));
+    }
+    Ok(installed)
 }
 
 /// Runs a blocking measurement without holding an async runtime thread.
@@ -778,6 +807,81 @@ mod tests {
             "{}",
             measured.reason
         );
+    }
+
+    fn bakeoff_report(checksum: &str) -> Value {
+        let families = json!({
+            "named_trigger": { "scored": 1, "hits": 1 },
+            "abstention": { "scored": 1, "hits": 0 },
+            "delivery_budget": { "scored": 1, "hits": 1 }
+        });
+        json!({ "candidates": [
+            { "id": "hash-v1", "kind": "measured", "families": families },
+            {
+                "id": "onnx-runtime-cpu",
+                "kind": "measured",
+                "checksum": checksum,
+                "admitted": true,
+                "admissionNote": "paraphrase > hash",
+                "families": families
+            }
+        ]})
+    }
+
+    #[test]
+    fn a_measurement_whose_model_changed_during_the_bakeoff_is_refused() {
+        // The reload loaded model A; a concurrent reload swapped in B before the
+        // bake-off read the checksum, so the report names B.
+        let error = measure_with_one_model(
+            || Ok("blake3:aa".into()),
+            || Ok(bakeoff_report("blake3:bb")),
+        )
+        .unwrap_err();
+        assert!(error.contains("changed while"), "{error}");
+        assert!(error.contains("blake3:aa"), "{error}");
+        assert!(error.contains("blake3:bb"), "{error}");
+        let same = measure_with_one_model(
+            || Ok("blake3:aa".into()),
+            || Ok(bakeoff_report("blake3:aa")),
+        )
+        .unwrap();
+        assert_eq!(same.checksum, "blake3:aa");
+        assert!(same.admitted, "{}", same.reason);
+    }
+
+    #[test]
+    fn two_measurements_never_reload_the_model_during_each_others_bakeoff() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Arc};
+        let in_bakeoff = Arc::new(AtomicBool::new(false));
+        let (started, wait_started) = mpsc::channel();
+        let flag = in_bakeoff.clone();
+        let first = std::thread::spawn(move || {
+            measure_with_one_model(
+                || Ok("blake3:aa".into()),
+                || {
+                    flag.store(true, Ordering::SeqCst);
+                    started.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    flag.store(false, Ordering::SeqCst);
+                    Ok(bakeoff_report("blake3:aa"))
+                },
+            )
+        });
+        wait_started.recv().unwrap();
+        let flag = in_bakeoff.clone();
+        let second = measure_with_one_model(
+            || {
+                assert!(
+                    !flag.load(Ordering::SeqCst),
+                    "a second promote reloaded the model during the first one's bake-off"
+                );
+                Ok("blake3:aa".into())
+            },
+            || Ok(bakeoff_report("blake3:aa")),
+        );
+        assert!(first.join().unwrap().is_ok());
+        assert!(second.is_ok());
     }
 
     #[tokio::test(flavor = "current_thread")]
