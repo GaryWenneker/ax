@@ -81,6 +81,166 @@ impl ExtractionOrchestrator {
     }
 
     /// Run out-of-tree plugins first, then tree-sitter parse pool.
+    /// Read one file for parsing: skip unreadable and generated files, store
+    /// its text and hash, index a context manifest on the spot, and queue
+    /// anything else as a parse task. Shared by `index_all` and `index_files`
+    /// so both treat a file the same way.
+    async fn prepare_task(
+        &self,
+        queries: &QueryBuilder,
+        full_path: &Path,
+        rel: String,
+        opts: &IndexOptions,
+        batch: &mut Batch,
+    ) -> Result<(), ax_utils::errors::AxError> {
+        let Some(content) = read_or_skip(full_path, &rel) else {
+            return Ok(());
+        };
+        if is_generated(&content) {
+            self.record_generated(queries, &rel).await?;
+            return Ok(());
+        }
+        let ext = full_path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let lang = opts
+            .custom_extensions
+            .get(&format!(".{}", ext))
+            .copied()
+            .or_else(|| language_for_extension(ext))
+            .unwrap_or(Language::Unknown);
+        let content_hash = hash(content.as_bytes()).to_hex().to_string();
+        // Store the text now, while we still own it — query-time snippets are
+        // served from here so a graph read never touches the working tree.
+        queries
+            .upsert_file_content(&rel, &content_hash, &content)
+            .await?;
+        if is_context_manifest(&rel) {
+            self.index_manifest(queries, &rel, &content_hash).await?;
+            batch.manifests += 1;
+            return Ok(());
+        }
+        batch.content_hashes.insert(rel.clone(), content_hash);
+        batch.tasks.push(ParseTask {
+            file_path: rel,
+            content,
+            language: lang,
+        });
+        Ok(())
+    }
+
+    /// Replace each parsed file's rows: nodes, edges, unresolved refs and
+    /// the file row (or, for a failed parse, an error row with an empty
+    /// hash). Shared by `index_all` and `index_files`.
+    async fn persist_results(
+        &self,
+        queries: &QueryBuilder,
+        results: Vec<ParseOutcome>,
+        content_hashes: &mut HashMap<String, String>,
+        total: u32,
+        on_progress: &mut Option<&mut Box<dyn FnMut(IndexProgress) + Send>>,
+        keep_doc_edges: KeepDocEdges,
+    ) -> Result<(), ax_utils::errors::AxError> {
+        for (i, (file_path, parse_result)) in results.into_iter().enumerate() {
+            if let Some(cb) = on_progress.as_mut() {
+                cb(IndexProgress {
+                    phase: IndexPhase::Extracting,
+                    current: i as u32 + 1,
+                    total,
+                    file_path: Some(file_path.clone()),
+                });
+            }
+            // Doc and contract links into this file are rebuilt only by the
+            // project-wide doc pass, so a scoped run carries them over the
+            // re-extract; a full run rebuilds them afterwards.
+            let doc_edges = match keep_doc_edges {
+                KeepDocEdges::Yes => queries.get_doc_edges_into_file(&file_path).await?,
+                KeepDocEdges::No => Vec::new(),
+            };
+            // Keeps file_contents: the text was stored above and the hash we are
+            // about to write must stay paired with it.
+            queries.clear_file_for_reindex(&file_path).await?;
+            match parse_result {
+                Ok(extraction) => {
+                    queries.upsert_nodes(&extraction.nodes).await?;
+                    queries.upsert_edges(&extraction.edges).await?;
+                    let kept_ids: std::collections::HashSet<&str> =
+                        extraction.nodes.iter().map(|n| n.id.as_str()).collect();
+                    let kept_doc_edges: Vec<_> = doc_edges
+                        .into_iter()
+                        .filter(|e| kept_ids.contains(e.target.as_str()))
+                        .collect();
+                    queries.upsert_edges(&kept_doc_edges).await?;
+                    let mut refs: Vec<ax_types::UnresolvedReference> = Vec::new();
+                    for ref_ in &extraction.unresolved_references {
+                        let mut r = ref_.clone();
+                        if r.file_path.is_none() {
+                            r.file_path = Some(file_path.clone());
+                        }
+                        if r.language.is_none() {
+                            r.language = extraction.nodes.first().map(|n| n.language);
+                        }
+                        refs.push(r);
+                    }
+                    queries.insert_unresolved_refs(&refs).await?;
+                    let full_path = self.project_root.join(&file_path);
+                    let meta = std::fs::metadata(&full_path).ok();
+                    let size = meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
+                    let modified = meta
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(now_ms());
+                    let content_hash = content_hashes.remove(&file_path).unwrap_or_default();
+                    queries
+                        .upsert_file(&FileRecord {
+                            path: file_path,
+                            content_hash,
+                            language: extraction
+                                .nodes
+                                .first()
+                                .map(|n| n.language)
+                                .unwrap_or(Language::Unknown),
+                            size,
+                            modified_at: modified,
+                            indexed_at: now_ms(),
+                            node_count: extraction.nodes.len() as i64,
+                            errors: if extraction.errors.is_empty() {
+                                None
+                            } else {
+                                Some(extraction.errors.clone())
+                            },
+                        })
+                        .await?;
+                }
+                Err(msg) => {
+                    // A failed parse writes an empty content_hash, which no stored
+                    // text could ever match. Drop the row so reads say "not stored"
+                    // instead of looking permanently stale and retrying forever.
+                    queries.delete_file_content(&file_path).await?;
+                    queries
+                        .upsert_file(&FileRecord {
+                            path: file_path.clone(),
+                            content_hash: String::new(),
+                            language: Language::Unknown,
+                            size: 0,
+                            modified_at: now_ms(),
+                            indexed_at: now_ms(),
+                            node_count: 0,
+                            errors: Some(vec![ExtractionError {
+                                message: msg,
+                                file_path: Some(file_path),
+                                line: None,
+                                column: None,
+                                severity: ExtractionSeverity::Error,
+                                code: None,
+                            }]),
+                        })
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn parse_with_plugins(
         &self,
         tasks: Vec<ParseTask>,
@@ -289,135 +449,33 @@ impl ExtractionOrchestrator {
                 file_path: None,
             });
         }
-        let mut tasks = Vec::new();
-        let mut content_hashes: HashMap<String, String> = HashMap::new();
-        let mut manifest_count = 0;
+        let mut batch = Batch::default();
         for path in &files {
             let rel = path
                 .strip_prefix(&self.project_root)
                 .unwrap_or(path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            let Some(content) = read_or_skip(path, &rel) else {
-                continue;
-            };
-            if is_generated(&content) {
-                self.record_generated(queries, &rel).await?;
-                continue;
-            }
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let lang = opts
-                .custom_extensions
-                .get(&format!(".{}", ext))
-                .copied()
-                .or_else(|| language_for_extension(ext))
-                .unwrap_or(Language::Unknown);
-            let content_hash = hash(content.as_bytes()).to_hex().to_string();
-            // Store the text now, while we still own it — query-time snippets are
-            // served from here so a graph read never touches the working tree.
-            queries
-                .upsert_file_content(&rel, &content_hash, &content)
+            self.prepare_task(queries, path, rel, opts, &mut batch)
                 .await?;
-            if is_context_manifest(&rel) {
-                self.index_manifest(queries, &rel, &content_hash).await?;
-                manifest_count += 1;
-                continue;
-            }
-            content_hashes.insert(rel.clone(), content_hash);
-            tasks.push(ParseTask {
-                file_path: rel,
-                content,
-                language: lang,
-            });
         }
 
+        let Batch {
+            tasks,
+            mut content_hashes,
+            manifests: manifest_count,
+        } = batch;
         let (results, parse_total) = self.parse_with_plugins(tasks, &mut on_progress);
 
-        for (i, (file_path, parse_result)) in results.into_iter().enumerate() {
-            if let Some(ref mut cb) = on_progress {
-                cb(IndexProgress {
-                    phase: IndexPhase::Extracting,
-                    current: i as u32 + 1,
-                    total: parse_total,
-                    file_path: Some(file_path.clone()),
-                });
-            }
-            // Keeps file_contents: the text was stored above and the hash we are
-            // about to write must stay paired with it.
-            queries.clear_file_for_reindex(&file_path).await?;
-            match parse_result {
-                Ok(extraction) => {
-                    queries.upsert_nodes(&extraction.nodes).await?;
-                    queries.upsert_edges(&extraction.edges).await?;
-                    let mut refs: Vec<ax_types::UnresolvedReference> = Vec::new();
-                    for ref_ in &extraction.unresolved_references {
-                        let mut r = ref_.clone();
-                        if r.file_path.is_none() {
-                            r.file_path = Some(file_path.clone());
-                        }
-                        if r.language.is_none() {
-                            r.language = extraction.nodes.first().map(|n| n.language);
-                        }
-                        refs.push(r);
-                    }
-                    queries.insert_unresolved_refs(&refs).await?;
-                    let full_path = self.project_root.join(&file_path);
-                    let meta = std::fs::metadata(&full_path).ok();
-                    let size = meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
-                    let modified = meta
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_millis() as i64)
-                        .unwrap_or(now_ms());
-                    let content_hash = content_hashes.remove(&file_path).unwrap_or_default();
-                    queries
-                        .upsert_file(&FileRecord {
-                            path: file_path,
-                            content_hash,
-                            language: extraction
-                                .nodes
-                                .first()
-                                .map(|n| n.language)
-                                .unwrap_or(Language::Unknown),
-                            size,
-                            modified_at: modified,
-                            indexed_at: now_ms(),
-                            node_count: extraction.nodes.len() as i64,
-                            errors: if extraction.errors.is_empty() {
-                                None
-                            } else {
-                                Some(extraction.errors.clone())
-                            },
-                        })
-                        .await?;
-                }
-                Err(msg) => {
-                    // A failed parse writes an empty content_hash, which no stored
-                    // text could ever match. Drop the row so reads say "not stored"
-                    // instead of looking permanently stale and retrying forever.
-                    queries.delete_file_content(&file_path).await?;
-                    queries
-                        .upsert_file(&FileRecord {
-                            path: file_path.clone(),
-                            content_hash: String::new(),
-                            language: Language::Unknown,
-                            size: 0,
-                            modified_at: now_ms(),
-                            indexed_at: now_ms(),
-                            node_count: 0,
-                            errors: Some(vec![ExtractionError {
-                                message: msg,
-                                file_path: Some(file_path),
-                                line: None,
-                                column: None,
-                                severity: ExtractionSeverity::Error,
-                                code: None,
-                            }]),
-                        })
-                        .await?;
-                }
-            }
-        }
+        self.persist_results(
+            queries,
+            results,
+            &mut content_hashes,
+            parse_total,
+            &mut on_progress,
+            KeepDocEdges::No,
+        )
+        .await?;
         Ok(IndexResult {
             files_indexed: parse_total + manifest_count,
             duration_ms: start.elapsed().as_millis() as u64,
@@ -584,9 +642,7 @@ impl ExtractionOrchestrator {
         mut on_progress: Option<&mut Box<dyn FnMut(IndexProgress) + Send>>,
     ) -> Result<IndexResult, ax_utils::errors::AxError> {
         let start = Instant::now();
-        let mut tasks = Vec::new();
-        let mut content_hashes: HashMap<String, String> = HashMap::new();
-        let mut manifest_count = 0;
+        let mut batch = Batch::default();
         let ext_map = extension_map();
         let plugin_exts = ax_plugins::load_plugins(&self.project_root).extensions();
         let exclude_matcher = build_exclude_matcher(&self.project_root, &opts.exclude);
@@ -607,140 +663,45 @@ impl ExtractionOrchestrator {
             if !full_path.is_file() {
                 continue;
             }
-            let Some(content) = read_or_skip(&full_path, &rel) else {
-                continue;
-            };
-            if is_generated(&content) {
-                self.record_generated(queries, &rel).await?;
-                continue;
-            }
-            let ext = full_path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let lang = opts
-                .custom_extensions
-                .get(&format!(".{}", ext))
-                .copied()
-                .or_else(|| language_for_extension(ext))
-                .unwrap_or(Language::Unknown);
-            let content_hash = hash(content.as_bytes()).to_hex().to_string();
-            // Store the text now, while we still own it — query-time snippets are
-            // served from here so a graph read never touches the working tree.
-            queries
-                .upsert_file_content(&rel, &content_hash, &content)
+            self.prepare_task(queries, &full_path, rel, opts, &mut batch)
                 .await?;
-            if is_context_manifest(&rel) {
-                self.index_manifest(queries, &rel, &content_hash).await?;
-                manifest_count += 1;
-                continue;
-            }
-            content_hashes.insert(rel.clone(), content_hash);
-            tasks.push(ParseTask {
-                file_path: rel,
-                content,
-                language: lang,
-            });
         }
 
+        let Batch {
+            tasks,
+            mut content_hashes,
+            manifests: manifest_count,
+        } = batch;
         let (results, batch_total) = self.parse_with_plugins(tasks, &mut on_progress);
-        for (i, (file_path, parse_result)) in results.into_iter().enumerate() {
-            if let Some(ref mut cb) = on_progress {
-                cb(IndexProgress {
-                    phase: IndexPhase::Extracting,
-                    current: i as u32 + 1,
-                    total: batch_total,
-                    file_path: Some(file_path.clone()),
-                });
-            }
-            // Doc and contract links into this file are rebuilt only by the
-            // project-wide doc pass, so carry them over the re-extract.
-            let doc_edges = queries.get_doc_edges_into_file(&file_path).await?;
-            // Keeps file_contents: the text was stored above and the hash we are
-            // about to write must stay paired with it.
-            queries.clear_file_for_reindex(&file_path).await?;
-            match parse_result {
-                Ok(extraction) => {
-                    queries.upsert_nodes(&extraction.nodes).await?;
-                    queries.upsert_edges(&extraction.edges).await?;
-                    let kept_ids: std::collections::HashSet<&str> =
-                        extraction.nodes.iter().map(|n| n.id.as_str()).collect();
-                    let kept_doc_edges: Vec<_> = doc_edges
-                        .into_iter()
-                        .filter(|e| kept_ids.contains(e.target.as_str()))
-                        .collect();
-                    queries.upsert_edges(&kept_doc_edges).await?;
-                    let mut refs: Vec<ax_types::UnresolvedReference> = Vec::new();
-                    for ref_ in &extraction.unresolved_references {
-                        let mut r = ref_.clone();
-                        if r.file_path.is_none() {
-                            r.file_path = Some(file_path.clone());
-                        }
-                        if r.language.is_none() {
-                            r.language = extraction.nodes.first().map(|n| n.language);
-                        }
-                        refs.push(r);
-                    }
-                    queries.insert_unresolved_refs(&refs).await?;
-                    let full_path = self.project_root.join(&file_path);
-                    let meta = std::fs::metadata(&full_path).ok();
-                    let size = meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
-                    let modified = meta
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_millis() as i64)
-                        .unwrap_or(now_ms());
-                    let content_hash = content_hashes.remove(&file_path).unwrap_or_default();
-                    queries
-                        .upsert_file(&FileRecord {
-                            path: file_path,
-                            content_hash,
-                            language: extraction
-                                .nodes
-                                .first()
-                                .map(|n| n.language)
-                                .unwrap_or(Language::Unknown),
-                            size,
-                            modified_at: modified,
-                            indexed_at: now_ms(),
-                            node_count: extraction.nodes.len() as i64,
-                            errors: if extraction.errors.is_empty() {
-                                None
-                            } else {
-                                Some(extraction.errors.clone())
-                            },
-                        })
-                        .await?;
-                }
-                Err(msg) => {
-                    // A failed parse writes an empty content_hash, which no stored
-                    // text could ever match. Drop the row so reads say "not stored"
-                    // instead of looking permanently stale and retrying forever.
-                    queries.delete_file_content(&file_path).await?;
-                    queries
-                        .upsert_file(&FileRecord {
-                            path: file_path.clone(),
-                            content_hash: String::new(),
-                            language: Language::Unknown,
-                            size: 0,
-                            modified_at: now_ms(),
-                            indexed_at: now_ms(),
-                            node_count: 0,
-                            errors: Some(vec![ExtractionError {
-                                message: msg,
-                                file_path: Some(file_path),
-                                line: None,
-                                column: None,
-                                severity: ExtractionSeverity::Error,
-                                code: None,
-                            }]),
-                        })
-                        .await?;
-                }
-            }
-        }
+        self.persist_results(
+            queries,
+            results,
+            &mut content_hashes,
+            batch_total,
+            &mut on_progress,
+            KeepDocEdges::Yes,
+        )
+        .await?;
         Ok(IndexResult {
             files_indexed: batch_total + manifest_count,
             duration_ms: start.elapsed().as_millis() as u64,
         })
     }
+}
+
+/// Files read for one run, before parsing.
+#[derive(Default)]
+struct Batch {
+    tasks: Vec<ParseTask>,
+    content_hashes: HashMap<String, String>,
+    manifests: u32,
+}
+
+/// Whether a re-extract carries doc and contract edges into the file over.
+#[derive(Clone, Copy)]
+enum KeepDocEdges {
+    Yes,
+    No,
 }
 
 pub async fn reindex_damaged_files(
