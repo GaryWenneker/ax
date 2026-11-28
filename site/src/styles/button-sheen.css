@@ -47,8 +47,31 @@
   );
   filter: none;
 }
-@media (prefers-reduced-motion: reduce) {
-  .ax-sheen {
-    display: none;
-  }
+/* On a light fill (the frost accent buttons) the light runs white, with a brighter glow. */
+:root .ax-sheen[data-surface="fill"] {
+  --ax-sheen-light: #ffffff;
+  background: conic-gradient(
+    from var(--ax-sheen-angle),
+    transparent 0deg 250deg,
+    rgb(255 255 255 / 0.5) 320deg,
+    var(--ax-sheen-light) 352deg,
+    transparent 360deg
+  );
+  filter: drop-shadow(0 0 3px rgb(255 255 255 / 0.95));
+}
+/* Copy buttons: a bolder 2px lap in warm amber, the contrast colour to frost, with a
+   stronger glow. It shows on the frost fill, on the light "copied" state and on dark. */
+:root .ax-sheen[data-tone="copy"] {
+  --ax-sheen-light: #ffb02e;
+  inset: -2px;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--ax-sheen-angle),
+    transparent 0deg 220deg,
+    rgb(255 176 46 / 0.5) 310deg,
+    #ffd27a 346deg,
+    var(--ax-sheen-light) 354deg,
+    transparent 360deg
+  );
+  filter: drop-shadow(0 0 4px rgb(255 160 30 / 0.95));
 }

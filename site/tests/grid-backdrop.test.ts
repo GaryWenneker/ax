@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   FRAME_MS,
+  REDUCED_SPEED,
   STRENGTH,
   buildGrid,
   dotRadii,
@@ -85,8 +86,13 @@ test('the homepage and the docs put the grid behind the page, without the ring',
   assert.match(component, /class="ax-grid" data-ax-grid data-ax-variant=\{variant\} aria-hidden="true"/);
   assert.match(component, /mountGridBackdrop\(root\)/);
   assert.match(styles, /\.ax-grid \{[^}]*position: fixed;[^}]*z-index: 0;[^}]*pointer-events: none;/);
-  assert.match(styles, /:root\[data-theme="light"\] \.ax-grid \{\s*display: none;/);
-  // Still with reduced motion, paused in a hidden tab, and no violet ring.
-  assert.match(script, /!reduce\.matches && document\.visibilityState === 'visible'/);
+  // Shown on the light theme too, in deep frost under a white veil.
+  assert.doesNotMatch(styles, /display: none/);
+  assert.match(styles, /:root\[data-theme="light"\] \.ax-grid-canvas \{\s*color: #2b6878;/);
+  assert.match(script, /attributeFilter: \['data-theme'\]/);
+  // Always moving (half speed with reduced motion), paused in a hidden tab, and no violet ring.
+  assert.match(script, /if \(frame === 0 && document\.visibilityState === 'visible'\)/);
+  assert.match(script, /\(reduce\.matches \? REDUCED_SPEED : 1\)/);
+  assert.equal(REDUCED_SPEED, 0.5);
   assert.doesNotMatch(script + styles + component, /#6d28d9|#7c3aed|#a78bfa|#d946ef|#b9f53b/i);
 });

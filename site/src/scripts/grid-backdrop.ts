@@ -105,13 +105,20 @@ export const FRAME_MS = { smooth: 1000 / 60, steady: 1000 / 30 };
 /** Average frame time (ms) over a window above which the device drops to 30 redraws a second. */
 export const SLOW_FRAME_MS = 23;
 
+/**
+ * The grid always moves, on every device. With "reduce motion" switched on it moves
+ * at this fraction of its normal speed instead of standing still.
+ */
+export const REDUCED_SPEED = 0.5;
+
 const TAU = Math.PI * 2;
 /** The deck starts its clock at 8 s; so does the website, so both open on the same pattern. */
 const T0 = 8;
 
 /**
  * Draws the grid on the canvas inside `root` and keeps it moving. Decorative only:
- * it stands still with reduced motion and pauses while the tab is hidden.
+ * slower with reduced motion, paused while the tab is hidden, and recoloured when
+ * the docs switch between the dark and the light theme.
  * Returns a function that stops it.
  */
 export function mountGridBackdrop(root: HTMLElement): () => void {
@@ -132,7 +139,7 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   let slowSum = 0;
   let slowCount = 0;
   const start = performance.now();
-  const clock = (now: number) => (reduce.matches ? T0 : T0 + (now - start) / 1000);
+  const clock = (now: number) => T0 + ((now - start) / 1000) * (reduce.matches ? REDUCED_SPEED : 1);
 
   const draw = (t: number) => {
     const { width: w, height: h } = size;
@@ -172,7 +179,7 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   };
 
   const schedule = () => {
-    if (frame === 0 && !reduce.matches && document.visibilityState === 'visible') frame = requestAnimationFrame(loop);
+    if (frame === 0 && document.visibilityState === 'visible') frame = requestAnimationFrame(loop);
   };
   const loop = (now: number) => {
     frame = 0;
@@ -199,17 +206,23 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   const onChange = () => {
     stop();
     last = -Infinity;
-    if (reduce.matches) draw(T0);
     schedule();
   };
+  // The docs' theme switch changes the dot colour (frost on dark, deep frost on light).
+  const recolor = new MutationObserver(() => {
+    color = readColor();
+    draw(clock(performance.now()));
+  });
 
   resize();
   schedule();
   window.addEventListener('resize', resize);
   document.addEventListener('visibilitychange', onChange);
   reduce.addEventListener('change', onChange);
+  recolor.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   return () => {
     stop();
+    recolor.disconnect();
     window.removeEventListener('resize', resize);
     document.removeEventListener('visibilitychange', onChange);
     reduce.removeEventListener('change', onChange);
