@@ -528,7 +528,11 @@ impl Ax {
         if !self.is_watching().await {
             self.watch().await?;
         }
-        let debounce_ms = ax_sync::watcher::resolve_watch_debounce_ms();
+        let debounce_ms = self
+            .watcher
+            .as_ref()
+            .map(|w| w.debounce_ms())
+            .unwrap_or_else(ax_sync::watcher::resolve_watch_debounce_ms);
         let poll_ms = 200u64;
         let stamp = ax_db::builds::current_build_stamp(env!("CARGO_PKG_VERSION"));
         loop {
@@ -538,6 +542,31 @@ impl Ax {
                 break Ok(());
             }
             if self.is_indexing().await {
+                continue;
+            }
+            // The OS dropped events, so the pending list is incomplete: only a
+            // full sync (which compares content hashes) finds what changed.
+            if self
+                .watcher
+                .as_ref()
+                .is_some_and(|w| w.take_rescan_request())
+            {
+                if let Some(w) = &self.watcher {
+                    tracing::warn!(
+                        "file watcher degraded ({}); running a full sync",
+                        w.get_degraded_reason().await.unwrap_or_default()
+                    );
+                }
+                let ok = match self.sync(opts.clone(), None).await {
+                    Ok(_) => true,
+                    Err(e) => {
+                        tracing::warn!("watcher catch-up sync failed, will retry: {}", e);
+                        false
+                    }
+                };
+                if let Some(w) = &self.watcher {
+                    w.rescan_done(ok);
+                }
                 continue;
             }
             let ready = if let Some(w) = &self.watcher {

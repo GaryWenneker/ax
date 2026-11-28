@@ -44,6 +44,10 @@ agent writes src/Widget.ts
 
 **Tunable**: `AX_WATCH_DEBOUNCE_MS` overrides the default 2000ms, clamped to `[100ms, 60s]`. Useful when a build step or formatter writes many files in a tight burst — bump it to `5000` or `10000` so the watcher coalesces them into one sync.
 
+The watcher skips the paths Git ignores: every `.gitignore` from the project root down to the file's folder (a deeper file wins, `!pattern` re-includes), `.git/info/exclude` and your global excludes file. Each `.gitignore` is read once and read again only after it changes.
+
+When the operating system drops events (an inotify queue overflow, a low `fs.inotify.max_user_watches`, or FSEvents asking for a rescan), the pending list can no longer name every changed file. The watcher then marks itself degraded, logs the reason, and runs one full `ax sync`, which compares content hashes and so finds whatever was missed. A successful catch-up clears the degraded state; a failed one is retried.
+
 If an auto-sync fails, for example because another process holds the index lock, its files stay pending and are retried after one more debounce window. A file saved again while its sync is running stays pending and is synced again.
 
 ### 2. Per-file staleness banner — covers the debounce window
