@@ -1231,13 +1231,16 @@ ax mcp remote register --config /absolute/path/remote-mcp.json --name "Team Ax"
 ax mcp remote register --config /absolute/path/remote-mcp.json --native-client-id YOUR_NATIVE_PUBLIC_CLIENT_ID --cursor-client-id YOUR_CURSOR_PUBLIC_CLIENT_ID --vscode-client-id YOUR_VSCODE_PUBLIC_CLIENT_ID
 ax mcp remote serve --config /absolute/path/remote-mcp.json --port 0
 ax mcp remote serve --config /absolute/path/remote-mcp.json --port 0 --socket /absolute/path/ax-remote.sock
+ax mcp remote key --config /absolute/path/remote-mcp.json
+ax mcp remote key --config /absolute/path/remote-mcp.json --id ide-laptop --grant read --project my-project
+ax mcp remote key --json
 ax mcp remote login --url https://ax.example.com/projects/my-project/mcp --client-id YOUR_NATIVE_CLIENT_ID
 ax mcp remote status
 ax mcp remote proxy --url https://ax.example.com/projects/my-project/mcp
 ax mcp remote logout --url https://ax.example.com/projects/my-project/mcp
 ```
 
-`register` saves validated public project export metadata without starting the server or signing in. `serve` registers metadata automatically. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
+`register` saves validated public project export metadata without starting the server or signing in. `serve` registers metadata automatically. `key` creates an API key: it prints the token once and its SHA-256, and with `--config` adds the hash to that configuration under `--id` (default `admin`). `--grant` is `read`, `write` or `admin` (default `admin`, what [ax-admin](/guides/remote-admin/) needs for its management pages); `--project` limits the key to the named projects, and without it the key covers every project in the configuration. The file is changed only when the result is a configuration `serve` accepts; restart `serve` to load the key. Without `--config` nothing is written and the entry to paste is printed. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
 
 ### `ax mcp audit`
 

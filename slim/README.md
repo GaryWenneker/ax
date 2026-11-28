@@ -335,7 +335,9 @@ curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
 ```
 
 Index, sync, policy reload, the file list, usage reports and the MCP call log
-are offered to a credential with the admin grant: `"admin": true` on an API key
+are offered to a credential with the admin grant. `ax mcp remote key --config
+<remote configuration>` creates such a key, adds its hash to the configuration
+and prints the token for `ax-admin`. By hand it is `"admin": true` on an API key
 in the remote MCP configuration (the key also needs `"write": true`). The guide
 on the website (Guides → Remote admin) covers connecting and the pages.
 
