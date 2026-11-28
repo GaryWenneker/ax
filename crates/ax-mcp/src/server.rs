@@ -987,7 +987,7 @@ mod wrap_tests {
             "ax_callees",
         ];
         let mut defs = crate::tools::ToolHandler::tool_definitions(&tools);
-        defs.push(crate::tools::explore_tool());
+        defs.push(crate::tool_schemas::explore_tool());
         for name in tools {
             let hint = token_budget_hint(name, 9_000).expect(name);
             let def = defs.iter().find(|d| d["name"] == name).expect(name);
