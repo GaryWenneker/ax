@@ -22,8 +22,15 @@ const STALE_CLAIM_MS: u64 = 60 * 60 * 1000;
 
 static TELEMETRY: OnceLock<Mutex<Telemetry>> = OnceLock::new();
 
+/// The process-wide telemetry state. A panic while it was locked does not
+/// switch telemetry off for the rest of the process: the poison flag is
+/// cleared here, so every caller's `lock()` keeps working.
 pub fn telemetry() -> &'static Mutex<Telemetry> {
-    TELEMETRY.get_or_init(|| Mutex::new(Telemetry::new(default_dir())))
+    let m = TELEMETRY.get_or_init(|| Mutex::new(Telemetry::new(default_dir())));
+    if m.is_poisoned() {
+        m.clear_poison();
+    }
+    m
 }
 
 pub fn default_dir() -> PathBuf {
@@ -109,8 +116,13 @@ pub struct Telemetry {
     dir: PathBuf,
     counts: HashMap<String, CountLine>,
     events: Vec<EventLine>,
-    config_cache: Option<Option<ConfigFile>>,
+    /// The parsed config and the file stamp it was read at; re-read when the
+    /// file changes (another process may have opted out).
+    config_cache: Option<(Option<ConfigStamp>, Option<ConfigFile>)>,
 }
+
+/// Modification time and length of `telemetry.json`.
+type ConfigStamp = (std::time::SystemTime, u64);
 
 pub fn trigger_background_flush() {
     std::thread::spawn(|| {
@@ -133,17 +145,12 @@ struct FlushBatch {
 
 /// Flush the global buffer. The telemetry lock is not held while the batch is sent.
 pub async fn flush_global(timeout_ms: u64) {
-    let batch = match telemetry().lock() {
-        Ok(mut t) => t.begin_flush(),
-        Err(_) => None,
-    };
+    let batch = lock_recovering(telemetry()).begin_flush();
     let Some(batch) = batch else {
         return;
     };
     let failed = Telemetry::send_batch(batch.config.as_ref(), &batch.sendable, timeout_ms).await;
-    if let Ok(mut t) = telemetry().lock() {
-        t.finish_flush(batch, failed);
-    }
+    lock_recovering(telemetry()).finish_flush(batch, failed);
 }
 
 impl Telemetry {
@@ -288,7 +295,8 @@ impl Telemetry {
     }
 
     pub fn record_index_event(languages: &[String], files_indexed: u32, duration_ms: u64) {
-        if let Ok(mut guard) = telemetry().lock() {
+        {
+            let mut guard = lock_recovering(telemetry());
             guard.record_lifecycle(
                 "index",
                 serde_json::json!({
@@ -358,14 +366,20 @@ impl Telemetry {
     }
 
     fn read_config(&mut self) -> Option<ConfigFile> {
-        if self.config_cache.is_none() {
-            let path = self.config_path();
-            let cfg = fs::read_to_string(&path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok());
-            self.config_cache = Some(cfg);
+        let path = self.config_path();
+        let stamp = fs::metadata(&path)
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        match &self.config_cache {
+            Some((cached, cfg)) if *cached == stamp => cfg.clone(),
+            _ => {
+                let cfg: Option<ConfigFile> = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok());
+                self.config_cache = Some((stamp, cfg.clone()));
+                cfg
+            }
         }
-        self.config_cache.clone().flatten()
     }
 
     fn write_config(&self, cfg: ConfigFile) {
@@ -389,10 +403,7 @@ impl Telemetry {
         let mut existing = fs::read_to_string(&path).unwrap_or_default();
         existing.push_str(&payload);
         if existing.len() > MAX_BUFFER_BYTES {
-            existing = existing[existing.len().saturating_sub(MAX_BUFFER_BYTES)..].to_string();
-            if let Some(pos) = existing.find('\n') {
-                existing = existing[pos + 1..].to_string();
-            }
+            existing = trim_to_whole_lines(&existing, MAX_BUFFER_BYTES).to_string();
         }
         let _ = fs::write(path, existing);
     }
@@ -462,9 +473,25 @@ impl Telemetry {
         lines: &[BufferLine],
         timeout_ms: u64,
     ) -> Vec<BufferLine> {
+        let endpoint = std::env::var("AX_TELEMETRY_ENDPOINT")
+            .unwrap_or_else(|_| TELEMETRY_ENDPOINT.to_string());
+        Self::send_batch_to(&endpoint, config, lines, timeout_ms).await
+    }
+
+    async fn send_batch_to(
+        endpoint: &str,
+        config: Option<&ConfigFile>,
+        lines: &[BufferLine],
+        timeout_ms: u64,
+    ) -> Vec<BufferLine> {
         let Some(config) = config else {
             return Vec::new();
         };
+        // The batch was claimed earlier; an opt-out made since (in this or
+        // another process, or through the environment) drops it unsent.
+        if !config.enabled || env_opts_out() {
+            return Vec::new();
+        }
         if lines.is_empty() {
             return Vec::new();
         }
@@ -498,8 +525,6 @@ impl Telemetry {
             })
             .collect();
 
-        let endpoint = std::env::var("AX_TELEMETRY_ENDPOINT")
-            .unwrap_or_else(|_| TELEMETRY_ENDPOINT.to_string());
         let envelope = serde_json::json!({
             "machine_id": config.machine_id,
             "ax_version": ax_version(),
@@ -527,7 +552,7 @@ impl Telemetry {
                 "events": chunk,
             });
             let res = client
-                .post(&endpoint)
+                .post(endpoint)
                 .header("content-type", "application/json")
                 .json(&body)
                 .send()
@@ -545,6 +570,30 @@ impl Telemetry {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
     }
+}
+
+/// The newest whole lines of `text` that fit in `max_bytes`. The cut never
+/// lands inside a character, and a partly kept first line is dropped.
+fn trim_to_whole_lines(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let tail = ax_utils::suffix_bytes(text, max_bytes);
+    let cut_mid_line = !text[..text.len() - tail.len()].ends_with('\n');
+    if cut_mid_line {
+        match tail.find('\n') {
+            Some(pos) => &tail[pos + 1..],
+            None => "",
+        }
+    } else {
+        tail
+    }
+}
+
+/// Locks `m`, taking the data over from a thread that panicked while holding
+/// it: the telemetry state is plain counters and stays usable.
+fn lock_recovering<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub fn ax_version() -> String {
@@ -609,6 +658,15 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// `DO_NOT_TRACK` or `AX_TELEMETRY=0|false` switch telemetry off.
+fn env_opts_out() -> bool {
+    env_truthy("DO_NOT_TRACK")
+        || matches!(
+            std::env::var("AX_TELEMETRY").as_deref(),
+            Ok("0" | "false" | "FALSE")
+        )
+}
+
 fn env_truthy(name: &str) -> bool {
     match std::env::var(name) {
         Ok(v) => !v.is_empty() && v != "0" && v.to_lowercase() != "false",
@@ -634,5 +692,86 @@ mod tests {
         assert!(!t.is_enabled());
         t.set_enabled(true, "cli");
         assert!(t.is_enabled());
+    }
+
+    /// A queue that holds multi-byte text must be trimmed on a line or char
+    /// boundary; cutting at a raw byte offset panicked while the global mutex
+    /// was held.
+    #[test]
+    fn queue_trimming_never_splits_a_multibyte_character() {
+        for lead in 0..2 {
+            let dir = tempfile::tempdir().unwrap();
+            let t = Telemetry::new(dir.path().to_path_buf());
+            let filler = format!(
+                "{}{}\n",
+                "a".repeat(lead),
+                "é".repeat(MAX_BUFFER_BYTES / 2 + 7)
+            );
+            fs::write(t.queue_path(), filler).unwrap();
+            let line = BufferLine::Event(EventLine {
+                v: 1,
+                ev: "probe".into(),
+                ts: "2026-11-28T00:00:00.000Z".into(),
+                props: serde_json::json!({}),
+            });
+            t.append_lines(std::slice::from_ref(&line));
+            let kept = fs::read_to_string(t.queue_path()).unwrap();
+            assert!(kept.len() <= MAX_BUFFER_BYTES, "{}", kept.len());
+            assert!(kept.contains("probe"), "the new line is kept");
+        }
+    }
+
+    #[test]
+    fn a_poisoned_lock_is_recovered() {
+        let m = std::sync::Mutex::new(1);
+        let _ = std::panic::catch_unwind(|| {
+            let _g = m.lock().unwrap();
+            panic!("poison");
+        });
+        assert!(m.is_poisoned());
+        assert_eq!(*lock_recovering(&m), 1);
+    }
+
+    /// An opt-out written by another process (another `Telemetry` on the same
+    /// directory) must reach a server that already cached the config.
+    #[test]
+    fn an_opt_out_from_another_process_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = Telemetry::new(dir.path().to_path_buf());
+        server.set_enabled(true, "cli");
+        assert!(server.is_enabled());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut cli = Telemetry::new(dir.path().to_path_buf());
+        cli.set_enabled(false, "cli");
+        assert!(
+            !server.is_enabled(),
+            "the cached opt-in outlived the opt-out"
+        );
+    }
+
+    /// A batch claimed before an opt-out is dropped, not sent.
+    #[tokio::test]
+    async fn a_disabled_config_sends_nothing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}/v1/events", listener.local_addr().unwrap());
+        let config = ConfigFile {
+            enabled: false,
+            machine_id: "m".into(),
+            consent_source: "cli".into(),
+            first_run_notice_shown: true,
+            updated_at: String::new(),
+        };
+        let line = BufferLine::Event(EventLine {
+            v: 1,
+            ev: "probe".into(),
+            ts: "2026-11-28T00:00:00.000Z".into(),
+            props: serde_json::json!({}),
+        });
+        let failed =
+            Telemetry::send_batch_to(&endpoint, Some(&config), std::slice::from_ref(&line), 500)
+                .await;
+        assert!(failed.is_empty(), "a disabled batch is dropped");
+        assert!(listener.accept().is_err(), "nothing was sent");
     }
 }
