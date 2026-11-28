@@ -22,6 +22,9 @@ const pkg = JSON.parse(read('package.json'));
 test('approved three-line slogan, only control receives the accent', () => {
   assert.match(home, /<h1 class="ax-headline">\s*<span>Your context\.<\/span><span>Your rules\.<\/span><span class="ax-headline-accent">Your control\.<\/span><\/h1>/);
   assert.match(css, /\.ax-headline \.ax-headline-accent\s*\{color:var\(--ax-accent\)\}/);
+  // The logo mark stands left of the slogan, outside the heading text.
+  assert.match(home, /<div class="ax-hero-title">\s*<span class="ax-hero-mark"><AxMark \/><\/span>\s*<h1 class="ax-headline">/);
+  assert.match(css, /\.ax-landing \.ax-hero-title \{[^}]*display: flex;[^}]*align-items: center;/);
   assert.doesNotMatch(home, /Your codebase|understood\.|Code context kept/);
   assert.match(page, /Your context\. Your rules\. Your control\./);
 });

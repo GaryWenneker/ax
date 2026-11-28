@@ -1,0 +1,54 @@
+/* The light that runs once along a pressed button's edge: a 1px ring that only shows a
+   moving band of a lighter frost, with a soft glow, as if lit from behind. */
+@property --ax-sheen-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+.ax-sheen-host {
+  position: relative;
+}
+.ax-sheen {
+  --ax-sheen-light: #e4f4f8;
+  position: absolute;
+  inset: -1px;
+  z-index: 1;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--ax-sheen-angle),
+    transparent 0deg 250deg,
+    rgb(228 244 248 / 0.35) 320deg,
+    var(--ax-sheen-light) 352deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  filter: drop-shadow(0 0 2px rgb(196 232 241 / 0.75));
+  animation: ax-sheen-lap 900ms cubic-bezier(0.45, 0, 0.25, 1) forwards;
+}
+@keyframes ax-sheen-lap {
+  0% { --ax-sheen-angle: 0deg; opacity: 0; }
+  12% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { --ax-sheen-angle: 360deg; opacity: 0; }
+}
+/* On the light theme a lighter band would vanish; the frost accent shows instead. */
+:root[data-theme="light"] .ax-sheen {
+  --ax-sheen-light: #4f97aa;
+  background: conic-gradient(
+    from var(--ax-sheen-angle),
+    transparent 0deg 250deg,
+    rgb(79 151 170 / 0.3) 320deg,
+    var(--ax-sheen-light) 352deg,
+    transparent 360deg
+  );
+  filter: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ax-sheen {
+    display: none;
+  }
+}

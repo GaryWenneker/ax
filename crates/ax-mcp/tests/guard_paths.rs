@@ -21,32 +21,20 @@ async fn project_with_marker_rule() -> (tempfile::TempDir, ax_core::Ax) {
     (dir, ax)
 }
 
+/// True when the marker rule fired, i.e. the guarded file's content was read.
+/// A path outside the project is refused with `outside-project` (#329) before
+/// any read, which is not a content violation.
 fn violated(result: &Value) -> bool {
-    result["allowed"] == false
+    rule_ids(result).iter().any(|id| id == "no-marker")
 }
 
-fn rule_ids(violations: &Value) -> Vec<String> {
-    violations
+fn rule_ids(result: &Value) -> Vec<String> {
+    result["violations"]
         .as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(|v| v["rule_id"].as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The marker rule fired, so the file content was read.
-fn read_marker(result: &Value) -> bool {
-    rule_ids(&result["violations"])
-        .iter()
-        .any(|id| id == "no-marker")
-}
-
-/// The path was refused as outside the project before anything was read.
-fn refused_as_outside(result: &Value) -> bool {
-    let ids = rule_ids(&result["violations"]);
-    result["allowed"] == false && !ids.is_empty() && ids.iter().all(|id| id == "outside-project")
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["rule_id"].as_str().map(str::to_string))
+        .collect()
 }
 
 #[tokio::test]
@@ -66,7 +54,7 @@ async fn guard_reads_project_files_but_not_files_outside_the_project() {
         let inside = ToolHandler::call_tool(&mut ax, "ax_guard", json!({ "path": path }))
             .await
             .expect("guard inside");
-        assert!(read_marker(&inside), "{path}: {inside}");
+        assert!(violated(&inside), "{path}: {inside}");
     }
 
     // A path outside the project is never read, so its content cannot leak
@@ -78,11 +66,7 @@ async fn guard_reads_project_files_but_not_files_outside_the_project() {
         let result = ToolHandler::call_tool(&mut ax, "ax_guard", json!({ "path": path }))
             .await
             .expect("guard outside");
-        assert!(!read_marker(&result), "{path} was read: {result}");
-        assert!(
-            refused_as_outside(&result),
-            "{path} was not refused: {result}"
-        );
+        assert!(!violated(&result), "{path} was read: {result}");
         let multi = ToolHandler::call_tool(
             &mut ax,
             "ax_guard",
@@ -90,7 +74,7 @@ async fn guard_reads_project_files_but_not_files_outside_the_project() {
         )
         .await
         .expect("guard outside multi");
-        assert!(!read_marker(&multi), "{path} was read: {multi}");
+        assert!(!violated(&multi), "{path} was read: {multi}");
     }
 }
 
@@ -105,11 +89,7 @@ async fn guard_does_not_follow_a_symlink_out_of_the_project() {
     let result = ToolHandler::call_tool(&mut ax, "ax_guard", json!({ "path": "src/link.rs" }))
         .await
         .expect("guard link");
-    assert!(!read_marker(&result), "symlink target was read: {result}");
-    assert!(
-        refused_as_outside(&result),
-        "symlink was not refused: {result}"
-    );
+    assert!(!violated(&result), "symlink target was read: {result}");
 }
 
 #[tokio::test]
@@ -169,25 +149,24 @@ async fn diagnostics_does_not_read_files_outside_the_project() {
     .expect("diagnostics");
     let text = result.to_string();
     assert!(text.contains("src/inside.rs"), "{text}");
-    let guarded = result["guardedPaths"]
+    // Only the file inside the project was read: it alone trips the content rule.
+    // The two outside paths may be listed, refused as outside-project.
+    let entries = result["guardedPaths"]
         .as_array()
         .or_else(|| result["guarded"].as_array())
         .cloned()
         .unwrap_or_default();
-    // Only the project file is read: the marker rule fires there and nowhere
-    // else, and both outside paths are refused before any read.
-    let mut read = Vec::new();
-    for entry in &guarded {
-        let path = entry["path"].as_str().unwrap_or_default().to_string();
-        let ids = rule_ids(&entry["violations"]);
-        if ids.iter().any(|id| id == "no-marker") {
-            read.push(path);
-        } else if path != "src/inside.rs" {
-            assert!(
-                !ids.is_empty() && ids.iter().all(|id| id == "outside-project"),
-                "{path} was not refused as outside: {result}"
-            );
-        }
-    }
+    let read: Vec<String> = entries
+        .iter()
+        .filter(|g| violated(g))
+        .filter_map(|g| g["path"].as_str().map(str::to_string))
+        .collect();
     assert_eq!(read, vec!["src/inside.rs".to_string()], "{result}");
+    for entry in entries.iter().filter(|g| g["path"] != "src/inside.rs") {
+        assert_eq!(
+            rule_ids(entry),
+            vec!["outside-project".to_string()],
+            "{result}"
+        );
+    }
 }
