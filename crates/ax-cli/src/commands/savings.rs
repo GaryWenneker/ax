@@ -144,7 +144,7 @@ pub async fn run_summary(
             println!(
                 "  {} {} — read:{} grep:{} ax:{} (input tokens: {}{}) {}",
                 s.agent,
-                short_id(&s.session_id),
+                &s.session_id[..eight_chars_len(&s.session_id)],
                 s.read_calls,
                 s.grep_calls,
                 s.ax_calls,
@@ -320,18 +320,22 @@ fn format_num(n: i64) -> String {
     out.chars().rev().collect()
 }
 
-/// The first 8 characters of a session id, never cut inside a character.
-fn short_id(id: &str) -> &str {
-    id.char_indices().nth(8).map_or(id, |(cut, _)| &id[..cut])
+/// Byte length of the first 8 characters of `text`, so a slice never cuts
+/// inside a character.
+fn eight_chars_len(text: &str) -> usize {
+    text.char_indices()
+        .nth(8)
+        .map_or(text.len(), |(cut, _)| cut)
 }
 
 #[cfg(test)]
 mod short_id_tests {
     #[test]
     fn short_session_ids_never_split_a_character() {
-        assert_eq!(super::short_id("abcdefghij"), "abcdefgh");
-        assert_eq!(super::short_id("abc"), "abc");
-        assert_eq!(super::short_id("sessión-é-ü-123"), "sessión-");
+        let short = |id: &'static str| &id[..super::eight_chars_len(id)];
+        assert_eq!(short("abcdefghij"), "abcdefgh");
+        assert_eq!(short("abc"), "abc");
+        assert_eq!(short("sessión-é-ü-123"), "sessión-");
     }
 }
 
