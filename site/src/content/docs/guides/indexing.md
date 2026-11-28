@@ -48,7 +48,7 @@ agent writes src/Widget.ts
 
 The watcher skips the paths Git ignores: every `.gitignore` from the project root down to the file's folder (a deeper file wins, `!pattern` re-includes), `.git/info/exclude` and your global excludes file. Each `.gitignore` is read once and read again only after it changes.
 
-When the operating system drops events (an inotify queue overflow, a low `fs.inotify.max_user_watches`, or FSEvents asking for a rescan), the pending list can no longer name every changed file. The watcher then marks itself degraded, logs the reason, and runs one full `ax sync`, which compares content hashes and so finds whatever was missed. A successful catch-up clears the degraded state; a failed one is retried.
+When the operating system drops events (an inotify queue overflow, a low `fs.inotify.max_user_watches`, or FSEvents asking for a rescan), the pending list can no longer name every changed file. The watcher then marks itself degraded, logs the reason, and runs one full `ax sync`, which compares content hashes and so finds whatever was missed. A successful catch-up clears the degraded state. A failed one is retried after a wait: the watch debounce window (`AX_WATCH_DEBOUNCE_MS`, 2 seconds by default), doubled after each failure in a row, at most 5 minutes.
 
 If an auto-sync fails, for example because another process holds the index lock, its files stay pending and are retried after one more debounce window. A file saved again while its sync is running stays pending and is synced again.
 

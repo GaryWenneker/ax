@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use ax_types::PendingFile;
@@ -12,6 +12,8 @@ use tokio::sync::{mpsc, Mutex};
 
 pub const WATCH_DEBOUNCE_ENV: &str = "AX_WATCH_DEBOUNCE_MS";
 const DEFAULT_WATCH_DEBOUNCE_MS: u64 = 2000;
+/// Longest wait between two failed catch-up syncs.
+const RESCAN_BACKOFF_MAX_MS: i64 = 5 * 60 * 1000;
 const MIN_WATCH_DEBOUNCE_MS: u64 = 100;
 const MAX_WATCH_DEBOUNCE_MS: u64 = 60_000;
 
@@ -58,6 +60,10 @@ enum WatchMsg {
 struct Health {
     degraded: AtomicBool,
     rescan: AtomicBool,
+    /// Catch-up syncs that failed in a row.
+    rescan_failures: AtomicU32,
+    /// No rescan is handed out before this time (ms since the epoch).
+    retry_at_ms: AtomicI64,
     reason: std::sync::Mutex<Option<String>>,
 }
 
@@ -194,18 +200,41 @@ impl FileWatcher {
     /// True (once) when events were lost and the caller must run a full
     /// sync, because the pending list cannot name the files that changed.
     pub fn take_rescan_request(&self) -> bool {
+        self.take_rescan_request_at(now_ms())
+    }
+
+    fn take_rescan_request_at(&self, now: i64) -> bool {
+        if now < self.health.retry_at_ms.load(Ordering::SeqCst) {
+            return false;
+        }
         self.health.rescan.swap(false, Ordering::SeqCst)
     }
 
     /// Call after the full sync that a rescan request asked for. A failed
-    /// sync asks again on the next poll and keeps the degraded state.
+    /// sync keeps the degraded state and asks again after a backoff: the
+    /// debounce window, doubled after each failure in a row, at most
+    /// [`RESCAN_BACKOFF_MAX_MS`].
     pub fn rescan_done(&self, succeeded: bool) {
+        self.rescan_done_at(succeeded, now_ms())
+    }
+
+    fn rescan_done_at(&self, succeeded: bool, now: i64) {
         if succeeded {
+            self.health.rescan_failures.store(0, Ordering::SeqCst);
+            self.health.retry_at_ms.store(0, Ordering::SeqCst);
             self.health.degraded.store(false, Ordering::SeqCst);
             if let Ok(mut r) = self.health.reason.lock() {
                 *r = None;
             }
         } else {
+            let failures = self.health.rescan_failures.fetch_add(1, Ordering::SeqCst);
+            let base = (self.debounce_ms as i64).max(1);
+            let wait = base
+                .saturating_mul(1i64 << failures.min(30))
+                .min(RESCAN_BACKOFF_MAX_MS);
+            self.health
+                .retry_at_ms
+                .store(now.saturating_add(wait), Ordering::SeqCst);
             self.health.rescan.store(true, Ordering::SeqCst);
         }
     }
@@ -562,10 +591,38 @@ mod tests {
         assert!(w.take_rescan_request());
         assert!(!w.take_rescan_request(), "one request per loss");
         w.rescan_done(false);
+        assert!(w.is_degraded().await, "a failed rescan stays degraded");
+        w.health.retry_at_ms.store(0, Ordering::SeqCst);
         assert!(w.take_rescan_request(), "a failed rescan asks again");
         w.rescan_done(true);
         assert!(!w.is_degraded().await);
         assert_eq!(w.get_degraded_reason().await, None);
+    }
+
+    #[test]
+    fn a_failed_rescan_waits_with_backoff_before_asking_again() {
+        let w = FileWatcher::new(PathBuf::from("."));
+        let base = w.debounce_ms() as i64;
+        w.health.lost_events("overflow".into());
+        assert!(w.take_rescan_request_at(1_000));
+        w.rescan_done_at(false, 1_000);
+        assert!(!w.take_rescan_request_at(1_200), "retried on the next poll");
+        assert!(!w.take_rescan_request_at(1_000 + base - 1));
+        assert!(w.take_rescan_request_at(1_000 + base));
+        // A second failure waits twice as long.
+        w.rescan_done_at(false, 10_000);
+        assert!(!w.take_rescan_request_at(10_000 + 2 * base - 1));
+        assert!(w.take_rescan_request_at(10_000 + 2 * base));
+        // Many failures stop at the cap.
+        for _ in 0..20 {
+            w.rescan_done_at(false, 0);
+        }
+        assert!(!w.take_rescan_request_at(RESCAN_BACKOFF_MAX_MS - 1));
+        assert!(w.take_rescan_request_at(RESCAN_BACKOFF_MAX_MS));
+        // Success resets the backoff.
+        w.rescan_done_at(true, 0);
+        w.health.lost_events("overflow".into());
+        assert!(w.take_rescan_request_at(1));
     }
 
     #[tokio::test]
