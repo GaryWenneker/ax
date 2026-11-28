@@ -499,6 +499,27 @@ mod tests {
         assert!(read_to_end_bounded(&b"abcd"[..], 3).is_err());
     }
 
+    /// Opens `path` for a reader racing writers that replace it. On Windows an
+    /// open can be refused for a moment while a replace of that very file is
+    /// under way (the old file is pending deletion); a real reader would try
+    /// again, so the test does too, for up to about two seconds.
+    fn open_while_replaced(path: &Path) -> File {
+        let mut attempt = 0u32;
+        loop {
+            match File::open(path) {
+                Err(error)
+                    if cfg!(windows)
+                        && error.kind() == io::ErrorKind::PermissionDenied
+                        && attempt < 100 =>
+                {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                other => return other.unwrap(),
+            }
+        }
+    }
+
     /// Writers replacing one file while readers keep opening it: every
     /// replace succeeds (Windows refuses a plain replace of an open file) and
     /// every read sees one whole version.
@@ -530,7 +551,7 @@ mod tests {
                 scope.spawn(move || {
                     barrier.wait();
                     for _ in 0..200 {
-                        let mut file = File::open(path).unwrap();
+                        let mut file = open_while_replaced(path);
                         let mut bytes = Vec::new();
                         file.read_to_end(&mut bytes).unwrap();
                         assert_eq!(bytes.len(), 4096, "a read saw a partial file");
