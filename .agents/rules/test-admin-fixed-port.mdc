@@ -1,0 +1,23 @@
+---
+id: test-admin-fixed-port
+level: WARNING
+alwaysApply: false
+globs: ["tools/ax-admin-e2e.sh","crates/ax-admin/**"]
+triggers: ["ax-admin","admin","e2e","test","sandbox","port","poort","restart"]
+tags: ["captured","testing","ax-admin"]
+priority: 60
+enabled: true
+status: approved
+scope: project
+---
+
+# Test ax-admin on one fixed port
+
+The owner: "voor test moet je altijd op een en dezelfde poort de admin draaien" (for testing, always run the admin on one and the same port). They test with their own ax-admin: their saved connections, keys in the keychain, the Connections button top right.
+
+## Rules
+
+1. Manual testing uses the owner's own ax-admin (default home `~/.ax-admin`, OS keychain), newest local release build, always on port 58784: `target-dev/release/ax-admin --port 58784 --no-open`, in a visible terminal tab.
+2. After a new ax-admin build, that admin must be restarted on the new build on the same port 58784; never on another or a random port.
+3. Do not show the owner the throwaway sandbox of `tools/ax-admin-e2e.sh` as "the admin": it starts empty and is only for the automated browser story. That sandbox runs on its own fixed port 7099 (never 58784, never 7080).
+4. Stopping the owner's running ax-admin needs their OK, or they stop it themselves (Ctrl+C in its tab); then start it again on 58784.

@@ -756,6 +756,52 @@ async fn a8_a_restart_restores_connections_and_the_active_one() {
 }
 
 #[tokio::test]
+async fn disconnect_closes_the_remote_until_a_connection_is_chosen_and_a_restart_reconnects() {
+    let upstream = Upstream::start().await;
+    let admin = Admin::start().await;
+    let alpha = admin
+        .add("Alpha", &upstream.url("alpha"), CONTEXT_KEY)
+        .await;
+
+    let (status, _) = admin
+        .call("POST", "/api/connections/disconnect", json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, list) = admin.get("/api/connections").await;
+    assert!(list["activeId"].is_null(), "{list}");
+    assert_eq!(list["connections"][0]["active"], false);
+    assert_eq!(
+        list["connections"].as_array().unwrap().len(),
+        1,
+        "nothing is removed"
+    );
+    let (status, body) = admin.get("/api/remote/info").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "no_active_connection");
+
+    // Choosing the connection again ends the disconnected state.
+    admin
+        .call(
+            "POST",
+            &format!("/api/connections/{alpha}/activate"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(admin.get("/api/remote/info").await.0, StatusCode::OK);
+
+    // Disconnect is not saved: the next start opens the last connection again.
+    admin
+        .call("POST", "/api/connections/disconnect", json!({}))
+        .await;
+    let admin = admin.restart().await;
+    let (_, list) = admin.get("/api/connections").await;
+    assert_eq!(list["activeId"], alpha.as_str());
+    let (status, info) = admin.get("/api/remote/info").await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    assert_eq!(info["connection"]["name"], "Alpha");
+}
+
+#[tokio::test]
 async fn a8_editing_keeps_the_key_unless_a_new_one_is_given() {
     let upstream = Upstream::start().await;
     let admin = Admin::start().await;

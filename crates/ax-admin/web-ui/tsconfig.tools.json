@@ -1,7 +1,6 @@
 {
   // Type-checks what the application build leaves out: unit tests, the
-  // browser story and the tool configuration. No Command Center sources are
-  // part of this program, so the strict options apply.
+  // browser story and the tool configuration, with the same strict options.
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],

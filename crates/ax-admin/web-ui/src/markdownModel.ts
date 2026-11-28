@@ -2,7 +2,18 @@
 // This parser turns that text into a small block model. Rendering builds React
 // elements from the model, so tool output can never inject markup.
 
-export type Inline = { kind: 'text' | 'code' | 'strong'; text: string };
+import { fenceMarker, splitWikiLinks, type WikiLink } from './linkModel.ts';
+
+export type Inline =
+  | { kind: 'text' | 'code'; text: string }
+  /** `inline` is set when the bold text holds a link. */
+  | { kind: 'strong'; text: string; inline?: Inline[] }
+  | { kind: 'link'; link: WikiLink };
+
+export interface ParseOptions {
+  /** Read `[[name]]` in plain text as a link. Off for tool output, on for rule and skill text. */
+  wikilinks?: boolean;
+}
 
 export type Block =
   | { type: 'heading'; level: number; inline: Inline[] }
@@ -11,16 +22,26 @@ export type Block =
   | { type: 'list'; ordered: boolean; items: Inline[][] }
   | { type: 'text'; inline: Inline[] };
 
-export function parseInline(source: string): Inline[] {
+export function parseInline(source: string, options: ParseOptions = {}): Inline[] {
   const parts: Inline[] = [];
+  const plain = (text: string) => {
+    if (options.wikilinks) parts.push(...splitWikiLinks(text));
+    else parts.push({ kind: 'text', text });
+  };
   const pattern = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g;
   let last = 0;
   for (let match = pattern.exec(source); match; match = pattern.exec(source)) {
-    if (match.index > last) parts.push({ kind: 'text', text: source.slice(last, match.index) });
-    parts.push(match[1] !== undefined ? { kind: 'code', text: match[1] } : { kind: 'strong', text: match[2] ?? '' });
+    if (match.index > last) plain(source.slice(last, match.index));
+    if (match[1] !== undefined) parts.push({ kind: 'code', text: match[1] });
+    else {
+      const text = match[2] ?? '';
+      // Bold text can hold a code span, which is never a link.
+      const inner = options.wikilinks ? splitWikiLinks(text, true) : [];
+      parts.push(inner.some((part) => part.kind === 'link') ? { kind: 'strong', text, inline: inner } : { kind: 'strong', text });
+    }
     last = pattern.lastIndex;
   }
-  if (last < source.length) parts.push({ kind: 'text', text: source.slice(last) });
+  if (last < source.length) plain(source.slice(last));
   return parts;
 }
 
@@ -40,50 +61,86 @@ function isTableRule(line: string): boolean {
   return inner.split('|').every((cell) => RULE_CELL.test(cell.trim()));
 }
 
-function cells(line: string): Inline[][] {
+/** A table row at its bars. With links on, the bar of `[[name|label]]` is not a cell border. */
+function splitRow(row: string, options: ParseOptions): string[] {
+  if (!options.wikilinks) return row.split('|');
+  // Only a real link keeps its bar; brackets in a code span or without a target split as always.
+  const out = [''];
+  for (const part of splitWikiLinks(row, true)) {
+    const pieces = part.kind === 'link' ? [part.link.text] : part.text.split('|');
+    out[out.length - 1] += pieces[0] ?? '';
+    out.push(...pieces.slice(1));
+  }
+  return out;
+}
+
+function cells(line: string, options: ParseOptions): Inline[][] {
   const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
-  return trimmed.split('|').map((cell) => parseInline(cell.trim()));
+  return splitRow(trimmed, options).map((cell) => parseInline(cell.trim(), options));
+}
+
+/**
+ * A fenced block that opens at line `i`: its language and where its text ends.
+ * Tool output keeps three backticks; rule and skill text follows the server,
+ * which also reads `~~~`, longer fences and any info string as a fence.
+ */
+function fenceAt(lines: readonly string[], i: number, options: ParseOptions): { language: string; body: string[]; next: number } | null {
+  const line = lines[i] ?? '';
+  const body: string[] = [];
+  let next = i + 1;
+  if (!options.wikilinks) {
+    const fence = FENCE.exec(line);
+    if (!fence) return null;
+    while (next < lines.length && !FENCE.test(lines[next] ?? '')) body.push(lines[next++] ?? '');
+    return { language: fence[1] ?? '', body, next: next + 1 };
+  }
+  const open = fenceMarker(line);
+  if (!open) return null;
+  const closes = (candidate: string) => {
+    const marker = fenceMarker(candidate);
+    return marker !== null && marker.char === open.char && marker.length >= open.length;
+  };
+  while (next < lines.length && !closes(lines[next] ?? '')) body.push(lines[next++] ?? '');
+  const language = /^[\w+-]*/.exec(line.trim().slice(open.length).trim())?.[0] ?? '';
+  return { language, body, next: next + 1 };
 }
 
 function isTableRow(line: string): boolean {
   return line.trim().startsWith('|') && line.trim().length > 1;
 }
 
-export function parseMarkdown(source: string): Block[] {
+export function parseMarkdown(source: string, options: ParseOptions = {}): Block[] {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const blocks: Block[] = [];
   let text: string[] = [];
   const flush = () => {
     const body = text.join('\n').replace(/^\n+|\n+$/g, '');
-    if (body) blocks.push({ type: 'text', inline: parseInline(body) });
+    if (body) blocks.push({ type: 'text', inline: parseInline(body, options) });
     text = [];
   };
   let i = 0;
   while (i < lines.length) {
     const line = lines[i] ?? '';
-    const fence = FENCE.exec(line);
+    const fence = fenceAt(lines, i, options);
     if (fence) {
       flush();
-      const body: string[] = [];
-      i += 1;
-      while (i < lines.length && !FENCE.test(lines[i] ?? '')) body.push(lines[i++] ?? '');
-      i += 1; // closing fence, or the end of an unterminated block
-      blocks.push({ type: 'code', language: fence[1] ?? '', text: body.join('\n') });
+      i = fence.next; // past the closing fence, or the end of an unterminated block
+      blocks.push({ type: 'code', language: fence.language, text: fence.body.join('\n') });
       continue;
     }
     const heading = HEADING.exec(line);
     if (heading) {
       flush();
-      blocks.push({ type: 'heading', level: (heading[1] ?? '#').length, inline: parseInline((heading[2] ?? '').trim()) });
+      blocks.push({ type: 'heading', level: (heading[1] ?? '#').length, inline: parseInline((heading[2] ?? '').trim(), options) });
       i += 1;
       continue;
     }
     if (isTableRow(line) && i + 1 < lines.length && isTableRule(lines[i + 1] ?? '')) {
       flush();
-      const header = cells(line);
+      const header = cells(line, options);
       const rows: Inline[][][] = [];
       i += 2;
-      while (i < lines.length && isTableRow(lines[i] ?? '')) rows.push(cells(lines[i++] ?? ''));
+      while (i < lines.length && isTableRow(lines[i] ?? '')) rows.push(cells(lines[i++] ?? '', options));
       blocks.push({ type: 'table', header, rows });
       continue;
     }
@@ -101,7 +158,7 @@ export function parseMarkdown(source: string): Block[] {
       const pattern = bullet ? BULLET : ORDERED;
       const items: Inline[][] = [];
       for (let item = pattern.exec(lines[i] ?? ''); item; item = pattern.exec(lines[i] ?? '')) {
-        items.push(parseInline(item[1] ?? ''));
+        items.push(parseInline(item[1] ?? '', options));
         i += 1;
         if (i >= lines.length) break;
       }

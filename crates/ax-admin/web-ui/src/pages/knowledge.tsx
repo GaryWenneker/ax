@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import ModalShell from '@cc/components/ModalShell';
-import { PageCard, PageCardBody } from '@cc/components/ui/PageLayout';
+import { useEffect, useState } from 'react';
+import ModalShell from '../ui/Dialog';
+import { PageCard, PageCardBody } from '../ui/Layout';
 import type { Tool } from '../api';
 import { AutoCard, Frame, QueryCard, SchemaForm } from '../components/cards';
 
@@ -40,11 +40,29 @@ function FormCard({ tool, title, description, button, submit }: { tool: Tool; ti
   );
 }
 
+/** A question asked on the Overview, handed over once. */
+function takeQuestion(): string | undefined {
+  try {
+    const q = window.sessionStorage.getItem('ax-admin:recall-query');
+    window.sessionStorage.removeItem('ax-admin:recall-query');
+    return q ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function MemoryPage({ tools }: { tools: readonly Tool[] }) {
   const remember = find(tools, 'ax_remember');
+  const [question, setQuestion] = useState<string | undefined>(takeQuestion);
+  // The page stays mounted; a new question from the Overview arrives on focus.
+  useEffect(() => {
+    const onHash = () => { const q = takeQuestion(); if (q) setQuestion(q); };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
   return (
     <Frame title="Memory" about="Decisions, fixes and conventions stored in this environment's memory vault.">
-      {find(tools, 'ax_recall') && <QueryCard title="Recall" description="Search memories by text." tool="ax_recall" argument="query" placeholder="What was decided about…" idle="Search the memory vault" />}
+      {find(tools, 'ax_recall') && <QueryCard key={question ?? ''} title="Recall" description="Search memories by text." tool="ax_recall" argument="query" placeholder="What was decided about…" idle="Search the memory vault" initial={question} />}
       {find(tools, 'ax_history') && <QueryCard title="History" description="Dated turns and commits that touched a file, symbol or topic." tool="ax_history" argument="query" placeholder="File path, symbol or topic" idle="Look up when something changed" />}
       {remember && <FormCard tool={remember} title="Add memory" description="Stores a memory in the environment. Shown because this connection has write access." button="Add memory" submit="Store memory" />}
     </Frame>

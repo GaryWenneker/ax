@@ -1,0 +1,528 @@
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ApiError, callTool, type Tool } from '../api';
+import { parseInfo, type AccessInfo } from '../accessModel';
+import { useActiveConnection } from '../activeConnection';
+import Badge from '../components/Badge';
+import ConfirmDialog from '../components/ConfirmDialog';
+import { setLeaveGuard } from '../leaveGuard';
+import { MODES, modeAllows, type Mode } from '../pages';
+import {
+  changedKeys, errorDetail, errorKey, isVisible, matches, parseSettings, payload, problems, sectionsOf, unsavedLabel,
+  type SettingDef, type SettingValue, type SettingsData, type Values,
+} from '../settingsModel';
+import AccentPicker from '../components/AccentPicker';
+import { useMode, useToast } from '../store/hooks';
+import Icon from '../ui/Icon';
+import { PageHero, PageShell } from '../ui/Layout';
+import { AccessPanel, accessSections, type AccessSection } from './settingsAccess';
+import { API_KEYS_SECTION, ApiKeysPanel } from './settingsApiKeys';
+import '../styles/pages/settings.css';
+
+const STATUS = 'status';
+const BROWSER = 'browser';
+const PAGE = 'system-settings';
+/** The lowest experience mode that shows this page (see PAGES). */
+const PAGE_MODE: Mode = 'pro';
+
+type Load =
+  | { state: 'loading' }
+  | { state: 'error'; message: string }
+  | { state: 'ready'; data: SettingsData };
+
+/** Settings that stay on the machine itself, so nobody looks for them here. */
+const LOCAL_ONLY: readonly { icon: string; label: string; why: string }[] = [
+  { icon: 'device-desktop', label: 'IDEs, plugins and the vault mount', why: 'They install or mount things on that machine.' },
+  { icon: 'shield', label: 'Passkeys, member passwords and replication setup', why: 'They protect the Command Center login or start services on that machine.' },
+  { icon: 'broadcast', label: 'Sharing and policy sync', why: 'They start and stop services on that machine.' },
+  { icon: 'color-mode', label: 'Command Center appearance', why: 'It belongs to the Command Center in that browser.' },
+];
+
+function zones(): string[] {
+  try {
+    return (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('timeZone') ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function Switch({ id, checked, onChange, describedBy }: { id: string; checked: boolean; onChange: (next: boolean) => void; describedBy: string }) {
+  return (
+    <button id={id} type="button" role="switch" aria-checked={checked} aria-describedby={describedBy} className="stg-switch" onClick={() => onChange(!checked)}>
+      <span className="stg-switch-track" aria-hidden="true"><span className="stg-switch-thumb" /></span>
+      <span className="stg-switch-text">{checked ? 'On' : 'Off'}</span>
+    </button>
+  );
+}
+
+function Control({ def, value, onChange, id, describedBy, invalid }: {
+  def: SettingDef;
+  value: SettingValue;
+  onChange: (next: SettingValue) => void;
+  id: string;
+  describedBy: string;
+  invalid: boolean;
+}) {
+  const listId = useId();
+  const timeZones = useMemo(() => (def.type === 'timezone' ? zones() : []), [def.type]);
+  const common = { id, 'aria-describedby': describedBy, 'aria-invalid': invalid || undefined };
+  switch (def.type) {
+    case 'boolean':
+      return <Switch id={id} checked={value === true} onChange={onChange} describedBy={describedBy} />;
+    case 'enum':
+      return (
+        <select {...common} className="stg-input stg-select" value={typeof value === 'string' ? value : ''} onChange={(e) => onChange(e.target.value)}>
+          {def.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+      );
+    case 'integer': {
+      const limited = value !== null;
+      const start = def.min ?? 0;
+      return (
+        <div className="stg-number">
+          {def.nullable && (
+            <Switch id={`${id}-on`} checked={limited} onChange={(on) => onChange(on ? (typeof def.default === 'number' ? def.default : Math.max(start, 8000)) : null)} describedBy={describedBy} />
+          )}
+          {limited && (
+            <input
+              {...common}
+              className="stg-input stg-input--num"
+              type="number"
+              inputMode="numeric"
+              min={def.min}
+              max={def.max}
+              step={def.min && def.min >= 1000 ? 1000 : 1}
+              value={typeof value === 'number' && Number.isFinite(value) ? value : ''}
+              onChange={(e) => onChange(e.target.value === '' ? Number.NaN : Number(e.target.value))}
+            />
+          )}
+          {limited && <span className="stg-unit">tokens</span>}
+        </div>
+      );
+    }
+    case 'timezone':
+      return (
+        <>
+          <input {...common} className="stg-input" type="text" list={listId} placeholder="Local time of each viewer" spellCheck={false} autoComplete="off" value={typeof value === 'string' ? value : ''} onChange={(e) => onChange(e.target.value)} />
+          <datalist id={listId}>{timeZones.map((zone) => <option key={zone} value={zone} />)}</datalist>
+        </>
+      );
+    default:
+      return <input {...common} className={`stg-input${def.type === 'envName' ? ' stg-input--mono' : ''}`} type="text" spellCheck={false} autoComplete="off" value={typeof value === 'string' ? value : ''} onChange={(e) => onChange(e.target.value)} />;
+  }
+}
+
+function Row({ def, value, saved, problem, onChange }: {
+  def: SettingDef;
+  value: SettingValue;
+  saved: SettingValue;
+  problem: string | undefined;
+  onChange: (next: SettingValue) => void;
+}) {
+  const id = useId();
+  const changed = value !== saved;
+  const isDefault = value === def.default;
+  return (
+    <div className={`stg-row${changed ? ' stg-row--changed' : ''}${problem ? ' stg-row--error' : ''}`} data-setting={def.key}>
+      <div className="stg-row-text">
+        <label className="stg-row-label" htmlFor={id}>{def.label}</label>
+        <p className="stg-row-about" id={`${id}-about`}>{def.description}</p>
+        <div className="stg-row-meta">
+          <code className="stg-key">{def.key}</code>
+          {changed && <Badge icon="edit" label="modified" tone="warn" />}
+          {!changed && isDefault && <Badge icon="circle-outline" label="default" />}
+        </div>
+      </div>
+      <div className="stg-row-control">
+        <Control def={def} value={value} onChange={onChange} id={id} describedBy={`${id}-about${problem ? ` ${id}-problem` : ''}`} invalid={Boolean(problem)} />
+        {!isDefault && (
+          <button type="button" className="stg-reset" onClick={() => onChange(def.default)} title="Back to the default" aria-label={`Set ${def.label} back to the default`}>
+            <Icon name="discard" />
+          </button>
+        )}
+      </div>
+      {problem && <p className="stg-row-problem" id={`${id}-problem`} role="alert"><Icon name="error" /> {problem}</p>}
+    </div>
+  );
+}
+
+function StatusPanel({ data, connection }: { data: SettingsData; connection: string }) {
+  return (
+    <>
+      <div className="stg-facts">
+        <div className="stg-fact">
+          <span className="stg-fact-label">Environment</span>
+          <span className="stg-fact-value">{connection}</span>
+          <Badge icon="play" label="connected" tone="ok" />
+        </div>
+        <div className="stg-fact">
+          <span className="stg-fact-label">Embeddings</span>
+          <span className="stg-fact-value">{data.embeddings?.model || 'unknown'}</span>
+          {data.embeddings && <Badge icon="symbol-misc" label={`${data.embeddings.backend} backend`} />}
+        </div>
+        <div className="stg-fact">
+          <span className="stg-fact-label">Settings here</span>
+          <span className="stg-fact-value">{data.schema.length}</span>
+          <Badge icon="repo" label="project" />
+        </div>
+      </div>
+      <h3 className="stg-sub">Managed on the machine itself</h3>
+      <p className="stg-panel-about">These stay in the Command Center (<code>ax web</code>) on the machine that runs Ax.</p>
+      <ul className="stg-local">
+        {LOCAL_ONLY.map((item) => (
+          <li key={item.label}>
+            <Icon name={item.icon} className="stg-local-icon" />
+            <span><strong>{item.label}</strong><span className="stg-local-why">{item.why}</span></span>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function BrowserPanel({ locked }: { locked: boolean }) {
+  const { mode, setMode } = useMode();
+  return (
+    <>
+      <h3 className="stg-subtitle">Accent color</h3>
+      <AccentPicker />
+      <p className="stg-panel-about">The accent color is remembered in this browser only.</p>
+      <h3 className="stg-subtitle">Experience mode</h3>
+      <div className="stg-modes" role="radiogroup" aria-label="Experience mode">
+        {MODES.map((def, index) => {
+          const hidesPage = !modeAllows(def.id, PAGE_MODE);
+          const blocked = locked && hidesPage;
+          return (
+            <button key={def.id} type="button" role="radio" aria-checked={mode === def.id} aria-disabled={blocked || undefined} className={`stg-mode stg-mode--${def.id}`} onClick={() => { if (!blocked && mode !== def.id) setMode(def.id); }}>
+              <span className="stg-mode-top">
+                <Icon name={def.icon} className="stg-mode-icon" />
+                <span className="stg-mode-level" aria-hidden="true">{'▮'.repeat(index + 1)}{'▯'.repeat(MODES.length - index - 1)}</span>
+              </span>
+              <span className="stg-mode-name">{def.label}</span>
+              <span className="stg-mode-tagline">{def.tagline}</span>
+              <span className="stg-mode-about">{def.description}</span>
+              {hidesPage && <span className="stg-mode-note">{blocked ? 'Save or discard your changes first: this mode hides Settings.' : 'Hides this Settings page. The mode button in the sidebar brings it back.'}</span>}
+            </button>
+          );
+        })}
+      </div>
+      <p className="stg-panel-about">The mode is remembered in this browser only. Nothing on the server changes.</p>
+    </>
+  );
+}
+
+const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, warnings: [] };
+
+export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
+  // A credential may have the project settings, the access tools, or both.
+  const hasSettings = tools.some((tool) => tool.name === 'ax_settings');
+  const hasAccess = tools.some((tool) => tool.name === 'ax_access');
+  const hasKeys = tools.some((tool) => tool.name === 'ax_api_keys');
+  const connection = useActiveConnection();
+  const { id: connectionId, changed: connectionChanged } = connection;
+  const [load, setLoad] = useState<Load>({ state: 'loading' });
+  const [draft, setDraft] = useState<Record<string, SettingValue>>({});
+  const [section, setSection] = useState(hasSettings ? 'agent' : '');
+  const [access, setAccess] = useState<AccessInfo | null>(null);
+  const [filter, setFilter] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [serverProblems, setServerProblems] = useState<Record<string, string>>({});
+  const [failure, setFailure] = useState<string | null>(null);
+  const toast = useToast();
+  const [leaving, setLeaving] = useState<string | null>(null);
+  const [showProblems, setShowProblems] = useState(false);
+  const ticket = useRef(0);
+  const panel = useRef<HTMLDivElement>(null);
+
+  const run = useCallback(async (args: Record<string, unknown>) => {
+    try {
+      return await callTool(connectionId, 'ax_settings', args);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'connection_changed') {
+        connectionChanged('Another window switched ax-admin to a different environment, so this page now shows that one. Nothing was saved.');
+        return null;
+      }
+      throw e;
+    }
+  }, [connectionId, connectionChanged]);
+
+  const fetchSettings = useCallback(async () => {
+    const mine = ++ticket.current;
+    if (!hasSettings) {
+      setLoad({ state: 'ready', data: NO_SETTINGS });
+      return;
+    }
+    setLoad({ state: 'loading' });
+    try {
+      const result = await run({});
+      if (mine !== ticket.current || !result) return;
+      const data = result.isError ? null : parseSettings(result.structuredContent);
+      if (!data) {
+        setLoad({ state: 'error', message: result.text || 'The environment did not answer with its settings.' });
+        return;
+      }
+      setLoad({ state: 'ready', data });
+      setDraft(data.settings);
+      setServerProblems({});
+      setFailure(null);
+      setShowProblems(false);
+    } catch (e) {
+      if (mine === ticket.current) setLoad({ state: 'error', message: e instanceof Error ? e.message : 'The settings could not be loaded.' });
+    }
+  }, [run, hasSettings]);
+
+  // What this credential may manage under Access; the sections follow from it.
+  useEffect(() => {
+    if (!hasAccess) {
+      setAccess(null);
+      return undefined;
+    }
+    let current = true;
+    callTool(connectionId, 'ax_access', {})
+      .then((result) => { if (current && !result.isError) setAccess(parseInfo(result.structuredContent)); })
+      .catch(() => { if (current) setAccess(null); });
+    return () => { current = false; };
+  }, [hasAccess, connectionId]);
+
+  useEffect(() => {
+    void fetchSettings();
+    return () => { ticket.current += 1; };
+  }, [fetchSettings]);
+
+  const data = load.state === 'ready' ? load.data : null;
+  const server: Values = data?.settings ?? {};
+  const schema = data?.schema ?? [];
+  const changed = useMemo(() => changedKeys(schema, server, draft), [schema, server, draft]);
+  const localProblems = useMemo(() => problems(schema, server, draft), [schema, server, draft]);
+  const dirty = changed.length > 0;
+
+  // Leaving with unsaved changes asks first: in-app navigation and closing the tab.
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  useEffect(() => {
+    setLeaveGuard({ page: PAGE, dirty: () => dirtyRef.current, ask: setLeaving });
+    const warn = (e: BeforeUnloadEvent) => { if (dirtyRef.current) e.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      setLeaveGuard(null);
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, []);
+
+  const sections = useMemo(() => sectionsOf(schema), [schema]);
+  const change = useCallback((key: string, value: SettingValue) => {
+    setDraft((current) => ({ ...current, [key]: value }));
+    setServerProblems((current) => {
+      if (!(key in current)) return current;
+      const { [key]: _gone, ...rest } = current;
+      return rest;
+    });
+    setFailure(null);
+  }, []);
+
+  const reveal = useCallback((key: string) => {
+    const def = schema.find((d) => d.key === key);
+    if (!def) return;
+    setFilter('');
+    setSection(sections.find((s) => s.defs.includes(def))?.section.id ?? def.group);
+    window.requestAnimationFrame(() => {
+      const row = panel.current?.querySelector<HTMLElement>(`[data-setting="${CSS.escape(key)}"]`);
+      row?.querySelector<HTMLElement>('input, select, button')?.focus();
+    });
+  }, [schema, sections]);
+
+  const save = useCallback(async () => {
+    if (!data || saving || !dirty) return;
+    setShowProblems(true);
+    const first = Object.keys(localProblems)[0];
+    if (first) {
+      reveal(first);
+      return;
+    }
+    setSaving(true);
+    setFailure(null);
+    try {
+      const result = await run({ action: 'set', values: payload(schema, server, draft) });
+      if (!result) return;
+      if (result.isError) {
+        const key = errorKey(result.text, schema);
+        if (key) {
+          setServerProblems({ [key]: errorDetail(result.text, key) });
+          reveal(key);
+        }
+        setFailure(key ? 'Nothing was saved. One value was not accepted.' : `Nothing was saved. ${result.text}`);
+        return;
+      }
+      const next = parseSettings(result.structuredContent);
+      if (!next) {
+        setFailure('The environment saved the change but its answer could not be read. Reload to see the current values.');
+        return;
+      }
+      setLoad({ state: 'ready', data: next });
+      setDraft(next.settings);
+      setServerProblems({});
+      setShowProblems(false);
+      toast('ok', `Saved ${changed.length} setting${changed.length === 1 ? '' : 's'} on ${connection.name}.`);
+    } catch (e) {
+      setFailure(`Nothing was saved. ${e instanceof Error ? e.message : 'The call failed.'}`);
+    } finally {
+      setSaving(false);
+    }
+  }, [data, saving, dirty, localProblems, reveal, run, schema, server, draft, changed.length, connection.name, toast]);
+
+  const discard = useCallback(() => {
+    setDraft({ ...server });
+    setServerProblems({});
+    setFailure(null);
+    setShowProblems(false);
+  }, [server]);
+
+  if (load.state === 'loading') {
+    return <PageShell className="stg"><div className="stg-loading" role="status"><span className="stg-spinner" aria-hidden="true" /> Loading settings…</div></PageShell>;
+  }
+  if (load.state === 'error' || !data) {
+    return (
+      <PageShell className="stg">
+        <div className="stg-banner stg-banner--error" role="alert">
+          <Icon name="error" />
+          <span>{load.state === 'error' ? load.message : 'The settings could not be loaded.'}</span>
+          <button type="button" className="stg-btn" onClick={() => void fetchSettings()}>Try again</button>
+        </div>
+      </PageShell>
+    );
+  }
+
+  const problemOf = (key: string) => serverProblems[key] ?? (showProblems ? localProblems[key] : undefined);
+  const query = filter.trim();
+  const rows = (defs: readonly SettingDef[]): ReactNode => defs
+    .filter((def) => isVisible(def, draft))
+    .map((def) => (
+      <Row key={def.key} def={def} value={draft[def.key] ?? null} saved={server[def.key] ?? null} problem={problemOf(def.key)} onChange={(value) => change(def.key, value)} />
+    ));
+  const found = query ? sections.map((s) => ({ ...s, defs: s.defs.filter((def) => matches(def, query) && isVisible(def, draft)) })).filter((s) => s.defs.length > 0) : [];
+  const countIn = (defs: readonly SettingDef[]) => defs.filter((def) => changed.includes(def.key)).length;
+  const accessItems: { id: string; label: string; icon: string }[] = [
+    ...accessSections(access),
+    ...(hasKeys ? [{ id: API_KEYS_SECTION, label: 'API keys', icon: 'lock' }] : []),
+  ];
+  const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
+    ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
+    ...(hasSettings ? [{ id: STATUS, label: 'Status', icon: 'pulse', count: 0 }] : []),
+    ...accessItems.map((item, index) => ({ ...item, count: 0, ...(index === 0 ? { group: 'Access' } : {}) })),
+    { id: BROWSER, label: 'This browser', icon: 'browser', count: 0, ...(accessItems.length > 0 ? { group: 'Interface' } : {}) },
+  ];
+  // Without project settings the page opens on the first section there is.
+  const shownSection = navItems.some((item) => item.id === section) ? section : navItems[0]?.id ?? BROWSER;
+  const accessSection = accessItems.find((item) => item.id === shownSection)?.id as AccessSection | undefined;
+  const current = sections.find((entry) => entry.section.id === shownSection);
+
+  return (
+    <PageShell className={`stg${dirty ? ' stg--dirty' : ''}`}>
+      <PageHero
+        eyebrow="Environment"
+        title="Settings"
+        subtitle={hasSettings ? `Project settings of ${connection.name}. A change applies on the server, for every agent that connects to it.` : `Who may use ${connection.name}, and how this interface looks.`}
+        actions={hasSettings && (
+          <dl className="stg-tally" aria-label="Summary">
+            <div><dt>Settings</dt><dd>{schema.length}</dd></div>
+            <div><dt>Customised</dt><dd>{schema.filter((def) => server[def.key] !== def.default).length}</dd></div>
+            <div className={dirty ? 'stg-tally--hot' : undefined}><dt>Unsaved</dt><dd>{changed.length}</dd></div>
+          </dl>
+        )}
+      />
+
+      {data.warnings.map((warning) => (
+        <div key={warning} className="stg-banner stg-banner--warn" role="alert"><Icon name="warning" /><span>{warning}</span></div>
+      ))}
+
+      <div className="stg-body">
+        <nav className="stg-nav" aria-label="Settings sections">
+          {hasSettings && <label className="stg-filter">
+            <Icon name="search" />
+            <input type="search" placeholder="Filter settings" aria-label="Filter settings" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          </label>}
+          <ul className="stg-nav-list">
+            {navItems.map((item) => {
+              const selected = !query && item.id === shownSection;
+              return (
+                <li key={item.id}>
+                  {item.group && <span className="stg-nav-group">{item.group}</span>}
+                  <button type="button" className={`stg-nav-item${selected ? ' stg-nav-item--selected' : ''}`} aria-current={selected ? 'true' : undefined} onClick={() => { setFilter(''); setSection(item.id); }}>
+                    <Icon name={item.icon} className="stg-nav-icon" />
+                    <span className="stg-nav-label">{item.label}</span>
+                    {item.count > 0 && <span className="stg-nav-count" aria-label={unsavedLabel(item.count)}><Icon name="edit" className="stg-nav-count-icon" />{item.count}</span>}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+
+        <div className="stg-panel" ref={panel}>
+          {query ? (
+            found.length === 0 ? (
+              <div className="stg-empty"><Icon name="search" /><p>No setting matches “{query}”.</p><button type="button" className="stg-btn" onClick={() => setFilter('')}>Clear filter</button></div>
+            ) : found.map((s) => (
+              <section key={s.section.id} aria-label={s.section.label}>
+                <h2 className="stg-panel-title"><Icon name={s.section.icon} /> {s.section.label}</h2>
+                <div className="stg-rows">{rows(s.defs)}</div>
+              </section>
+            ))
+          ) : shownSection === API_KEYS_SECTION ? (
+            <ApiKeysPanel />
+          ) : accessSection && access ? (
+            <AccessPanel key={accessSection} section={accessSection} info={access} />
+          ) : shownSection === BROWSER ? (
+            <section aria-label="This browser">
+              <h2 className="stg-panel-title"><Icon name="browser" /> This browser</h2>
+              <p className="stg-panel-about">How this interface looks and how much of Ax it shows you.</p>
+              <BrowserPanel locked={dirty} />
+            </section>
+          ) : shownSection === STATUS || !current ? (
+            <section aria-label="Status">
+              <h2 className="stg-panel-title"><Icon name="pulse" /> Status</h2>
+              <p className="stg-panel-about">What this environment reports. Nothing here can be changed.</p>
+              <StatusPanel data={data} connection={connection.name} />
+            </section>
+          ) : (
+            <section aria-label={current.section.label}>
+              <h2 className="stg-panel-title"><Icon name={current.section.icon} /> {current.section.label}</h2>
+              <p className="stg-panel-about">{current.section.about}</p>
+              <div className="stg-rows">{rows(current.defs)}</div>
+            </section>
+          )}
+        </div>
+      </div>
+
+      {dirty && (
+        <div className="stg-savebar" role="region" aria-label="Unsaved changes">
+          <span className="stg-savebar-dot" aria-hidden="true" />
+          <span className="stg-savebar-text">
+            <strong>{unsavedLabel(changed.length)}</strong>
+            {failure && <span className="stg-savebar-failure" role="alert">{failure}</span>}
+          </span>
+          <button type="button" className="stg-btn" onClick={discard} disabled={saving}>Discard</button>
+          <button type="button" className="stg-btn stg-btn--primary" onClick={() => void save()} aria-disabled={saving}>
+            {saving ? <><span className="stg-spinner" aria-hidden="true" /> Saving…</> : 'Save changes'}
+          </button>
+        </div>
+      )}
+
+      {leaving !== null && (
+        <ConfirmDialog
+          title="Leave without saving?"
+          message={`${unsavedLabel(changed.length)} on ${connection.name} will be lost.`}
+          confirmLabel="Leave"
+          onCancel={() => setLeaving(null)}
+          onConfirm={() => {
+            const target = leaving;
+            setLeaving(null);
+            // The page stays mounted in the background: leaving drops the edits.
+            discard();
+            dirtyRef.current = false;
+            window.location.hash = target;
+          }}
+        />
+      )}
+    </PageShell>
+  );
+}

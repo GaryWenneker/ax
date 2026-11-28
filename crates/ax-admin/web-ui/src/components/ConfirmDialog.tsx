@@ -1,4 +1,4 @@
-import ModalShell from '@cc/components/ModalShell';
+import ModalShell from '../ui/Dialog';
 
 interface Props {
   title: string;
