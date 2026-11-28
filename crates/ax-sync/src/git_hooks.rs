@@ -446,10 +446,38 @@ fn root_bool_flag(project_root: &Path, key: &str) -> bool {
     false
 }
 
-pub fn remove_git_sync_hooks(project_root: &Path) -> Result<(), AxError> {
+/// What `remove_git_sync_hooks` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookRemoval {
+    /// The ax lines are gone from the hooks (or there was nothing to remove).
+    Removed,
+    /// The hooks folder is shared with another checkout of the same
+    /// repository that still has `.ax/` (the path here), so the ax lines stay.
+    KeptShared(PathBuf),
+}
+
+/// Another checkout (`git worktree list`) of the repository at
+/// `project_root` that still has `.ax/`. All worktrees share one hooks
+/// folder, so removing the ax lines would stop sync there too.
+fn other_initialized_worktree(project_root: &Path) -> Option<PathBuf> {
+    let list = git_stdout(project_root, &["worktree", "list", "--porcelain"])?;
+    let me = fs::canonicalize(project_root).ok()?;
+    list.lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .filter(|p| fs::canonicalize(p).map_or(true, |c| c != me))
+        .find(|p| p.join(".ax").is_dir())
+}
+
+/// Remove the ax lines from the git hooks. When another worktree of the
+/// same repository still has `.ax/`, the shared hooks are left as they are.
+pub fn remove_git_sync_hooks(project_root: &Path) -> Result<HookRemoval, AxError> {
     let Some(hooks_dir) = default_hooks_dir(project_root) else {
-        return Ok(());
+        return Ok(HookRemoval::Removed);
     };
+    if let Some(other) = other_initialized_worktree(project_root) {
+        return Ok(HookRemoval::KeptShared(other));
+    }
     for_each_hook(&hooks_dir, |hook_path| {
         let Some(content) = read_existing_hook(hook_path)? else {
             return Ok(());
@@ -466,7 +494,8 @@ pub fn remove_git_sync_hooks(project_root: &Path) -> Result<(), AxError> {
             return Ok(());
         }
         fs::write(hook_path, filtered).map_err(|e| file_error(e, hook_path))
-    })
+    })?;
+    Ok(HookRemoval::Removed)
 }
 
 #[cfg(test)]
@@ -840,6 +869,60 @@ mod tests {
         install_git_sync_hooks(&wt).unwrap();
         let hook = main.path().join(".git").join("hooks").join("post-commit");
         assert!(hook.is_file(), "no hook in the common git dir");
+        assert!(read(&hook).contains(&line(SYNC_REST)));
+    }
+
+    #[test]
+    fn uninit_in_a_worktree_keeps_hooks_another_initialized_checkout_shares() {
+        let main = git_repo();
+        fs::create_dir_all(main.path().join(".ax")).unwrap();
+        let wt = main.path().join("wt");
+        git(
+            main.path(),
+            &["worktree", "add", "-q", wt.to_str().unwrap()],
+        );
+        fs::create_dir_all(wt.join(".ax")).unwrap();
+        install_git_sync_hooks(&wt).unwrap();
+        let hook = main.path().join(".git").join("hooks").join("post-commit");
+        let before = read(&hook);
+        let report = remove_git_sync_hooks(&wt).unwrap();
+        assert!(
+            matches!(report, HookRemoval::KeptShared(ref p) if p.join(".ax").is_dir()),
+            "{report:?}"
+        );
+        assert_eq!(read(&hook), before, "shared hooks lost their ax lines");
+    }
+
+    #[test]
+    fn uninit_in_a_worktree_removes_shared_hooks_when_no_other_checkout_uses_ax() {
+        let main = git_repo();
+        let wt = main.path().join("wt");
+        git(
+            main.path(),
+            &["worktree", "add", "-q", wt.to_str().unwrap()],
+        );
+        fs::create_dir_all(wt.join(".ax")).unwrap();
+        install_git_sync_hooks(&wt).unwrap();
+        let report = remove_git_sync_hooks(&wt).unwrap();
+        assert_eq!(report, HookRemoval::Removed);
+        let hook = main.path().join(".git").join("hooks").join("post-commit");
+        assert!(!read(&hook).contains(&line(SYNC_REST)));
+    }
+
+    #[test]
+    fn uninit_in_the_main_checkout_keeps_hooks_an_initialized_worktree_shares() {
+        let main = git_repo();
+        fs::create_dir_all(main.path().join(".ax")).unwrap();
+        let wt = main.path().join("wt");
+        git(
+            main.path(),
+            &["worktree", "add", "-q", wt.to_str().unwrap()],
+        );
+        fs::create_dir_all(wt.join(".ax")).unwrap();
+        install_git_sync_hooks(main.path()).unwrap();
+        let report = remove_git_sync_hooks(main.path()).unwrap();
+        assert!(matches!(report, HookRemoval::KeptShared(_)), "{report:?}");
+        let hook = main.path().join(".git").join("hooks").join("post-commit");
         assert!(read(&hook).contains(&line(SYNC_REST)));
     }
 
