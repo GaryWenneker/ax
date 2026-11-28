@@ -844,9 +844,11 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let mut memories = ax_memory::recall_for_prompt_near(ax.db_pool(), &prompt, &files, 3)
         .await
         .unwrap_or_default();
+    // The policy rows are read at most once per preflight: link expansion
+    // and the provenance list below both use them.
+    let mut policy_rows = None;
     if crate::links::has_links(&result, &memories) {
-        let rows = ax.policy_rows().await;
-        if let Ok((rules, skills)) = rows {
+        if let Ok((rules, skills)) = ax.policy_rows().await {
             match crate::links::expand_project_links(
                 ax.db_pool(),
                 &mut result,
@@ -861,6 +863,7 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     crate::verbose::push_line(format!("enrich links unavailable: {error}"))
                 }
             }
+            policy_rows = Some((rules, skills));
         }
     }
     let meta = ax_policy::build_preflight_meta(&status, &result);
@@ -896,39 +899,7 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if let Some(note) = ax_core::database_incident_notice(ax.project_root()) {
         policy_inject.push_str(&note);
     }
-    let mut policy_blocks = Vec::new();
-    for r in result
-        .rules
-        .iter()
-        .filter(|r| !r.always_apply && !r.level.eq_ignore_ascii_case("CRITICAL"))
-    {
-        let item = MatchResult {
-            rules: vec![r.clone()],
-            skills: vec![],
-            inject: String::new(),
-        };
-        let (text, sent) = policy_block(ax, session, &item);
-        delivered.extend(sent);
-        policy_blocks.push(ax_usage::ContextBlock {
-            id: format!("rule:{}", r.id),
-            class: ax_usage::ContextClass::HighValue,
-            text: crate::smart_output::policy_markdown(&text),
-        });
-    }
-    for s in result.skills.iter().filter(|s| !s.always_apply) {
-        let item = MatchResult {
-            rules: vec![],
-            skills: vec![s.clone()],
-            inject: String::new(),
-        };
-        let (text, sent) = policy_block(ax, session, &item);
-        delivered.extend(sent);
-        policy_blocks.push(ax_usage::ContextBlock {
-            id: format!("skill:{}", s.name),
-            class: ax_usage::ContextClass::HighValue,
-            text: crate::smart_output::policy_markdown(&text),
-        });
-    }
+    let policy_blocks = optional_policy_blocks(ax, session, &result, &mut delivered);
     crate::verbose::push_line(format!(
         "enrich policy matched_rules={} matched_skills={} inject_chars={} mode={}",
         meta.matched_rules,
@@ -948,109 +919,16 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         ax_usage::project_scope(ax.project_root()),
         crate::smart_output::policy_markdown(&policy_inject)
     );
-    if let Some(ref stats) = index_stats {
-        let block = crate::smart_output::index_context(stats, &pending);
-        if !block.is_empty() {
-            let mut index_text = String::new();
-            push_once(
-                &mut index_text,
-                "block:index",
-                &block,
-                session_delivered.as_ref(),
-                &mut delivered,
-            );
-            if !index_text.is_empty() {
-                optional_blocks.push(ax_usage::ContextBlock {
-                    id: "block:index".into(),
-                    class: if pending.is_empty()
-                        && ax_core::stats_format::source_store_warning(stats).is_none()
-                    {
-                        ax_usage::ContextClass::Optional
-                    } else {
-                        ax_usage::ContextClass::HardRequired
-                    },
-                    text: index_text,
-                });
-            }
-            crate::verbose::push_line(format!(
-                "enrich index block_chars={} pending_files={}",
-                block.len(),
-                pending.len()
-            ));
-        } else {
-            crate::verbose::push_line("enrich index skipped (empty block)");
-        }
-    } else {
-        crate::verbose::push_line("enrich index skipped (stats unavailable)");
+    if let Some(block) = index_block(
+        index_stats.as_ref(),
+        &pending,
+        session_delivered.as_ref(),
+        &mut delivered,
+    ) {
+        optional_blocks.push(block);
     }
-    if !memories.is_empty() {
-        let block = ax_memory::format_memory_match_titles(&memories);
-        if !block.is_empty() {
-            optional_blocks.push(ax_usage::ContextBlock {
-                id: "memories".into(),
-                class: ax_usage::ContextClass::HighValue,
-                text: crate::smart_output::generated_markdown(
-                    &block,
-                    "ax_memories",
-                    "Relevant memories — ax_recall by ID for full content",
-                ),
-            });
-            crate::verbose::push_line(format!(
-                "enrich memories count={} block_chars={}",
-                memories.len(),
-                block.len()
-            ));
-        }
-        let archive_hits = ax_memory::search(
-            ax.db_pool(),
-            &ax_memory::SearchRequest {
-                query: prompt.clone(),
-                cue: None,
-                id: None,
-                depth: ax_memory::Depth::Archive,
-                files: files.clone(),
-                limit: 5,
-            },
-        )
-        .await
-        .unwrap_or_default();
-        if !archive_hits.is_empty() {
-            let cues: Vec<String> = archive_hits
-                .iter()
-                .take(3)
-                .map(|m| m.memory.title.clone())
-                .collect();
-            let line = format!(
-                "archive: {} related, cues: {}",
-                archive_hits.len(),
-                cues.join("; ")
-            );
-            optional_blocks.push(ax_usage::ContextBlock {
-                id: "metamemory".into(),
-                class: ax_usage::ContextClass::Optional,
-                text: format!("<ax_metamemory>{line}</ax_metamemory>"),
-            });
-        }
-    } else {
-        crate::verbose::push_line("enrich memories none");
-    }
-    let open_files = project_relative_files(ax.project_root(), &files).await;
-    let turns = ax_memory::related_turns(ax.db_pool(), &prompt, &open_files, 3)
-        .await
-        .unwrap_or_default();
-    let turn_block = ax_memory::format_turn_history_block(&turns, 1_200);
-    if !turn_block.is_empty() {
-        optional_blocks.push(ax_usage::ContextBlock {
-            id: "history".into(),
-            class: ax_usage::ContextClass::Optional,
-            text: turn_block.clone(),
-        });
-        crate::verbose::push_line(format!(
-            "enrich turn history count={} block_chars={}",
-            turns.len(),
-            turn_block.len()
-        ));
-    }
+    optional_blocks.extend(memory_blocks(ax, &prompt, &files, &memories).await);
+    optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
     if ax_memory::is_history_question(&prompt) {
         if !inject.is_empty() {
             inject.push('\n');
@@ -1073,79 +951,15 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
     }
 
-    if ax_usage::cache_enabled() {
-        if !inject.is_empty() {
-            inject.push('\n');
-        }
-        push_once(
-            &mut inject,
-            "block:cache_help",
-            CONTEXT_CACHE_LINE,
-            session_delivered.as_ref(),
-            &mut delivered,
-        );
-        let conversation = chat_of(&params);
-        let index = indexed_hashes(ax.db_pool()).await;
-        let graph = index.as_ref().ok().map(ax_usage::index_fingerprint);
-        inject.push('\n');
-        inject.push_str(&chat_line(&conversation, graph.as_deref()));
-        if let Ok(index) = index.as_ref() {
-            let unseen: Vec<_> = ax_usage::reuse_session_entries(
-                ax.project_root(),
-                params
-                    .get("__axGraphChat")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&conversation),
-                index,
-            )
-            .await
-            .into_iter()
-            .filter(|e| {
-                !session_delivered
-                    .as_ref()
-                    .is_some_and(|m| m.contains_key(&format!("reuse:{}", e.id)))
-            })
-            .collect();
-            let known = ax_usage::format_session_context(&unseen, ax_usage::SESSION_CONTEXT_TOKENS);
-            if !known.is_empty() {
-                if session_delivered.is_some() {
-                    delivered.extend(
-                        unseen
-                            .iter()
-                            .filter(|e| known.contains(&e.id))
-                            .map(|e| (format!("reuse:{}", e.id), 1)),
-                    );
-                }
-                optional_blocks.push(ax_usage::ContextBlock {
-                    id: "reuse".into(),
-                    class: ax_usage::ContextClass::Optional,
-                    text: known,
-                });
-            }
-            let fingerprint = ax_usage::index_fingerprint(index);
-            let known = params.get("known_context").and_then(Value::as_str);
-            let working = ax_usage::working_context_block(
-                ax.project_root(),
-                &conversation,
-                &fingerprint,
-                known,
-            )
-            .await;
-            if !working.is_empty() {
-                inject.push('\n');
-                inject.push_str(&ax_section("session", &working));
-            }
-            let turns = params.get(TURNS_ARG).and_then(Value::as_u64).unwrap_or(0) as u32;
-            let stale = working
-                .lines()
-                .next()
-                .is_some_and(|header| header.contains("stale=true"));
-            if let Some(nudge) = ax_usage::session_nudge(turns, stale) {
-                inject.push('\n');
-                inject.push_str(&ax_section("nudge", &nudge));
-            }
-        }
-    }
+    session_context(
+        ax,
+        &params,
+        session_delivered.as_ref(),
+        &mut delivered,
+        &mut inject,
+        &mut optional_blocks,
+    )
+    .await;
 
     let spec_text =
         ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat_of(&params)).await;
@@ -1221,71 +1035,7 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     }
     // ICE is opt-in until retrieval quality and budget gates are verified.
     // It cannot call ax_reasoning, an external model, or read the working tree.
-    let context_mode = params
-        .get("contextMode")
-        .and_then(Value::as_str)
-        .unwrap_or("auto");
-    let ice_enabled = context_mode != "off"
-        && (params.get("contextMode").and_then(Value::as_str).is_some()
-            || std::env::var("AX_ICE_ENABLE").ok().as_deref() == Some("1"));
-    let mut ice_context = None;
-    let mut ice_error: Option<String> = None;
-    if ice_enabled && !prompt.trim().is_empty() {
-        let max_blocks = if context_mode == "expanded" { 6 } else { 3 };
-        let max_chars = if context_mode == "expanded" {
-            3000
-        } else {
-            1500
-        };
-        let mut hints = ax_context::retrieval::RetrievalHints {
-            paths: files
-                .iter()
-                .filter_map(|f| ax_context::task_analyzer::safe_relative_path(f))
-                .collect(),
-            ..Default::default()
-        };
-        // Approved/matched rules may supply optional retrieval preferences.
-        // Rule bodies remain policy, never assertions of code relationships.
-        for rule in &result.rules {
-            if let Some(values) = rule
-                .properties
-                .get("contextTerms")
-                .and_then(Value::as_array)
-            {
-                for value in values.iter().filter_map(Value::as_str).take(12) {
-                    if value.len() <= 100 {
-                        hints.terms.push(value.to_string());
-                    }
-                }
-            }
-            if let Some(values) = rule
-                .properties
-                .get("contextPaths")
-                .and_then(Value::as_array)
-            {
-                for value in values.iter().filter_map(Value::as_str).take(12) {
-                    if let Some(path) = ax_context::task_analyzer::safe_relative_path(value) {
-                        hints.paths.push(path);
-                    }
-                }
-            }
-        }
-        hints.terms.truncate(20);
-        hints.paths.sort();
-        hints.paths.dedup();
-        match ax_context::retrieval::retrieve_with_hints(
-            ax.queries(),
-            &prompt,
-            max_blocks,
-            max_chars,
-            &hints,
-        )
-        .await
-        {
-            Ok(found) => ice_context = Some(found),
-            Err(err) => ice_error = Some(err.to_string()),
-        }
-    }
+    let (ice_context, ice_error) = source_context(ax, &params, &prompt, &files, &result).await;
     let settings = ax_usage::load_settings(Some(ax.project_root()));
     let budget = settings.context_budget_tokens;
     let reserve = settings
@@ -1313,7 +1063,11 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
             });
         }
     }
-    let (rule_rows, skill_rows) = match ax.policy_rows().await {
+    let rows = match policy_rows {
+        Some(rows) => Ok(rows),
+        None => ax.policy_rows().await,
+    };
+    let (rule_rows, skill_rows) = match rows {
         Ok(rows) => rows,
         Err(error) => {
             let message = format!("Policy provenance unavailable: {error}");
@@ -1326,25 +1080,13 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
             (Vec::new(), Vec::new())
         }
     };
-    let mut sources = Vec::new();
-    let source_candidates = rule_rows.iter().filter(|r| result.rules.iter().any(|m| m.id == r.id))
-        .map(|r| json!({"kind":"rule","id":r.id,"scope":r.scope,"sourcePath":r.source_path,
-            "origin":r.source,"rootId":r.root_id,"bodyHash":ax_policy::revisions::content_hash(&r.body)}))
-        .chain(skill_rows.iter().filter(|s| result.skills.iter().any(|m| m.name == s.name))
-        .map(|s| json!({"kind":"skill","id":s.name,"scope":s.scope,"sourcePath":s.source_path,
-            "origin":s.source,"rootId":s.root_id,"bodyHash":ax_policy::revisions::content_hash(&s.body)})));
-    for source in source_candidates {
-        let key = format!(
-            "source:{}:{}",
-            source["kind"].as_str().unwrap_or_default(),
-            source["id"].as_str().unwrap_or_default()
-        );
-        let hash = ax_policy::format::content_hash(&source.to_string());
-        if session_delivered.as_ref().and_then(|d| d.get(&key)) != Some(&hash) {
-            sources.push(source);
-            delivered.push((key, hash));
-        }
-    }
+    let sources = policy_sources(
+        &rule_rows,
+        &skill_rows,
+        &result,
+        session_delivered.as_ref(),
+        &mut delivered,
+    );
     let (pending_listed, pending_total) = ax_core::stats_format::listed_pending(&pending);
     let mut out = json!({
         "policySources":sources,
@@ -1425,6 +1167,383 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         out[crate::server::DELIVERED_KEY] = json!(delivered);
     }
     Ok(out)
+}
+
+/// One block per matched rule and skill that is not always delivered
+/// (neither `alwaysApply` nor CRITICAL); the budget may drop them.
+fn optional_policy_blocks(
+    ax: &Ax,
+    session: Option<&Value>,
+    result: &MatchResult,
+    delivered: &mut Vec<(String, u64)>,
+) -> Vec<ax_usage::ContextBlock> {
+    let mut policy_blocks = Vec::new();
+    for r in result
+        .rules
+        .iter()
+        .filter(|r| !r.always_apply && !r.level.eq_ignore_ascii_case("CRITICAL"))
+    {
+        let item = MatchResult {
+            rules: vec![r.clone()],
+            skills: vec![],
+            inject: String::new(),
+        };
+        let (text, sent) = policy_block(ax, session, &item);
+        delivered.extend(sent);
+        policy_blocks.push(ax_usage::ContextBlock {
+            id: format!("rule:{}", r.id),
+            class: ax_usage::ContextClass::HighValue,
+            text: crate::smart_output::policy_markdown(&text),
+        });
+    }
+    for s in result.skills.iter().filter(|s| !s.always_apply) {
+        let item = MatchResult {
+            rules: vec![],
+            skills: vec![s.clone()],
+            inject: String::new(),
+        };
+        let (text, sent) = policy_block(ax, session, &item);
+        delivered.extend(sent);
+        policy_blocks.push(ax_usage::ContextBlock {
+            id: format!("skill:{}", s.name),
+            class: ax_usage::ContextClass::HighValue,
+            text: crate::smart_output::policy_markdown(&text),
+        });
+    }
+    policy_blocks
+}
+
+/// The index snapshot block, unless this session already has the same one.
+/// It is required while files are pending or the source store is behind.
+fn index_block(
+    index_stats: Option<&ax_types::GraphStats>,
+    pending: &[ax_types::PendingFile],
+    session_delivered: Option<&std::collections::HashMap<String, u64>>,
+    delivered: &mut Vec<(String, u64)>,
+) -> Option<ax_usage::ContextBlock> {
+    let mut found = None;
+    if let Some(stats) = index_stats {
+        let block = crate::smart_output::index_context(stats, pending);
+        if !block.is_empty() {
+            let mut index_text = String::new();
+            push_once(
+                &mut index_text,
+                "block:index",
+                &block,
+                session_delivered,
+                delivered,
+            );
+            if !index_text.is_empty() {
+                found = Some(ax_usage::ContextBlock {
+                    id: "block:index".into(),
+                    class: if pending.is_empty()
+                        && ax_core::stats_format::source_store_warning(stats).is_none()
+                    {
+                        ax_usage::ContextClass::Optional
+                    } else {
+                        ax_usage::ContextClass::HardRequired
+                    },
+                    text: index_text,
+                });
+            }
+            crate::verbose::push_line(format!(
+                "enrich index block_chars={} pending_files={}",
+                block.len(),
+                pending.len()
+            ));
+        } else {
+            crate::verbose::push_line("enrich index skipped (empty block)");
+        }
+    } else {
+        crate::verbose::push_line("enrich index skipped (stats unavailable)");
+    }
+    found
+}
+
+/// The titles of the matched memories, plus a hint at related archived ones.
+async fn memory_blocks(
+    ax: &Ax,
+    prompt: &str,
+    files: &[String],
+    memories: &[ax_memory::MemoryMatch],
+) -> Vec<ax_usage::ContextBlock> {
+    let mut blocks = Vec::new();
+    if !memories.is_empty() {
+        let block = ax_memory::format_memory_match_titles(memories);
+        if !block.is_empty() {
+            blocks.push(ax_usage::ContextBlock {
+                id: "memories".into(),
+                class: ax_usage::ContextClass::HighValue,
+                text: crate::smart_output::generated_markdown(
+                    &block,
+                    "ax_memories",
+                    "Relevant memories — ax_recall by ID for full content",
+                ),
+            });
+            crate::verbose::push_line(format!(
+                "enrich memories count={} block_chars={}",
+                memories.len(),
+                block.len()
+            ));
+        }
+        let archive_hits = ax_memory::search(
+            ax.db_pool(),
+            &ax_memory::SearchRequest {
+                query: prompt.to_string(),
+                cue: None,
+                id: None,
+                depth: ax_memory::Depth::Archive,
+                files: files.to_vec(),
+                limit: 5,
+            },
+        )
+        .await
+        .unwrap_or_default();
+        if !archive_hits.is_empty() {
+            let cues: Vec<String> = archive_hits
+                .iter()
+                .take(3)
+                .map(|m| m.memory.title.clone())
+                .collect();
+            let line = format!(
+                "archive: {} related, cues: {}",
+                archive_hits.len(),
+                cues.join("; ")
+            );
+            blocks.push(ax_usage::ContextBlock {
+                id: "metamemory".into(),
+                class: ax_usage::ContextClass::Optional,
+                text: format!("<ax_metamemory>{line}</ax_metamemory>"),
+            });
+        }
+    } else {
+        crate::verbose::push_line("enrich memories none");
+    }
+    blocks
+}
+
+/// Earlier agent turns about the prompt or the open files.
+async fn turn_history_block(
+    ax: &Ax,
+    prompt: &str,
+    files: &[String],
+) -> Option<ax_usage::ContextBlock> {
+    let open_files = project_relative_files(ax.project_root(), files).await;
+    let turns = ax_memory::related_turns(ax.db_pool(), prompt, &open_files, 3)
+        .await
+        .unwrap_or_default();
+    let turn_block = ax_memory::format_turn_history_block(&turns, 1_200);
+    if turn_block.is_empty() {
+        return None;
+    }
+    crate::verbose::push_line(format!(
+        "enrich turn history count={} block_chars={}",
+        turns.len(),
+        turn_block.len()
+    ));
+    Some(ax_usage::ContextBlock {
+        id: "history".into(),
+        class: ax_usage::ContextClass::Optional,
+        text: turn_block,
+    })
+}
+
+/// With the context cache on: the cache help line, this chat's id and graph
+/// fingerprint, the replies this chat may reuse, its working notes and the
+/// nudge to record them.
+async fn session_context(
+    ax: &Ax,
+    params: &Value,
+    session_delivered: Option<&std::collections::HashMap<String, u64>>,
+    delivered: &mut Vec<(String, u64)>,
+    inject: &mut String,
+    optional_blocks: &mut Vec<ax_usage::ContextBlock>,
+) {
+    if ax_usage::cache_enabled() {
+        if !inject.is_empty() {
+            inject.push('\n');
+        }
+        push_once(
+            inject,
+            "block:cache_help",
+            CONTEXT_CACHE_LINE,
+            session_delivered,
+            delivered,
+        );
+        let conversation = chat_of(params);
+        let index = indexed_hashes(ax.db_pool()).await;
+        let graph = index.as_ref().ok().map(ax_usage::index_fingerprint);
+        inject.push('\n');
+        inject.push_str(&chat_line(&conversation, graph.as_deref()));
+        if let Ok(index) = index.as_ref() {
+            let unseen: Vec<_> = ax_usage::reuse_session_entries(
+                ax.project_root(),
+                params
+                    .get("__axGraphChat")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&conversation),
+                index,
+            )
+            .await
+            .into_iter()
+            .filter(|e| {
+                !session_delivered
+                    .as_ref()
+                    .is_some_and(|m| m.contains_key(&format!("reuse:{}", e.id)))
+            })
+            .collect();
+            let known = ax_usage::format_session_context(&unseen, ax_usage::SESSION_CONTEXT_TOKENS);
+            if !known.is_empty() {
+                if session_delivered.is_some() {
+                    delivered.extend(
+                        unseen
+                            .iter()
+                            .filter(|e| known.contains(&e.id))
+                            .map(|e| (format!("reuse:{}", e.id), 1)),
+                    );
+                }
+                optional_blocks.push(ax_usage::ContextBlock {
+                    id: "reuse".into(),
+                    class: ax_usage::ContextClass::Optional,
+                    text: known,
+                });
+            }
+            let fingerprint = ax_usage::index_fingerprint(index);
+            let known = params.get("known_context").and_then(Value::as_str);
+            let working = ax_usage::working_context_block(
+                ax.project_root(),
+                &conversation,
+                &fingerprint,
+                known,
+            )
+            .await;
+            if !working.is_empty() {
+                inject.push('\n');
+                inject.push_str(&ax_section("session", &working));
+            }
+            let turns = params.get(TURNS_ARG).and_then(Value::as_u64).unwrap_or(0) as u32;
+            let stale = working
+                .lines()
+                .next()
+                .is_some_and(|header| header.contains("stale=true"));
+            if let Some(nudge) = ax_usage::session_nudge(turns, stale) {
+                inject.push('\n');
+                inject.push_str(&ax_section("nudge", &nudge));
+            }
+        }
+    }
+}
+
+/// Source evidence for the prompt (ICE), when `contextMode` asks for it or
+/// `AX_ICE_ENABLE=1`. Deterministic retrieval only: no model is called and the
+/// working tree is not read.
+async fn source_context(
+    ax: &Ax,
+    params: &Value,
+    prompt: &str,
+    files: &[String],
+    result: &MatchResult,
+) -> (
+    Option<ax_context::retrieval::RetrievedContext>,
+    Option<String>,
+) {
+    let context_mode = params
+        .get("contextMode")
+        .and_then(Value::as_str)
+        .unwrap_or("auto");
+    let ice_enabled = context_mode != "off"
+        && (params.get("contextMode").and_then(Value::as_str).is_some()
+            || std::env::var("AX_ICE_ENABLE").ok().as_deref() == Some("1"));
+    let mut ice_context = None;
+    let mut ice_error: Option<String> = None;
+    if ice_enabled && !prompt.trim().is_empty() {
+        let max_blocks = if context_mode == "expanded" { 6 } else { 3 };
+        let max_chars = if context_mode == "expanded" {
+            3000
+        } else {
+            1500
+        };
+        let mut hints = ax_context::retrieval::RetrievalHints {
+            paths: files
+                .iter()
+                .filter_map(|f| ax_context::task_analyzer::safe_relative_path(f))
+                .collect(),
+            ..Default::default()
+        };
+        // Approved/matched rules may supply optional retrieval preferences.
+        // Rule bodies remain policy, never assertions of code relationships.
+        for rule in &result.rules {
+            if let Some(values) = rule
+                .properties
+                .get("contextTerms")
+                .and_then(Value::as_array)
+            {
+                for value in values.iter().filter_map(Value::as_str).take(12) {
+                    if value.len() <= 100 {
+                        hints.terms.push(value.to_string());
+                    }
+                }
+            }
+            if let Some(values) = rule
+                .properties
+                .get("contextPaths")
+                .and_then(Value::as_array)
+            {
+                for value in values.iter().filter_map(Value::as_str).take(12) {
+                    if let Some(path) = ax_context::task_analyzer::safe_relative_path(value) {
+                        hints.paths.push(path);
+                    }
+                }
+            }
+        }
+        hints.terms.truncate(20);
+        hints.paths.sort();
+        hints.paths.dedup();
+        match ax_context::retrieval::retrieve_with_hints(
+            ax.queries(),
+            prompt,
+            max_blocks,
+            max_chars,
+            &hints,
+        )
+        .await
+        {
+            Ok(found) => ice_context = Some(found),
+            Err(err) => ice_error = Some(err.to_string()),
+        }
+    }
+    (ice_context, ice_error)
+}
+
+/// Where each matched rule and skill comes from, for those whose provenance
+/// this session has not received yet.
+fn policy_sources(
+    rule_rows: &[ax_policy::types::PolicyRuleRow],
+    skill_rows: &[ax_policy::types::PolicySkillRow],
+    result: &MatchResult,
+    session_delivered: Option<&std::collections::HashMap<String, u64>>,
+    delivered: &mut Vec<(String, u64)>,
+) -> Vec<Value> {
+    let mut sources = Vec::new();
+    let source_candidates = rule_rows.iter().filter(|r| result.rules.iter().any(|m| m.id == r.id))
+    .map(|r| json!({"kind":"rule","id":r.id,"scope":r.scope,"sourcePath":r.source_path,
+        "origin":r.source,"rootId":r.root_id,"bodyHash":ax_policy::revisions::content_hash(&r.body)}))
+    .chain(skill_rows.iter().filter(|s| result.skills.iter().any(|m| m.name == s.name))
+    .map(|s| json!({"kind":"skill","id":s.name,"scope":s.scope,"sourcePath":s.source_path,
+        "origin":s.source,"rootId":s.root_id,"bodyHash":ax_policy::revisions::content_hash(&s.body)})));
+    for source in source_candidates {
+        let key = format!(
+            "source:{}:{}",
+            source["kind"].as_str().unwrap_or_default(),
+            source["id"].as_str().unwrap_or_default()
+        );
+        let hash = ax_policy::format::content_hash(&source.to_string());
+        if session_delivered.and_then(|d| d.get(&key)) != Some(&hash) {
+            sources.push(source);
+            delivered.push((key, hash));
+        }
+    }
+    sources
 }
 
 fn policy_blocks_id(key: &str, blocks: &[ax_usage::ContextBlock]) -> bool {
