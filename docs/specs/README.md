@@ -11,3 +11,5 @@ Related specifications from 2026-10-11:
 - [Azure Portal UI](azure-portal-design.md) — shared Settings layout.
 
 Specs from 2026-10-10 and earlier, plus their evidence and figures, are [archived](../archive/specs/README.md). They preserve history; they are not an active completion queue. No obsolete contract is marked complete to hide a gap. Automatic GitHub pipelines remain suspended.
+
+[Universal deployment and distribution](universal-deployment/SPEC.md) (2026-11-28) is a **draft** awaiting review: the deployment registry, templates for 50 deployment methods, the `/deploy/` deployment centre and manual-only validation workflows, on branch `deploy/universal-deployment`. [Evidence](universal-deployment/EVIDENCE.md) lists what was and was not verified.
