@@ -2,13 +2,14 @@
 
 use std::collections::HashMap;
 use std::process::Command;
+use std::time::Duration;
 
 use ax_remote::ShipConfig;
 use ax_tia::TiaResult;
 
 /// Run impacted tests grouped by detected runner. Returns true when all succeed
 /// (or when there are no tests).
-pub fn run_impacted_tests(config: &ShipConfig, tia: &TiaResult) -> bool {
+pub async fn run_impacted_tests(config: &ShipConfig, tia: &TiaResult) -> bool {
     if tia.tests.is_empty() {
         return true;
     }
@@ -25,7 +26,7 @@ pub fn run_impacted_tests(config: &ShipConfig, tia: &TiaResult) -> bool {
 
     let mut ok = true;
     for (family, names) in by_runner {
-        if !run_family(&family, &names, config) {
+        if !run_family(&family, &names, config).await {
             ok = false;
         }
     }
@@ -58,26 +59,54 @@ fn runner_family(hint: &str, file_path: &str, configured: &str) -> String {
     }
 }
 
-fn run_family(family: &str, names: &[&str], config: &ShipConfig) -> bool {
+/// Runs one runner without blocking the async runtime. The runner gets its
+/// own process group, so a timeout stops the test processes it started too.
+async fn run_family(family: &str, names: &[&str], config: &ShipConfig) -> bool {
     if names.is_empty() {
         return true;
     }
-    let status = family_command(family, names, config).status();
-    matches!(status, Ok(status) if status.success())
+    let mut command = tokio::process::Command::from(family_command(family, names, config));
+    command.kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    let Ok(mut child) = command.spawn() else {
+        return false;
+    };
+    let limit = config.quality_gate.tests.timeout_secs;
+    if limit == 0 {
+        return matches!(child.wait().await, Ok(status) if status.success());
+    }
+    match tokio::time::timeout(Duration::from_secs(limit), child.wait()).await {
+        Ok(Ok(status)) => status.success(),
+        Ok(Err(_)) => false,
+        Err(_) => {
+            tracing::warn!(
+                family,
+                timeout_secs = limit,
+                "impacted tests timed out; stopping the runner"
+            );
+            stop_process_group(&mut child).await;
+            false
+        }
+    }
+}
+
+async fn stop_process_group(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+        // SAFETY: killpg only sends a signal; the group id is the runner's
+        // own pid because it was started with process_group(0).
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill().await;
 }
 
 fn family_command(family: &str, names: &[&str], config: &ShipConfig) -> Command {
     let filter = names.join("|");
     match family {
-        "cargo" => {
-            let mut command = Command::new("cargo");
-            command.arg("test");
-            for name in names {
-                command.arg(*name);
-            }
-            command.args(["--", "--exact"]);
-            command
-        }
+        "cargo" => cargo_command(&["test"], names),
         "pytest" => {
             let mut command = Command::new("pytest");
             command.arg("-k").arg(names.join(" or "));
@@ -98,18 +127,42 @@ fn family_command(family: &str, names: &[&str], config: &ShipConfig) -> Command 
             command.args(["test", "./...", "-run", &filter]);
             command
         }
-        _ => configured_command(&config.quality_gate.tests.runner, &filter),
+        _ => configured_command(&config.quality_gate.tests.runner, names),
     }
 }
 
-fn configured_command(runner: &str, filter: &str) -> Command {
+/// `cargo <args> -- --exact <names>`: cargo takes a single positional
+/// filter, so several names go to libtest after `--`.
+fn cargo_command(args: &[&str], names: &[&str]) -> Command {
+    let mut command = Command::new("cargo");
+    command.args(args).args(["--", "--exact"]).args(names);
+    command
+}
+
+/// The configured runner (`quality_gate.tests.runner`). A `{filter}` argument
+/// becomes the names joined with `|`; without one the names are appended as
+/// arguments (after `-- --exact` for a cargo runner).
+fn configured_command(runner: &str, names: &[&str]) -> Command {
+    let filter = names.join("|");
     let mut parts = runner.split_whitespace();
     let program = parts.next().unwrap_or("cargo");
-    let mut command = Command::new(program);
-    for arg in parts {
-        command.arg(arg);
+    let args: Vec<&str> = parts.collect();
+    if args.contains(&"{filter}") {
+        let mut command = Command::new(program);
+        for arg in args {
+            command.arg(if arg == "{filter}" {
+                filter.as_str()
+            } else {
+                arg
+            });
+        }
+        return command;
     }
-    command.arg("--").arg(filter).arg("--").arg("--exact");
+    if program == "cargo" {
+        return cargo_command(&args, names);
+    }
+    let mut command = Command::new(program);
+    command.args(args).args(names);
     command
 }
 
@@ -144,5 +197,101 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, vec!["-k", hostile]);
+    }
+
+    fn args(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// `cargo test a b` is rejected by cargo ("unexpected argument"); several
+    /// filters go to libtest after `--`.
+    #[test]
+    fn cargo_gets_several_filters_after_the_separator() {
+        let command = family_command("cargo", &["a::one", "b::two"], &ShipConfig::default());
+        assert_eq!(command.get_program().to_string_lossy(), "cargo");
+        assert_eq!(
+            args(&command),
+            vec!["test", "--", "--exact", "a::one", "b::two"]
+        );
+    }
+
+    #[test]
+    fn configured_runner_fills_the_filter_placeholder() {
+        let command = configured_command("npx mocha --grep {filter}", &["a", "b"]);
+        assert_eq!(command.get_program().to_string_lossy(), "npx");
+        assert_eq!(args(&command), vec!["mocha", "--grep", "a|b"]);
+    }
+
+    #[test]
+    fn configured_runner_without_placeholder_gets_the_names_as_arguments() {
+        let command = configured_command("./run-tests.sh --ci", &["a", "b"]);
+        assert_eq!(args(&command), vec!["--ci", "a", "b"]);
+        let command = configured_command("cargo test --workspace", &["a", "b"]);
+        assert_eq!(
+            args(&command),
+            vec!["test", "--workspace", "--", "--exact", "a", "b"]
+        );
+    }
+
+    /// A hanging runner must not hold the evaluate (and a Tokio worker)
+    /// forever: it is stopped with its whole process group at the timeout.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_hanging_runner_is_stopped_at_the_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("still-running");
+        let script = dir.path().join("hang.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n(sleep 3; touch '{}') &\nwait\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = ShipConfig::default();
+        config.quality_gate.tests.runner = format!("{} {{filter}}", script.display());
+        config.quality_gate.tests.timeout_secs = 1;
+        let tia = TiaResult {
+            tests: vec![ax_tia::ImpactedTest {
+                id: "t".into(),
+                name: "t".into(),
+                file_path: "tests/t.unknown".into(),
+                qualified_name: "t".into(),
+                runner_hint: String::new(),
+            }],
+            test_files: vec![],
+            dirty_node_count: 0,
+        };
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ticker = {
+            let ticks = ticks.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    ticks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            })
+        };
+        let started = std::time::Instant::now();
+        let ok = run_impacted_tests(&config, &tia).await;
+        let took = started.elapsed();
+        ticker.abort();
+        assert!(!ok, "a timed-out runner is a failure");
+        assert!(took < std::time::Duration::from_secs(3), "waited {took:?}");
+        assert!(
+            ticks.load(std::sync::atomic::Ordering::SeqCst) > 5,
+            "the runner blocked the runtime thread"
+        );
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(
+            !marker.exists(),
+            "a child of the runner outlived the timeout"
+        );
     }
 }

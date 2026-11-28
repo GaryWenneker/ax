@@ -131,6 +131,7 @@ steps = ["index", "tia", "tests", "sonar", "policy"]
 
 [quality_gate.tests]
 runner = "cargo test"
+timeout_secs = 1800
 
 [remote]
 provider = "azure_devops"   # or "github"
@@ -370,7 +371,7 @@ When you run `ax ship --evaluate` (or when git hooks trigger evaluation), ax run
 1. **index** — incremental sync
 2. **diff** — changed files and dirty symbols vs `target_branch`
 3. **tia** — test-impact analysis via `Covers` edges in the graph
-4. **tests** — runs impacted tests (when any are found)
+4. **tests** — runs impacted tests (when any are found). Rust tests run as `cargo test -- --exact <name> <name>…`; pytest, jest, vitest and go get their own filter flags. A test no built-in runner claims goes to `quality_gate.tests.runner`: a `{filter}` argument in that command is replaced by the test names joined with `|` (for example `runner = "npx mocha --grep {filter}"`); without `{filter}` the names are appended as separate arguments. Each runner gets its own process group and is stopped, children included, after `quality_gate.tests.timeout_secs` seconds (default `1800`; `0` means no limit). A runner that times out counts as failed. Tests run without blocking the Command Center, so other requests keep being served while they run.
 5. **sonar** — optional SonarQube scan + quality gate (when enabled). If SonarQube is offline but a Podman container already exists, the gate **always tries to start it** (up to **3** `podman start` retries, then waits until `/api/system/status` reports `UP`; `STARTING` and `DB_MIGRATION_NEEDED` count as not ready, and each status request is cut off after 5 seconds) before failing.
 6. **policy** — business-rule and breaking-change warnings
 
