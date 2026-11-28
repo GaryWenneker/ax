@@ -1,6 +1,6 @@
 use ax_policy::{GuardOp, ImportMode, MatchInput, PolicyStorage};
 
-use owo_colors::OwoColorize;
+use crate::ui::Tint;
 
 use crate::commands::resolve_project_root;
 use crate::ui::{dim, info_line, ok_line, warn_line};

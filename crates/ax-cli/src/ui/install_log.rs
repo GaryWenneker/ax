@@ -1,6 +1,6 @@
 //! Clack-style install / uninstall log (@clack/prompts layout parity).
 
-use owo_colors::OwoColorize;
+use crate::ui::Tint;
 
 use super::glyphs::{clack_glyphs, ClackGlyphs};
 use ax_installer::report::{FileAction, InstallSummary, TargetReport};

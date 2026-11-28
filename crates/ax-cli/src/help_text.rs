@@ -30,7 +30,7 @@ Environment:
   AX_FORCE_COLOR=1   Force colors (overrides NO_COLOR from Cursor/CI shells)
   AX_UNICODE=1       Force Unicode glyphs (spinners, checkmarks) on Windows
   AX_ASCII=1         Force ASCII glyphs everywhere
-  NO_COLOR           Disable ANSI colors (also respected by owo-colors)
+  NO_COLOR           Disable ANSI colors; output to a pipe or file is never colored
 
 Docs: https://getax.wenneker.io/";
 

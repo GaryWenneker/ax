@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use owo_colors::OwoColorize;
+use crate::ui::Tint;
 
 use ax_context::directory::is_initialized;
 use ax_extraction::orchestrator::IndexOptions;
