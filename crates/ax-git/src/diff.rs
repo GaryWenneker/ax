@@ -34,11 +34,29 @@ pub struct DiffResult {
     pub hunks: Vec<ChangedHunk>,
 }
 
+/// A base ref that git could read as an option (`--output=...`) or that is
+/// empty is refused before any git call.
+fn checked_ref(base_ref: &str) -> Result<&str, GitError> {
+    let r = base_ref.trim();
+    if r.is_empty() || r.starts_with('-') || r.contains(char::is_whitespace) {
+        return Err(GitError::Other(format!("invalid base ref {base_ref:?}")));
+    }
+    Ok(r)
+}
+
 pub fn diff_vs_base(repo_path: &Path, base_ref: &str) -> Result<DiffResult, GitError> {
+    let base_ref = checked_ref(base_ref)?;
     let head_branch = current_branch(repo_path)?;
     let head_oid = git_output(repo_path, &["rev-parse", "HEAD"])?;
-    let base_oid = git_output(repo_path, &["rev-parse", &format!("{base_ref}^{{commit}}")])
-        .or_else(|_| git_output(repo_path, &["rev-parse", base_ref]))?;
+    let base_oid = git_output(
+        repo_path,
+        &[
+            "rev-parse",
+            "--end-of-options",
+            &format!("{base_ref}^{{commit}}"),
+        ],
+    )
+    .or_else(|_| git_output(repo_path, &["rev-parse", "--end-of-options", base_ref]))?;
 
     let names = git_raw_output(
         repo_path,
@@ -47,7 +65,9 @@ pub fn diff_vs_base(repo_path: &Path, base_ref: &str) -> Result<DiffResult, GitE
             "--no-ext-diff",
             "--name-status",
             "-z",
+            "--end-of-options",
             &format!("{base_ref}...HEAD"),
+            "--",
         ],
     )?;
     let files = parse_name_status_z(&names);
@@ -85,7 +105,9 @@ fn line_hunks_via_git(repo_path: &Path, base_ref: &str) -> Result<Vec<ChangedHun
             "--unified=0",
             "--src-prefix=a/",
             "--dst-prefix=b/",
+            "--end-of-options",
             &format!("{base_ref}...HEAD"),
+            "--",
         ],
     )?;
     Ok(parse_unified_diff(&text))
