@@ -539,6 +539,25 @@ pub fn write_project_share_config_in(
             keep_token = ax_json_token(&path);
         }
     }
+    // The token of the repository on disk is keyed on its URL. When this
+    // save clears or changes that URL, the entry would stay in the
+    // credential store where the settings can no longer show or remove it,
+    // so it goes too (after any migration above, which keys on that URL).
+    let old_url = read_share_section(&path)
+        .and_then(|s| s.github)
+        .map(|g| g.repo_url.trim().to_string())
+        .filter(|old| !old.is_empty() && old != repo_url);
+    if let Some(old_url) = old_url {
+        let removed = vault.delete(&vault_key(project_root, &old_url));
+        forget_legacy_git_token(legacy_store, &old_url)?;
+        match removed {
+            Err(e) if github.clear_token => store_error = store_error.or(Some(e)),
+            Err(e) => {
+                tracing::warn!("{e}; the token of the previous repository may still be stored")
+            }
+            Ok(()) => {}
+        }
+    }
     write_share_at(&path, config, keep_token.as_deref())?;
     if let Some(e) = store_error {
         return Err(format!(
@@ -1208,6 +1227,63 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("glpat-old")
+        );
+    }
+
+    /// Clearing the token in the same save that clears or changes the
+    /// repository URL must still remove the token stored for the old URL;
+    /// otherwise it stays in the credential store where nobody can see it.
+    #[test]
+    fn clear_token_with_a_new_or_empty_url_removes_the_old_urls_token() {
+        for new_url in ["", "https://gitlab.example.com/team/other.git"] {
+            let project = TempDir::new().unwrap();
+            let home = TempDir::new().unwrap();
+            let legacy = home.path().join("git-share.json");
+            let vault = MemoryVault::default();
+            write_project_share_config_in(
+                project.path(),
+                &github_with_token("glpat-v"),
+                &vault,
+                &legacy,
+            )
+            .unwrap();
+            let mut clear = github_with_token("");
+            clear.github.repo_url = new_url.into();
+            clear.github.clear_token = true;
+            write_project_share_config_in(project.path(), &clear, &vault, &legacy).unwrap();
+            assert!(
+                vault.tokens.lock().unwrap().is_empty(),
+                "a token for {REPO} stayed after clearing with url {new_url:?}"
+            );
+        }
+    }
+
+    /// Moving to another repository drops the token of the old one: it is
+    /// for a repository ax no longer syncs, and the settings no longer show it.
+    #[test]
+    fn changing_the_repo_url_removes_the_old_urls_token() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("git-share.json");
+        let vault = MemoryVault::default();
+        write_project_share_config_in(
+            project.path(),
+            &github_with_token("glpat-v"),
+            &vault,
+            &legacy,
+        )
+        .unwrap();
+        let other = "https://gitlab.example.com/team/other.git";
+        let mut moved = github_with_token("glpat-new");
+        moved.github.repo_url = other.into();
+        write_project_share_config_in(project.path(), &moved, &vault, &legacy).unwrap();
+        let tokens = vault.tokens.lock().unwrap().clone();
+        assert_eq!(tokens.len(), 1, "{tokens:?}");
+        assert_eq!(
+            tokens
+                .get(&vault_key(project.path(), other))
+                .map(String::as_str),
+            Some("glpat-new")
         );
     }
 
