@@ -25,6 +25,7 @@ fn every_test_that_starts_ax_uses_a_temporary_home() {
             || text.contains("ax_bin()")
             || text.contains("run_ax_env(");
         let isolated = text.contains("ax_command(")
+            || text.contains("isolate(")
             || text.contains("run_ax_env(")
             || (text.contains("AX_HOME_DIR") && text.contains("AX_NO_UPDATE_CHECK"));
         if starts_ax && !isolated {
