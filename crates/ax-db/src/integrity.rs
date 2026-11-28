@@ -1313,7 +1313,7 @@ fn prune_backups(backup_dir: &Path, keep: usize) {
             Some(((nanos.parse().ok()?, seq.parse().ok()?), e.path()))
         })
         .collect();
-    backups.sort_by(|a, b| b.0.cmp(&a.0));
+    backups.sort_by_key(|b| std::cmp::Reverse(b.0));
     for (_, db) in backups.into_iter().skip(keep) {
         for suffix in ["-wal", "-shm", ".blake3"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
