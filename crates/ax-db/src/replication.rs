@@ -841,7 +841,9 @@ pub async fn counts(pool: &SqlitePool) -> Result<Vec<Counts>> {
                 log_files: r.get("log_files"),
                 log_bytes: r.get("log_bytes"),
                 agent_sessions: r.get("agent_sessions"),
-                history_rows: r.get("history_rows"),
+                // A ledger created before the column existed has none yet;
+                // `project` adds it on its next run.
+                history_rows: r.try_get("history_rows").unwrap_or(0),
                 updated_at: r.get("updated_at"),
             })
             .collect(),
@@ -1203,6 +1205,24 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn counts_reads_a_ledger_made_before_history_rows_existed() {
+        let a = tempfile::tempdir().unwrap();
+        let da = db(a.path()).await;
+        sqlx::query("CREATE TABLE ax_replica_datasets (origin TEXT PRIMARY KEY,graph_digest TEXT NOT NULL,manifest_digest TEXT NOT NULL,nodes INTEGER NOT NULL,edges INTEGER NOT NULL,files INTEGER NOT NULL,source_bytes INTEGER NOT NULL,log_files INTEGER NOT NULL,log_bytes INTEGER NOT NULL,agent_sessions INTEGER NOT NULL,updated_at INTEGER NOT NULL)")
+            .execute(da.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO ax_replica_datasets VALUES ('b_1','g','m',3,2,1,10,0,0,0,5)")
+            .execute(da.pool())
+            .await
+            .unwrap();
+        let rows = counts(da.pool()).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].nodes, 3);
+        assert_eq!(rows[0].history_rows, 0);
     }
 }
 
