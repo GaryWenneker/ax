@@ -135,7 +135,18 @@ pub fn find_connection(url: &str) -> Result<Option<Connection>, String> {
     Ok(connections()?.into_iter().find(|c| c.url == url))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes `write_connections` fail on this thread, so a test can force a
+    /// failed metadata write whatever the file permissions (root ignores them).
+    static FAIL_METADATA_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn write_connections(connections: &[Connection]) -> Result<(), String> {
+    #[cfg(test)]
+    if FAIL_METADATA_WRITE.with(std::cell::Cell::get) {
+        return Err("Cannot write connection metadata".into());
+    }
     write_connections_at(&metadata_path()?, connections)
 }
 
@@ -525,16 +536,14 @@ pub(crate) mod store_tests {
         assert_eq!(connections().unwrap().len(), 1);
     }
 
-    #[cfg(unix)]
     #[test]
     fn save_removes_the_new_secret_again_when_the_metadata_write_fails() {
-        use std::os::unix::fs::PermissionsExt;
         let (_guard, _home) = temp_home();
         // A first save creates the metadata file and the lock file.
         save(connection(), &tokens()).unwrap();
-        let parent = metadata_path().unwrap().parent().unwrap().to_path_buf();
-        // The list can still be read, but no new file can be created.
-        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // The list can still be read, but writing it fails. This does not
+        // rely on file modes, which a process running as root ignores.
+        FAIL_METADATA_WRITE.with(|fail| fail.set(true));
         let other = "https://ax.example/projects/other-store/mcp";
         let mut second = connection();
         second.url = other.into();
@@ -542,7 +551,7 @@ pub(crate) mod store_tests {
         // A renewed sign-in for a known address keeps its secret: the entry
         // that lets logout find it is still there.
         let renewed = save(connection(), &tokens());
-        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        FAIL_METADATA_WRITE.with(|fail| fail.set(false));
         assert!(result.is_err(), "the metadata write was expected to fail");
         assert!(
             !has_secret(other),
