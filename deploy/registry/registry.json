@@ -363,8 +363,8 @@
         "kind": "command",
         "label": "Copy docker run"
       },
-      "status": "validated",
-      "statusReason": "The same image and settings are verified on Podman; the start-up test on Docker Engine runs in CI (deploy/tests/smoke.sh docker) before this entry is marked verified.",
+      "status": "verified",
+      "statusReason": "The pinned server image passed the start-up test on Docker Engine (amd64 and arm64 runners): health, 401 without and with a wrong key, MCP initialize, SIGTERM stop and a restart that keeps the checkout and index on the volume.",
       "complexity": "low",
       "storage": {
         "persistent": true,
@@ -389,9 +389,10 @@
       ],
       "validation": {
         "methods": [
-          "container start-up test (deploy/tests/smoke.sh)"
+          "container start-up test on Docker Engine (deploy/tests/smoke.sh docker)"
         ],
-        "lastValidated": "2026-11-28"
+        "lastValidated": "2026-11-28",
+        "evidence": "docs/specs/universal-deployment/EVIDENCE.md#docker-engine-ci"
       },
       "docs": "/deploy/#docker"
     },
@@ -454,7 +455,7 @@
         }
       ],
       "status": "validated",
-      "statusReason": "docker compose config and the container start-up test pass; the Caddy certificate step needs a public DNS name and was not run.",
+      "statusReason": "docker compose config passes, and in CI the stack starts on Docker Engine (amd64 and arm64), ax becomes healthy and /health answers through Caddy over HTTPS (local certificate). A public certificate needs a real DNS name and was not tested.",
       "complexity": "low",
       "storage": {
         "persistent": true,

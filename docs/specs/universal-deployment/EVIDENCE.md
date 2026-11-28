@@ -68,3 +68,16 @@ and the updated container, Azure and Koyeb tests. `npm run build` writes `/deplo
 - Docker Engine: runs in CI (`deploy-templates.yml`, ubuntu-latest and ubuntu-24.04-arm).
 - No cloud deployment was made (no authorisation for billable resources): every cloud entry is
   validated or experimental, never verified.
+
+## Docker Engine (CI)
+
+GitHub Actions run 46195676379 of workflow "Deployment templates" on commit `83d55d55`
+(<https://github.com/GaryWenneker/ax/actions/runs/46195676379>), all jobs green:
+
+| Job | Runner | Result |
+|---|---|---|
+| validate | ubuntu-latest | every validator (`AX_VALIDATE_REQUIRE_ALL=1`), `cloud-init schema`, `check-registry.mjs --online` |
+| start-up | ubuntu-latest (amd64) | `deploy/tests/smoke.sh docker` passed; Compose stack healthy and `/health` through Caddy over HTTPS |
+| start-up | ubuntu-24.04-arm (arm64) | the same |
+
+The `docker` entry is verified on this evidence.
