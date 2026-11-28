@@ -103,3 +103,9 @@ Round 1 runs: `cargo test -p ax-sync -p ax-tia -p ax-extraction` all passed; `ca
 | 2 | `crates/ax-db/src/queries.rs` duplicate doc summary on `count_doc_extensions` | fixed: old line removed | n/a (doc only) | n/a |
 
 Round 2 runs: `cargo test -p ax-sync -p ax-git -p ax-tia -p ax-db` all passed; `cargo test -p ax-core` all passed (60 + 16 + 1 + 1); `cargo test -p ax-cli uninit` passed; `cargo clippy -p ax-sync -p ax-git -p ax-core -p ax-tia -p ax-db -p ax-cli --all-targets -- -D warnings` clean; `cargo fmt --all --check` clean.
+
+| Round | Finding | State | Tests | RED seen |
+|---|---|---|---|---|
+| 3 | `crates/ax-sync/src/watcher.rs` `IgnoreMatcher::is_kept` let a nested `.gitignore` `!pattern` re-include a file under a folder a parent `.gitignore` excludes (root `generated/` plus `generated/.gitignore` `!keep.ts` kept `generated/keep.ts`), unlike Git and the full walker | fixed: `is_kept` first checks each ancestor folder from the root down with the new `is_ignored` (rules of the folders above it, deepest first, then global excludes) and drops the path when one is ignored; only then does the path's own deepest-first match decide. `guides/indexing.md` states that `!pattern` never brings back a file inside an ignored folder | `watcher::tests::a_nested_whitelist_does_not_reinclude_a_file_under_an_ignored_folder` (also a two-level `generated/deep/.gitignore` `!*.ts`), `watcher::tests::a_negated_nested_rule_overrides_the_root_rule` still passes | yes (`generated/keep.ts` was kept) |
+
+Round 3 runs: `cargo test -p ax-sync` all passed (49); `cargo clippy -p ax-sync --all-targets -- -D warnings` clean; `cargo fmt -p ax-sync --check` clean.

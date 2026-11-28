@@ -406,9 +406,24 @@ impl IgnoreMatcher {
                 return false;
             }
         }
+        // Git never reads the .gitignore files under an excluded folder, so a
+        // deeper `!rule` cannot bring a file back once an ancestor is ignored.
+        // Check the ancestors from the root down before the path itself.
+        let parts: Vec<&str> = rel.split('/').collect();
+        for depth in 1..parts.len() {
+            if self.is_ignored(&parts[..depth].join("/"), true) {
+                return false;
+            }
+        }
+        let is_dir = self.root.join(rel).is_dir();
+        !self.is_ignored(rel, is_dir)
+    }
+
+    /// Whether the rules of the folders above `rel` ignore it: folders from
+    /// the deepest up, the first rule that matches decides, and the user's
+    /// global excludes apply only when no project rule matched.
+    fn is_ignored(&mut self, rel: &str, is_dir: bool) -> bool {
         let abs = self.root.join(rel);
-        let is_dir = abs.is_dir();
-        // Folders from the deepest up; the first rule that matches decides.
         let mut dirs: Vec<String> = Vec::new();
         let mut parts: Vec<&str> = rel.split('/').collect();
         parts.pop();
@@ -421,15 +436,14 @@ impl IgnoreMatcher {
             if let Some(rules) = self.rules_for(&dir) {
                 let m = rules.matched_path_or_any_parents(&abs, is_dir);
                 if m.is_ignore() {
-                    return false;
+                    return true;
                 }
                 if m.is_whitelist() {
-                    return true;
+                    return false;
                 }
             }
         }
-        !self
-            .global
+        self.global
             .matched_path_or_any_parents(rel, is_dir)
             .is_ignore()
     }
@@ -726,5 +740,20 @@ mod tests {
         std::fs::write(root.join("logs/.gitignore"), "!keep.log\n").unwrap();
         assert!(!pending_path_is_kept(root, "a.log"));
         assert!(pending_path_is_kept(root, "logs/keep.log"));
+    }
+
+    #[test]
+    fn a_nested_whitelist_does_not_reinclude_a_file_under_an_ignored_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("generated/deep")).unwrap();
+        std::fs::write(root.join(".gitignore"), "generated/\n").unwrap();
+        std::fs::write(root.join("generated/.gitignore"), "!keep.ts\n").unwrap();
+        std::fs::write(root.join("generated/deep/.gitignore"), "!*.ts\n").unwrap();
+        // Git never reads .gitignore files under an excluded folder, so their
+        // `!` rules cannot bring a file back.
+        assert!(!pending_path_is_kept(root, "generated/keep.ts"));
+        assert!(!pending_path_is_kept(root, "generated/deep/a.ts"));
+        assert!(pending_path_is_kept(root, "src/keep.ts"));
     }
 }
