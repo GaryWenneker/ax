@@ -1,0 +1,70 @@
+# OpenShift overlay for the ax headless remote MCP server (ax-mcp): the Kustomize base,
+# adapted to the restricted-v2 SCC, plus a Route with edge TLS that redirects HTTP to HTTPS.
+# Deployment centre: https://getax.wenneker.io/deploy/
+#
+# Limitation: restricted-v2 runs the pod with a random uid from the namespace range and
+# assigns the fsGroup itself, so runAsUser, runAsGroup and fsGroup are removed here. The
+# image's /home/ax belongs to uid 10001 and is not writable by that random uid, so the
+# volume is mounted at /data instead, with HOME=/data/home and AX_WORKDIR=/data/project.
+# The random uid has no passwd entry: use an HTTPS repository URL (git over SSH may refuse
+# to run without one).
+#
+#   oc new-project ax
+#   oc -n ax create secret generic ax-mcp \
+#     --from-literal=AX_REPO_URL=<git url> --from-literal=AX_API_KEY=<key of 32+ characters>
+#   # set the host in route.yaml and AX_PUBLIC_URL below, then:
+#   oc -n ax apply -k deploy/openshift
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../kustomize/base
+  - route.yaml
+
+patches:
+  - target:
+      kind: Deployment
+      name: ax-mcp
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/securityContext/runAsUser
+      - op: remove
+        path: /spec/template/spec/securityContext/runAsGroup
+      - op: remove
+        path: /spec/template/spec/securityContext/fsGroup
+      - op: replace
+        path: /spec/template/spec/containers/0/volumeMounts/0/mountPath
+        value: /data
+  - target:
+      kind: ConfigMap
+      name: ax-mcp-config
+    patch: |-
+      - op: replace
+        path: /data/HOME
+        value: /data/home
+      - op: replace
+        path: /data/AX_WORKDIR
+        value: /data/project
+      - op: replace
+        path: /data/AX_PUBLIC_URL
+        value: https://ax.apps.example.com
+  # The OpenShift router runs in a namespace labelled policy-group "ingress". Cluster DNS
+  # pods listen on 5353 (the dns-default Service maps 53 to 5353), so allow both.
+  - target:
+      kind: NetworkPolicy
+      name: ax-mcp
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/from/0/namespaceSelector/matchLabels
+        value:
+          network.openshift.io/policy-group: ingress
+      - op: add
+        path: /spec/egress/0/ports/-
+        value:
+          protocol: UDP
+          port: 5353
+      - op: add
+        path: /spec/egress/0/ports/-
+        value:
+          protocol: TCP
+          port: 5353

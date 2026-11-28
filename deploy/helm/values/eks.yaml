@@ -1,0 +1,45 @@
+# Amazon EKS values for the ax-mcp Helm chart (ax headless remote MCP server): an EBS gp3
+# volume (needs the EBS CSI driver add-on and a gp3 StorageClass) and an optional ALB ingress.
+# Deployment centre: https://getax.wenneker.io/deploy/
+#
+#   kubectl create namespace ax
+#   kubectl -n ax create secret generic ax-mcp \
+#     --from-literal=AX_REPO_URL=<git url> --from-literal=AX_API_KEY=<key of 32+ characters>
+#   helm install ax-mcp deploy/helm/ax-mcp -n ax -f deploy/helm/values/eks.yaml \
+#     --set publicUrl=https://ax.example.com
+#
+# Never use EFS for this volume: SQLite WAL is not safe on NFS.
+
+persistence:
+  enabled: true
+  size: 5Gi
+  # A StorageClass named gp3 with provisioner ebs.csi.aws.com (EBS, ReadWriteOnce).
+  storageClass: gp3
+
+# Uncomment for the AWS Load Balancer Controller (ALB, HTTPS with an ACM certificate).
+# TLS ends at the ALB, so ingress.tls stays disabled. With target-type ip the ALB reaches the
+# pod directly: set networkPolicy.ingressFrom to your VPC CIDR as shown below.
+ingress:
+  enabled: false
+  className: alb
+  annotations: {}
+    # alb.ingress.kubernetes.io/scheme: internal          # or internet-facing
+    # alb.ingress.kubernetes.io/target-type: ip
+    # alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    # alb.ingress.kubernetes.io/ssl-redirect: "443"
+    # alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account>:certificate/<id>
+    # alb.ingress.kubernetes.io/healthcheck-path: /health
+    # alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=3600
+  host: ax.example.com
+  tls:
+    enabled: false
+    secretName: ""
+
+networkPolicy:
+  enabled: true
+  ingressNamespace: ingress-nginx
+  # For an ALB with target-type ip (enforced only with a policy engine such as the VPC CNI
+  # network policy agent or Calico):
+  # ingressFrom:
+  #   - ipBlock:
+  #       cidr: 10.0.0.0/16   # your VPC CIDR

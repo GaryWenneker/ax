@@ -1,0 +1,20 @@
+# Pulumi project that installs the ax headless remote MCP server (ax-mcp) on an existing
+# Kubernetes cluster with the Helm chart in deploy/helm/ax-mcp. The repository URL and the
+# API key are Pulumi secrets, never values in a file.
+# Deployment centre: https://getax.wenneker.io/deploy/
+#
+#   npm ci
+#   pulumi stack init dev
+#   pulumi config set --secret repoUrl <git url>
+#   pulumi config set --secret apiKey "$(openssl rand -hex 32)"
+#   pulumi config set publicUrl https://ax.example.com
+#   pulumi up
+#
+# Optional config: namespace (ax), apiKeyWrite (false), projectId (project), repoRef,
+# storageClass, valuesFile (for example ../../helm/values/aks.yaml).
+name: ax-mcp-kubernetes
+description: ax headless remote MCP server on Kubernetes through the ax-mcp Helm chart.
+runtime:
+  name: nodejs
+  options:
+    typescript: true

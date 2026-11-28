@@ -1,0 +1,25 @@
+# OpenShift Route for the ax headless remote MCP server (ax-mcp): edge TLS on the router,
+# HTTP redirected to HTTPS. Set the host to the origin in AX_PUBLIC_URL (or remove it to
+# take the generated <route>-<namespace>.apps... host and set AX_PUBLIC_URL to that).
+# The timeout keeps long MCP streams open. https://getax.wenneker.io/deploy/
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: ax-mcp
+  labels:
+    app.kubernetes.io/name: ax-mcp
+    app.kubernetes.io/part-of: ax
+  annotations:
+    haproxy.router.openshift.io/timeout: 1h
+spec:
+  host: ax.apps.example.com
+  to:
+    kind: Service
+    name: ax-mcp
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None

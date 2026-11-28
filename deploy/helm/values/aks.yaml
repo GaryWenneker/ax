@@ -1,0 +1,38 @@
+# Azure Kubernetes Service values for the ax-mcp Helm chart (ax headless remote MCP server):
+# an Azure Disk volume (managed-csi) and the application routing add-on ingress.
+# Deployment centre: https://getax.wenneker.io/deploy/
+#
+#   az aks approuting enable -g <resource group> -n <cluster>   # once per cluster
+#   kubectl create namespace ax
+#   kubectl -n ax create secret generic ax-mcp \
+#     --from-literal=AX_REPO_URL=<git url> --from-literal=AX_API_KEY=<key of 32+ characters>
+#   helm install ax-mcp deploy/helm/ax-mcp -n ax -f deploy/helm/values/aks.yaml \
+#     --set publicUrl=https://ax.example.com --set ingress.host=ax.example.com
+#
+# The TLS Secret ax-mcp-tls is yours (or use the add-on's Key Vault certificate annotation
+# kubernetes.azure.com/tls-cert-keyvault-uri). Never use Azure Files for this volume.
+
+persistence:
+  enabled: true
+  size: 5Gi
+  # Azure Disk (ReadWriteOnce block storage).
+  storageClass: managed-csi
+
+ingress:
+  enabled: true
+  # The AKS application routing add-on (managed ingress-nginx).
+  className: webapprouting.kubernetes.azure.com
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  host: ax.example.com
+  tls:
+    enabled: true
+    secretName: ax-mcp-tls
+
+networkPolicy:
+  enabled: true
+  # The application routing add-on runs its controller in this namespace. Network policies
+  # are enforced only with a policy engine (Azure NPM, Calico or Cilium).
+  ingressNamespace: app-routing-system
