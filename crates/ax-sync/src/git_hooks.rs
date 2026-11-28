@@ -330,11 +330,20 @@ fn default_hooks_dir(project_root: &Path) -> Option<PathBuf> {
     Some(common.join("hooks"))
 }
 
-/// `core.hooksPath`, when the checkout (or the user's Git config) sets it.
-fn custom_hooks_path(project_root: &Path) -> Option<PathBuf> {
+/// `core.hooksPath`, when the checkout (or the user's Git config) sets it
+/// to a folder other than `default_hooks`. `--path` makes Git expand a
+/// leading `~` the way it does when it runs hooks. A value that names the
+/// default hooks folder (some templates set `.git/hooks` explicitly) is not
+/// another tool's folder, so it returns `None`.
+fn custom_hooks_path(project_root: &Path, default_hooks: &Path) -> Option<PathBuf> {
     git_stdout(project_root, &["rev-parse", "--git-dir"])?;
-    let path = git_stdout(project_root, &["config", "--get", "core.hooksPath"])?;
-    Some(absolute_from(project_root, &path))
+    let path = git_stdout(
+        project_root,
+        &["config", "--path", "--get", "core.hooksPath"],
+    )?;
+    let custom = absolute_from(project_root, &path);
+    let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    (canonical(&custom) != canonical(default_hooks)).then_some(custom)
 }
 
 /// The hook's text. A file that exists but cannot be read as UTF-8 text is
@@ -369,7 +378,7 @@ pub fn install_git_sync_hooks(project_root: &Path) -> Result<HookInstall, AxErro
     let Some(hooks_dir) = default_hooks_dir(project_root) else {
         return Ok(HookInstall::NotARepo);
     };
-    if let Some(custom) = custom_hooks_path(project_root) {
+    if let Some(custom) = custom_hooks_path(project_root, &hooks_dir) {
         return Ok(HookInstall::ManagedElsewhere(custom));
     }
     fs::create_dir_all(&hooks_dir).map_err(|e| file_error(e, &hooks_dir))?;
@@ -943,6 +952,31 @@ mod tests {
             .join("hooks")
             .join("post-commit")
             .exists());
+    }
+
+    #[test]
+    fn core_hooks_path_set_to_the_default_folder_still_installs() {
+        let repo = git_repo();
+        git(repo.path(), &["config", "core.hooksPath", ".git/hooks"]);
+        let report = install_git_sync_hooks(repo.path()).unwrap();
+        assert!(matches!(report, HookInstall::Installed(_)), "{report:?}");
+        let hook = repo.path().join(".git").join("hooks").join("post-commit");
+        assert!(read(&hook).contains(&line(SYNC_REST)));
+    }
+
+    #[test]
+    fn core_hooks_path_with_a_tilde_is_expanded_like_git_does() {
+        let repo = git_repo();
+        git(
+            repo.path(),
+            &["config", "core.hooksPath", "~/ax-test-hooks"],
+        );
+        let report = install_git_sync_hooks(repo.path()).unwrap();
+        let HookInstall::ManagedElsewhere(dir) = report else {
+            panic!("{report:?}");
+        };
+        assert!(!dir.to_string_lossy().contains('~'), "{dir:?}");
+        assert!(dir.ends_with("ax-test-hooks"), "{dir:?}");
     }
 
     #[test]
