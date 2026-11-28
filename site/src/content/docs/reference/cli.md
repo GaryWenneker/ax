@@ -1241,7 +1241,7 @@ ax mcp remote logout --url https://ax.example.com/projects/my-project/mcp
 
 ### `ax mcp audit`
 
-Correlate `<project>/.ax/mcp-verbose-*.log` (daily files) with a Cursor agent transcript and score MCP quality (preflight, enrichment, explore-before-grep, correlation). Persists a snapshot to `.ax/audit/latest.json`. Exit code `2` when critical findings are present.
+Correlate `<project>/.ax/mcp-verbose-*.log` (daily files) with a Cursor agent transcript and score MCP quality (preflight, enrichment, explore-before-grep, correlation). Persists a snapshot to `.ax/audit/latest.json`. Exit code `2` when critical findings are present, with or without `--json`.
 
 CLI graph and policy commands (`ax explore`, `ax node`, `ax query`, `ax remember` / `ax recall`, `ax preflight`, `ax policy match|index|guard|skill`, …) append the same inbound/outbound shapes as MCP (branded `[ax]`) from **ax 8.4.4**, plus Internal domain lines. See [MCP Logging & Quality — Directions](/guides/mcp-quality/#directions-inbound-outbound-internal).
 
@@ -1594,6 +1594,8 @@ Pre-write CRITICAL guard check. Built-in: UTF-8/BOM encoding, secrets paths. Gen
 | `-p`, `--path` | string | Project root (default: cwd) |
 | `--delete` | flag | Run delete guard instead of write (default: write) |
 | `--json` | flag | JSON output |
+
+Exit code `1` when the operation is blocked, with or without `--json`.
 
 ```bash
 ax policy guard README.md

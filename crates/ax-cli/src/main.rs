@@ -3115,6 +3115,10 @@ async fn async_main() {
         eprintln!("{}", ui::err_line(e));
         std::process::exit(1);
     }
+    let status = commands::pending_exit_status();
+    if status != 0 {
+        std::process::exit(status);
+    }
 }
 
 /// Start configured knowledge replication for a project. Replication lives in

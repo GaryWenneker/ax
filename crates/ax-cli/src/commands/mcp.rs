@@ -35,14 +35,12 @@ pub fn run(
             "{}",
             serde_json::to_string_pretty(&snap).unwrap_or_default()
         );
-        return Ok(());
+    } else {
+        print!("{}", format_markdown_report(&snap));
     }
-
-    print!("{}", format_markdown_report(&snap));
-
-    // Non-zero exit when critical findings (useful for CI).
+    // Exit 2 on critical findings, in text and JSON alike (useful for CI).
     if snap.critical_count > 0 {
-        std::process::exit(2);
+        super::exit_with_status(2);
     }
     Ok(())
 }
