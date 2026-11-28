@@ -937,6 +937,28 @@ pub async fn issue_node_credential(
     node_id: &str,
     expires_at: Option<&str>,
 ) -> Result<IssuedNodeCredential> {
+    issue_node_credential_inner(pool, node_id, expires_at, false)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("node credential was not issued"))
+}
+
+/// Issue a node's first credential, or `None` when it already holds a live one.
+///
+/// The check and the insert are one statement in one write transaction, so
+/// two pairings racing under the same node id cannot both get a credential.
+pub async fn issue_first_node_credential(
+    pool: &SqlitePool,
+    node_id: &str,
+) -> Result<Option<IssuedNodeCredential>> {
+    issue_node_credential_inner(pool, node_id, None, true).await
+}
+
+async fn issue_node_credential_inner(
+    pool: &SqlitePool,
+    node_id: &str,
+    expires_at: Option<&str>,
+    only_if_unpaired: bool,
+) -> Result<Option<IssuedNodeCredential>> {
     let trust: Option<(String,)> =
         sqlx::query_as("SELECT trust_state FROM replication_nodes WHERE id = ?")
             .bind(node_id)
@@ -954,19 +976,31 @@ pub async fn issue_node_credential(
     let token_prefix = token.chars().take(12).collect::<String>();
     let verifier = token_verifier(&token);
 
+    // The insert is the transaction's first statement, so it takes the write
+    // lock before it evaluates the "no live credential" condition: a
+    // concurrent first pairing sees the row this one commits.
     let mut tx = pool.begin().await?;
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO node_credentials
             (id, node_id, token_prefix, verifier, expires_at)
-         VALUES (?, ?, ?, ?, ?)",
+         SELECT ?, ?, ?, ?, ?
+         WHERE NOT ? OR NOT EXISTS(
+             SELECT 1 FROM node_credentials
+             WHERE node_id = ? AND revoked_at IS NULL
+               AND (expires_at IS NULL OR datetime(expires_at) > CURRENT_TIMESTAMP))",
     )
     .bind(&credential_id)
     .bind(node_id)
     .bind(&token_prefix)
     .bind(&verifier)
     .bind(expires_at)
+    .bind(only_if_unpaired)
+    .bind(node_id)
     .execute(&mut *tx)
     .await?;
+    if inserted.rows_affected() == 0 {
+        return Ok(None);
+    }
     let result = sqlx::query(
         "UPDATE replication_nodes
          SET trust_state = 'trusted', credential_id = ?, approved_at = CURRENT_TIMESTAMP,
@@ -992,11 +1026,11 @@ pub async fn issue_node_credential(
     .await?;
     tx.commit().await?;
 
-    Ok(IssuedNodeCredential {
+    Ok(Some(IssuedNodeCredential {
         credential_id,
         token,
         token_prefix,
-    })
+    }))
 }
 
 pub async fn grant_node_project(pool: &SqlitePool, node_id: &str, project_id: &str) -> Result<()> {
@@ -1148,27 +1182,27 @@ pub async fn node_has_live_credential(pool: &SqlitePool, node_id: &str) -> Resul
     Ok(live)
 }
 
-/// The push key ([`node_push_key`]) of a trusted node's live credential, when
-/// the node may read `project_id`.
-pub async fn node_push_key_for_project(
+/// The push keys ([`node_push_key`]) of a trusted node's live credentials,
+/// when the node may read `project_id`. Empty when it may not.
+pub async fn node_push_keys_for_project(
     pool: &SqlitePool,
     node_id: &str,
     project_id: &str,
-) -> Result<Option<String>> {
-    let key: Option<String> = sqlx::query_scalar(
+) -> Result<Vec<String>> {
+    let keys: Vec<String> = sqlx::query_scalar(
         "SELECT nc.verifier FROM node_credentials nc
          JOIN replication_nodes rn ON rn.id = nc.node_id
          JOIN node_project_access a ON a.node_id = nc.node_id
          WHERE nc.node_id = ? AND a.project_id = ? AND a.revoked_at IS NULL
            AND rn.trust_state = 'trusted' AND nc.revoked_at IS NULL
            AND (nc.expires_at IS NULL OR datetime(nc.expires_at) > CURRENT_TIMESTAMP)
-         ORDER BY nc.created_at DESC LIMIT 1",
+         ORDER BY nc.created_at DESC, nc.rowid DESC",
     )
     .bind(node_id)
     .bind(project_id)
-    .fetch_optional(pool)
+    .fetch_all(pool)
     .await?;
-    Ok(key)
+    Ok(keys)
 }
 
 pub async fn revoke_node(pool: &SqlitePool, node_id: &str) -> Result<bool> {
@@ -1805,6 +1839,42 @@ mod tests {
         register_trusted_replica(&pool, "n1", "Replica", None, "p1")
             .await
             .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_first_pairings_issue_one_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open_and_init(&dir.path().join("global.db")).await.unwrap();
+        for round in 0..20 {
+            let node = format!("n{round}");
+            register_trusted_replica(&pool, &node, "Replica", None, "p1")
+                .await
+                .unwrap();
+            let attempts: Vec<_> = (0..6)
+                .map(|_| {
+                    let pool = pool.clone();
+                    let node = node.clone();
+                    tokio::spawn(async move { issue_first_node_credential(&pool, &node).await })
+                })
+                .collect();
+            let mut issued = Vec::new();
+            for attempt in attempts {
+                if let Some(credential) = attempt.await.unwrap().unwrap() {
+                    issued.push(credential);
+                }
+            }
+            // Exactly one racer pairs; the others see a paired node.
+            assert_eq!(
+                issued.len(),
+                1,
+                "round {round}: {} credentials",
+                issued.len()
+            );
+            assert!(authenticate_node_token(&pool, &issued[0].token)
+                .await
+                .unwrap()
+                .is_some());
+        }
     }
 
     #[tokio::test]

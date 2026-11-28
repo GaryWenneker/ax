@@ -306,8 +306,6 @@ async fn bind_primary_socket(http_bind: SocketAddr, udp_port: u16) -> Result<Udp
         .map_err(|e| format!("cannot bind UDP push listener: {e}"))
 }
 
-/// Primary: register only authenticated replicas. Never trust a discovered
-/// primary or a claimed IP in packet JSON: use the UDP socket source address.
 /// A heartbeat from a paired replica, with that replica's push key.
 ///
 /// Only a node that holds a live credential with access to the project can
@@ -325,17 +323,19 @@ async fn accept_registration(
     if !config.projects.iter().any(|p| p.id == untrusted.project_id) {
         return None;
     }
-    let key = ax_global_db::access::node_push_key_for_project(
+    let keys = ax_global_db::access::node_push_keys_for_project(
         access_db,
         &untrusted.node_id,
         &untrusted.project_id,
     )
     .await
-    .ok()??;
-    let message = decode(raw, config, "register", &key)?;
-    Some((message, key))
+    .ok()?;
+    keys.into_iter()
+        .find_map(|key| decode(raw, config, "register", &key).map(|message| (message, key)))
 }
 
+/// Primary: register only authenticated replicas. Never trust a discovered
+/// primary or a claimed IP in packet JSON: use the UDP socket source address.
 /// `http_bind` is the HTTP listener's address; UDP binds the same IP.
 pub async fn primary(
     config: ServerConfig,

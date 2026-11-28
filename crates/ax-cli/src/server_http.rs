@@ -282,9 +282,14 @@ async fn enroll_node(state: &StateData, headers: &HeaderMap) -> Result<Enrolled,
     let credential = if holds_credential {
         None
     } else {
-        let issued = ax_global_db::access::issue_node_credential(&state.access_db, node_id, None)
+        // Checked again atomically: a concurrent first pairing may have won.
+        let issued = ax_global_db::access::issue_first_node_credential(&state.access_db, node_id)
             .await
             .map_err(|e| internal(e.to_string()))?;
+        let Some(issued) = issued else {
+            tracing::warn!(node = %node_id, "enrollment refused: the node id was paired concurrently");
+            return Err(StatusCode::CONFLICT);
+        };
         Some(issued.token)
     };
     Ok(Enrolled {
