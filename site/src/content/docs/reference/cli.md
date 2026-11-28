@@ -878,7 +878,7 @@ ax diff --base origin/main --json
 
 ### `ax test-impact`
 
-Test-function impact analysis (git diff + TIA graph). Every symbol in a changed source file counts as changed (functions, methods, types, constants and variables), and the graph is walked backwards along calls, references, imports, instantiations and `Covers` edges. An edited test file always selects its own tests. Each test comes with a command that runs it, with the name quoted for the shell: for a Rust test in `tests/<name>.rs` that is `cargo test --test <name> -- --exact <test>`, for other Rust tests `cargo test <test>` (a name filter, which may run a few more tests but never none).
+Test-function impact analysis (git diff + TIA graph). Every symbol in a changed source file counts as changed (functions, methods, types, constants and variables), and the graph is walked backwards along calls, references, imports, instantiations and `Covers` edges. An edited test file always selects its own tests. Each test comes with a command that runs it, with the name quoted for the shell: for a Rust test in `tests/<name>.rs` that is `cargo test --test <name> <test>`, for other Rust tests `cargo test <test>` (both are name filters, which may run a few more tests but never none).
 
 When git cannot diff against the base (an unknown ref, a shallow clone without it, or no git repository), the command fails with the git error instead of reporting zero changed files.
 

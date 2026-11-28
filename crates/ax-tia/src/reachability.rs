@@ -189,19 +189,17 @@ fn shell_quote(s: &str) -> String {
     }
 }
 
-/// A command that runs the test. libtest's `--exact` needs the full module
-/// path, which is only known for a top-level fn of an integration test
-/// (`tests/<name>.rs`); elsewhere the name is a substring filter, which
-/// may run a few more tests but never zero.
+/// A command that runs the test. Rust tests use a name filter, never
+/// libtest's `--exact`: that needs the full module path (`mod::name`), which
+/// the node does not carry reliably, and a wrong path runs zero tests. A
+/// filter may run a few more tests but never none. An integration test
+/// (`tests/<name>.rs`) also names its `--test` target.
 fn runner_hint_for(node: &ax_types::Node) -> String {
     let path = &node.file_path;
     let name = shell_quote(&node.name);
     if path.ends_with(".rs") {
         match integration_test_target(path) {
-            Some(target) => format!(
-                "cargo test --test {} -- --exact {name}",
-                shell_quote(target)
-            ),
+            Some(target) => format!("cargo test --test {} {name}", shell_quote(target)),
             None => format!("cargo test {name}"),
         }
     } else if path.ends_with(".ts")
@@ -275,7 +273,18 @@ mod tests {
     #[test]
     fn rust_integration_test_hint_names_the_target() {
         let hint = runner_hint_for(&test_node("adds_two", "crates/ax-tia/tests/impact.rs"));
-        assert_eq!(hint, "cargo test --test impact -- --exact adds_two");
+        assert_eq!(hint, "cargo test --test impact adds_two");
+    }
+
+    #[test]
+    fn rust_integration_test_in_a_mod_still_runs() {
+        // `mod math { #[test] fn adds_two() }` has the libtest path
+        // `math::adds_two`; `--exact adds_two` would run zero tests.
+        let mut node = test_node("adds_two", "crates/ax-tia/tests/impact.rs");
+        node.qualified_name = "crates/ax-tia/tests/impact.rs::math::adds_two".into();
+        let hint = runner_hint_for(&node);
+        assert!(!hint.contains("--exact"), "{hint}");
+        assert_eq!(hint, "cargo test --test impact adds_two");
     }
 
     #[test]
