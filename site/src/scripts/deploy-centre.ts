@@ -231,29 +231,30 @@ export function mountDeployCentre() {
 	const byId = new Map<string, Entry>(registry.entries.map((e: Entry) => [e.id, e]));
 	const profileName = Object.fromEntries(registry.profiles.map((p: any) => [p.id, p.name]));
 
-	// Filters.
-	const cards = [...document.querySelectorAll<HTMLElement>('.dc-card')];
+	// Search and the filter pills apply to the provider cards and to their option groups.
+	const filtered = [...document.querySelectorAll<HTMLElement>('.dc-provider, .dc-group')];
 	const search = document.getElementById('dc-search') as HTMLInputElement;
-	const category = document.getElementById('dc-category') as HTMLSelectElement;
-	const status = document.getElementById('dc-status') as HTMLSelectElement;
-	const profile = document.getElementById('dc-profile') as HTMLSelectElement;
-	const count = document.getElementById('dc-count')!;
+	const pills = [...document.querySelectorAll<HTMLButtonElement>('[data-pill]')];
 	const empty = document.getElementById('dc-empty')!;
+	let pill = 'all';
 	const filter = () => {
 		const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
 		let shown = 0;
-		for (const card of cards) {
-			const ok = words.every((w) => card.dataset.search!.includes(w)) &&
-				(!category.value || card.dataset.categories!.split(' ').includes(category.value)) &&
-				(!status.value || card.dataset.status === status.value) &&
-				(!profile.value || card.dataset.profiles!.split(' ').includes(profile.value));
-			card.hidden = !ok;
-			if (ok) shown++;
+		for (const el of filtered) {
+			const ok = words.every((w) => el.dataset.search!.includes(w)) && (pill === 'all' || el.dataset.tags!.split(' ').includes(pill));
+			el.hidden = !ok;
+			if (ok && el.classList.contains('dc-provider')) shown++;
 		}
-		count.textContent = `${shown} of ${cards.length} platforms`;
 		empty.hidden = shown > 0;
 	};
-	for (const el of [search, category, status, profile]) el.addEventListener('input', filter);
+	search.addEventListener('input', filter);
+	for (const button of pills) {
+		button.addEventListener('click', () => {
+			pill = button.dataset.pill!;
+			for (const b of pills) b.setAttribute('aria-pressed', String(b === button));
+			filter();
+		});
+	}
 
 	// Configurator.
 	const form = document.getElementById('dc-form') as HTMLFormElement;
