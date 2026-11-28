@@ -155,21 +155,97 @@ pub fn store_chunk(root: &Path, hash: &str, bytes: &[u8]) -> Result<()> {
     if path.exists() && read_chunk(root, hash).is_ok() {
         return Ok(());
     }
+    // Check and write under one lock: two writers in this process can no
+    // longer both pass the cap check, and the folder is scanned once per
+    // BLOB_RESCAN instead of once per chunk.
+    let mut totals = BLOB_BYTES.lock().unwrap_or_else(|e| e.into_inner());
+    let size = match totals.get(&dir) {
+        Some((bytes, at)) if at.elapsed() < BLOB_RESCAN => *bytes,
+        _ => scan_blob_bytes(&dir)?,
+    };
+    let replaced = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let after = size
+        .saturating_sub(replaced)
+        .saturating_add(bytes.len() as u64);
+    ensure!(
+        after <= MAX_DATA_BYTES,
+        "replication cache capacity reached"
+    );
+    let written = atomic(&path, bytes);
+    match &written {
+        Ok(()) => {
+            totals.insert(dir, (after, std::time::Instant::now()));
+        }
+        Err(_) => {
+            totals.remove(&dir);
+        }
+    }
+    written
+}
+
+/// Bytes in each blob folder as last scanned plus what this process wrote
+/// since, with the time of that scan. Pruning drops an entry, and an entry
+/// older than [`BLOB_RESCAN`] is scanned again, so files removed by hand are
+/// noticed.
+type BlobTotals = std::collections::HashMap<PathBuf, (u64, std::time::Instant)>;
+static BLOB_BYTES: std::sync::LazyLock<std::sync::Mutex<BlobTotals>> =
+    std::sync::LazyLock::new(Default::default);
+const BLOB_RESCAN: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn scan_blob_bytes(dir: &Path) -> Result<u64> {
+    #[cfg(test)]
+    scan_counter::bump(dir);
     let mut size = 0u64;
-    for item in std::fs::read_dir(&dir)? {
+    for item in std::fs::read_dir(dir)? {
         let item = item?;
-        let m = item.file_type()?;
-        if m.is_file() {
+        if item.file_type()?.is_file() {
             size = size
                 .checked_add(item.metadata()?.len())
                 .context("cache size overflow")?;
         }
     }
-    ensure!(
-        size.saturating_add(bytes.len() as u64) <= MAX_DATA_BYTES,
-        "replication cache capacity reached"
-    );
-    atomic(&path, bytes)
+    Ok(size)
+}
+
+fn forget_blob_total(dir: &Path) {
+    BLOB_BYTES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(dir);
+}
+
+#[cfg(test)]
+mod scan_counter {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    static SCANS: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
+    pub(super) fn bump(dir: &Path) {
+        *SCANS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .entry(dir.to_path_buf())
+            .or_default() += 1;
+    }
+    pub(super) fn get(dir: &Path) -> usize {
+        SCANS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|m| m.get(dir).copied())
+            .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+fn blob_scans(dir: &Path) -> usize {
+    scan_counter::get(dir)
+}
+
+#[cfg(test)]
+fn cached_blob_bytes(dir: &Path) -> Option<u64> {
+    BLOB_BYTES.lock().unwrap().get(dir).map(|(bytes, _)| *bytes)
 }
 pub fn file_manifest(root: &Path, path: &Path) -> Result<FileManifest> {
     regular(path, MAX_DATA_BYTES)?;
@@ -343,7 +419,9 @@ pub fn prune_chunks(root: &Path) -> Result<()> {
         validate(std::slice::from_ref(&item))?;
         referenced.extend(hashes(&[item]));
     }
-    for entry in std::fs::read_dir(directory(root, "blobs")?)? {
+    let blobs = directory(root, "blobs")?;
+    forget_blob_total(&blobs);
+    for entry in std::fs::read_dir(&blobs)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
         if !valid_hash(&name) || referenced.contains(&name) || !entry.file_type()?.is_file() {
@@ -360,6 +438,7 @@ pub fn prune_chunks(root: &Path) -> Result<()> {
             std::fs::remove_file(entry.path())?;
         }
     }
+    forget_blob_total(&blobs);
     Ok(())
 }
 async fn columns(pool: &SqlitePool, table: &str) -> Result<Vec<String>> {
@@ -1223,6 +1302,29 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].nodes, 3);
         assert_eq!(rows[0].history_rows, 0);
+    }
+
+    #[test]
+    fn storing_many_chunks_scans_the_blob_folder_once() {
+        let a = tempfile::tempdir().unwrap();
+        let big = a.path().join("big.bin");
+        let bytes: Vec<u8> = (0..(CHUNK_BYTES * 4 + 10))
+            .map(|i| (i * 7 % 251) as u8)
+            .collect();
+        std::fs::write(&big, &bytes).unwrap();
+        let blobs = directory(a.path(), "blobs").unwrap();
+        let manifest = file_manifest(a.path(), &big).unwrap();
+        assert_eq!(manifest.chunks.len(), 5);
+        assert_eq!(
+            blob_scans(&blobs),
+            1,
+            "one scan per folder, then a running total"
+        );
+        let stored: u64 = std::fs::read_dir(&blobs)
+            .unwrap()
+            .map(|e| e.unwrap().metadata().unwrap().len())
+            .sum();
+        assert_eq!(cached_blob_bytes(&blobs), Some(stored));
     }
 }
 
