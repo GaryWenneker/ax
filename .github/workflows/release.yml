@@ -506,6 +506,50 @@ jobs:
             org.opencontainers.image.description=Headless ax as a hosted remote MCP server for one repository
             org.opencontainers.image.version=${{ steps.image.outputs.version }}
 
+  # Moves the deployment registry and every template to the images just published, checks
+  # them (start-up test on the new image) and opens a pull request, which the Deployment
+  # templates workflow validates. Pinned versions only move here, after the images exist
+  # (deploy/scripts/set-version.mjs refuses otherwise).
+  deployment-templates:
+    needs: [prepare, publish-slim-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the registry check
+        working-directory: deploy
+        run: npm ci
+      - name: Move the templates to the new release
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          az bicep install
+          node deploy/scripts/set-version.mjs "${RELEASE_TAG#v}"
+      - name: Start-up test on the new image
+        run: bash deploy/tests/smoke.sh docker
+      - name: Open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          if git diff --quiet; then echo "templates already on ${RELEASE_TAG}"; exit 0; fi
+          branch="deploy/templates-${RELEASE_TAG}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add -A deploy render.yaml .do
+          git commit -m "Move the deployment templates to ${RELEASE_TAG}" -m "The ax-slim images of ${RELEASE_TAG} exist for amd64 and arm64; set-version.mjs moved the registry and every template, and the start-up test passed on the new server image."
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "Move the deployment templates to ${RELEASE_TAG}" \
+            --body "Automated after the ${RELEASE_TAG} release: images checked on GHCR, templates moved with deploy/scripts/set-version.mjs, start-up test passed. The Deployment templates workflow validates every template on this pull request."
+
   build-docs:
     needs: [prepare, release]
     if: >-
