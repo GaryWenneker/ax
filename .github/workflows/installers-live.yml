@@ -42,6 +42,8 @@ jobs:
       matrix:
         include:
           - { name: linux-x64, os: ubuntu-latest }
+          # The oldest supported glibc (2.35): the full ax and ax-admin must run here too.
+          - { name: linux-x64-ubuntu-22.04, os: ubuntu-22.04 }
           - { name: linux-arm64, os: ubuntu-24.04-arm }
           - { name: macos-arm64, os: macos-latest }
           - { name: macos-x64, os: macos-15-intel }

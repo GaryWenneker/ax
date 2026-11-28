@@ -97,10 +97,14 @@ jobs:
           - os: windows-latest
             bundle: win32-arm64
             target: aarch64-pc-windows-msvc
-          - os: ubuntu-latest
+          # Linux binaries link the build machine's glibc and need at least that
+          # version to run. Ubuntu 22.04 (glibc 2.35) keeps them running on Ubuntu
+          # 22.04 and later, Debian 12 and later and the default WSL distributions;
+          # ubuntu-latest made them need glibc 2.43. Both CPUs build natively.
+          - os: ubuntu-22.04
             bundle: linux-x64
             target: x86_64-unknown-linux-gnu
-          - os: ubuntu-latest
+          - os: ubuntu-22.04-arm
             bundle: linux-arm64
             target: aarch64-unknown-linux-gnu
           - os: macos-latest
@@ -123,6 +127,10 @@ jobs:
         with:
           workspaces: .
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Build ax web UI
         run: |
           cd crates/ax-web/web-ui
@@ -130,7 +138,7 @@ jobs:
           npm run build
 
       - name: Install Linux cross toolchain (arm64)
-        if: matrix.bundle == 'linux-arm64'
+        if: matrix.bundle == 'linux-arm64' && runner.arch == 'X64'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq gcc-aarch64-linux-gnu
@@ -140,6 +148,13 @@ jobs:
         run: |
           cargo clean -p ax-cli
           cargo build --release --locked -p ax-cli --target ${{ matrix.target }}
+
+      - name: Linux binary runs on glibc 2.35
+        if: runner.os == 'Linux'
+        run: |
+          bin="target-dev/${{ matrix.target }}/release/ax"
+          [ -f "$bin" ] || bin="target/${{ matrix.target }}/release/ax"
+          bash scripts/check-glibc.sh "$bin" 2.35
 
       - name: Package archive
         if: runner.os != 'Windows'
@@ -305,10 +320,14 @@ jobs:
           - os: windows-latest
             bundle: win32-arm64
             target: aarch64-pc-windows-msvc
-          - os: ubuntu-latest
+          # Linux binaries link the build machine's glibc and need at least that
+          # version to run. Ubuntu 22.04 (glibc 2.35) keeps them running on Ubuntu
+          # 22.04 and later, Debian 12 and later and the default WSL distributions;
+          # ubuntu-latest made them need glibc 2.43. Both CPUs build natively.
+          - os: ubuntu-22.04
             bundle: linux-x64
             target: x86_64-unknown-linux-gnu
-          - os: ubuntu-latest
+          - os: ubuntu-22.04-arm
             bundle: linux-arm64
             target: aarch64-unknown-linux-gnu
           - os: macos-latest
@@ -328,13 +347,16 @@ jobs:
         with:
           workspaces: .
           key: admin
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Build ax-admin UI
         run: |
           cd crates/ax-admin/web-ui
           npm ci
           npm run build
       - name: Install Linux cross toolchain (arm64)
-        if: matrix.bundle == 'linux-arm64'
+        if: matrix.bundle == 'linux-arm64' && runner.arch == 'X64'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq gcc-aarch64-linux-gnu
@@ -351,6 +373,7 @@ jobs:
           [ -f "$bin" ] || bin="target/${{ matrix.target }}/release/ax-admin"
           [ -f "$bin" ] || bin="$bin.exe"
           [ -f "$bin" ] || bin="target-dev/${{ matrix.target }}/release/ax-admin.exe"
+          if [ "${{ runner.os }}" = Linux ]; then bash scripts/check-glibc.sh "$bin" 2.35; fi
           bash scripts/package-admin-release.sh ${{ matrix.bundle }} "$bin"
       - uses: actions/upload-artifact@v4
         with:

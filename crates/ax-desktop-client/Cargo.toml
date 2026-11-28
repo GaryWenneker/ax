@@ -1,6 +1,6 @@
 [package]
 name = "ax-desktop-client"
-version = "10.1.3"
+version = "10.1.4"
 edition = "2021"
 description = "Native wgpu Command Center for ax (egui/eframe)"
 license = "MIT"
