@@ -161,3 +161,30 @@ async fn an_edited_test_file_without_symbols_is_still_reported() {
         .unwrap();
     assert_eq!(r.test_files, vec!["web/app.spec.ts".to_string()]);
 }
+
+#[tokio::test]
+async fn without_test_files_an_edited_test_file_reports_only_its_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = graph(
+        dir.path(),
+        &[
+            node("setup", NodeKind::Function, "setup", "tests/common.rs"),
+            node("t_own", NodeKind::Test, "own_case", "tests/common.rs"),
+            node("t_other", NodeKind::Test, "other_case", "tests/other.rs"),
+        ],
+        &[
+            edge("t_own", "setup", EdgeKind::Calls),
+            edge("t_other", "setup", EdgeKind::Calls),
+        ],
+    )
+    .await;
+    let opts = TiaOptions {
+        include_test_files: false,
+        ..TiaOptions::default()
+    };
+    let r = affected_files_from_changes(&pool, &["tests/common.rs".into()], &opts)
+        .await
+        .unwrap();
+    // The helper is no test, but callers of it are still found.
+    assert_eq!(names(&r), vec!["other_case", "own_case"]);
+}

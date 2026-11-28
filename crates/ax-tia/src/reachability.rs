@@ -154,14 +154,16 @@ pub async fn affected_files_from_changes(
         let nodes = queries.get_nodes_by_file(path).await?;
         if is_test_path(path, &opts.filter) {
             // An edited test file selects its own tests, and helpers in it
-            // still reach the tests in other files that call them.
+            // still reach the tests in other files that call them. Like the
+            // graph walk, a plain function counts as a test only when
+            // `include_test_files` is set.
             direct_files.push(path.clone());
             for node in nodes {
-                if matches!(
-                    node.kind,
-                    NodeKind::Test | NodeKind::Function | NodeKind::Method
-                ) {
+                let helper = matches!(node.kind, NodeKind::Function | NodeKind::Method);
+                if node.kind == NodeKind::Test || helper {
                     dirty_ids.push(node.id.clone());
+                }
+                if node.kind == NodeKind::Test || (helper && opts.include_test_files) {
                     direct_tests.push(node);
                 }
             }
