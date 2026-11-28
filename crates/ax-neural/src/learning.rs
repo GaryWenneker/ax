@@ -219,12 +219,18 @@ pub fn promotion_allowed(
 }
 
 /// Runs the embed bake-off on the installed ONNX model, on the blocking pool so
-/// the call never holds an async runtime thread. A build without the ONNX
+/// the call never holds an async runtime thread. The model file is hashed first
+/// and reloaded when it is not the model the process loaded earlier, so the
+/// checksum checked is the file on disk. A build without the ONNX
 /// runtime (`neural-ort`) cannot measure it and says so.
 pub async fn measure_installed_model() -> Result<InstalledModel, String> {
     #[cfg(feature = "neural-ort")]
     {
         measure_off_runtime(|| {
+            // A long-running server keeps the model it loaded first; measure the
+            // file that is installed now, not that one.
+            crate::onnx_embed::reload_if_model_changed()
+                .map_err(|e| format!("promotion refused: cannot load the installed model: {e}"))?;
             installed_from_report(&crate::embed_bakeoff::run_embed_bakeoff(
                 crate::CODING_FIXTURE,
             )?)

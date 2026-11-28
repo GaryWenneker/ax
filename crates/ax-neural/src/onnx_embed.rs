@@ -72,6 +72,46 @@ fn try_backend() -> Result<MutexGuard<'static, Option<OnnxMiniLm>>, String> {
     load_cached(&LOADED, OnnxMiniLm::load)
 }
 
+/// Hashes the model file on disk and reloads the cached backend when the loaded model is a
+/// different file, so a model replaced while the process runs is the one measured. Returns the
+/// checksum of the model that is loaded afterwards.
+pub fn reload_if_model_changed() -> Result<String, String> {
+    let (model_path, _) = model_paths()?;
+    let on_disk = model_checksum(&model_path)?;
+    let guard = reload_when_changed(
+        &LOADED,
+        |backend| backend.checksum.as_str(),
+        &on_disk,
+        OnnxMiniLm::load,
+    )?;
+    let backend = guard.as_ref().ok_or("onnx backend not loaded")?;
+    Ok(backend.checksum.clone())
+}
+
+/// [`load_cached`], but a cached value whose checksum is not `on_disk` is dropped and loaded
+/// again first.
+fn reload_when_changed<T>(
+    slot: &'static OnceLock<Mutex<Option<T>>>,
+    checksum_of: impl Fn(&T) -> &str,
+    on_disk: &str,
+    load: impl FnOnce() -> Result<T, String>,
+) -> Result<MutexGuard<'static, Option<T>>, String> {
+    let mut guard = slot
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if guard
+        .as_ref()
+        .is_some_and(|loaded| checksum_of(loaded) != on_disk)
+    {
+        *guard = None;
+    }
+    if guard.is_none() {
+        *guard = Some(load()?);
+    }
+    Ok(guard)
+}
+
 /// Locks `slot` and fills it with `load` when it is empty. A failed load leaves the slot empty
 /// so the next call tries again, and a lock poisoned by a panic is recovered. On `Ok` the slot
 /// holds a value.
@@ -328,6 +368,37 @@ mod tests {
         .join();
         let guard = load_cached(&SLOT, || Ok(3)).expect("poisoned lock recovered");
         assert_eq!(*guard, Some(1));
+    }
+
+    #[test]
+    fn a_model_replaced_on_disk_is_reloaded_before_it_is_used() {
+        static SLOT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+        fn checksum_of(loaded: &String) -> &str {
+            loaded
+        }
+        drop(load_cached(&SLOT, || Ok("blake3:old".to_string())));
+        let same = reload_when_changed(&SLOT, checksum_of, "blake3:old", || {
+            Ok("blake3:reloaded-without-need".to_string())
+        })
+        .expect("unchanged model");
+        assert_eq!(same.as_deref(), Some("blake3:old"));
+        drop(same);
+        let swapped = reload_when_changed(&SLOT, checksum_of, "blake3:new", || {
+            Ok("blake3:new".to_string())
+        })
+        .expect("replaced model");
+        assert_eq!(swapped.as_deref(), Some("blake3:new"));
+        drop(swapped);
+        let failed = reload_when_changed(&SLOT, checksum_of, "blake3:newer", || {
+            Err("ort load model: bad file".to_string())
+        });
+        assert!(failed.is_err());
+        drop(failed);
+        let guard = SLOT.get().unwrap().lock().unwrap();
+        assert_eq!(
+            *guard, None,
+            "a stale model is not kept after a failed reload"
+        );
     }
 
     #[test]
