@@ -3,6 +3,7 @@
 pub mod builds;
 pub mod graph_history;
 pub mod hook_turns;
+pub mod index_state;
 pub mod integrity;
 pub mod migrations;
 pub mod queries;

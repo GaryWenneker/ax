@@ -430,6 +430,11 @@ pub async fn export(root: &Path, origin: &str, _pool: &SqlitePool) -> Result<Dat
     sqlx::query("UPDATE schema_versions SET applied_at=0")
         .execute(&mut *tx)
         .await?;
+    // The snapshot is a new database with a random epoch; zero it so the
+    // same graph always exports to the same bytes.
+    sqlx::query("UPDATE index_state SET epoch='', generation=0")
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     sqlx::query("DETACH DATABASE native")
         .execute(&mut *conn)
