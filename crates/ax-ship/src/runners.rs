@@ -61,6 +61,10 @@ fn runner_family(hint: &str, file_path: &str, configured: &str) -> String {
 
 /// Runs one runner without blocking the async runtime. The runner gets its
 /// own process group, so a timeout stops the test processes it started too.
+/// Because that group is not the terminal's foreground group, a Ctrl+C does
+/// not reach it; a cancelled evaluate (the CLI drops it on Ctrl+C, an MCP
+/// request is dropped, the runtime shuts down) stops the group through
+/// [`RunnerGroup`].
 async fn run_family(family: &str, names: &[&str], config: &ShipConfig) -> bool {
     if names.is_empty() {
         return true;
@@ -72,12 +76,18 @@ async fn run_family(family: &str, names: &[&str], config: &ShipConfig) -> bool {
     let Ok(mut child) = command.spawn() else {
         return false;
     };
+    let mut group = RunnerGroup::new(&child);
     let limit = config.quality_gate.tests.timeout_secs;
     if limit == 0 {
-        return matches!(child.wait().await, Ok(status) if status.success());
+        let ok = matches!(child.wait().await, Ok(status) if status.success());
+        group.finished();
+        return ok;
     }
     match tokio::time::timeout(Duration::from_secs(limit), child.wait()).await {
-        Ok(Ok(status)) => status.success(),
+        Ok(Ok(status)) => {
+            group.finished();
+            status.success()
+        }
         Ok(Err(_)) => false,
         Err(_) => {
             tracing::warn!(
@@ -85,22 +95,52 @@ async fn run_family(family: &str, names: &[&str], config: &ShipConfig) -> bool {
                 timeout_secs = limit,
                 "impacted tests timed out; stopping the runner"
             );
-            stop_process_group(&mut child).await;
+            drop(group);
+            let _ = child.kill().await;
             false
         }
     }
 }
 
-async fn stop_process_group(child: &mut tokio::process::Child) {
+/// The runner's process group, killed when this is dropped before the
+/// runner finished: on a timeout, and when the evaluate is cancelled.
+struct RunnerGroup {
     #[cfg(unix)]
-    if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
-        // SAFETY: killpg only sends a signal; the group id is the runner's
-        // own pid because it was started with process_group(0).
-        unsafe {
-            libc::killpg(pid, libc::SIGKILL);
+    pgid: Option<i32>,
+}
+
+impl RunnerGroup {
+    fn new(child: &tokio::process::Child) -> Self {
+        #[cfg(not(unix))]
+        let _ = child;
+        Self {
+            #[cfg(unix)]
+            pgid: child.id().and_then(|pid| i32::try_from(pid).ok()),
         }
     }
-    let _ = child.kill().await;
+
+    /// The runner exited on its own and was reaped; its pid may be reused,
+    /// so the group is left alone.
+    fn finished(&mut self) {
+        #[cfg(unix)]
+        {
+            self.pgid = None;
+        }
+    }
+}
+
+impl Drop for RunnerGroup {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid.take() {
+            // SAFETY: killpg only sends a signal; the group id is the
+            // runner's own pid because it was started with process_group(0),
+            // and the runner has not been reaped (`finished` was not called).
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 fn family_command(family: &str, names: &[&str], config: &ShipConfig) -> Command {
@@ -233,6 +273,59 @@ mod tests {
         assert_eq!(
             args(&command),
             vec!["test", "--workspace", "--", "--exact", "a", "b"]
+        );
+    }
+
+    #[cfg(unix)]
+    fn hanging_runner(dir: &std::path::Path, marker: &std::path::Path) -> (ShipConfig, TiaResult) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("hang.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n(sleep 2; touch '{}') &\nwait\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = ShipConfig::default();
+        config.quality_gate.tests.runner = format!("{} {{filter}}", script.display());
+        config.quality_gate.tests.timeout_secs = 60;
+        let tia = TiaResult {
+            tests: vec![ax_tia::ImpactedTest {
+                id: "t".into(),
+                name: "t".into(),
+                file_path: "tests/t.unknown".into(),
+                qualified_name: "t".into(),
+                runner_hint: String::new(),
+            }],
+            test_files: vec![],
+            dirty_node_count: 0,
+        };
+        (config, tia)
+    }
+
+    /// An evaluate that is cancelled (Ctrl+C in the CLI, a dropped MCP
+    /// request, a dropped runtime) stops the runner's whole process group,
+    /// not only the runner itself: the runner is not in the terminal's
+    /// foreground group, so nothing else would stop its children.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_cancelled_evaluate_stops_the_runners_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("still-running");
+        let (config, tia) = hanging_runner(dir.path(), &marker);
+        let cancelled = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            run_impacted_tests(&config, &tia),
+        )
+        .await;
+        assert!(cancelled.is_err(), "the runner finished before the cancel");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(
+            !marker.exists(),
+            "a child of the runner outlived the cancelled evaluate"
         );
     }
 
