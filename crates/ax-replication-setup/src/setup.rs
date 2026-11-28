@@ -830,7 +830,7 @@ pub async fn start(
     managed.credential = Some(token.clone());
     managed.control = Some(credentials.control);
     // Periodic polling needs the runtime file for the child's whole lifetime.
-    managed_runtime(&mut *managed, file);
+    managed_runtime(&mut managed, file);
     Ok(
         serde_json::json!({"started":true,"credential":if generated {Some(serde_json::json!({"token":token}))} else {None}}),
     )

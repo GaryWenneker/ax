@@ -2293,7 +2293,7 @@ fn limit_communities(obj: &mut serde_json::Map<String, Value>, limit: usize) {
         return;
     }
     let size = |c: &Value| c.get("size").and_then(Value::as_u64).unwrap_or(0);
-    list.sort_by(|a, b| size(b).cmp(&size(a)));
+    list.sort_by_key(|c| std::cmp::Reverse(size(c)));
     list.truncate(limit);
     obj.insert("communitiesTruncated".to_string(), json!(true));
 }
