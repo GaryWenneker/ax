@@ -56,6 +56,12 @@ pub(crate) fn run_timed(
     let (mut stderr_file, stderr) = capture()?;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let scope = cancel::current_scope();
+    if scope.is_some_and(cancel::is_cancelled) {
+        return Err(format!(
+            "{program} was not started: the share sync was cancelled"
+        ));
+    }
     let mut child = command
         .stdout(stdout)
         .stderr(stderr)
@@ -64,6 +70,9 @@ pub(crate) fn run_timed(
     // The spawned command holds its own copies; drop the builder's so no
     // handle of ours outlives this call.
     drop(command);
+    // A cancelled sync stops this command's process group; the guard takes
+    // it off the list once the command is done.
+    let registered = scope.map(|scope| cancel::Registered::new(scope, child.id()));
     let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -89,6 +98,7 @@ pub(crate) fn run_timed(
             Err(e) => return Err(format!("failed to wait for {program}: {e}")),
         }
     };
+    drop(registered);
     let read_back = |file: &mut std::fs::File| {
         let mut buf = Vec::new();
         let _ = file.rewind();
@@ -112,16 +122,159 @@ pub(crate) fn http_client_with(
         .timeout(total)
 }
 
-/// The shared HTTP client for share providers and sign-in.
+/// An HTTP client for share providers and sign-in, with the share timeouts.
+///
+/// Each call builds a new client. Pooled keep-alive connections belong to
+/// the Tokio runtime that opened them, so a client kept for the whole
+/// process could hand a later runtime a connection whose runtime is gone.
 pub(crate) fn http_client() -> reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            http_client_with(HTTP_CONNECT_TIMEOUT, HTTP_TOTAL_TIMEOUT)
-                .build()
-                .unwrap_or_default()
-        })
-        .clone()
+    http_client_with(HTTP_CONNECT_TIMEOUT, HTTP_TOTAL_TIMEOUT)
+        .build()
+        .unwrap_or_default()
+}
+
+/// Runs blocking share work (git commands) on a blocking thread, so the
+/// async runtime is not held for the length of a clone or push. Commands
+/// run there belong to the caller's cancel scope, if any.
+pub(crate) async fn run_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let scope = cancel::task_scope();
+    tokio::task::spawn_blocking(move || cancel::with_thread_scope(scope, f))
+        .await
+        .map_err(|e| format!("share sync worker failed: {e}"))?
+}
+
+/// Cancelling a share sync. git runs in its own process group (see
+/// [`run_timed`]), so a terminal's Ctrl+C does not reach it; a cancelled
+/// sync stops the process groups of the commands it started instead.
+pub(crate) mod cancel {
+    use std::cell::Cell;
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+
+    tokio::task_local! {
+        static TASK_SCOPE: u64;
+    }
+
+    thread_local! {
+        static THREAD_SCOPE: Cell<Option<u64>> = const { Cell::new(None) };
+    }
+
+    /// Running commands as (scope, process group id).
+    static RUNNING: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
+    static CANCELLED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    pub(crate) fn new_scope() -> u64 {
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Runs `work` inside cancel scope `scope`.
+    pub(crate) async fn scoped<F: std::future::Future>(scope: u64, work: F) -> F::Output {
+        TASK_SCOPE.scope(scope, work).await
+    }
+
+    pub(crate) fn task_scope() -> Option<u64> {
+        TASK_SCOPE.try_with(|s| *s).ok()
+    }
+
+    pub(crate) fn with_thread_scope<T>(scope: Option<u64>, f: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                THREAD_SCOPE.with(|c| c.set(None));
+            }
+        }
+        THREAD_SCOPE.with(|c| c.set(scope));
+        let _reset = Reset;
+        f()
+    }
+
+    /// The scope of the running code: the blocking thread's, else the task's.
+    pub(crate) fn current_scope() -> Option<u64> {
+        THREAD_SCOPE.with(Cell::get).or_else(task_scope)
+    }
+
+    pub(crate) fn is_cancelled(scope: u64) -> bool {
+        CANCELLED
+            .lock()
+            .map(|set| set.as_ref().is_some_and(|set| set.contains(&scope)))
+            .unwrap_or(false)
+    }
+
+    /// Marks `scope` cancelled and stops every command it is running. A
+    /// command it would start later is refused.
+    pub(crate) fn cancel(scope: u64) {
+        if let Ok(mut set) = CANCELLED.lock() {
+            set.get_or_insert_with(HashSet::new).insert(scope);
+        }
+        let groups: Vec<u32> = RUNNING
+            .lock()
+            .map(|running| {
+                running
+                    .iter()
+                    .filter(|(s, _)| *s == scope)
+                    .map(|(_, pid)| *pid)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for pid in groups {
+            kill_group(pid);
+        }
+    }
+
+    /// Forgets a finished scope.
+    pub(crate) fn release(scope: u64) {
+        if let Ok(mut set) = CANCELLED.lock() {
+            if let Some(set) = set.as_mut() {
+                set.remove(&scope);
+            }
+        }
+    }
+
+    fn kill_group(pid: u32) {
+        #[cfg(unix)]
+        if let Ok(pgid) = i32::try_from(pid) {
+            // SAFETY: killpg only sends a signal. The group id is the
+            // command's own pid (it was started with process_group(0)) and
+            // it is still registered, so the child has not been reaped.
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = pid;
+    }
+
+    /// A running command of a scope; unregistered on drop.
+    pub(crate) struct Registered {
+        scope: u64,
+        pid: u32,
+    }
+
+    impl Registered {
+        pub(crate) fn new(scope: u64, pid: u32) -> Self {
+            if let Ok(mut running) = RUNNING.lock() {
+                running.push((scope, pid));
+            }
+            // A cancel that came between the check before spawning and the
+            // registration above would have missed this command.
+            if is_cancelled(scope) {
+                kill_group(pid);
+            }
+            Self { scope, pid }
+        }
+    }
+
+    impl Drop for Registered {
+        fn drop(&mut self) {
+            if let Ok(mut running) = RUNNING.lock() {
+                running.retain(|entry| *entry != (self.scope, self.pid));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -213,6 +366,35 @@ mod tests {
         assert!(out.status.success());
     }
 
+    /// Ctrl+C on `ax policy share sync` must stop git and the helpers it
+    /// started (they run in their own process group, so the terminal's
+    /// SIGINT does not reach them), and the caller returns at once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancelled_sync_stops_git_and_its_helpers() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("helper-still-running");
+        let script = format!("(sleep 2; touch '{}') & sleep 5", marker.display());
+        let work = run_blocking(move || {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", &script]);
+            run_timed(command, Duration::from_secs(30)).map(|_| ())
+        });
+        let cancel = tokio::time::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        let err = crate::sync::until_cancelled(work, cancel)
+            .await
+            .unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            started.elapsed()
+        );
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!marker.exists(), "a git helper outlived the cancel");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_finished_command_returns_its_output() {
@@ -222,6 +404,66 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "out\n");
         assert_eq!(String::from_utf8_lossy(&out.stderr), "err\n");
         assert_eq!(out.status.code(), Some(3));
+    }
+
+    /// A keep-alive HTTP/1.1 server on a plain thread: it answers every
+    /// request on a connection with a short 200 and keeps the connection open.
+    fn keep_alive_server() -> std::net::SocketAddr {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut writer = stream;
+                    loop {
+                        let mut line = String::new();
+                        // Read one request head.
+                        loop {
+                            line.clear();
+                            match reader.read_line(&mut line) {
+                                Ok(0) | Err(_) => return,
+                                Ok(_) if line == "\r\n" => break,
+                                Ok(_) => {}
+                            }
+                        }
+                        let reply = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: keep-alive\r\n\r\nok";
+                        if writer.write_all(reply.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    /// Pooled connections belong to the runtime that opened them. A client
+    /// used from one runtime after another has gone away (a test per
+    /// runtime, a fresh runtime per call) must not reuse a dead connection.
+    #[test]
+    fn the_share_client_works_from_one_runtime_after_another() {
+        let addr = keep_alive_server();
+        let url = format!("http://{addr}/");
+        for round in 0..20 {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let body = runtime.block_on(async {
+                http_client()
+                    .get(&url)
+                    .send()
+                    .await
+                    .map_err(|e| format!("{e:?}"))?
+                    .text()
+                    .await
+                    .map_err(|e| format!("{e:?}"))
+            });
+            assert_eq!(body.as_deref(), Ok("ok"), "round {round}");
+            drop(runtime);
+        }
     }
 
     #[tokio::test]
