@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as fs from 'node:fs';
 import {
-  FRAME_MS,
+  MAX_STEP,
+  REDUCED_SPEED,
+  SPEED,
+  advance,
   STRENGTH,
   buildGrid,
   dotRadii,
@@ -123,7 +126,17 @@ test('a phone toolbar sliding in or out does not rebuild the grid', () => {
   assert.equal(stableHeight(390, 900, prev), 900);
   // Rotating the phone is a new layout.
   assert.equal(stableHeight(844, 390, prev), 390);
-  assert.ok(FRAME_MS.smooth < FRAME_MS.steady);
+});
+
+test('the waves drift slowly in small, even steps and never jump', () => {
+  assert.ok(SPEED <= 0.4, 'slower than the deck');
+  // One 60 Hz frame moves the clock a fraction of the deck's step.
+  assert.ok(Math.abs(advance(8, 1000 / 60, false) - (8 + SPEED / 60)) < 1e-12);
+  // Reduced motion: half of that again.
+  assert.ok(Math.abs(advance(8, 1000 / 60, true) - (8 + (SPEED * REDUCED_SPEED) / 60)) < 1e-12);
+  // A late frame (a busy phone, a tab coming back) is capped, so the pattern does not jump.
+  assert.equal(advance(8, 5000, false), 8 + MAX_STEP * SPEED);
+  assert.equal(advance(8, -3, false), 8);
 });
 
 test('the homepage and the docs put the grid behind the page, without the ring', async () => {
@@ -137,8 +150,13 @@ test('the homepage and the docs put the grid behind the page, without the ring',
   assert.match(component, /class="ax-grid" data-ax-grid data-ax-variant=\{variant\} aria-hidden="true"/);
   assert.match(component, /mountGridBackdrop\(root\)/);
   assert.match(styles, /\.ax-grid \{[^}]*position: fixed;[^}]*z-index: 0;[^}]*pointer-events: none;/);
-  assert.match(styles, /:root\[data-theme="light"\] \.ax-grid \{\s*display: none;/);
-  // Still with reduced motion, paused in a hidden tab, and no violet ring.
-  assert.match(script, /!reduce\.matches && document\.visibilityState === 'visible'/);
+  // Shown on the light theme too, in deep frost under a white veil.
+  assert.doesNotMatch(styles, /display: none/);
+  assert.match(styles, /:root\[data-theme="light"\] \.ax-grid-canvas \{\s*color: #2b6878;/);
+  assert.match(script, /attributeFilter: \['data-theme'\]/);
+  // Always moving (half speed with reduced motion), paused in a hidden tab, and no violet ring.
+  assert.match(script, /if \(frame === 0 && document\.visibilityState === 'visible'\)/);
+  assert.match(script, /t = advance\(t, now - last, reduce\.matches\)/);
+  assert.equal(REDUCED_SPEED, 0.5);
   assert.doesNotMatch(script + styles + component, /#6d28d9|#7c3aed|#a78bfa|#d946ef|#b9f53b/i);
 });

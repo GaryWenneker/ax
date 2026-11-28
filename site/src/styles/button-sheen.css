@@ -1,5 +1,6 @@
 /* The light that runs once along a pressed button's edge: a 1px ring that only shows a
-   moving band of a lighter frost, with a soft glow, as if lit from behind. */
+   moving band of a lighter frost, with a soft glow, as if lit from behind. One slow,
+   eased lap with a long soft tail and soft head, so it glides rather than flicks. */
 @property --ax-sheen-angle {
   syntax: '<angle>';
   inherits: false;
@@ -18,21 +19,23 @@
   pointer-events: none;
   background: conic-gradient(
     from var(--ax-sheen-angle),
-    transparent 0deg 250deg,
-    rgb(228 244 248 / 0.35) 320deg,
-    var(--ax-sheen-light) 352deg,
+    transparent 0deg 200deg,
+    rgb(228 244 248 / 0.12) 270deg,
+    rgb(228 244 248 / 0.4) 320deg,
+    var(--ax-sheen-light) 348deg,
+    rgb(228 244 248 / 0.4) 355deg,
     transparent 360deg
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   filter: drop-shadow(0 0 2px rgb(196 232 241 / 0.75));
-  animation: ax-sheen-lap 900ms cubic-bezier(0.45, 0, 0.25, 1) forwards;
+  animation: ax-sheen-lap 1800ms cubic-bezier(0.37, 0, 0.63, 1) forwards;
 }
 @keyframes ax-sheen-lap {
   0% { --ax-sheen-angle: 0deg; opacity: 0; }
-  12% { opacity: 1; }
-  80% { opacity: 1; }
+  18% { opacity: 1; }
+  72% { opacity: 1; }
   100% { --ax-sheen-angle: 360deg; opacity: 0; }
 }
 /* On the light theme a lighter band would vanish; the frost accent shows instead. */
@@ -40,9 +43,11 @@
   --ax-sheen-light: #4f97aa;
   background: conic-gradient(
     from var(--ax-sheen-angle),
-    transparent 0deg 250deg,
-    rgb(79 151 170 / 0.3) 320deg,
-    var(--ax-sheen-light) 352deg,
+    transparent 0deg 200deg,
+    rgb(79 151 170 / 0.1) 270deg,
+    rgb(79 151 170 / 0.35) 320deg,
+    var(--ax-sheen-light) 348deg,
+    rgb(79 151 170 / 0.35) 355deg,
     transparent 360deg
   );
   filter: none;
@@ -52,9 +57,11 @@
   --ax-sheen-light: #ffffff;
   background: conic-gradient(
     from var(--ax-sheen-angle),
-    transparent 0deg 250deg,
-    rgb(255 255 255 / 0.5) 320deg,
-    var(--ax-sheen-light) 352deg,
+    transparent 0deg 200deg,
+    rgb(255 255 255 / 0.15) 270deg,
+    rgb(255 255 255 / 0.55) 320deg,
+    var(--ax-sheen-light) 348deg,
+    rgb(255 255 255 / 0.5) 355deg,
     transparent 360deg
   );
   filter: drop-shadow(0 0 3px rgb(255 255 255 / 0.95));
@@ -67,16 +74,13 @@
   padding: 2px;
   background: conic-gradient(
     from var(--ax-sheen-angle),
-    transparent 0deg 220deg,
-    rgb(255 176 46 / 0.5) 310deg,
-    #ffd27a 346deg,
-    var(--ax-sheen-light) 354deg,
+    transparent 0deg 180deg,
+    rgb(255 176 46 / 0.15) 260deg,
+    rgb(255 176 46 / 0.55) 315deg,
+    #ffd27a 342deg,
+    var(--ax-sheen-light) 350deg,
+    rgb(255 176 46 / 0.5) 356deg,
     transparent 360deg
   );
   filter: drop-shadow(0 0 4px rgb(255 160 30 / 0.95));
-}
-@media (prefers-reduced-motion: reduce) {
-  .ax-sheen {
-    display: none;
-  }
 }

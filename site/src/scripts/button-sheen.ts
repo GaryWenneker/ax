@@ -1,6 +1,6 @@
 // After a button is pressed, a thin band of light runs once along its edge, as if
-// the border were glossy and lit from behind. Decorative only: skipped with reduced
-// motion, and the light is an empty element hidden from assistive technology.
+// the border were glossy and lit from behind. It runs on every device, phones
+// included; the light is an empty element hidden from assistive technology.
 // A script can also run the light on another button by dispatching `ax:sheen` on it,
 // for a press whose result shows on that button (the phone install flow).
 
@@ -48,13 +48,11 @@ export function isLightFill(background: string): boolean {
 }
 
 /** One lap of the light, in milliseconds. Matches `animation-duration` in button-sheen.css. */
-export const SHEEN_MS = 900;
+export const SHEEN_MS = 1800;
 
 export function mountButtonSheen(doc: Document = document): () => void {
-  const reduce = doc.defaultView?.matchMedia('(prefers-reduced-motion: reduce)');
-
   const play = (target: HTMLElement) => {
-    if (reduce?.matches || target.matches(':disabled')) return;
+    if (target.matches(':disabled')) return;
     // A second press restarts the lap.
     target.querySelector(':scope > .ax-sheen')?.remove();
     const style = getComputedStyle(target);

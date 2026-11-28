@@ -17,11 +17,14 @@ test('a pressed button gets one thin lap of light along its edge, on the homepag
   assert.match(css, new RegExp(`animation: ax-sheen-lap ${SHEEN_MS}ms [^;]* forwards;`));
   assert.match(css, /100% \{ --ax-sheen-angle: 360deg; opacity: 0; \}/);
   assert.doesNotMatch(css, /infinite/);
-  // Lighter than the frost border on dark; decorative and off with reduced motion.
+  // Slow and smooth: a lap of at least 1.5 s on a symmetric ease-in-out curve.
+  assert.ok(SHEEN_MS >= 1500);
+  assert.match(css, /animation: ax-sheen-lap \d+ms cubic-bezier\(0\.37, 0, 0\.63, 1\) forwards;/);
+  // Lighter than the frost border on dark; decorative, and on every device (the owner's
+  // choice: also with "reduce motion" switched on, as on many phones).
   assert.match(css, /--ax-sheen-light: #e4f4f8;/);
   assert.match(script, /setAttribute\('aria-hidden', 'true'\)/);
-  assert.match(script, /if \(reduce\?\.matches \|\| target\.matches\(':disabled'\)\) return;/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.ax-sheen \{\s*display: none;/);
+  assert.doesNotMatch(script + css, /reduced-motion|reduce\?\.matches/);
 });
 
 test('every button on the site gets the light, including links drawn as buttons', () => {
@@ -55,8 +58,8 @@ test('a button can be given the light by another script, for a press whose resul
   const script = read('src/scripts/button-sheen.ts');
   assert.match(script, /doc\.addEventListener\('ax:sheen', onRequest\)/);
   assert.match(script, /doc\.removeEventListener\('ax:sheen', onRequest\)/);
-  // Reduced motion still wins for a requested light.
-  assert.match(script, /const play = \(target: HTMLElement\) => \{\s*if \(reduce\?\.matches \|\| target\.matches\(':disabled'\)\) return;/);
+  // A requested light runs like a pressed one: on every device, not on a disabled button.
+  assert.match(script, /const play = \(target: HTMLElement\) => \{\s*if \(target\.matches\(':disabled'\)\) return;/);
   // Phones: choosing a platform copies and closes the menu, so the copy light runs on the main button.
   const download = read('src/scripts/minimal-download.ts');
   assert.match(download, /openPanel\(false\);\s*copyCommand\(selected\);[\s\S]{0,300}main\.dispatchEvent\(new CustomEvent\('ax:sheen', \{ bubbles: true \}\)\)/);
