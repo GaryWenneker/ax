@@ -87,6 +87,42 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  installers:
+    name: install-slim-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Headless installer on Linux, WSL and macOS identities (no build, no network)
+        run: |
+          bash scripts/test-install-slim.sh
+          cmp install-slim.sh site/public/install-slim.sh
+      - name: Windows headless installer under PowerShell 7
+        run: |
+          bash scripts/test-install-slim-ps1.sh
+          cmp install-slim.ps1 site/public/install-slim.ps1
+
+  headless-build:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    name: headless-check-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-headless
+      - name: The headless feature set compiles on this system
+        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc"
+
   admin-ui:
     name: ax-admin-interface
     needs: changes

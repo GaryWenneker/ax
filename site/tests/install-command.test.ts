@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+	INSTALL_SLIM,
+	INSTALL_SLIM_WINDOWS,
 	INSTALL_UNIX,
 	INSTALL_WINDOWS,
 	installCommandFor,
@@ -53,9 +55,11 @@ test('mobile and unknown browsers ask for the development computer', () => {
 import { installerCommand, installerShell } from '../src/scripts/minimal-download.ts';
 test('all primary installation paths offer script commands and correct shells', () => {
   for (const os of ['macos', 'linux', 'windows', 'wsl2'] as const) {
-    assert.equal(installerCommand(os), os === 'windows' ? INSTALL_WINDOWS : INSTALL_UNIX);
+    // The primary path is headless ax; the full ax keeps its own installers.
+    assert.equal(installerCommand(os), os === 'windows' ? INSTALL_SLIM_WINDOWS : INSTALL_SLIM);
+    assert.equal(installerCommand(os, 'ax'), os === 'windows' ? INSTALL_WINDOWS : INSTALL_UNIX);
     assert.ok(installerShell(os).length > 0);
-    assert.doesNotMatch(installerCommand(os), /releases\/|tar\.gz|\.zip/);
+    for (const product of ['slim', 'ax'] as const) assert.doesNotMatch(installerCommand(os, product), /releases\/|tar\.gz|\.zip/);
   }
   assert.equal(installerShell('windows'), 'PowerShell');
   assert.equal(installerShell('wsl2'), 'your WSL2 Linux terminal');

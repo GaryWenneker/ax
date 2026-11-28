@@ -1,16 +1,38 @@
 #!/bin/sh
-# Build the headless ax binary for Linux and copy it to slim/dist/ax-linux-<arch>.
+# Build the headless ax binary and copy it to slim/dist/.
 #
-#   slim/build.sh                 # native arch of the container engine
+#   slim/build.sh                 # static Linux binary, native arch of the container engine
 #   slim/build.sh linux/amd64     # explicit platform (emulated when not native)
+#   slim/build.sh native          # this machine's own system with cargo (macOS, Linux, WSL2)
 #   AX_FEATURES=mimalloc slim/build.sh   # keep all tree-sitter grammars
 #   AX_LTO=thin slim/build.sh     # less memory for the final link
 #
-# Uses docker (BuildKit) or podman, whichever is installed.
+# The Linux builds use docker (BuildKit) or podman, whichever is installed, and write
+# slim/dist/ax-linux-<arch>. `native` needs Rust and writes slim/dist/ax-<system>-<arch>;
+# on macOS that is the only way to get a macOS binary.
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 platform="${1:-}"
+
+if [ "$platform" = native ]; then
+    case "$(uname -s)" in
+        Linux) system=linux ;;
+        Darwin) system=darwin ;;
+        *) echo "slim/build.sh native: unsupported system '$(uname -s)'" >&2; exit 1 ;;
+    esac
+    target_dir="${CARGO_TARGET_DIR:-$root/target-slim}"
+    [ -n "${AX_LTO:-}" ] && export CARGO_PROFILE_RELEASE_SLIM_LTO="$AX_LTO"
+    (cd "$root" && CARGO_TARGET_DIR="$target_dir" cargo build --locked -p ax-cli \
+        --no-default-features --features "${AX_FEATURES-minimal-grammars mimalloc}" \
+        --profile release-slim)
+    out="$root/slim/dist/ax-$system-$(uname -m)"
+    mkdir -p "$root/slim/dist"
+    cp "$target_dir/release-slim/ax" "$out"
+    "$out" version
+    ls -l "$out"
+    exit 0
+fi
 engine="${CONTAINER_ENGINE:-$(command -v docker >/dev/null 2>&1 && echo docker || echo podman)}"
 
 set -- build -f "$root/slim/Dockerfile" --target builder -t ax-slim-builder

@@ -5,7 +5,7 @@
 #   docker compose up -d        # or: podman compose up -d
 #
 # Agents connect to <AX_PUBLIC_URL>/projects/<AX_PROJECT_ID>/mcp with
-# "Authorization: Bearer <AX_API_KEY>". Guide: https://getax.wenneker.io/guides/headless-linux/
+# "Authorization: Bearer <AX_API_KEY>". Guide: https://getax.wenneker.io/guides/headless-ax/
 name: ax-mcp
 
 services:

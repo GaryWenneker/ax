@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Docker/Podman downloads for the headless remote MCP server (guides/headless-linux).
+// Docker/Podman downloads for the headless remote MCP server (guides/headless-ax).
 const site = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dir = path.join(site, 'public/deploy/containers');
 const FILES = ['compose.yaml', 'Caddyfile', 'ax.env', 'ax-mcp.network', 'ax-mcp.container', 'ax-caddy.container'];
@@ -13,7 +13,7 @@ const read = (name: string) => readFileSync(path.join(dir, name), 'utf8');
 const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&');
 const release = readFileSync(path.join(site, 'public/releases/latest.txt'), 'utf8').trim().replace(/^v/, '');
 const serveRepo = readFileSync(path.join(site, '..', 'slim/ax-serve-repo.sh'), 'utf8');
-const guide = readFileSync(path.join(site, 'src/content/docs/guides/headless-linux.md'), 'utf8');
+const guide = readFileSync(path.join(site, 'src/content/docs/guides/headless-ax.md'), 'utf8');
 
 test('every container download exists as UTF-8 without a byte order mark', () => {
   for (const name of FILES) {
@@ -72,7 +72,7 @@ test('ax.env sets only variables the server reads, and ships without a key', () 
   assert.match(env, /^AX_PUBLIC_URL=https:\/\/[^/\s]+$/m);
 });
 
-test('the headless Linux guide links every download', () => {
+test('the headless ax guide links every download', () => {
   for (const name of FILES) {
     assert.match(guide, new RegExp(`\\(/deploy/containers/${literal(name)}\\)`), name);
   }

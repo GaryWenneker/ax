@@ -1159,6 +1159,31 @@ enum RemoteMcpAction {
         #[arg(long, help = "Optional stable Unix socket upstream for Cloudflare")]
         socket: Option<std::path::PathBuf>,
     },
+    /// Create an API key: print the token once and its SHA-256, and add the hash to a configuration
+    Key {
+        #[arg(
+            long,
+            help = "Remote MCP configuration to add the key to; without it the key is only printed"
+        )]
+        config: Option<std::path::PathBuf>,
+        #[arg(long, default_value = "admin", help = "Name of the key in the configuration")]
+        id: String,
+        #[arg(
+            long,
+            default_value = "admin",
+            value_parser = ["read", "write", "admin"],
+            help = "read: context; write: also memory and policy; admin: also the admin tools ax-admin uses"
+        )]
+        grant: String,
+        #[arg(
+            long = "project",
+            value_name = "ID",
+            help = "Project the key may use; repeat for more (default: every project in the configuration)"
+        )]
+        projects: Vec<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
     /// Connect using the system browser (Authorization Code + PKCE)
     Login {
         #[arg(long)]
@@ -3007,6 +3032,7 @@ async fn async_main() {
                         Err(error) => Err(error),
                     }
                 }
+                RemoteMcpAction::Key { config, id, grant, projects, json } => commands::mcp::run_remote_key(config, id, grant, projects, json),
                 RemoteMcpAction::Login { url, client_id, write } => ax_mcp::remote::client::login(url, client_id, write).await,
                 RemoteMcpAction::Status => ax_mcp::remote::credentials::connections().map(|connections| {
                     let rows: Vec<_> = connections.into_iter().map(|c| serde_json::json!({"url":c.url,"issuer":c.issuer,"expires_at":c.expires_at,"state":if c.expires_at > ax_mcp::remote::credentials::now() { "stored" } else { "expired" }})).collect();

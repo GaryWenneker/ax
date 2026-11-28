@@ -1,6 +1,6 @@
 // Publish the "Deploy to Azure" templates for the headless (slim) build.
 // Copies each ../slim/azure template to public/deploy/ with the axVersion default set to the
-// newest release from public/releases/latest.txt, so the buttons on Guides → Headless Linux
+// newest release from public/releases/latest.txt, so the buttons on Guides → Headless ax
 // build always offer the current image.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

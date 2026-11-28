@@ -10,16 +10,24 @@ try {
     await page.evaluateOnNewDocument(() => {Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.copiedInstall=value;}}});});
     await page.goto(url,{waitUntil:'networkidle0'});
     await page.addStyleTag({content:'astro-dev-toolbar{display:none!important}'});
-    for (const os of ['macos','linux','windows','wsl2']) {
-      await page.locator('[data-ax-platform-toggle]').click();
-      await page.locator(`[data-ax-os="${os}"]`).click();
-      const expected = os === 'windows' ? 'irm https://getax.wenneker.io/install.ps1 | iex' : 'curl -fsSL https://getax.wenneker.io/install.sh | sh';
-      assert.equal(await page.$eval('[data-ax-install-code]',el=>el.textContent),expected);
-      assert.equal(await page.$eval('[data-ax-download]',el=>el.getAttribute('href')),'#ax-install-command');
-      console.log(`${width}: checking ${os}`);
-      await page.locator('[data-ax-install-copy]').click();
-      await page.waitForFunction(expected=>window.copiedInstall===expected,{},expected);
-      await page.waitForFunction(()=>document.querySelector('[data-ax-install-status]').textContent.includes('copied'));
+    // Headless ax is the default product and is pressed before any choice is made.
+    assert.equal(await page.$eval('[data-ax-product="slim"]',el=>el.getAttribute('aria-pressed')),'true');
+    assert.equal(await page.$eval('[data-ax-product="slim"]',el=>el.textContent.trim()),'Headless ax');
+    assert.equal(await page.$eval('[data-ax-product="ax"]',el=>el.textContent.trim()),'Full ax (phasing out)');
+    // Headless ax first, as the page loads; then the full ax, chosen in the menu.
+    for (const [product,unix,windows] of [['slim','install-slim.sh','install-slim.ps1'],['ax','install.sh','install.ps1']]) {
+      for (const os of ['macos','linux','windows','wsl2']) {
+        await page.locator('[data-ax-platform-toggle]').click();
+        await page.locator(`[data-ax-product="${product}"]`).click();
+        await page.locator(`[data-ax-os="${os}"]`).click();
+        const expected = os === 'windows' ? `irm https://getax.wenneker.io/${windows} | iex` : `curl -fsSL https://getax.wenneker.io/${unix} | sh`;
+        assert.equal(await page.$eval('[data-ax-install-code]',el=>el.textContent),expected);
+        assert.equal(await page.$eval('[data-ax-download]',el=>el.getAttribute('href')),'#ax-install-command');
+        console.log(`${width}: checking ${product} on ${os}`);
+        await page.locator('[data-ax-install-copy]').click();
+        await page.waitForFunction(expected=>window.copiedInstall===expected,{},expected);
+        await page.waitForFunction(()=>document.querySelector('[data-ax-install-status]').textContent.includes('copied'));
+      }
     }
     await page.evaluate(()=>{Object.defineProperty(navigator.clipboard,'writeText',{value:async()=>{throw Error('denied');}});});
     await page.locator('[data-ax-install-copy]').click();
@@ -41,6 +49,6 @@ try {
     }
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.close();
-    console.log(`${width}: all four installer platforms, copy/fallback and shared docs motion/overlay passed`);
+    console.log(`${width}: all four installer platforms for headless ax and the full ax, copy/fallback and shared docs motion/overlay passed`);
   }
 } catch (error) {const pages = await browser.pages(); await pages.at(-1).screenshot({path:'/tmp/ax-install-failure.png',fullPage:true}); console.log(await pages.at(-1).$eval('[data-ax-install-status]',el=>el.textContent)); throw error;} finally {await browser.close();}
