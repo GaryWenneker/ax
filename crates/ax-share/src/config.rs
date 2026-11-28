@@ -1075,7 +1075,10 @@ mod tests {
             &store,
         )
         .unwrap_err();
-        assert!(err.contains("credential store"), "{err}");
+        assert!(
+            err.contains("credential store"),
+            "the error does not name the credential store"
+        );
         assert_eq!(fs::read(&config_path).unwrap(), before);
     }
 
@@ -1147,7 +1150,10 @@ mod tests {
         clear.github.clear_token = true;
         let err =
             write_project_share_config_with(project.path(), &clear, &secrets, &store).unwrap_err();
-        assert!(err.contains("credential store"), "{err}");
+        assert!(
+            err.contains("credential store"),
+            "the error does not name the credential store"
+        );
     }
 
     /// With no credential store at all (headless Linux, no Secret Service)
@@ -1240,7 +1246,10 @@ mod tests {
         clear.github.clear_token = true;
         let err = write_project_share_config_with(project.path(), &clear, &secrets, &store)
             .expect_err("a clear the locked store did not carry out must fail");
-        assert!(err.contains("credential store"), "{err}");
+        assert!(
+            err.contains("credential store"),
+            "the error does not name the credential store"
+        );
 
         // Once unlocked, clearing again removes it for good.
         secrets.set_locked(false);
@@ -1471,7 +1480,10 @@ mod tests {
         moved.github.repo_url = "https://gitlab.example.com/team/other.git".into();
         let err = write_project_share_config_with(project.path(), &moved, &secrets, &store)
             .expect_err("a token the store refused must fail the save");
-        assert!(err.contains("credential store"), "{err}");
+        assert!(
+            err.contains("credential store"),
+            "the error does not name the credential store"
+        );
 
         let on_disk = fs::read_to_string(&config_path).unwrap();
         assert!(on_disk.contains("team/policy.git"), "{on_disk}");
@@ -1501,7 +1513,10 @@ mod tests {
             &store,
         )
         .unwrap_err();
-        assert!(err.contains("credential store"), "{err}");
+        assert!(
+            err.contains("credential store"),
+            "the error does not name the credential store"
+        );
         assert!(!files_under(project.path()).contains("glpat-new"));
         assert!(!files_under(home.path()).contains("glpat-new"));
     }

@@ -257,18 +257,18 @@ mod tests {
             "no secret service provider or dbus session found",
         ] {
             let err = classify_secret_service(platform_failure(text), "no", true);
-            assert!(err.is_absent(), "{text}: {err:?}");
+            assert!(err.is_absent(), "{text}: expected an absent store");
         }
         // No session bus at all: absent too.
         let err = classify_secret_service(platform_failure("zbus error: I/O"), "no", false);
-        assert!(err.is_absent(), "{err:?}");
+        assert!(err.is_absent(), "expected an absent store");
         // A Secret Service that is there but fails a call refuses.
         for err in [
             platform_failure("zbus error: org.freedesktop.DBus.Error.NoReply: timed out"),
             keyring::Error::NoStorageAccess(Box::new(Wrapped("SS Error: object locked"))),
         ] {
             let err = classify_secret_service(err, "no", true);
-            assert!(!err.is_absent(), "{err:?}");
+            assert!(!err.is_absent(), "expected a refusal");
         }
     }
 
@@ -279,11 +279,11 @@ mod tests {
     fn a_read_only_macos_keychain_is_a_refusal_not_an_absent_store() {
         let read_only = security_framework::base::Error::from_code(-25292);
         let err = classify(keyring::Error::NoStorageAccess(Box::new(read_only)), "no");
-        assert!(!err.is_absent(), "{err:?}");
+        assert!(!err.is_absent(), "expected a refusal");
         for absent in [-25291, -25294, -25295] {
             let e = security_framework::base::Error::from_code(absent);
             let err = classify(keyring::Error::NoStorageAccess(Box::new(e)), "no");
-            assert!(err.is_absent(), "{absent}: {err:?}");
+            assert!(err.is_absent(), "{absent}: expected an absent store");
         }
     }
 }
