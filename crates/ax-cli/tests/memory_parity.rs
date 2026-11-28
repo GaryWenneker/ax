@@ -2,14 +2,12 @@
 
 mod common;
 
-use std::process::Command;
-
-use common::ax_bin;
+use common::{ax_command, isolated_home};
 
 use serde_json::Value;
 
 fn run_ax(root: &std::path::Path, args: &[&str]) -> Value {
-    let out = Command::new(ax_bin())
+    let out = ax_command()
         .current_dir(root)
         .args(args)
         .output()
@@ -28,7 +26,7 @@ fn run_ax(root: &std::path::Path, args: &[&str]) -> Value {
 async fn cue_lookup_matches_across_library_cli_and_mcp() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let init = Command::new(ax_bin())
+    let init = ax_command()
         .current_dir(root)
         .args(["init"])
         .output()
@@ -74,6 +72,7 @@ async fn cue_lookup_matches_across_library_cli_and_mcp() {
     assert_eq!(library[0].memory.id, id);
     assert!((library[0].score - cli_score).abs() < 0.001);
 
+    isolated_home();
     let mut engine = ax_mcp::McpEngine::with_project_root(root.to_path_buf());
     let mcp = ax_mcp::call_tool(
         &mut engine,
@@ -98,7 +97,7 @@ fn now_ms() -> i64 {
 }
 
 async fn init_project(root: &std::path::Path) -> ax_db::Database {
-    let init = Command::new(ax_bin())
+    let init = ax_command()
         .current_dir(root)
         .args(["init"])
         .output()
@@ -127,6 +126,7 @@ fn room_for_memories(root: &std::path::Path) {
 }
 
 async fn mcp(root: &std::path::Path, tool: &str, args: Value) -> Value {
+    isolated_home();
     let mut engine = ax_mcp::McpEngine::with_project_root(root.to_path_buf());
     ax_mcp::call_tool(&mut engine, tool, args).await.unwrap()
 }
@@ -470,7 +470,7 @@ async fn preflight_lists_the_cue_hit_first_on_cli_and_mcp() {
 async fn depth_backup_and_feedback_keys_are_shared() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let init = Command::new(ax_bin())
+    let init = ax_command()
         .current_dir(root)
         .args(["init"])
         .output()

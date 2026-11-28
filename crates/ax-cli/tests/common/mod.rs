@@ -7,6 +7,57 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+/// A temporary home directory shared by the tests of one test binary.
+///
+/// The first call also points this process at it (`HOME`, `AX_HOME_DIR`,
+/// the global and usage databases) and turns off telemetry and the update
+/// check, so in-process calls such as `ax_mcp::call_tool` never read or write
+/// the developer's `~/.ax`, IDE configs or the network.
+pub fn isolated_home() -> &'static Path {
+    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let home = tempfile::tempdir().expect("temporary home");
+        for (name, value) in isolation_env(home.path()) {
+            std::env::set_var(name, value);
+        }
+        home
+    })
+    .path()
+}
+
+/// Variables that keep a child `ax` inside `home` and off the network.
+pub fn isolation_env(home: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
+    vec![
+        ("HOME", home.into()),
+        ("AX_HOME_DIR", home.into()),
+        ("USERPROFILE", home.into()),
+        ("XDG_CONFIG_HOME", home.join(".config").into()),
+        ("AX_GLOBAL_DB", home.join("global.db").into()),
+        ("AX_USAGE_DB", home.join("usage.db").into()),
+        ("AX_TELEMETRY", "0".into()),
+        ("AX_NO_UPDATE_CHECK", "1".into()),
+        ("AX_NO_WATCHDOG", "1".into()),
+        ("AX_NO_IDE_PANEL", "1".into()),
+        ("NO_COLOR", "1".into()),
+    ]
+}
+
+/// Point `cmd` at `home` (see [`isolation_env`]) with stdin closed.
+pub fn isolate<'a>(cmd: &'a mut Command, home: &Path) -> &'a mut Command {
+    for (name, value) in isolation_env(home) {
+        cmd.env(name, value);
+    }
+    cmd.stdin(Stdio::null())
+}
+
+/// `ax` with the shared temporary home of this test binary.
+pub fn ax_command() -> Command {
+    let mut cmd = Command::new(ax_bin());
+    isolate(&mut cmd, isolated_home());
+    cmd
+}
 
 /// The `ax` binary cargo built for these tests.
 pub fn ax_bin() -> PathBuf {
@@ -31,6 +82,7 @@ pub fn run_ax_env(
     envs: &[(&str, &OsStr)],
 ) -> (i32, String, String) {
     let mut cmd = Command::new(ax_bin());
+    isolate(&mut cmd, isolated_home());
     cmd.current_dir(root).args(args);
     for (name, value) in envs {
         cmd.env(name, value);
