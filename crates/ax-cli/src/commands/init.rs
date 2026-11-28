@@ -553,14 +553,16 @@ fn menu_lines(items: &[MenuItem], checked: &[bool], cursor: usize) -> Vec<StackM
         } else {
             "[ ]".dimmed().to_string()
         };
+        // Pad before styling: escape sequences would count toward the width.
+        let padded = format!("{:<12}", item.id);
         let id = if active {
-            item.id.cyan().bold().to_string()
+            padded.cyan().bold()
         } else {
-            item.id.cyan().to_string()
+            padded.cyan()
         };
         lines.push(StackMenuLine {
             item: Some(index),
-            text: format!("{pointer} {mark} {:<12} {}", id, item.note.dimmed()),
+            text: format!("{pointer} {mark} {id} {}", item.note.dimmed()),
         });
     }
     lines
@@ -1001,10 +1003,10 @@ mod tests {
             text,
             vec![
                 (None, "  Systems".to_string()),
-                (Some(0), "  [x] rust Rust rules".to_string()),
-                (Some(1), "❯ [ ] go Go rules".to_string()),
+                (Some(0), "  [x] rust         Rust rules".to_string()),
+                (Some(1), "❯ [ ] go           Go rules".to_string()),
                 (None, "  Web".to_string()),
-                (Some(2), "  [ ] typescript TS rules".to_string()),
+                (Some(2), "  [ ] typescript   TS rules".to_string()),
             ]
         );
     }
