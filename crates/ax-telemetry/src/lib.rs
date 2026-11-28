@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -140,7 +140,9 @@ struct FlushBatch {
     claim_path: PathBuf,
     sendable: Vec<BufferLine>,
     keep: Vec<BufferLine>,
-    config: Option<ConfigFile>,
+    /// `telemetry.json`, read again right before the send so an opt-out made
+    /// after the claim (by any process) still stops it.
+    config_path: PathBuf,
 }
 
 /// Flush the global buffer. The telemetry lock is not held while the batch is sent.
@@ -149,7 +151,7 @@ pub async fn flush_global(timeout_ms: u64) {
     let Some(batch) = batch else {
         return;
     };
-    let failed = Telemetry::send_batch(batch.config.as_ref(), &batch.sendable, timeout_ms).await;
+    let failed = Telemetry::send_batch(&batch, timeout_ms).await;
     lock_recovering(telemetry()).finish_flush(batch, failed);
 }
 
@@ -312,6 +314,13 @@ impl Telemetry {
         if self.counts.is_empty() && self.events.is_empty() {
             return;
         }
+        // Usage counted before an opt-out (possibly by another process) is
+        // dropped, not queued.
+        if !self.is_enabled() {
+            self.counts.clear();
+            self.events.clear();
+            return;
+        }
         let lines: Vec<BufferLine> = self
             .counts
             .values()
@@ -326,7 +335,7 @@ impl Telemetry {
 
     pub async fn flush_now(&mut self, timeout_ms: u64) {
         if let Some(batch) = self.begin_flush() {
-            let failed = Self::send_batch(batch.config.as_ref(), &batch.sendable, timeout_ms).await;
+            let failed = Self::send_batch(&batch, timeout_ms).await;
             self.finish_flush(batch, failed);
         }
     }
@@ -353,11 +362,17 @@ impl Telemetry {
             claim_path,
             sendable,
             keep,
-            config: self.read_config_sync(),
+            config_path: self.config_path(),
         })
     }
 
     fn finish_flush(&mut self, batch: FlushBatch, failed: Vec<BufferLine>) {
+        // Opted out while the batch was out: drop it rather than queue it to
+        // be sent once telemetry is on again.
+        if !self.is_enabled() {
+            let _ = fs::remove_file(batch.claim_path);
+            return;
+        }
         let back: Vec<BufferLine> = failed.into_iter().chain(batch.keep).collect();
         if !back.is_empty() {
             self.append_lines(&back);
@@ -468,27 +483,19 @@ impl Telemetry {
         }
     }
 
-    async fn send_batch(
-        config: Option<&ConfigFile>,
-        lines: &[BufferLine],
-        timeout_ms: u64,
-    ) -> Vec<BufferLine> {
+    async fn send_batch(batch: &FlushBatch, timeout_ms: u64) -> Vec<BufferLine> {
         let endpoint = std::env::var("AX_TELEMETRY_ENDPOINT")
             .unwrap_or_else(|_| TELEMETRY_ENDPOINT.to_string());
-        Self::send_batch_to(&endpoint, config, lines, timeout_ms).await
+        Self::send_batch_to(&endpoint, batch, timeout_ms).await
     }
 
-    async fn send_batch_to(
-        endpoint: &str,
-        config: Option<&ConfigFile>,
-        lines: &[BufferLine],
-        timeout_ms: u64,
-    ) -> Vec<BufferLine> {
-        let Some(config) = config else {
-            return Vec::new();
-        };
+    async fn send_batch_to(endpoint: &str, batch: &FlushBatch, timeout_ms: u64) -> Vec<BufferLine> {
+        let lines = &batch.sendable;
         // The batch was claimed earlier; an opt-out made since (in this or
         // another process, or through the environment) drops it unsent.
+        let Some(config) = read_config_file(&batch.config_path) else {
+            return Vec::new();
+        };
         if !config.enabled || env_opts_out() {
             return Vec::new();
         }
@@ -564,12 +571,13 @@ impl Telemetry {
         }
         Vec::new()
     }
+}
 
-    fn read_config_sync(&self) -> Option<ConfigFile> {
-        fs::read_to_string(self.config_path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-    }
+/// `telemetry.json` read from disk, without the cache.
+fn read_config_file(path: &Path) -> Option<ConfigFile> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
 }
 
 /// The newest whole lines of `text` that fit in `max_bytes`. The cut never
@@ -749,29 +757,52 @@ mod tests {
         );
     }
 
-    /// A batch claimed before an opt-out is dropped, not sent.
+    /// A batch claimed before an opt-out made by another process is dropped:
+    /// not sent, and not put back to be sent once telemetry is on again.
     #[tokio::test]
-    async fn a_disabled_config_sends_nothing() {
+    async fn an_opt_out_after_the_claim_drops_the_batch() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let endpoint = format!("http://{}/v1/events", listener.local_addr().unwrap());
-        let config = ConfigFile {
-            enabled: false,
-            machine_id: "m".into(),
-            consent_source: "cli".into(),
-            first_run_notice_shown: true,
-            updated_at: String::new(),
-        };
-        let line = BufferLine::Event(EventLine {
-            v: 1,
-            ev: "probe".into(),
-            ts: "2026-11-28T00:00:00.000Z".into(),
-            props: serde_json::json!({}),
-        });
-        let failed =
-            Telemetry::send_batch_to(&endpoint, Some(&config), std::slice::from_ref(&line), 500)
-                .await;
-        assert!(failed.is_empty(), "a disabled batch is dropped");
-        assert!(listener.accept().is_err(), "nothing was sent");
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = Telemetry::new(dir.path().to_path_buf());
+        server.set_enabled(true, "cli");
+        server.record_lifecycle("probe", serde_json::json!({}));
+        let batch = server.begin_flush().expect("a claimed batch");
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut cli = Telemetry::new(dir.path().to_path_buf());
+        cli.set_enabled(false, "cli");
+
+        let failed = Telemetry::send_batch_to(&endpoint, &batch, 500).await;
+        assert!(listener.accept().is_err(), "the batch was sent");
+        server.finish_flush(batch, failed);
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cli.set_enabled(true, "cli");
+        assert!(
+            server.begin_flush().is_none(),
+            "the dropped batch came back after the opt-in"
+        );
+    }
+
+    /// Usage counted before an opt-out by another process is not written to
+    /// the queue afterwards.
+    #[test]
+    fn an_opted_out_process_drops_its_unsent_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = Telemetry::new(dir.path().to_path_buf());
+        server.set_enabled(true, "cli");
+        server.record_lifecycle("probe", serde_json::json!({}));
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut cli = Telemetry::new(dir.path().to_path_buf());
+        cli.set_enabled(false, "cli");
+
+        server.persist_sync();
+        assert!(
+            !server.queue_path().exists(),
+            "usage was queued after the opt-out"
+        );
     }
 }
