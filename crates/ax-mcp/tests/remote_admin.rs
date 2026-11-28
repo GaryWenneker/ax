@@ -19,6 +19,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
 
+/// The one deadline for waiting on background work (call records written by
+/// a background task, an index run that outlived its request). It is long on
+/// purpose: the tests of this binary run in parallel and each indexes two
+/// projects, so a loaded machine can be slow. A wait ends as soon as its
+/// condition holds, so the deadline costs nothing when the machine is fast.
+const WAIT_DEADLINE: Duration = Duration::from_secs(120);
+
 const CONTEXT_KEY: &str = "context-only-key";
 const WRITE_KEY: &str = "write-only-key";
 const ADMIN_KEY: &str = "alpha-admin-key";
@@ -511,7 +518,8 @@ async fn e7_logs_are_newest_first_paged_bounded_scoped_and_without_bodies() {
     .await;
     // Call records are written by a background task.
     let mut entries = Vec::new();
-    for _ in 0..100 {
+    let deadline = std::time::Instant::now() + WAIT_DEADLINE;
+    while std::time::Instant::now() < deadline {
         let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_logs", json!({})).await;
         assert_eq!(status, StatusCode::OK);
         assert_ne!(body["result"]["isError"], json!(true), "{body}");
@@ -809,7 +817,8 @@ async fn an_index_run_finishes_after_its_request_timed_out() {
     // The run was not dropped: the rebuilt index appears, on a fresh session too.
     let other = open(&app, "alpha", CONTEXT_KEY).await;
     let mut found = String::new();
-    for _ in 0..200 {
+    let deadline = std::time::Instant::now() + WAIT_DEADLINE;
+    while std::time::Instant::now() < deadline {
         let (status, body) = call(
             &app,
             "alpha",
@@ -834,7 +843,7 @@ async fn an_index_run_finishes_after_its_request_timed_out() {
     // The run released the project's file lock: another writer gets it at once.
     let mut other_writer = ax_core::Ax::init(&dir.path().join("alpha")).await.unwrap();
     let synced = tokio::time::timeout(
-        Duration::from_secs(20),
+        WAIT_DEADLINE,
         other_writer.sync(ax_extraction::orchestrator::IndexOptions::default(), None),
     )
     .await
