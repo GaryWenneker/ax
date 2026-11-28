@@ -202,22 +202,24 @@ test('choosing a product limits the platforms, keeps the menu open and copies it
   const copied: string[] = [];
   type El = {
     sel: string; dataset: Record<string, string>; hidden: boolean; textContent: string; innerHTML: string;
-    href: string; attrs: Record<string, string>; kids: El[]; on: Map<string, (() => void)[]>;
+    href: string; attrs: Record<string, string>; kids: El[]; on: Map<string, (() => void)[]>; events: string[];
     classList: { add: () => void; remove: () => void; contains: () => boolean };
     setAttribute: (n: string, v: string) => void; getAttribute: (n: string) => string | undefined;
     addEventListener: (t: string, fn: () => void) => void; contains: (n: unknown) => boolean;
     querySelector: (s: string) => El | null; querySelectorAll: (s: string) => El[];
+    dispatchEvent: (event: Event) => boolean;
   };
   function el(sel: string, dataset: Record<string, string> = {}): El {
     const e: El = {
       sel, dataset, hidden: sel === '[data-ax-install-panel]' || sel === '[data-ax-platform-panel]',
-      textContent: '', innerHTML: '', href: '', attrs: {}, kids: [], on: new Map(),
+      textContent: '', innerHTML: '', href: '', attrs: {}, kids: [], on: new Map(), events: [],
       classList: { add() {}, remove() {}, contains: () => false },
       setAttribute(n, v) { e.attrs[n] = v; },
       getAttribute(n) { return e.attrs[n]; },
       addEventListener(t, fn) { e.on.set(t, [...(e.on.get(t) ?? []), fn]); },
       contains(n) { return n === e || e.kids.some(k => k.contains(n)); },
       querySelector(s) { return e.querySelectorAll(s)[0] ?? null; },
+      dispatchEvent(event) { e.events.push(event.type); return true; },
       querySelectorAll(s) {
         const out: El[] = [];
         const visit = (k: El) => { if (k.sel === s) out.push(k); k.kids.forEach(visit); };
@@ -267,9 +269,13 @@ test('choosing a product limits the platforms, keeps the menu open and copies it
     click(admin);
     assert.deepEqual(platforms.map(b => b.hidden), [false, false, false, true]);
     assert.equal(linux.attrs['aria-pressed'], 'true', 'Linux stays selected because ax-admin supports it');
+    assert.equal(parts['data-ax-download'].dataset.axAction, 'copy', 'a detected platform makes the main button copy');
+    assert.deepEqual(parts['data-ax-download'].events, []);
     click(windows);
     await Promise.resolve();
     assert.equal(parts['data-ax-platform-panel'].hidden, true);
+    // The platform button vanishes with the menu, so the copy light runs on the main button.
+    assert.deepEqual(parts['data-ax-download'].events, ['ax:sheen']);
     assert.deepEqual(copied, ['irm https://getax.wenneker.io/install-admin.ps1 | iex']);
     assert.equal(parts['data-ax-install-code'].textContent, 'irm https://getax.wenneker.io/install-admin.ps1 | iex');
     assert.equal(parts['data-ax-download-label'].textContent, 'Copied');

@@ -20,7 +20,7 @@ test('a pressed button gets one thin lap of light along its edge, on the homepag
   // Lighter than the frost border on dark; decorative and off with reduced motion.
   assert.match(css, /--ax-sheen-light: #e4f4f8;/);
   assert.match(script, /setAttribute\('aria-hidden', 'true'\)/);
-  assert.match(script, /if \(reduce\?\.matches\) return;/);
+  assert.match(script, /if \(reduce\?\.matches \|\| target\.matches\(':disabled'\)\) return;/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.ax-sheen \{\s*display: none;/);
 });
 
@@ -49,4 +49,21 @@ test('on a light fill the light runs white, so it stays visible', () => {
   assert.equal(isLightFill('rgba(0, 0, 0, 0)'), false);
   assert.equal(isLightFill('rgba(136, 192, 208, 0.1)'), false);
   assert.match(read('src/styles/button-sheen.css'), /\.ax-sheen\[data-surface="fill"\] \{\s*--ax-sheen-light: #ffffff;/);
+});
+
+test('a button can be given the light by another script, for a press whose result shows elsewhere', () => {
+  const script = read('src/scripts/button-sheen.ts');
+  assert.match(script, /doc\.addEventListener\('ax:sheen', onRequest\)/);
+  assert.match(script, /doc\.removeEventListener\('ax:sheen', onRequest\)/);
+  // Reduced motion still wins for a requested light.
+  assert.match(script, /const play = \(target: HTMLElement\) => \{\s*if \(reduce\?\.matches \|\| target\.matches\(':disabled'\)\) return;/);
+  // Phones: choosing a platform copies and closes the menu, so the copy light runs on the main button.
+  const download = read('src/scripts/minimal-download.ts');
+  assert.match(download, /openPanel\(false\);\s*copyCommand\(selected\);[\s\S]{0,300}main\.dispatchEvent\(new CustomEvent\('ax:sheen', \{ bubbles: true \}\)\)/);
+});
+
+test('the main install button gets the amber copy light only when it copies', () => {
+  assert.ok(SHEEN_COPY.includes('[data-ax-download]:not([data-ax-action="choose"])'));
+  assert.ok(!SHEEN_COPY.split(', ').includes('[data-ax-download]'));
+  assert.match(read('src/scripts/minimal-download.ts'), /main\.dataset\.axAction = os \? 'copy' : 'choose';/);
 });
