@@ -1,6 +1,6 @@
 // After a button is pressed, a thin band of light runs once along its edge, as if
-// the border were glossy and lit from behind. Decorative only: skipped with reduced
-// motion, and the light is an empty element hidden from assistive technology.
+// the border were glossy and lit from behind. It runs on every device, phones
+// included; the light is an empty element hidden from assistive technology.
 
 /**
  * What counts as a button on the website: real buttons, and links drawn as buttons
@@ -44,10 +44,7 @@ export function isLightFill(background: string): boolean {
 export const SHEEN_MS = 900;
 
 export function mountButtonSheen(doc: Document = document): () => void {
-  const reduce = doc.defaultView?.matchMedia('(prefers-reduced-motion: reduce)');
-
   const onClick = (event: Event) => {
-    if (reduce?.matches) return;
     const target = event.target instanceof Element ? event.target.closest<HTMLElement>(SHEEN_TARGETS) : null;
     if (!target || target.matches(':disabled')) return;
     // A second press restarts the lap.

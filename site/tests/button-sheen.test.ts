@@ -17,11 +17,11 @@ test('a pressed button gets one thin lap of light along its edge, on the homepag
   assert.match(css, new RegExp(`animation: ax-sheen-lap ${SHEEN_MS}ms [^;]* forwards;`));
   assert.match(css, /100% \{ --ax-sheen-angle: 360deg; opacity: 0; \}/);
   assert.doesNotMatch(css, /infinite/);
-  // Lighter than the frost border on dark; decorative and off with reduced motion.
+  // Lighter than the frost border on dark; decorative, and on every device (the owner's
+  // choice: also with "reduce motion" switched on, as on many phones).
   assert.match(css, /--ax-sheen-light: #e4f4f8;/);
   assert.match(script, /setAttribute\('aria-hidden', 'true'\)/);
-  assert.match(script, /if \(reduce\?\.matches\) return;/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.ax-sheen \{\s*display: none;/);
+  assert.doesNotMatch(script + css, /reduced-motion|reduce\?\.matches/);
 });
 
 test('every button on the site gets the light, including links drawn as buttons', () => {

@@ -75,8 +75,3 @@
   );
   filter: drop-shadow(0 0 4px rgb(255 160 30 / 0.95));
 }
-@media (prefers-reduced-motion: reduce) {
-  .ax-sheen {
-    display: none;
-  }
-}
