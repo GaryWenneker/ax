@@ -156,24 +156,30 @@ fn read_vscdb_keys(conn: &Connection) -> Result<HashMap<String, String>, String>
     Ok(out)
 }
 
-/// Writes the auth keys in one transaction, so a failure (or Cursor holding
-/// the database) never leaves a mix of two accounts. Empty values are
-/// skipped: they mean "not saved", not "clear it".
+/// Replaces the auth keys with one account's keys, in one transaction, so a
+/// failure (or Cursor holding the database) never leaves a mix of two
+/// accounts. A key the profile does not carry (missing or empty) is removed,
+/// not left at the previous account's value. A profile without an access
+/// token is refused and changes nothing.
 fn write_vscdb_keys(conn: &mut Connection, keys: &HashMap<String, String>) -> Result<(), String> {
+    let present = |key: &str| keys.get(key).filter(|v| !v.is_empty());
+    if present("cursorAuth/accessToken").is_none() {
+        return Err("the profile has no access token; nothing was changed".into());
+    }
     conn.busy_timeout(std::time::Duration::from_secs(10))
         .map_err(|e| format!("state.vscdb busy timeout: {e}"))?;
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| format!("lock state.vscdb: {e}"))?;
     for key in AUTH_KEYS {
-        let Some(val) = keys.get(*key).filter(|v| !v.is_empty()) else {
-            continue;
-        };
-        tx.execute(
-            "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, val],
-        )
+        match present(key) {
+            Some(val) => tx.execute(
+                "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, val],
+            ),
+            None => tx.execute("DELETE FROM ItemTable WHERE key = ?1", params![key]),
+        }
         .map_err(|e| format!("write {key}: {e}"))?;
     }
     tx.commit().map_err(|e| format!("commit state.vscdb: {e}"))
@@ -413,13 +419,30 @@ pub fn read_legacy_auth_json_snapshot(label: Option<String>) -> Result<CursorAut
     Ok(snapshot_from_parts(vscdb_keys, auth_json, label))
 }
 
+/// The state.vscdb keys a restore writes. A token the saved keys lack comes
+/// from the profile's own auth.json, so the access and refresh tokens always
+/// belong to the same account.
+fn vscdb_keys_for_restore(snapshot: &CursorAuthSnapshot) -> HashMap<String, String> {
+    let mut keys = snapshot.vscdb_keys.clone();
+    for (key, from_auth_json) in [
+        ("cursorAuth/accessToken", &snapshot.auth_json.access_token),
+        ("cursorAuth/refreshToken", &snapshot.auth_json.refresh_token),
+    ] {
+        let saved = keys.get(key).is_some_and(|v| !v.is_empty());
+        if !saved && !from_auth_json.is_empty() {
+            keys.insert(key.to_string(), from_auth_json.clone());
+        }
+    }
+    keys
+}
+
 pub fn write_live_snapshot(snapshot: &CursorAuthSnapshot) -> Result<(), String> {
     let vscdb = state_vscdb_path().ok_or("no Cursor data directory")?;
     if !vscdb.exists() {
         return Err(format!("state.vscdb not found: {}", vscdb.display()));
     }
     let mut conn = open_vscdb(&vscdb)?;
-    write_vscdb_keys(&mut conn, &snapshot.vscdb_keys)?;
+    write_vscdb_keys(&mut conn, &vscdb_keys_for_restore(snapshot))?;
 
     // Only after the keys committed, so a failed switch leaves auth.json alone.
     if let Some(path) = auth_json_path() {
@@ -698,14 +721,25 @@ mod tests {
         assert_eq!(auth.refresh_token, "a", "an empty refresh token falls back");
     }
 
+    /// A restored profile is one identity: a key the profile does not carry
+    /// is removed, never left at the other account's value.
     #[test]
-    fn restoring_a_profile_never_blanks_a_live_value() {
+    fn restoring_a_profile_never_mixes_two_accounts() {
         let dir = tempfile::tempdir().unwrap();
         let mut conn = vscdb(dir.path());
+        conn.execute(
+            "INSERT INTO ItemTable VALUES ('cursorAuth/refreshToken', 'live-refresh')",
+            [],
+        )
+        .unwrap();
         let mut keys = HashMap::new();
         keys.insert(
             "cursorAuth/accessToken".to_string(),
             "saved-access".to_string(),
+        );
+        keys.insert(
+            "cursorAuth/refreshToken".to_string(),
+            "saved-refresh".to_string(),
         );
         keys.insert("cursorAuth/cachedEmail".to_string(), String::new());
         write_vscdb_keys(&mut conn, &keys).unwrap();
@@ -714,9 +748,53 @@ mod tests {
             "saved-access"
         );
         assert_eq!(
+            value(&conn, "cursorAuth/refreshToken").unwrap(),
+            "saved-refresh"
+        );
+        assert_eq!(
+            value(&conn, "cursorAuth/cachedEmail"),
+            None,
+            "the other account's email stayed next to the restored token"
+        );
+    }
+
+    /// A profile without an access token cannot be an identity; switching to
+    /// it would leave only the other account's leftovers.
+    #[test]
+    fn a_profile_without_an_access_token_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = vscdb(dir.path());
+        let mut keys = HashMap::new();
+        keys.insert("cursorAuth/cachedEmail".to_string(), "a@example.com".into());
+        assert!(write_vscdb_keys(&mut conn, &keys).is_err());
+        assert_eq!(
+            value(&conn, "cursorAuth/accessToken").unwrap(),
+            "live-access"
+        );
+        assert_eq!(
             value(&conn, "cursorAuth/cachedEmail").unwrap(),
             "live@example.com"
         );
+    }
+
+    /// The refresh token belongs to the access token. A profile whose
+    /// state.vscdb keys lack it restores the one from its own auth.json.
+    #[test]
+    fn a_restore_takes_the_tokens_from_the_profiles_auth_json() {
+        let mut keys = HashMap::new();
+        keys.insert("cursorAuth/cachedEmail".to_string(), "a@example.com".into());
+        let snapshot = snapshot_from_parts(
+            keys,
+            AuthJsonFile {
+                access_token: "a-access".into(),
+                refresh_token: "a-refresh".into(),
+            },
+            None,
+        );
+        let restored = vscdb_keys_for_restore(&snapshot);
+        assert_eq!(restored["cursorAuth/accessToken"], "a-access");
+        assert_eq!(restored["cursorAuth/refreshToken"], "a-refresh");
+        assert_eq!(restored["cursorAuth/cachedEmail"], "a@example.com");
     }
 
     #[test]

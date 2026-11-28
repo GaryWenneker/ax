@@ -1297,6 +1297,8 @@ Save and restore Cursor IDE auth sessions for fast subscription switching. Snaps
 
 Close Cursor before `use`, then restart Cursor after switching.
 
+`use` replaces every `cursorAuth/*` key in one transaction, so Cursor never holds a mix of two accounts. A key the saved profile does not have, such as the cached email of a profile saved with `--from-auth-json`, is removed rather than kept at the previous account's value; Cursor fills it in again after the restart. Tokens missing from the saved keys come from the profile's own `auth.json`. A profile with no access token is refused and leaves Cursor's sign-in unchanged.
+
 ```bash
 ax cursor auth status
 ax cursor auth save enterprise --label "Work"
