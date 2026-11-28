@@ -144,31 +144,39 @@ fn read_vscdb_keys(conn: &Connection) -> Result<HashMap<String, String>, String>
             |row| row.get(0),
         );
         match val {
-            Ok(v) => {
+            // A missing or empty key is left out, so the fallbacks see it as
+            // missing and a restore does not blank the live value.
+            Ok(v) if !v.is_empty() => {
                 out.insert((*key).into(), v);
             }
-            Err(rusqlite::Error::QueryReturnedNoRows) => {
-                out.insert((*key).into(), String::new());
-            }
+            Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => {}
             Err(e) => return Err(format!("read {key}: {e}")),
         }
     }
     Ok(out)
 }
 
-fn write_vscdb_keys(conn: &Connection, keys: &HashMap<String, String>) -> Result<(), String> {
+/// Writes the auth keys in one transaction, so a failure (or Cursor holding
+/// the database) never leaves a mix of two accounts. Empty values are
+/// skipped: they mean "not saved", not "clear it".
+fn write_vscdb_keys(conn: &mut Connection, keys: &HashMap<String, String>) -> Result<(), String> {
+    conn.busy_timeout(std::time::Duration::from_secs(10))
+        .map_err(|e| format!("state.vscdb busy timeout: {e}"))?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| format!("lock state.vscdb: {e}"))?;
     for key in AUTH_KEYS {
-        let Some(val) = keys.get(*key) else {
+        let Some(val) = keys.get(*key).filter(|v| !v.is_empty()) else {
             continue;
         };
-        conn.execute(
+        tx.execute(
             "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, val],
         )
         .map_err(|e| format!("write {key}: {e}"))?;
     }
-    Ok(())
+    tx.commit().map_err(|e| format!("commit state.vscdb: {e}"))
 }
 
 fn read_auth_json(path: &Path) -> Result<AuthJsonFile, String> {
@@ -362,21 +370,23 @@ pub fn read_live_snapshot() -> Result<CursorAuthSnapshot, String> {
     let auth_json = if auth_path.exists() {
         read_auth_json(&auth_path)?
     } else {
-        let access = vscdb_keys
-            .get("cursorAuth/accessToken")
-            .cloned()
-            .ok_or("no access token in state.vscdb or auth.json")?;
-        let refresh = vscdb_keys
-            .get("cursorAuth/refreshToken")
-            .cloned()
-            .unwrap_or_else(|| access.clone());
-        AuthJsonFile {
-            access_token: access,
-            refresh_token: refresh,
-        }
+        auth_json_from_keys(&vscdb_keys)?
     };
 
     Ok(snapshot_from_parts(vscdb_keys, auth_json, None))
+}
+
+/// auth.json contents rebuilt from the state.vscdb keys when Cursor has no
+/// auth.json.
+fn auth_json_from_keys(vscdb_keys: &HashMap<String, String>) -> Result<AuthJsonFile, String> {
+    let present = |key: &str| vscdb_keys.get(key).filter(|v| !v.is_empty()).cloned();
+    let access =
+        present("cursorAuth/accessToken").ok_or("no access token in state.vscdb or auth.json")?;
+    let refresh = present("cursorAuth/refreshToken").unwrap_or_else(|| access.clone());
+    Ok(AuthJsonFile {
+        access_token: access,
+        refresh_token: refresh,
+    })
 }
 
 pub fn read_legacy_auth_json_snapshot(label: Option<String>) -> Result<CursorAuthSnapshot, String> {
@@ -408,9 +418,10 @@ pub fn write_live_snapshot(snapshot: &CursorAuthSnapshot) -> Result<(), String> 
     if !vscdb.exists() {
         return Err(format!("state.vscdb not found: {}", vscdb.display()));
     }
-    let conn = open_vscdb(&vscdb)?;
-    write_vscdb_keys(&conn, &snapshot.vscdb_keys)?;
+    let mut conn = open_vscdb(&vscdb)?;
+    write_vscdb_keys(&mut conn, &snapshot.vscdb_keys)?;
 
+    // Only after the keys committed, so a failed switch leaves auth.json alone.
     if let Some(path) = auth_json_path() {
         write_auth_json(&path, &snapshot.auth_json)?;
     }
@@ -641,5 +652,91 @@ mod tests {
             "temp file left behind: {names:?}"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn vscdb(dir: &Path) -> Connection {
+        let conn = Connection::open(dir.join("state.vscdb")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB
+                 CHECK (value <> 'reject-me'));
+             INSERT INTO ItemTable VALUES ('cursorAuth/accessToken', 'live-access');
+             INSERT INTO ItemTable VALUES ('cursorAuth/cachedEmail', 'live@example.com');",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn value(conn: &Connection, key: &str) -> Option<String> {
+        conn.query_row(
+            "SELECT value FROM ItemTable WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .ok()
+    }
+
+    #[test]
+    fn missing_vscdb_keys_are_left_out_not_blank() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = vscdb(dir.path());
+        let keys = read_vscdb_keys(&conn).unwrap();
+        assert_eq!(keys.get("cursorAuth/accessToken").unwrap(), "live-access");
+        assert!(
+            !keys.contains_key("cursorAuth/refreshToken"),
+            "a missing key became an empty value: {keys:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_access_token_counts_as_missing() {
+        let mut keys = HashMap::new();
+        keys.insert("cursorAuth/accessToken".to_string(), String::new());
+        assert!(auth_json_from_keys(&keys).is_err());
+        keys.insert("cursorAuth/accessToken".to_string(), "a".to_string());
+        keys.insert("cursorAuth/refreshToken".to_string(), String::new());
+        let auth = auth_json_from_keys(&keys).unwrap();
+        assert_eq!(auth.refresh_token, "a", "an empty refresh token falls back");
+    }
+
+    #[test]
+    fn restoring_a_profile_never_blanks_a_live_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = vscdb(dir.path());
+        let mut keys = HashMap::new();
+        keys.insert(
+            "cursorAuth/accessToken".to_string(),
+            "saved-access".to_string(),
+        );
+        keys.insert("cursorAuth/cachedEmail".to_string(), String::new());
+        write_vscdb_keys(&mut conn, &keys).unwrap();
+        assert_eq!(
+            value(&conn, "cursorAuth/accessToken").unwrap(),
+            "saved-access"
+        );
+        assert_eq!(
+            value(&conn, "cursorAuth/cachedEmail").unwrap(),
+            "live@example.com"
+        );
+    }
+
+    #[test]
+    fn a_failed_key_write_leaves_every_key_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = vscdb(dir.path());
+        let mut keys = HashMap::new();
+        keys.insert(
+            "cursorAuth/accessToken".to_string(),
+            "saved-access".to_string(),
+        );
+        keys.insert(
+            "cursorAuth/cachedEmail".to_string(),
+            "reject-me".to_string(),
+        );
+        assert!(write_vscdb_keys(&mut conn, &keys).is_err());
+        assert_eq!(
+            value(&conn, "cursorAuth/accessToken").unwrap(),
+            "live-access",
+            "a half-written profile switch"
+        );
     }
 }
