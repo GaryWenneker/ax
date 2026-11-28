@@ -6,6 +6,8 @@ pub mod export;
 pub mod oauth;
 pub mod probe;
 pub mod publications;
+#[cfg(feature = "replication")]
+pub mod replication;
 pub mod runtime_file;
 pub mod server;
 

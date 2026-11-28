@@ -2374,7 +2374,8 @@ async fn api_keys_are_managed_for_this_project_and_apply_without_a_restart() {
             .map(|k| k["id"].as_str().unwrap().to_owned())
             .collect()
     };
-    let on_disk = || -> Value { serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap() };
+    let on_disk =
+        || -> Value { serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap() };
 
     // Without the admin grant the tool is not offered and not callable.
     for secret in [CONTEXT_KEY, WRITE_KEY] {
@@ -2408,7 +2409,10 @@ async fn api_keys_are_managed_for_this_project_and_apply_without_a_restart() {
         .await;
         body["result"]["tools"].as_array().unwrap().clone()
     };
-    let listed = tools.iter().find(|t| t["name"] == "ax_api_keys").expect("offered to an admin");
+    let listed = tools
+        .iter()
+        .find(|t| t["name"] == "ax_api_keys")
+        .expect("offered to an admin");
     assert_eq!(listed["annotations"]["readOnlyHint"], json!(false));
     assert_eq!(
         listed["securitySchemes"][0]["scopes"],
@@ -2422,9 +2426,14 @@ async fn api_keys_are_managed_for_this_project_and_apply_without_a_restart() {
     assert_eq!(structured(&body)["writable"], json!(true));
     assert_eq!(structured(&body)["project"], json!("alpha"));
     assert!(!body.to_string().contains("sha256"));
-    assert!(!body.to_string().contains(&hex::encode(Sha256::digest(ADMIN_KEY.as_bytes()))));
+    assert!(!body
+        .to_string()
+        .contains(&hex::encode(Sha256::digest(ADMIN_KEY.as_bytes()))));
     let own = structured(&body)["keys"][2].clone();
-    assert_eq!((own["id"].clone(), own["current"].clone()), (json!("boss"), json!(true)));
+    assert_eq!(
+        (own["id"].clone(), own["current"].clone()),
+        (json!("boss"), json!(true))
+    );
 
     // A new key: returned once, not in the text part, and it works on the next request.
     let (_, body) = call(
@@ -2439,11 +2448,18 @@ async fn api_keys_are_managed_for_this_project_and_apply_without_a_restart() {
     assert_ne!(body["result"]["isError"], json!(true), "{body}");
     let secret = structured(&body)["key"].as_str().unwrap().to_string();
     assert!(secret.starts_with("axk_"), "{body}");
-    assert!(!text(&body).contains(&secret), "the text part must not repeat the key");
+    assert!(
+        !text(&body).contains(&secret),
+        "the text part must not repeat the key"
+    );
     assert!(text(&body).contains("shown once"));
     let ci_session = open(&app, "alpha", &secret).await;
-    assert!(tool_names(&app, "alpha", &secret).await.contains(&"ax_remember".to_string()));
-    assert!(!tool_names(&app, "alpha", &secret).await.contains(&"ax_api_keys".to_string()));
+    assert!(tool_names(&app, "alpha", &secret)
+        .await
+        .contains(&"ax_remember".to_string()));
+    assert!(!tool_names(&app, "alpha", &secret)
+        .await
+        .contains(&"ax_api_keys".to_string()));
     // The file holds its hash, never the key.
     let saved = std::fs::read_to_string(&file).unwrap();
     assert!(!saved.contains(&secret));
@@ -2474,7 +2490,15 @@ async fn api_keys_are_managed_for_this_project_and_apply_without_a_restart() {
     )
     .await;
     assert_ne!(body["result"]["isError"], json!(true), "{body}");
-    let (status, body) = call(&app, "alpha", &secret, &ci_session, "ax_api_keys", json!({})).await;
+    let (status, body) = call(
+        &app,
+        "alpha",
+        &secret,
+        &ci_session,
+        "ax_api_keys",
+        json!({}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(ids(&body), ["ctx", "wr", "boss", "ci"]);
     let (_, body) = call(
@@ -2487,11 +2511,27 @@ async fn api_keys_are_managed_for_this_project_and_apply_without_a_restart() {
     )
     .await;
     assert_ne!(body["result"]["isError"], json!(true), "{body}");
-    let (status, _) = call(&app, "alpha", &secret, &ci_session, "ax_api_keys", json!({})).await;
+    let (status, _) = call(
+        &app,
+        "alpha",
+        &secret,
+        &ci_session,
+        "ax_api_keys",
+        json!({}),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // A removed key is refused on its next request; other sessions stay open.
-    let (status, _) = call(&app, "alpha", WRITE_KEY, &write_session, "ax_status", json!({})).await;
+    let (status, _) = call(
+        &app,
+        "alpha",
+        WRITE_KEY,
+        &write_session,
+        "ax_status",
+        json!({}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let (_, body) = call(
         &app,
@@ -2503,7 +2543,15 @@ async fn api_keys_are_managed_for_this_project_and_apply_without_a_restart() {
     )
     .await;
     assert_eq!(ids(&body), ["ctx", "boss", "ci"]);
-    let (status, _) = call(&app, "alpha", WRITE_KEY, &write_session, "ax_status", json!({})).await;
+    let (status, _) = call(
+        &app,
+        "alpha",
+        WRITE_KEY,
+        &write_session,
+        "ax_status",
+        json!({}),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = call(&app, "alpha", &secret, &ci_session, "ax_status", json!({})).await;
     assert_eq!(status, StatusCode::OK);
@@ -2512,25 +2560,57 @@ async fn api_keys_are_managed_for_this_project_and_apply_without_a_restart() {
 
     // beta's key cannot be reached from alpha, and the caller keeps its own key.
     for (arguments, expected) in [
-        (json!({"action":"remove","id":"beta"}), "This key also covers other projects; change it in the server's configuration file"),
-        (json!({"action":"set_grants","id":"beta","write":true,"admin":true}), "This key also covers other projects; change it in the server's configuration file"),
-        (json!({"action":"remove","id":"boss"}), "You cannot remove the key you are connected with"),
-        (json!({"action":"set_grants","id":"boss","write":true,"admin":false}), "You cannot take the admin grant from the key you are connected with"),
+        (
+            json!({"action":"remove","id":"beta"}),
+            "This key also covers other projects; change it in the server's configuration file",
+        ),
+        (
+            json!({"action":"set_grants","id":"beta","write":true,"admin":true}),
+            "This key also covers other projects; change it in the server's configuration file",
+        ),
+        (
+            json!({"action":"remove","id":"boss"}),
+            "You cannot remove the key you are connected with",
+        ),
+        (
+            json!({"action":"set_grants","id":"boss","write":true,"admin":false}),
+            "You cannot take the admin grant from the key you are connected with",
+        ),
     ] {
-        let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_api_keys", arguments).await;
+        let (status, body) =
+            call(&app, "alpha", ADMIN_KEY, &session, "ax_api_keys", arguments).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["result"]["isError"], json!(true), "{body}");
         assert_eq!(text(&body), expected);
     }
     let beta_session = open(&app, "beta", BETA_KEY).await;
-    let (status, _) = call(&app, "beta", BETA_KEY, &beta_session, "ax_status", json!({})).await;
+    let (status, _) = call(
+        &app,
+        "beta",
+        BETA_KEY,
+        &beta_session,
+        "ax_status",
+        json!({}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     // beta's key has no admin grant on beta, so it cannot manage keys there either.
-    let (status, _) = call(&app, "beta", BETA_KEY, &beta_session, "ax_api_keys", json!({})).await;
+    let (status, _) = call(
+        &app,
+        "beta",
+        BETA_KEY,
+        &beta_session,
+        "ax_api_keys",
+        json!({}),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // The project path cannot be chosen by the caller.
-    for arguments in [json!({"projectPath":"/elsewhere"}), json!({"project_path":"/elsewhere"})] {
+    for arguments in [
+        json!({"projectPath":"/elsewhere"}),
+        json!({"project_path":"/elsewhere"}),
+    ] {
         let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_api_keys", arguments).await;
         assert_eq!(body["error"]["code"], json!(-32602), "{body}");
     }
@@ -2542,28 +2622,99 @@ async fn api_keys_are_managed_for_this_project_and_apply_without_a_restart() {
         .unwrap();
     let _ = access::create_member(&db, "ann", "Ann Admin", None, access::MemberRole::Admin).await;
     let mut tokens = Vec::new();
-    for scopes in [json!(["context:read", "memory:write", "admin:clients"]), json!(["context:read", "admin:team"])] {
+    for scopes in [
+        json!(["context:read", "memory:write", "admin:clients"]),
+        json!(["context:read", "admin:team"]),
+    ] {
         let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_access", json!({"action":"clients.add","member_id":"ann","display_name":"Ann's tool","client_type":"cli","scopes":scopes})).await;
         assert_ne!(body["result"]["isError"], json!(true), "{body}");
         let client = structured(&body)["id"].as_str().unwrap().to_string();
-        let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_access", json!({"action":"tokens.issue","client_id":client})).await;
-        tokens.push((client, structured(&body)["credential"]["token"].as_str().unwrap().to_string()));
+        let (_, body) = call(
+            &app,
+            "alpha",
+            ADMIN_KEY,
+            &session,
+            "ax_access",
+            json!({"action":"tokens.issue","client_id":client}),
+        )
+        .await;
+        tokens.push((
+            client,
+            structured(&body)["credential"]["token"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        ));
     }
     let (manager_client, manager) = tokens[0].clone();
     let (_, team_only) = tokens[1].clone();
-    assert!(!tool_names(&app, "alpha", &team_only).await.contains(&"ax_api_keys".to_string()));
+    assert!(!tool_names(&app, "alpha", &team_only)
+        .await
+        .contains(&"ax_api_keys".to_string()));
     let team_session = open(&app, "alpha", &team_only).await;
-    let (status, _) = call(&app, "alpha", &team_only, &team_session, "ax_api_keys", json!({})).await;
+    let (status, _) = call(
+        &app,
+        "alpha",
+        &team_only,
+        &team_session,
+        "ax_api_keys",
+        json!({}),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(tool_names(&app, "alpha", &manager).await.contains(&"ax_api_keys".to_string()));
+    assert!(tool_names(&app, "alpha", &manager)
+        .await
+        .contains(&"ax_api_keys".to_string()));
     let manager_session = open(&app, "alpha", &manager).await;
-    let (_, body) = call(&app, "alpha", &manager, &manager_session, "ax_api_keys", json!({})).await;
-    assert_eq!(structured(&body)["can"], json!({"write":true,"admin":false}), "{body}");
-    let (_, body) = call(&app, "alpha", &manager, &manager_session, "ax_api_keys", json!({"action":"create","id":"up","write":true,"admin":true})).await;
-    assert_eq!(text(&body), "Only a caller with the admin grant can give a key the admin grant");
-    let (_, body) = call(&app, "alpha", &manager, &manager_session, "ax_api_keys", json!({"action":"remove","id":"boss"})).await;
-    assert_eq!(text(&body), "This key holds a grant you do not have yourself");
-    let (_, body) = call(&app, "alpha", &manager, &manager_session, "ax_api_keys", json!({"action":"create","id":"by-ann","write":true})).await;
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager,
+        &manager_session,
+        "ax_api_keys",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"write":true,"admin":false}),
+        "{body}"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager,
+        &manager_session,
+        "ax_api_keys",
+        json!({"action":"create","id":"up","write":true,"admin":true}),
+    )
+    .await;
+    assert_eq!(
+        text(&body),
+        "Only a caller with the admin grant can give a key the admin grant"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager,
+        &manager_session,
+        "ax_api_keys",
+        json!({"action":"remove","id":"boss"}),
+    )
+    .await;
+    assert_eq!(
+        text(&body),
+        "This key holds a grant you do not have yourself"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &manager,
+        &manager_session,
+        "ax_api_keys",
+        json!({"action":"create","id":"by-ann","write":true}),
+    )
+    .await;
     assert_ne!(body["result"]["isError"], json!(true), "{body}");
     let by_ann = structured(&body)["key"].as_str().unwrap().to_string();
 
@@ -2608,7 +2759,11 @@ async fn api_keys_are_managed_for_this_project_and_apply_without_a_restart() {
     assert_eq!(disk["public_url"], json!("https://ax.example.com"));
     let loaded = RemoteConfig::load(&file).unwrap();
     assert_eq!(
-        loaded.api_keys.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(),
+        loaded
+            .api_keys
+            .iter()
+            .map(|k| k.id.as_str())
+            .collect::<Vec<_>>(),
         ["ctx", "boss", "beta", "ci", "by-ann"]
     );
 }
@@ -2619,11 +2774,275 @@ async fn api_keys_cannot_be_saved_without_a_configuration_file() {
     let (_dir, app) = fixture().await;
     let session = open(&app, "alpha", ADMIN_KEY).await;
     let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_api_keys", json!({})).await;
-    assert_eq!(body["result"]["structuredContent"]["writable"], json!(false), "{body}");
-    let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_api_keys", json!({"action":"remove","id":"wr"})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["writable"],
+        json!(false),
+        "{body}"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_api_keys",
+        json!({"action":"remove","id":"wr"}),
+    )
+    .await;
     assert_eq!(body["result"]["isError"], json!(true));
-    assert_eq!(text(&body), "This server was not started from a configuration file, so API keys cannot be saved");
+    assert_eq!(
+        text(&body),
+        "This server was not started from a configuration file, so API keys cannot be saved"
+    );
     let write_session = open(&app, "alpha", WRITE_KEY).await;
-    let (status, _) = call(&app, "alpha", WRITE_KEY, &write_session, "ax_status", json!({})).await;
+    let (status, _) = call(
+        &app,
+        "alpha",
+        WRITE_KEY,
+        &write_session,
+        "ax_status",
+        json!({}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+/// docs/specs/remote-admin-access/SPEC-C.md: who may list and call
+/// `ax_replication`, and that a server which cannot run the service has no such tool.
+#[cfg(feature = "replication")]
+#[tokio::test]
+async fn replication_is_offered_only_where_it_can_run_and_only_to_the_right_credentials() {
+    use ax_global_db::access;
+    use ax_mcp::remote::replication::Host;
+    let structured = |body: &Value| body["result"]["structuredContent"].clone();
+    let has = |names: Vec<String>| names.contains(&"ax_replication".to_string());
+
+    // Rule 8: a server that cannot run the service (the headless build) has no such tool.
+    let (_plain_dir, plain) = fixture().await;
+    assert!(!has(tool_names(&plain, "alpha", ADMIN_KEY).await));
+    let session = open(&plain, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(
+        &plain,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_replication",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "Tool is unavailable remotely");
+
+    let (dir, app) = fixture_with(|state| state.with_replication(Host::new())).await;
+    let settings = dir.path().join("alpha/.ax/command-center-node.json");
+
+    // Without the admin grant: not offered, not callable.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!has(tool_names(&app, "alpha", secret).await));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"credential"}),
+            json!({"action":"start","role":"primary"}),
+        ] {
+            let (status, body) =
+                call(&app, "alpha", secret, &session, "ax_replication", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+
+    // The admin grant: offered as an admin tool that changes things.
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (_, _, listed) = send(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "ax_replication")
+        .expect("offered")
+        .clone();
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(false));
+    assert_eq!(
+        tool["securitySchemes"][0]["scopes"],
+        json!(["ax:context", "ax:write", "ax:admin"])
+    );
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_replication",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(structured(&body)["settings"], Value::Null, "{body}");
+    assert_eq!(structured(&body)["running"], json!(false));
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"credential":true,"replica":true})
+    );
+    assert_eq!(text(&body), "Replication is not set up for this project");
+    // No path of the server machine in an answer.
+    assert!(!body.to_string().contains(dir.path().to_str().unwrap()));
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_replication",
+        json!({"action":"credential"}),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], json!(true));
+    assert_eq!(text(&body), "No local replication configuration");
+    // Bad input reaches the checks of the setup code and saves nothing.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_replication",
+        json!({"action":"start","role":"primary","port":80}),
+    )
+    .await;
+    assert_eq!(text(&body), "Choose a service port between 1024 and 65535");
+    for arguments in [
+        json!({"projectPath":"/elsewhere"}),
+        json!({"action":"start","role":"primary","project_path":"/elsewhere"}),
+    ] {
+        let (_, body) = call(
+            &app,
+            "alpha",
+            ADMIN_KEY,
+            &session,
+            "ax_replication",
+            arguments,
+        )
+        .await;
+        assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    }
+    assert!(!settings.exists());
+
+    // Client tokens: admin:nodes gets the tool without the credential or a
+    // replica; another admin scope gets nothing.
+    let db = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let _ = access::create_member(&db, "ann", "Ann Admin", None, access::MemberRole::Admin).await;
+    let mut tokens = Vec::new();
+    for scopes in [
+        json!(["context:read", "admin:nodes"]),
+        json!(["context:read", "admin:clients"]),
+    ] {
+        let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_access", json!({"action":"clients.add","member_id":"ann","display_name":"Ann's node tool","client_type":"cli","scopes":scopes})).await;
+        assert_ne!(body["result"]["isError"], json!(true), "{body}");
+        let client = structured(&body)["id"].as_str().unwrap().to_string();
+        let (_, body) = call(
+            &app,
+            "alpha",
+            ADMIN_KEY,
+            &session,
+            "ax_access",
+            json!({"action":"tokens.issue","client_id":client}),
+        )
+        .await;
+        tokens.push((
+            client,
+            structured(&body)["credential"]["token"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        ));
+    }
+    let (nodes_client, nodes_token) = tokens[0].clone();
+    let (_, clients_token) = tokens[1].clone();
+    assert!(!has(tool_names(&app, "alpha", &clients_token).await));
+    let other = open(&app, "alpha", &clients_token).await;
+    let (status, _) = call(
+        &app,
+        "alpha",
+        &clients_token,
+        &other,
+        "ax_replication",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    assert!(has(tool_names(&app, "alpha", &nodes_token).await));
+    for admin_tool in ["ax_index", "ax_settings", "ax_api_keys"] {
+        assert!(
+            !tool_names(&app, "alpha", &nodes_token)
+                .await
+                .contains(&admin_tool.to_string()),
+            "{admin_tool}"
+        );
+    }
+    let nodes_session = open(&app, "alpha", &nodes_token).await;
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &nodes_token,
+        &nodes_session,
+        "ax_replication",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        structured(&body)["can"],
+        json!({"credential":false,"replica":false}),
+        "{body}"
+    );
+    let replica = json!({"action":"start","role":"replica","primary_url":"https://primary.example.com","token":"a-primary-credential-0123456789-abcdefghij"});
+    for (arguments, expected) in [
+        (
+            json!({"action":"credential"}),
+            "Reading the replication credential needs the admin grant",
+        ),
+        (
+            replica,
+            "Connecting this project as a replica needs the admin grant",
+        ),
+    ] {
+        let (status, body) = call(
+            &app,
+            "alpha",
+            &nodes_token,
+            &nodes_session,
+            "ax_replication",
+            arguments,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], json!(true), "{body}");
+        assert_eq!(text(&body), expected);
+    }
+    assert!(!settings.exists());
+
+    // The refusals are in the audit trail as the client that asked, without the credential it sent.
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as("SELECT event_type, subject_id, details, actor_client_id FROM security_audit_log WHERE subject_type = 'replication' ORDER BY rowid")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    let mine: Vec<_> = rows
+        .iter()
+        .filter(|r| r.3.as_deref() == Some(nodes_client.as_str()))
+        .collect();
+    assert_eq!(mine.len(), 2, "{rows:?}");
+    for row in &mine {
+        assert_eq!(row.0, "replication.denied");
+        assert_eq!(row.1, "alpha");
+        let details: Value = serde_json::from_str(&row.2).unwrap();
+        assert_eq!(details["via"], json!("remote-mcp"));
+        assert_eq!(details["actor"], json!(format!("client:{nodes_client}")));
+    }
+    assert!(!format!("{rows:?}").contains("a-primary-credential"));
 }

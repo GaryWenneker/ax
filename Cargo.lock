@@ -854,6 +854,7 @@ dependencies = [
  "ax-reasoning",
  "ax-remote",
  "ax-remote-client",
+ "ax-replication-setup",
  "ax-ship",
  "ax-skill-catalog",
  "ax-sync",

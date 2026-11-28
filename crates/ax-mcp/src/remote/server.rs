@@ -124,6 +124,10 @@ pub struct RemoteState {
     admin_running: Arc<tokio::sync::RwLock<()>>,
     control: Option<String>,
     shutdown: Option<tokio::sync::watch::Sender<bool>>,
+    /// Set when this process can run the replication service; `ax_replication`
+    /// exists only then.
+    #[cfg(feature = "replication")]
+    replication: Option<Arc<super::replication::Host>>,
 }
 
 impl RemoteState {
@@ -139,7 +143,16 @@ impl RemoteState {
             admin_running: Arc::new(tokio::sync::RwLock::new(())),
             control: None,
             shutdown: None,
+            #[cfg(feature = "replication")]
+            replication: None,
         }
+    }
+
+    /// Offers `ax_replication`: this process can run the replication service.
+    #[cfg(feature = "replication")]
+    pub fn with_replication(mut self, host: super::replication::Host) -> Self {
+        self.replication = Some(Arc::new(host));
+        self
     }
 
     /// Takes a project's lock alone, as an index run does, until the guard is
@@ -533,6 +546,113 @@ async fn api_keys_call(
     rpc(id, Ok(result))
 }
 
+/// Who may use `ax_replication`: a credential with the project admin grant,
+/// or a client token that may manage nodes. `None` also when this server
+/// cannot run the service at all.
+#[cfg(feature = "replication")]
+fn replication_caller(
+    state: &RemoteState,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> Option<super::replication::Caller> {
+    state.replication.as_ref()?;
+    let allowed = match client {
+        Some(client) => crate::access_tool::Actor::client(client).nodes,
+        None => admin,
+    };
+    allowed.then_some(super::replication::Caller { admin })
+}
+
+/// Runs `ax_replication`. Answered before the project engine, so a
+/// credential never reaches a trace or the call log.
+#[cfg(feature = "replication")]
+async fn replication_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    project: &Project,
+    caller: super::replication::Caller,
+    args: Value,
+) -> Response {
+    let Some(host) = state.replication.clone() else {
+        return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+    };
+    let root = project.root.clone();
+    let project_id = project.id.clone();
+    let actor = principal.id.clone();
+    let ids = client.map(|c| (c.member_id.clone(), c.client_id.clone()));
+    // A change runs to its end also when this request is cancelled or times
+    // out: there is never a running service without saved settings.
+    let done = super::replication::detached(async move {
+        let access = match ax_global_db::global_db_path() {
+            Ok(path) => ax_global_db::open_and_init(&path)
+                .await
+                .map_err(|_| "Access database unavailable".to_string()),
+            Err(_) => Err("Access database unavailable".to_string()),
+        };
+        let graph = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.join(".ax/ax.db"))
+                    .read_only(true),
+            )
+            .await;
+        let mut audit = Vec::new();
+        let result = match graph {
+            Ok(graph) => {
+                let result = super::replication::tool(
+                    &host,
+                    &root,
+                    &graph,
+                    access.clone(),
+                    &caller,
+                    &args,
+                    &mut audit,
+                )
+                .await;
+                graph.close().await;
+                result
+            }
+            Err(_) => Err("Cannot open the project database".to_string()),
+        };
+        // Best effort, as for `ax_access`: the change stands without its row.
+        if let Ok(pool) = &access {
+            for row in audit {
+                let mut details = row.details;
+                details["actor"] = json!(actor);
+                details["via"] = json!("remote-mcp");
+                let _ = ax_global_db::access::audit(
+                    pool,
+                    ids.as_ref().map(|i| i.0.as_str()),
+                    ids.as_ref().map(|i| i.1.as_str()),
+                    row.event,
+                    "replication",
+                    &project_id,
+                    &details,
+                )
+                .await;
+            }
+        }
+        result
+    })
+    .await;
+    let result = match done {
+        Some(Ok(mut value)) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Some(Err(message)) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+        None => return error(StatusCode::INTERNAL_SERVER_ERROR, "Replication unavailable"),
+    };
+    rpc(id, Ok(result))
+}
+
 pub fn admin_tool_permitted(name: &str, admin: bool) -> bool {
     admin && ADMIN_TOOLS.contains(&name)
 }
@@ -564,6 +684,8 @@ fn client_tool_permitted(
         "ax_access" => return true,
         // Decided by `api_keys_caller`.
         "ax_api_keys" => return true,
+        // Decided by `replication_caller`.
+        "ax_replication" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -799,6 +921,37 @@ async fn post(
             }
             return api_keys_call(&state, request.id, &principal, client.as_ref(), caller, args)
                 .await;
+        }
+        if name == "ax_replication" {
+            #[cfg(feature = "replication")]
+            if let Some(caller) = replication_caller(&state, client.as_ref(), admin) {
+                if !args.is_object() {
+                    return rpc(
+                        request.id,
+                        Err(("Tool arguments must be an object", -32602)),
+                    );
+                }
+                if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                    return rpc(
+                        request.id,
+                        Err((
+                            "Project and policy session are selected by the authenticated connection",
+                            -32602,
+                        )),
+                    );
+                }
+                return replication_call(
+                    &state,
+                    request.id,
+                    &principal,
+                    client.as_ref(),
+                    &project,
+                    caller,
+                    args,
+                )
+                .await;
+            }
+            return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
         }
         if admin_tool_permitted(&name, admin) {
             timeout = state.admin_timeout;
@@ -1084,10 +1237,17 @@ async fn post(
             if api_keys_caller(&principal, client.as_ref(), &project, admin).is_some() {
                 tools.push(super::api_keys::definition());
             }
+            #[cfg(feature = "replication")]
+            if replication_caller(&state, client.as_ref(), admin).is_some() {
+                tools.push(super::replication::definition());
+            }
             for tool in tools {
                 let name = tool["name"].as_str().unwrap_or("").to_owned();
                 let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
-                    || matches!(name.as_str(), "ax_access" | "ax_api_keys");
+                    || matches!(
+                        name.as_str(),
+                        "ax_access" | "ax_api_keys" | "ax_replication"
+                    );
                 let requires_write = WRITE_TOOLS.contains(&name.as_str())
                     || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
                 let policy_capture = name == "ax_policy_capture";
@@ -1112,6 +1272,7 @@ async fn post(
                             | "ax_settings"
                             | "ax_access"
                             | "ax_api_keys"
+                            | "ax_replication"
                     );
                 tool["annotations"] =
                     json!({"readOnlyHint":read_only,"destructiveHint":false,"openWorldHint":false});
@@ -1349,6 +1510,20 @@ async fn serve_with_launch(
     let announcement = super::runtime_file::RuntimeFile::announce(&snapshot, addr, launch.as_ref());
     let (shutdown, mut receiver) = tokio::sync::watch::channel(false);
     let mut state = RemoteState::new(config, verifier);
+    // A full build of ax can run the replication service: offer the tool, and
+    // bring back the services saved for these projects, as `ax web` does.
+    #[cfg(feature = "replication")]
+    if ax_replication_setup::setup::executable().is_ok() {
+        let roots: Vec<_> = state.config.projects.iter().map(|p| p.root.clone()).collect();
+        state = state.with_replication(super::replication::Host::new());
+        tokio::spawn(async move {
+            for root in roots {
+                if let Err(error) = ax_replication_setup::setup::auto_start(&root).await {
+                    tracing::warn!("replication automatic startup failed: {error}");
+                }
+            }
+        });
+    }
     let admin_running = state.admin_running.clone();
     if let Ok(control) = std::env::var("AX_REMOTE_HOST_CONTROL") {
         if control.len() < 32
