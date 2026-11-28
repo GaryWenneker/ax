@@ -17,17 +17,18 @@ No date is set. This page describes the direction and what is released today.
 | Today | Where it is going |
 |---|---|
 | Full ax for Windows, macOS and Linux, with the Command Center built in | Phased out |
-| Headless build for Linux only (`install-slim.sh`, `ax-slim` images) | The one ax for every platform: Linux, macOS and Windows, on x64 and arm64, and in containers, sandboxes and CI |
+| Headless build for Linux, macOS, Windows and WSL2 (`install-slim.sh`, `install-slim.ps1`) and in containers (`ax-slim` images) | The one ax everywhere: Linux, macOS and Windows, on x64 and arm64, and in WSL2, containers, sandboxes and CI |
 | Command Center (`ax web`), desktop client (`ax desktop`), `ax share` | Phased out |
 | `ax-admin` as a separate application for a remote Ax | The only visual interface |
 
 ## What is released today
 
 - Every release still ships the full ax for six platforms. It keeps working, and its documentation stays on this site while releases ship it.
-- From v10.1.1, releases ship the headless build for Linux x86_64 and arm64, as static binaries and as container images. See [Headless Linux build](/guides/headless-linux/). There is no released headless build for macOS or Windows yet.
+- From v10.1.1, releases ship the headless build for Linux x86_64 and arm64, as static binaries and as container images. The Linux binary is also the one for WSL2 on Windows. See [Headless build](/guides/headless-linux/).
+- Releases after v10.1.2 ship the headless build for macOS, on Apple silicon and Intel, and for Windows, on x64 and arm64.
 - From v10.1.2, releases ship `ax-admin` for Windows, macOS and Linux, on x64 and arm64. See [ax-admin](/guides/remote-admin/).
 
-On Linux you can use the new combination today: the headless build as the server and `ax-admin` on your own computer.
+On every platform you can use the new combination: the headless build and `ax-admin` on your own computer.
 
 ## What stays the same
 

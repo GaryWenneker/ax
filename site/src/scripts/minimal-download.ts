@@ -1,5 +1,5 @@
 import {
-  detectInstallOS, INSTALL_ADMIN_UNIX, INSTALL_ADMIN_WINDOWS, INSTALL_SLIM, INSTALL_UNIX, INSTALL_WINDOWS,
+  detectInstallOS, INSTALL_ADMIN_UNIX, INSTALL_ADMIN_WINDOWS, INSTALL_SLIM, INSTALL_SLIM_WINDOWS, INSTALL_UNIX, INSTALL_WINDOWS,
   type InstallOS,
 } from '../lib/install-command.ts';
 
@@ -16,44 +16,50 @@ export const getDefaultArch = (os: InstallOS): Arch => os === 'macos' ? 'arm64' 
 
 const osLabel: Record<InstallOS, string> = { macos: 'macOS', linux: 'Linux', windows: 'Windows', wsl2: 'WSL2' };
 
+/** `slim` is ax, the headless build; `ax` is the full ax that is being phased out. */
 export type Product = 'ax' | 'slim' | 'admin';
-/** What the homepage installer offers; platforms are in menu order. */
-export const installProducts: Record<Product, { platforms: InstallOS[]; guide: string; help: string }> = {
-  ax: {
+/** What the installer offers first: ax, the headless build. */
+export const defaultProduct: Product = 'slim';
+/** What the homepage installer offers, in menu order; platforms are in menu order too. */
+export const installProducts: Record<Product, { label: string; platforms: InstallOS[]; guide: string; help: string }> = {
+  slim: {
+    label: 'Ax',
     platforms: ['macos', 'linux', 'windows', 'wsl2'],
     guide: '/getting-started/installation/',
-    help: 'The installer selects the correct CPU architecture.',
-  },
-  slim: {
-    platforms: ['linux'],
-    guide: '/guides/headless-linux/',
-    help: 'Static headless build for Linux servers, containers and sandboxes; x64 and arm64.',
+    help: 'Ax, the CLI and MCP server, for macOS, Linux, Windows and WSL2. The installer selects the correct CPU architecture.',
   },
   admin: {
+    label: 'Admin app',
     platforms: ['macos', 'linux', 'windows'],
     guide: '/guides/remote-admin/',
-    help: 'Separate admin application that manages a remote Ax over its remote MCP server.',
+    help: 'Separate admin application, the visual interface. It manages a remote Ax over its remote MCP server.',
+  },
+  ax: {
+    label: 'Full ax (phasing out)',
+    platforms: ['macos', 'linux', 'windows', 'wsl2'],
+    guide: '/getting-started/installation/#3-the-full-ax',
+    help: 'The full ax with the built-in Command Center. It is being phased out; choose Ax for a new installation.',
   },
 };
 const commands: Record<Product, Partial<Record<InstallOS, string>>> = {
   ax: { macos: INSTALL_UNIX, linux: INSTALL_UNIX, wsl2: INSTALL_UNIX, windows: INSTALL_WINDOWS },
-  slim: { linux: INSTALL_SLIM },
+  slim: { macos: INSTALL_SLIM, linux: INSTALL_SLIM, wsl2: INSTALL_SLIM, windows: INSTALL_SLIM_WINDOWS },
   admin: { macos: INSTALL_ADMIN_UNIX, linux: INSTALL_ADMIN_UNIX, windows: INSTALL_ADMIN_WINDOWS },
 };
 /** The install command for a product on a platform it supports. */
-export const installerCommand = (os: InstallOS, product: Product = 'ax'): string =>
+export const installerCommand = (os: InstallOS, product: Product = defaultProduct): string =>
   commands[product][os] ?? commands[product][installProducts[product].platforms[0]]!;
 /** Keeps the platform when the product supports it; otherwise the nearest one it does. */
 export function platformFor(product: Product, os: InstallOS | null): InstallOS | null {
   const supported = installProducts[product].platforms;
   if (os && supported.includes(os)) return os;
   if (os === 'wsl2' && supported.includes('linux')) return 'linux';
-  if (os === null) return product === 'ax' ? null : supported.includes('linux') ? 'linux' : supported[0];
+  if (os === null) return product === defaultProduct ? null : supported.includes('linux') ? 'linux' : supported[0];
   return supported[0];
 }
 const productTitle = (product: Product, os: InstallOS): string =>
-  product === 'ax' ? `Copy ${osLabel[os]} install command`
-  : product === 'slim' ? 'Copy headless Linux install command'
+  product === 'slim' ? `Copy ${osLabel[os]} install command`
+  : product === 'ax' ? `Copy full ax ${osLabel[os]} install command`
   : `Copy ax-admin ${osLabel[os]} install command`;
 export const installerShell = (os: InstallOS): string => os === 'windows' ? 'PowerShell' : os === 'wsl2' ? 'your WSL2 Linux terminal' : os === 'macos' ? 'Terminal' : 'your Linux shell';
 
@@ -76,7 +82,7 @@ export function mountMinimalDownload(): void {
   if (!main || !title || !icon || !summary || !toggle || !panel || !help || !install || !code || !instruction || !copy || !status) return;
   root.dataset.ready = 'true';
   let os: InstallOS | null = null;
-  let product: Product = 'ax';
+  let product: Product = defaultProduct;
   const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-ax-os]')];
   const productButtons = [...root.querySelectorAll<HTMLButtonElement>('[data-ax-product]')];
   const icons = new Map(buttons.map(button => [button.dataset.axOs, button.querySelector('.ax-os-icon')?.innerHTML || '']));

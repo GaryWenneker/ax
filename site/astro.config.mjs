@@ -184,7 +184,7 @@ export default defineConfig({
 				{
 					label: 'Run and deploy',
 					items: [
-						{ label: 'Headless Linux build', slug: 'guides/headless-linux' },
+						{ label: 'Headless build', slug: 'guides/headless-linux' },
 						{ label: 'Remote MCP & OAuth', slug: 'guides/remote-mcp' },
 					],
 				},

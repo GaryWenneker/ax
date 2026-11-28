@@ -105,7 +105,7 @@ ax version
 ax upgrade --check      # full ax only
 ```
 
-For headless ax, compare `ax version` with [latest.txt](https://getax.wenneker.io/releases/latest.txt) and run `install-slim.sh` again to upgrade; `--version vX.Y.Z` (or `AX_VERSION`) pins a release. See [Headless Linux build](/guides/headless-linux/#install).
+For headless ax, compare `ax version` with [latest.txt](https://getax.wenneker.io/releases/latest.txt) and run `install-slim.sh` again to upgrade; `--version vX.Y.Z` (or `AX_VERSION`) pins a release. See [Headless build](/guides/headless-linux/#install).
 
 For the full ax, pin and reinstall when you need a specific release:
 
