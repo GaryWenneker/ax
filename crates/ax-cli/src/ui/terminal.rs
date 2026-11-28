@@ -63,11 +63,6 @@ fn decide(env: &Env, stdout_tty: bool, stderr_tty: bool) -> (bool, bool) {
     (stdout_tty, stderr_tty)
 }
 
-/// Whether output on stdout (clap help, tables) should use ANSI colors.
-pub fn colors_enabled() -> bool {
-    decide(&Env::read(), std::io::stdout().is_terminal(), false).0
-}
-
 /// ANSI styling that is written only while colors are on (see [`apply`]).
 pub trait Tint: Display {
     fn bold(&self) -> String {

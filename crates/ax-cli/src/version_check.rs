@@ -383,10 +383,6 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn load_cache() -> Option<UpdateCheckCache> {
-    load_cache_from(&cache_path())
-}
-
 fn load_cache_from(path: &std::path::Path) -> Option<UpdateCheckCache> {
     let raw = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
