@@ -256,6 +256,10 @@ ax seeds `.ax/ship.toml` on `ax init` when missing. It configures the ship quali
 
 If `.ax/ship.toml` cannot be read or parsed (for example `web_port = "7070"` with quotes, or an unclosed string), ax logs the error with the file name and runs with default ship settings. While the file is broken, ax never writes to it: saving settings from the Command Center and the automatic update of `git_roots` are refused with that error, so your `[remote]`, `[sonar]` and other settings stay on disk. Fix or remove the file to save again.
 
+Saving settings (from the Command Center, or the automatic update of `git_roots`) edits the file in place: comments, commented-out sections such as `# [remote.github]`, and the order of your keys stay as they are. Only changed values are rewritten, keys the settings no longer have are removed (sections the settings page does not manage, such as `[retention]`, are always kept), and new keys are added at the end of their section. Entries of `[reviewers]` and `[ship.target_branches]` are written in sorted order, so saving twice gives the same file. The file is replaced atomically, so a crash during a save never leaves a half-written file.
+
+For the draft PR provider: the PR link that `ax ship --draft` reports is the page you open in the browser (for Azure DevOps the `.../_git/<repo>/pullrequest/<id>` page, not the REST API address). Each Azure DevOps request gives up after 30 seconds, and a refused request reports the server's reason (for example that an active pull request for the branch already exists), not only the status code.
+
 The keys of each section are listed in [Configuration (`.ax/ship.toml`)](/guides/command-center/#configuration-axshiptoml) of the Command Center guide. That guide describes the full ax, which is being phased out; the file and its quality-gate keys are the same in headless ax.
 
 ## Where data lives

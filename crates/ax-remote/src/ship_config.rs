@@ -1,6 +1,6 @@
 //! Full ship.toml parsing (remote + quality gate + sonar).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use ax_quality::SonarConfig;
@@ -23,7 +23,7 @@ pub struct ShipConfig {
     #[serde(default)]
     pub auto_commit: AutoCommitSection,
     #[serde(default)]
-    pub reviewers: HashMap<String, String>,
+    pub reviewers: BTreeMap<String, String>,
 }
 
 /// Opt-in Aider-style checkpointing around `ax ship --evaluate`. Disabled by
@@ -71,7 +71,7 @@ pub struct ShipSection {
     pub git_roots: Vec<String>,
     /// Per-repo diff base branch overrides (folder name → branch). Falls back to smart detection.
     #[serde(default)]
-    pub target_branches: HashMap<String, String>,
+    pub target_branches: BTreeMap<String, String>,
 }
 
 fn default_branch() -> String {
@@ -89,7 +89,7 @@ impl Default for ShipSection {
             web_port: default_port(),
             git_root: None,
             git_roots: Vec::new(),
-            target_branches: HashMap::new(),
+            target_branches: BTreeMap::new(),
         }
     }
 }
@@ -231,6 +231,10 @@ pub fn try_load_ship_config(project_root: &Path) -> Result<ShipConfig, String> {
 /// Writes `config` to `.ax/ship.toml`. Refuses while the file on disk cannot be
 /// read or parsed: the value to save was then built from defaults, and writing
 /// it would replace the user's settings. Fix or remove the file first.
+///
+/// The existing file is edited in place: comments, commented-out sections and
+/// the order of keys stay; only changed values are rewritten, keys the config
+/// no longer has are removed and new keys are added. The write is atomic.
 pub fn save_ship_config(project_root: &Path, config: &ShipConfig) -> Result<(), String> {
     if let Err(error) = try_load_ship_config(project_root) {
         return Err(format!(
@@ -240,8 +244,84 @@ pub fn save_ship_config(project_root: &Path, config: &ShipConfig) -> Result<(), 
     let ax_dir = project_root.join(".ax");
     std::fs::create_dir_all(&ax_dir).map_err(|e| e.to_string())?;
     let path = crate::config::config_path(project_root);
-    let text = toml::to_string_pretty(config).map_err(|e| e.to_string())?;
-    ax_utils::atomic_write(&path, (text + "\n").as_bytes()).map_err(|e| e.to_string())
+    let fresh = toml::to_string_pretty(config).map_err(|e| e.to_string())?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(existing) => merge_into_existing(&existing, &fresh)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fresh + "\n",
+        Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
+    };
+    ax_utils::atomic_write(&path, text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// The top-level tables [`ShipConfig`] owns. Other tables in the file (for
+/// example `[retention]`, which ax-usage reads) are never removed on save.
+const SHIP_CONFIG_SECTIONS: &[&str] = &[
+    "ship",
+    "quality_gate",
+    "remote",
+    "sonar",
+    "ui",
+    "auto_commit",
+    "reviewers",
+];
+
+/// `existing` with the values of `fresh` (both TOML documents), keeping the
+/// comments and layout of `existing`.
+fn merge_into_existing(existing: &str, fresh: &str) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = existing.parse().map_err(|e| format!("{e}"))?;
+    let new: toml_edit::DocumentMut = fresh.parse().map_err(|e| format!("{e}"))?;
+    merge_table(
+        doc.as_table_mut(),
+        new.as_table(),
+        Some(SHIP_CONFIG_SECTIONS),
+    );
+    Ok(doc.to_string())
+}
+
+/// Merges `new` into `old`. A key of `old` that `new` lacks is removed, except
+/// at the top level, where only the sections in `owned` may be removed.
+fn merge_table(old: &mut toml_edit::Table, new: &toml_edit::Table, owned: Option<&[&str]>) {
+    let stale: Vec<String> = old
+        .iter()
+        .filter(|(key, _)| !new.contains_key(key))
+        .filter(|(key, _)| owned.is_none_or(|owned| owned.contains(key)))
+        .map(|(key, _)| key.to_string())
+        .collect();
+    for key in stale {
+        old.remove(&key);
+    }
+    for (key, new_item) in new.iter() {
+        match (old.get_mut(key), new_item) {
+            (Some(toml_edit::Item::Table(old_table)), toml_edit::Item::Table(new_table)) => {
+                merge_table(old_table, new_table, None);
+            }
+            (Some(toml_edit::Item::Value(old_value)), toml_edit::Item::Value(new_value)) => {
+                if !same_value(old_value, new_value) {
+                    // Keep the comment that trails the old value.
+                    let decor = old_value.decor().clone();
+                    *old_value = new_value.clone();
+                    *old_value.decor_mut() = decor;
+                }
+            }
+            (Some(slot), _) => *slot = new_item.clone(),
+            (None, _) => {
+                old.insert(key, new_item.clone());
+            }
+        }
+    }
+}
+
+/// Whether two values are equal, ignoring formatting and comments.
+fn same_value(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
+    let mut a = a.clone();
+    let mut b = b.clone();
+    a.decor_mut().clear();
+    b.decor_mut().clear();
+    let parse = |v: &toml_edit::Value| format!("v = {v}").parse::<toml::Table>().ok();
+    match (parse(&a), parse(&b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.to_string() == b.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -334,5 +414,106 @@ mod tests {
         config.ship.git_roots.push("repo-b".into());
         save_ship_config(dir.path(), &config).unwrap();
         assert_eq!(load_ship_config(dir.path()).ship.git_roots.len(), 2);
+    }
+
+    #[test]
+    fn saving_writes_map_entries_in_a_stable_sorted_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = ShipConfig::default();
+        for name in ["zed", "amy", "kim", "bob", "lee", "eve", "dan", "ian"] {
+            config
+                .reviewers
+                .insert(format!("{name}@example.com"), format!("{name}-id"));
+            config
+                .ship
+                .target_branches
+                .insert(format!("repo-{name}"), "main".into());
+        }
+        save_ship_config(dir.path(), &config).unwrap();
+        let path = crate::config::config_path(dir.path());
+        let first = std::fs::read_to_string(&path).unwrap();
+        let reviewer_lines: Vec<&str> = first
+            .lines()
+            .filter(|line| line.contains("@example.com"))
+            .collect();
+        let mut sorted = reviewer_lines.clone();
+        sorted.sort();
+        assert_eq!(reviewer_lines, sorted, "{first}");
+        let reloaded = load_ship_config(dir.path());
+        save_ship_config(dir.path(), &reloaded).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+    }
+
+    #[test]
+    fn saving_keeps_the_comments_of_the_seeded_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let ax_dir = dir.path().join(".ax");
+        crate::seed_ship_config(&ax_dir, Some("demo")).unwrap();
+        let mut config = load_ship_config(dir.path());
+        config.ship.target_branch = "develop".into();
+        config.ui.timezone = "Europe/Amsterdam".into();
+        save_ship_config(dir.path(), &config).unwrap();
+        let text = std::fs::read_to_string(crate::config::config_path(dir.path())).unwrap();
+        assert!(text.contains("# ax Command Center configuration"), "{text}");
+        assert!(text.contains("# [remote.github]"), "{text}");
+        assert!(text.contains("# incremental | full"), "{text}");
+        assert!(text.contains("# Map git blame emails"), "{text}");
+        let loaded = load_ship_config(dir.path());
+        assert_eq!(loaded.ship.target_branch, "develop");
+        assert_eq!(loaded.ui.timezone, "Europe/Amsterdam");
+        assert_eq!(loaded.sonar.project_key, config.sonar.project_key);
+    }
+
+    #[test]
+    fn saving_removes_keys_the_config_no_longer_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::config::config_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "# keep me\n[ship]\ntarget_branch = \"main\"\n\n[reviewers]\n\"a@example.com\" = \"a\"\n",
+        )
+        .unwrap();
+        let mut config = load_ship_config(dir.path());
+        config.reviewers.clear();
+        config.reviewers.insert("b@example.com".into(), "b".into());
+        save_ship_config(dir.path(), &config).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# keep me"), "{text}");
+        assert!(!text.contains("a@example.com"), "{text}");
+        let loaded = load_ship_config(dir.path());
+        assert_eq!(
+            loaded.reviewers.get("b@example.com").map(String::as_str),
+            Some("b")
+        );
+        assert_eq!(loaded.reviewers.len(), 1);
+    }
+
+    #[test]
+    fn saving_keeps_sections_that_other_parts_of_ax_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::config::config_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "[ship]\ntarget_branch = \"main\"\n\n[retention]\nactivity_days = 90\n",
+        )
+        .unwrap();
+        let mut config = load_ship_config(dir.path());
+        config.ship.target_branch = "develop".into();
+        save_ship_config(dir.path(), &config).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[retention]\nactivity_days = 90"), "{text}");
+        assert!(text.contains("target_branch = \"develop\""), "{text}");
+    }
+
+    #[test]
+    fn the_list_of_ship_config_sections_matches_the_struct() {
+        let text = toml::to_string(&ShipConfig::default()).unwrap();
+        let table: toml::Table = toml::from_str(&text).unwrap();
+        for key in table.keys() {
+            assert!(SHIP_CONFIG_SECTIONS.contains(&key.as_str()), "{key}");
+        }
+        assert_eq!(table.len(), SHIP_CONFIG_SECTIONS.len());
     }
 }
