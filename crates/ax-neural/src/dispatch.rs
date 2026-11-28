@@ -1038,7 +1038,7 @@ mod tests {
         );
         assert_eq!(
             status["promotedModels"],
-            json!([{ "modelId": "candidate", "version": "1", "checksum": "abc" }])
+            json!([{ "modelId": "candidate", "version": "1", "checksum": "abc", "measured": true }])
         );
     }
 

@@ -568,7 +568,53 @@ where
         return Err("model version changed while it was measured; try again".into());
     }
     activate(&mut tx, project_id, model_id, version, "promote").await?;
+    record_measured(&mut tx, project_id, model_id, version, &checked).await?;
     tx.commit().await.map_err(|error| error.to_string())
+}
+
+/// The audit detail that records `model_id@version` was measured with `checksum`.
+fn measured_detail(model_id: &str, version: &str, checksum: &str) -> String {
+    format!("{model_id}@{version}#{checksum}")
+}
+
+/// Records that the installed model was measured and admitted for this
+/// version. Promotions made before ax measured them have no such row, so
+/// rollback never selects them again.
+async fn record_measured(
+    tx: &mut sqlx::SqliteConnection,
+    project_id: &str,
+    model_id: &str,
+    version: &str,
+    checksum: &str,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO neural_audit (project_id, action, detail, created_at) VALUES (?, 'measured', ?, ?)",
+    )
+    .bind(project_id)
+    .bind(measured_detail(model_id, version, checksum))
+    .bind(now())
+    .execute(&mut *tx)
+    .await
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+/// True when `version` was promoted after ax measured it, with the checksum
+/// it is registered with now.
+async fn was_measured(
+    conn: &mut sqlx::SqliteConnection,
+    model_id: &str,
+    version: &str,
+) -> Result<bool, String> {
+    let Some(checksum) = registered_checksum(&mut *conn, model_id, version).await? else {
+        return Ok(false);
+    };
+    sqlx::query("SELECT 1 FROM neural_audit WHERE action = 'measured' AND detail = ? LIMIT 1")
+        .bind(measured_detail(model_id, version, &checksum))
+        .fetch_optional(&mut *conn)
+        .await
+        .map(|row| row.is_some())
+        .map_err(|error| error.to_string())
 }
 
 async fn registered_checksum<'e, E>(
@@ -589,7 +635,10 @@ where
 }
 
 /// Returns `model_id` to the version that was active before the current one,
-/// skipping versions that an earlier rollback left. Runs in one transaction.
+/// skipping versions that an earlier rollback left. Only a version ax measured
+/// when it was promoted, with the checksum it is registered with now, is
+/// selected: a promotion made before ax measured promotions is skipped. Runs
+/// in one transaction.
 pub async fn rollback(
     pool: &SqlitePool,
     project_id: &str,
@@ -609,7 +658,16 @@ pub async fn rollback(
     if index == 0 {
         return Err("no previous promoted version to select".into());
     }
-    let version = stack[index - 1].clone();
+    let mut selected = None;
+    for version in stack[..index].iter().rev() {
+        if version != &current && was_measured(&mut tx, model_id, version).await? {
+            selected = Some(version.clone());
+            break;
+        }
+    }
+    let Some(version) = selected else {
+        return Err("no previous measured version to select: a version promoted before ax measured promotions, or registered again since, is never selected".into());
+    };
     activate(&mut tx, project_id, model_id, &version, "rollback").await?;
     tx.commit().await.map_err(|error| error.to_string())?;
     Ok(version)
@@ -883,9 +941,17 @@ pub async fn last_evaluation(pool: &SqlitePool, project_id: &str) -> Result<Opti
     }
 }
 
+/// The promoted version of each model. `measured` is false for a promotion
+/// made before ax measured promotions; rollback never selects such a version.
 pub async fn promoted_models(pool: &SqlitePool) -> Result<Vec<Value>, String> {
     let rows = sqlx::query(
-        "SELECT model_id, version, checksum FROM neural_model WHERE promoted = 1 ORDER BY model_id",
+        "SELECT m.model_id, m.version, m.checksum,
+                EXISTS (
+                    SELECT 1 FROM neural_audit a
+                    WHERE a.action = 'measured'
+                      AND a.detail = m.model_id || '@' || m.version || '#' || m.checksum
+                ) AS measured
+         FROM neural_model m WHERE m.promoted = 1 ORDER BY m.model_id",
     )
     .fetch_all(pool)
     .await
@@ -897,6 +963,8 @@ pub async fn promoted_models(pool: &SqlitePool) -> Result<Vec<Value>, String> {
                 "modelId": row.get::<String, _>("model_id"),
                 "version": row.get::<String, _>("version"),
                 "checksum": row.get::<String, _>("checksum"),
+                // False for a promotion made before ax measured promotions.
+                "measured": row.get::<bool, _>("measured"),
             })
         })
         .collect())
@@ -1204,7 +1272,8 @@ mod tests {
             promoted_checksum(pool, id).await.unwrap().as_deref(),
             Some("blake3:aa")
         );
-        assert_eq!(audit_rows(pool).await, 1);
+        // The promote row and the record that ax measured the model.
+        assert_eq!(audit_rows(pool).await, 2);
     }
 
     /// End to end with the real model when `~/.ax/models` holds it.
@@ -1336,6 +1405,94 @@ mod tests {
                 .await
                 .unwrap(),
             Some("aaa".into())
+        );
+    }
+
+    /// Promotes the way ax did before promotions were measured: the flag and
+    /// the audit row, without a measurement record.
+    async fn promote_unmeasured(pool: &SqlitePool, model_id: &str, version: &str) {
+        let mut tx = pool.begin().await.unwrap();
+        activate(&mut tx, "p", model_id, version, "promote")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn register_versions(pool: &SqlitePool, model_id: &str, versions: &[&str]) {
+        for version in versions {
+            let checksum = format!("sum-{version}");
+            let model = ModelRecord {
+                model_id,
+                version,
+                model_type: "embedding",
+                dataset_version: "ds",
+                checksum: &checksum,
+                platforms: "macos-arm64",
+                metrics_json: r#"{"recall":0.99}"#,
+            };
+            register(pool, &model).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn rollback_never_reactivates_a_promotion_ax_did_not_measure() {
+        let (_dir, database) = db().await;
+        let pool = database.pool();
+        register_versions(pool, "m", &["1", "2"]).await;
+        promote_unmeasured(pool, "m", "1").await;
+        promote_admitted(pool, "p", "m", "2").await.unwrap();
+        let error = rollback(pool, "p", "m").await.unwrap_err();
+        assert!(error.contains("no previous measured version"), "{error}");
+        assert_eq!(
+            promoted_checksum(pool, "m").await.unwrap().as_deref(),
+            Some("sum-2")
+        );
+    }
+
+    #[tokio::test]
+    async fn rollback_skips_an_unmeasured_promotion_to_the_measured_one_before_it() {
+        let (_dir, database) = db().await;
+        let pool = database.pool();
+        register_versions(pool, "m", &["1", "2", "3"]).await;
+        promote_admitted(pool, "p", "m", "1").await.unwrap();
+        promote_unmeasured(pool, "m", "2").await;
+        promote_admitted(pool, "p", "m", "3").await.unwrap();
+        assert_eq!(rollback(pool, "p", "m").await.unwrap(), "1");
+        assert_eq!(
+            promoted_checksum(pool, "m").await.unwrap().as_deref(),
+            Some("sum-1")
+        );
+    }
+
+    #[tokio::test]
+    async fn rollback_skips_a_version_registered_again_after_it_was_measured() {
+        let (_dir, database) = db().await;
+        let pool = database.pool();
+        register_versions(pool, "m", &["1", "2"]).await;
+        promote_admitted(pool, "p", "m", "1").await.unwrap();
+        promote_admitted(pool, "p", "m", "2").await.unwrap();
+        sqlx::query("UPDATE neural_model SET checksum = 'sum-other' WHERE version = '1'")
+            .execute(pool)
+            .await
+            .unwrap();
+        let error = rollback(pool, "p", "m").await.unwrap_err();
+        assert!(error.contains("no previous measured version"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn promoted_models_marks_a_promotion_ax_did_not_measure() {
+        let (_dir, database) = db().await;
+        let pool = database.pool();
+        register_versions(pool, "legacy", &["1"]).await;
+        register_versions(pool, "m", &["1"]).await;
+        promote_unmeasured(pool, "legacy", "1").await;
+        promote_admitted(pool, "p", "m", "1").await.unwrap();
+        assert_eq!(
+            promoted_models(pool).await.unwrap(),
+            vec![
+                json!({"modelId": "legacy", "version": "1", "checksum": "sum-1", "measured": false}),
+                json!({"modelId": "m", "version": "1", "checksum": "sum-1", "measured": true}),
+            ]
         );
     }
 
@@ -1792,7 +1949,8 @@ mod tests {
         let error = promote_admitted(pool, "p", "m", "2").await.unwrap_err();
         assert!(error.contains("audit unavailable"), "{error}");
         assert_eq!(active(pool).await.as_deref(), Some("1"));
-        assert_eq!(audit_rows(pool).await, 1);
+        // Only the first promote and its measurement record.
+        assert_eq!(audit_rows(pool).await, 2);
     }
 
     #[tokio::test]

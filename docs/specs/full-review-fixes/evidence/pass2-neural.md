@@ -44,6 +44,8 @@ Base: `origin/main` at `dc3183c8`. Fix commit: `bbccdcd9`. Owner decisions: sect
 | 1 | learning.rs:497 (important): the promotion gate relied only on the bake-off `admitted` flag, which never checks named_trigger, abstention or delivery_budget | fixed | yes (`installed_from_report` kept `admitted: true` for a model that missed the named-trigger question hash-v1 hits; the bake-off reported no per-family hits) | `learning::tests::an_admitted_model_that_regresses_a_locked_family_is_not_promoted`, `embed_bakeoff::tests::measured_candidates_report_hits_per_locked_family`, `embed_bakeoff::tests::a_family_hit_follows_the_bakeoff_rules`, `learning::tests::the_onnx_candidate_is_read_from_the_bakeoff_report` (updated with families) |
 | 1 | dispatch.rs:864 (nit): no test guarded that promote keeps the runtime thread free | fixed | yes (`measure_off_runtime` first ran the measurement inline: it ran on the runtime thread) | `learning::tests::the_measurement_runs_off_the_runtime_thread` (every build), `dispatch::tests::promote_measures_the_installed_model_off_the_runtime_thread` (`neural-ort`; uses the test-only `embed_bakeoff::RAN_ON_THIS_THREAD` counter) |
 | 1 | SPEC-FULL.md:81 (nit): the approved F1/F8 text contradicts the code | draft recorded | n/a | `docs/specs/ax-neural/SPEC-FULL-revision-draft.md` (status draft, waiting for owner approval); the stale `EVIDENCE.md` limit line now points to it. The approved spec was not rewritten. |
+| 2 | learning.rs:224 (low): promote measured the model cached at first load, so a model file replaced in a running server was refused with the old checksum | fixed | yes (`reload_when_changed`, first written to keep the cached value as `load_cached` does, returned `blake3:old` after the file changed to `blake3:new`) | `onnx_embed::tests::a_model_replaced_on_disk_is_reloaded_before_it_is_used` (`neural-ort`); `store::tests::the_real_installed_model_is_measured_and_must_match_its_registration` (`neural-ort`, real model) still passes through the new reload |
+| 2 | store.rs:593 (low): promotions made under the old caller-attested gate stayed listed and rollback could reactivate them | fixed | yes (rollback returned `"1"` for an unmeasured version and `"2"` instead of skipping it; `promotedModels` had no `measured` field) | `store::tests::rollback_never_reactivates_a_promotion_ax_did_not_measure`, `store::tests::rollback_skips_an_unmeasured_promotion_to_the_measured_one_before_it`, `store::tests::rollback_skips_a_version_registered_again_after_it_was_measured`, `store::tests::promoted_models_marks_a_promotion_ax_did_not_measure`; updated `dispatch::tests::status_reports_measured_metrics`, `store::tests::the_installed_model_is_promoted_only_as_the_registered_file_the_bakeoff_admits`, `store::tests::a_failed_promote_leaves_the_previous_version_active` (a promote now writes two audit rows) |
 
 Round 1 changes:
 
@@ -58,3 +60,16 @@ Round 1 tests run:
 - `cargo test -p ax-neural --features neural-ort --lib`: 251 passed, 4 ignored (includes the real-model test and the ort-gated promote runtime test).
 - `cargo clippy -p ax-neural --all-targets -- -D warnings`: clean (default features). `cargo fmt -p ax-neural --check`: clean.
 - Not run this round, because free disk stayed near the 15 GB guard: ax-cli and ax-mcp suites, clippy with `neural-ort` / `neural-runtime`. ax-cli and ax-mcp call no changed signature; the embed bake-off report only gains a `families` field.
+
+Round 2 changes:
+
+- `onnx_embed::reload_if_model_changed` hashes `~/.ax/models/all-MiniLM-L6-v2.onnx` and drops and reloads the cached backend when its checksum differs; `learning::measure_installed_model` calls it before the bake-off. A failed reload leaves no stale model cached and refuses the promote.
+- `store`: a measured promote writes a `measured` audit row (`model@version#checksum`) in the same transaction. `rollback` walks back through the activation stack and selects only a version with such a row for its current registered checksum, never the current version; otherwise it refuses with "no previous measured version to select". `promoted_models` (and so `status.promotedModels`) reports `measured`. Older promotions are not demoted by a migration; they stay listed with `measured: false` until a measured version is promoted. This keeps the schema unchanged (no ax-db migration).
+- Docs: `site/src/content/docs/reference/cli.md` (promote reload, new `rollback` entry), `docs/specs/ax-neural/SECURITY.md`.
+
+Round 2 tests run:
+
+- `cargo test -p ax-neural --features neural-ort --lib`: 256 passed, 4 ignored (includes the real-model test).
+- `cargo test -p ax-neural` (default features): lib 245 passed, 4 ignored; other suites passed.
+- `cargo clippy -p ax-neural --features neural-ort --all-targets -- -D warnings` and `cargo clippy -p ax-neural --all-targets -- -D warnings`: clean. `cargo fmt -p ax-neural --check`: clean.
+- Not run this round, because free disk stayed near the 15 GB guard (the target dir was removed before each build): ax-cli and ax-mcp suites. They call no changed signature; `promotedModels` only gains a `measured` field, which the web UI ignores.
