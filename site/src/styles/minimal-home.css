@@ -106,6 +106,25 @@ body.ax-landing {
   font-size: 14px;
   color: var(--ax-dim);
 }
+/* The logo mark stands left of the three slogan lines, centred on them. It shrinks with the
+   viewport so the mark and "Your context." always share one line, on phones too. */
+.ax-landing .ax-hero-title {
+  display: flex;
+  align-items: center;
+  gap: clamp(14px, 2.6vw, 30px);
+  font-size: clamp(36px, 5.6vw, 64px);
+}
+.ax-landing .ax-hero-mark {
+  flex: none;
+  display: block;
+  line-height: 0;
+  color: var(--ax-ink);
+}
+.ax-landing .ax-hero-mark .ax-mark {
+  display: block;
+  width: min(4.2em, 28vw);
+  height: auto;
+}
 .ax-landing .ax-headline {
   margin: 0;
   font-family: var(--ax-font);
