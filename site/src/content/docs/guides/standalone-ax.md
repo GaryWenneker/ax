@@ -234,6 +234,7 @@ Blocking a node revokes its credential at once. The shared key still pairs **new
 - **No immediate LAN update:** verify UDP 9072 is allowed through both firewalls and the primary is still running. Manual sync and periodic polling remain available.
 - **Status shows mirrored, not applied:** default behavior stages snapshots without database modifications. Run `ax server apply --config ...` once or enable `--auto-apply-memories` for continuous graph/source, log, history and memory application. Policy still needs review.
 - **Memory projection reports conflicts:** an imported memory was edited locally or its ledger does not match. The local value is preserved; investigate the conflict before reapplying.
+- **"snapshot exceeds size limit":** one replication snapshot holds at most 8 MiB of memories, rules and skills together, and at most 10,000 records of each kind. The error names each kind with its size. Remove or shorten records of the largest kind; the project synchronizes again on the next attempt. The check runs before any dataset is exported, so a failed attempt does no other work.
 - **Different projects seem to cross over:** stop using the service and check project IDs, cluster IDs and tokens. Each project must have its own independent secret.
 
 See the implementation [in the public repository](https://github.com/GaryWenneker/ax/tree/feature/standalone-ax). This is a development branch, not an announcement that CI, releases or production deployment have passed.
