@@ -83,7 +83,14 @@ wait_for() { # file pattern
   echo "timed out waiting for $2 in $1:" >&2; cat "$1" >&2; return 1
 }
 
-"$AX_BIN" mcp remote serve --config "$WORK/remote-mcp.json" --port 0 > "$WORK/remote.log" 2>&1 &
+# Replication (full build only): its credentials come from the environment, so
+# the story never touches the credential store of this computer.
+REPLICATION_TOKEN="e2e-replication-$(uuidgen | tr 'A-Z' 'a-z')"
+REPLICATION_CONTROL="e2e-control-$(uuidgen | tr 'A-Z' 'a-z')"
+FULL_BUILD=0
+"$AX_BIN" web --help 2>&1 | grep -q "not included in this headless ax build" || FULL_BUILD=1
+AX_COMMAND_CENTER_REPLICATION_TOKEN="$REPLICATION_TOKEN" AX_COMMAND_CENTER_NODE_CONTROL="$REPLICATION_CONTROL" \
+  "$AX_BIN" mcp remote serve --config "$WORK/remote-mcp.json" --port 0 > "$WORK/remote.log" 2>&1 &
 PIDS+=($!)
 REMOTE="$(wait_for "$WORK/remote.log" 'http://127\.0\.0\.1:[0-9]+')"
 
@@ -98,6 +105,7 @@ export AX_E2E_BETA_URL="$REMOTE/projects/beta/mcp"
 export AX_E2E_ALPHA_DIR="$WORK/alpha"
 # For the leak checks of the API keys story: a new key must reach none of these.
 export AX_E2E_REMOTE_CONFIG="$WORK/remote-mcp.json" AX_E2E_REMOTE_LOG="$WORK/remote.log" AX_E2E_ADMIN_LOG="$WORK/admin.log"
+export AX_E2E_FULL_BUILD="$FULL_BUILD" AX_E2E_REPLICATION_TOKEN="$REPLICATION_TOKEN" AX_E2E_REPLICATION_CONTROL="$REPLICATION_CONTROL"
 export AX_E2E_CONTEXT_KEY="$CONTEXT_KEY" AX_E2E_ADMIN_KEY="$ADMIN_KEY" AX_E2E_BETA_KEY="$BETA_KEY"
 
 if [[ "$MODE" == "--serve" ]]; then

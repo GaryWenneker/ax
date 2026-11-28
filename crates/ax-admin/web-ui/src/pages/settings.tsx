@@ -212,6 +212,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const hasSettings = tools.some((tool) => tool.name === 'ax_settings');
   const hasAccess = tools.some((tool) => tool.name === 'ax_access');
   const hasKeys = tools.some((tool) => tool.name === 'ax_api_keys');
+  const hasReplication = tools.some((tool) => tool.name === 'ax_replication');
   const connection = useActiveConnection();
   const { id: connectionId, changed: connectionChanged } = connection;
   const [load, setLoad] = useState<Load>({ state: 'loading' });
@@ -465,7 +466,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
           ) : shownSection === API_KEYS_SECTION ? (
             <ApiKeysPanel />
           ) : accessSection && access ? (
-            <AccessPanel key={accessSection} section={accessSection} info={access} />
+            <AccessPanel key={accessSection} section={accessSection} info={access} localNode={hasReplication} />
           ) : shownSection === BROWSER ? (
             <section aria-label="This browser">
               <h2 className="stg-panel-title"><Icon name="browser" /> This browser</h2>

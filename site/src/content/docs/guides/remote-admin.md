@@ -215,7 +215,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Status | Read-only: the environment and its embeddings model |
 | Users & roles | Members, their roles, add, disable, enable, remove |
 | Clients & tokens | Applications per member, their permissions, issue, rotate and revoke tokens |
-| Replication | Trusted nodes: block, allow re-enrollment, remove |
+| Replication | This node: set up as Primary or Replica, start, stop, credential, remove. Trusted nodes: block, allow re-enrollment, remove |
 | API keys | The server's API keys for this project: create, change access, remove |
 | This browser | The experience mode. It is kept in the browser; nothing is sent to the server |
 
@@ -231,7 +231,17 @@ They appear for a connection with the admin grant, and for a client token that c
 - Only an owner can give the owner role or change an owner. A connection made with an API key is no member, so it cannot.
 - The last active owner, your own member and the client you are connected with cannot be disabled, removed or revoked from here.
 
-Setting this Ax up as a replication Primary or Replica, member passwords and passkeys stay in the Command Center on the machine.
+Member passwords and passkeys stay in the Command Center on the machine.
+
+### This node
+
+At the top of **Replication**, the card **This node** sets the Ax behind the environment up as a replication Primary or Replica for this project. It appears when the server is a full build of `ax`; a headless server shows the trusted nodes only.
+
+- **Make this a Primary** asks who can connect (this computer only, or the machines on one of its private networks) and a port. A new Primary's credential is shown once, with **Copy**.
+- **Connect as a Replica** asks for the Primary's address and its replication credential. **Find on the server's network** looks for Primaries near the server for about 12 seconds. Connecting asks first: the Primary's memories, rules and skills are applied to this project. The credential field is cleared afterwards.
+- Once set up, the card shows the role, who can reach it, the cluster and project id, and whether it runs, with **Start**, **Stop**, **Show credential** and **Remove**. Stop and Remove ask first.
+- The service runs on the server machine and keeps running when the page or the remote server closes. The Command Center on that machine shows and controls the same service.
+- **Show credential** and **Connect as a Replica** need a connection with the admin grant. A client token with only `admin:nodes` can do the rest.
 
 ### API keys
 
@@ -247,7 +257,7 @@ Setting this Ax up as a replication Primary or Replica, member passwords and pas
 
 The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
 
-Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installs, plugins, the vault mount, passkeys and member passwords, replication setup, sharing, policy sync and the Command Center theme.
+Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installs, plugins, the vault mount, passkeys and member passwords, sharing, policy sync and the Command Center theme.
 
 ## Give a key the admin grant
 

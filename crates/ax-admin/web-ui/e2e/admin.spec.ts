@@ -662,6 +662,114 @@ test('api keys: an admin makes a key, sees it once, uses it at once, changes its
   for (const log of ['AX_E2E_REMOTE_LOG', 'AX_E2E_ADMIN_LOG']) expect(readFileSync(env(log), 'utf8')).not.toContain(key);
 });
 
+test('replication: an admin makes this node a Primary, reads its credential, stops, starts and removes it', async ({ page, request }) => {
+  // docs/specs/remote-admin-access/SPEC-C.md. The headless build has no replication:
+  // there the section shows the trusted nodes only.
+  const full = process.env.AX_E2E_FULL_BUILD === '1';
+  await page.goto('/#/system/settings');
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  await sections.getByRole('button', { name: 'Replication' }).click();
+  const panel = page.getByRole('region', { name: 'Replication' });
+  const node = panel.getByTestId('this-node');
+  if (!full) {
+    await expect(panel).toContainText('No node has registered.');
+    await expect(node).toHaveCount(0);
+    return;
+  }
+  const token = env('AX_E2E_REPLICATION_TOKEN');
+  const controlKey = env('AX_E2E_REPLICATION_CONTROL');
+  // The service's own local control address, as the Command Center on that machine uses it.
+  const service = async (port: number): Promise<number | null> => {
+    try {
+      return (await request.post(`http://127.0.0.1:${port}/managed/status`, { headers: { authorization: `Bearer ${controlKey}` }, timeout: 2000 })).status();
+    } catch {
+      return null;
+    }
+  };
+  const settingsFile = join(ALPHA_DIR, '.ax', 'command-center-node.json');
+  const savedPort = () => (JSON.parse(readFileSync(settingsFile, 'utf8')) as { port: number }).port;
+
+  await expect(node).toContainText('Replication is not set up for this project.');
+  await expect(node).toContainText('not set up');
+  expect(existsSync(settingsFile)).toBe(false);
+
+  // The form refuses a port that cannot work before anything is sent.
+  await node.getByRole('button', { name: 'Make this a Primary' }).click();
+  const form = page.getByRole('dialog', { name: 'Make this a Primary' });
+  await expect(form.getByLabel('Who can connect')).toHaveValue('');
+  await form.getByLabel('Port').fill('80');
+  await form.getByRole('button', { name: 'Start as Primary' }).click();
+  await expect(form.getByRole('alert')).toHaveText('Use a port from 1024 to 65535.');
+  expect(existsSync(settingsFile)).toBe(false);
+  await form.getByLabel('Port').fill('');
+  await form.getByRole('button', { name: 'Start as Primary' }).click();
+  await expect(form).toHaveCount(0);
+
+  // It runs: the card says so, and the real service answers on that machine.
+  await expect(node).toContainText('Primary · This computer only');
+  await expect(node.getByText('running', { exact: true })).toBeVisible();
+  const port = savedPort();
+  expect(await service(port)).toBe(200);
+  expect(readFileSync(settingsFile, 'utf8')).not.toContain(token);
+  await shot(page, 'ax-admin-replication-node');
+
+  // The credential is shown on request, and stays out of the page afterwards.
+  await node.getByRole('button', { name: 'Show credential' }).click();
+  const shown = page.getByRole('dialog', { name: 'Replication credential of this node' });
+  expect(await shown.getByRole('textbox', { name: 'Replication credential' }).inputValue()).toBe(token);
+  await shown.getByRole('button', { name: 'I have stored it' }).click();
+  await expect(shown).toHaveCount(0);
+  expect(await page.content()).not.toContain(token);
+  expect(await page.content()).not.toContain(controlKey);
+  expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain(token);
+
+  // Phone width: nothing is cut off.
+  const desktop = page.viewportSize();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(node).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(await node.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (desktop) await page.setViewportSize(desktop);
+
+  // A reload reads the same state from the server: the service belongs to no page.
+  await page.reload();
+  await sections.getByRole('button', { name: 'Replication' }).click();
+  await expect(node.getByText('running', { exact: true })).toBeVisible();
+
+  // Stop asks first; Cancel leaves it running.
+  await node.getByRole('button', { name: 'Stop' }).click();
+  const stop = page.getByRole('dialog', { name: 'Stop replication?' });
+  await expect(stop).toContainText('on Alpha admin');
+  await stop.getByRole('button', { name: 'Cancel' }).click();
+  expect(await service(port)).toBe(200);
+  await node.getByRole('button', { name: 'Stop' }).click();
+  await stop.getByRole('button', { name: 'Stop replication' }).click();
+  await expect(node.getByText('stopped', { exact: true })).toBeVisible();
+  expect(await service(port)).toBeNull();
+  expect(existsSync(settingsFile)).toBe(true);
+
+  // Start again with the saved settings.
+  await node.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(node.getByText('running', { exact: true })).toBeVisible();
+  expect(await service(savedPort())).toBe(200);
+
+  // Remove asks first, stops the service and deletes the settings.
+  const running = savedPort();
+  await node.getByRole('button', { name: 'Remove' }).click();
+  const remove = page.getByRole('dialog', { name: 'Remove replication from this project?' });
+  await expect(remove).toContainText("The project's own memories, rules and skills stay.");
+  await remove.getByRole('button', { name: 'Remove replication' }).click();
+  await expect(node).toContainText('Replication is not set up for this project.');
+  expect(existsSync(settingsFile)).toBe(false);
+  expect(await service(running)).toBeNull();
+  // Neither credential reached a process log.
+  for (const log of ['AX_E2E_REMOTE_LOG', 'AX_E2E_ADMIN_LOG']) {
+    const text = readFileSync(env(log), 'utf8');
+    expect(text).not.toContain(token);
+    expect(text).not.toContain(controlKey);
+  }
+});
+
 test('E6, E9: every operation asks first, runs on the environment, and its new code is found there only', async ({ page }) => {
   // New code appears in the alpha project on the server.
   writeFileSync(join(ALPHA_DIR, 'added.rs'), 'pub fn added_while_testing() -> u32 { 7 }\n');

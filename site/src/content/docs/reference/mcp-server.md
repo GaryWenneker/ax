@@ -79,6 +79,7 @@ Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror hig
 | `ax_settings` | Read or change the project settings an admin manages. `action: "get"` (default) returns every value with its schema (type, allowed values, default, group). `action: "set"` with `values` changes only the keys it names. One invalid value fails the whole call and nothing is written. Keys: `ui.verbose_mcp`, `context.budgetTokens`, `ui.timezone`, `reviews.commentLanguage`, `ship.target_branch`, `quality_gate.tests.runner`, `quality_gate.index_mode`, `remote.provider` and `remote.azure_devops.org`, `.project`, `.repo_id`, `.token_env`. The token setting holds the name of an environment variable, never the token. |
 | `ax_access` | Remote MCP only. Manage who may use this Ax machine: members and roles, client applications and scopes, client tokens, and replication nodes (see [Access](#access-ax_access)) |
 | `ax_api_keys` | Remote MCP only. The API keys of the server for the project of the connection: list, create, change grants, remove (see [API keys](#api-keys-ax_api_keys)) |
+| `ax_replication` | Remote MCP only, full build only. Set this Ax up as a replication Primary or Replica for the project of the connection (see [Replication setup](#replication-setup-ax_replication)) |
 
 `ax_sync` is **not** in this list — it is advertised by default, because `prefer-mcp-ops` requires agents to call it after edits rather than running `ax sync` in a shell.
 
@@ -98,7 +99,7 @@ ax_settings({ "action": "set", "values": { "ship.target_branch": "main", "review
 
 ### Management tools over remote MCP
 
-The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_access` and `ax_api_keys`, whatever `AX_MCP_TOOLS` is set to. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
+The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_access` and `ax_api_keys`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
 
 ## Policy tools
 
@@ -169,6 +170,42 @@ ax_memory_manage({ "action": "list", "kind": "decision", "enabled": true, "limit
 ax_memory_manage({ "action": "get", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff" })
 ax_memory_manage({ "action": "update", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff", "title": "Use WAL mode", "tags": ["sqlite"] })
 ax_memory_manage({ "action": "forget", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff" })
+```
+
+### Replication setup: `ax_replication`
+
+`ax_replication` sets the Ax on the server machine up as a replication Primary or Replica for **the project of the connection**, and starts, stops and removes that service. It runs the same setup as **Settings → Replication** in the Command Center, and both control the same service: one started here shows as running there and can be stopped there, and the other way round.
+
+It exists only on a remote MCP server that can run the service: a full build of `ax`. The headless build does not list it.
+
+It is offered to a credential with the project admin grant, and to a client token (`axc_…`) that carries `admin:nodes`.
+
+| `action` | Arguments | Result |
+|---|---|---|
+| `status` (default) | | `settings` (role, cluster, node and project id, Primary address, port, advertised address; `null` when not set up), `running`, `active_replicas`, `sync`, `runtime_error`, the counts of memories, rules and skills, and `can` (what this credential may do) |
+| `interfaces` | | The private network interfaces of the machine |
+| `discover` | `cluster_id` (optional) | Primaries that answer on the machine's local network within about 12 seconds. Finding one grants no trust |
+| `start` | `role` (`primary` or `replica`), `port` (1024 or higher; `0` or absent picks a free one), `advertise`, `cluster_id`, `project_id`; for a replica also `primary_url` and `token` | Saves the settings and starts the service. A new Primary's generated credential is in `credential.token`, **once** |
+| `stop` | | Stops the service. Settings and credential are kept, and it is not started again automatically |
+| `credential` | | `credential.token`: the replication credential of this node |
+| `remove` | | Stops the service and deletes its settings and stored credential. The project's own data stays |
+
+Rules the server enforces:
+
+- **`credential`, and `start` with `role: "replica"`, need the admin grant.** A client token with only `admin:nodes` gets the other actions, including `start` as a Primary; a credential generated for it is not returned (`credential_withheld: true`) and can be read with an admin credential.
+- The checks of the Command Center apply unchanged: an advertised address must be a private interface of that machine with the service port, a Primary address must be an allowed origin, a replica enrolls at the Primary before anything is saved, a running service must be stopped before it is set up differently, and an occupied port is refused without touching what runs there.
+- One change at a time. While the Command Center or another call changes replication, a change is refused with "Replication is being changed by another Ax process; retry shortly".
+- `start`, `stop` and `remove` run to their end on the server also when the request is cancelled or times out.
+- A credential is only in `credential.token` of that one answer, never in the text part, a later answer, the call log or the audit. The Primary's credential given to `start` is never returned. The local control credential is never returned.
+- `start`, `stop`, `remove`, `credential` and every refusal for a missing admin grant are written to the audit table with who did it.
+- When the remote MCP server starts, it starts the saved and enabled replication service of each of its projects again, as `ax web` does.
+
+```text
+ax_replication({})
+ax_replication({ "action": "start", "role": "primary" })
+ax_replication({ "action": "start", "role": "replica", "primary_url": "https://ax.example.com", "token": "<the Primary's credential>" })
+ax_replication({ "action": "credential" })
+ax_replication({ "action": "stop" })
 ```
 
 ### API keys: `ax_api_keys`
