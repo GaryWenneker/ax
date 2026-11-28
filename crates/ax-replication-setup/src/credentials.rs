@@ -20,6 +20,22 @@ fn entry(root: &Path, node_id: &str) -> Result<keyring::Entry, String> {
         .map_err(|_| "OS credential store unavailable".into())
 }
 
+/// Whether the OS credential store can be used at all, without storing
+/// anything: reading an entry that does not exist must say "no entry".
+pub fn usable(root: &Path) -> Result<(), String> {
+    usable_entry(&entry(root, "availability-check")?)
+}
+
+fn usable_entry(entry: &keyring::Entry) -> Result<(), String> {
+    match entry.get_password() {
+        Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err(
+            "The OS credential store on this machine cannot be used, so replication cannot be set up here"
+                .into(),
+        ),
+    }
+}
+
 pub fn load(root: &Path, node_id: &str) -> Result<Credentials, String> {
     let text = entry(root, node_id)?.get_password().map_err(|_| {
         "Replication credential unavailable; unlock the OS credential store or reconnect"
@@ -89,5 +105,17 @@ mod tests {
         assert_eq!(saved.token, credentials.token);
         entry.delete_credential().unwrap();
         assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+    }
+    #[test]
+    fn a_store_that_cannot_be_read_is_reported_before_anything_is_stored() {
+        let entry =
+            keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        // Nothing stored yet: usable.
+        assert_eq!(usable_entry(&entry), Ok(()));
+        let mock: &keyring::mock::MockCredential = entry.get_credential().downcast_ref().unwrap();
+        mock.set_error(keyring::Error::NoStorageAccess("locked".into()));
+        assert!(usable_entry(&entry).unwrap_err().contains("cannot be used"));
+        entry.set_password("x").unwrap();
+        assert_eq!(usable_entry(&entry), Ok(()));
     }
 }

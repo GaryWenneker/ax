@@ -30,6 +30,18 @@ pub struct ManagedNode {
     root: Option<PathBuf>,
     credential: Option<String>,
     control: Option<String>,
+    /// The Ax executable to run instead of this process's own. For tests.
+    executable: Option<PathBuf>,
+}
+
+impl ManagedNode {
+    /// Runs `executable` as the service instead of this process's own executable.
+    pub fn with_executable(executable: PathBuf) -> Self {
+        Self {
+            executable: Some(executable),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -98,6 +110,32 @@ fn read_saved(root: &Path) -> Result<Option<SavedNode>, String> {
         }
     }
 }
+/// The saved settings without anything about this machine: no path, no
+/// name of an environment variable, no credential. `None` when not set up.
+pub fn saved_summary(root: &Path) -> Result<Option<serde_json::Value>, String> {
+    Ok(read_saved(root)?.map(|saved| {
+        serde_json::json!({
+            "role": saved.config.role,
+            "cluster_id": saved.config.cluster_id,
+            "node_id": saved.config.node_id,
+            "project_id": saved.config.projects.first().map(|p| p.id.clone()),
+            "primary_url": saved.config.primary_url,
+            "port": saved.port,
+            "advertise": saved.advertise,
+            "enabled": saved.enabled,
+        })
+    }))
+}
+
+/// True when both credentials come from the environment, so the OS credential
+/// store is not used.
+pub fn credentials_from_environment() -> bool {
+    matches!(
+        (std::env::var(TOKEN_ENV), std::env::var(CONTROL_ENV)),
+        (Ok(token), Ok(control)) if valid_token(&token) && valid_token(&control)
+    )
+}
+
 fn write_saved(root: &Path, saved: &SavedNode) -> Result<(), String> {
     let mut file = tempfile::NamedTempFile::new_in(root.join(".ax"))
         .map_err(|_| "Cannot stage node settings")?;
@@ -179,7 +217,8 @@ fn valid_token(token: &str) -> bool {
             .bytes()
             .any(|c| c.is_ascii_whitespace() || c.is_ascii_control())
 }
-fn executable() -> Result<PathBuf, String> {
+/// The Ax executable the service runs as: this process, when it is `ax`.
+pub fn executable() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|_| "Cannot locate Ax executable")?;
     if exe.file_stem().and_then(|v| v.to_str()) != Some("ax") {
         return Err("Node setup requires Command Center started by the Ax CLI".into());
@@ -368,9 +407,10 @@ fn node_command(
     root: &Path,
     saved: &SavedNode,
     credentials: &Credentials,
+    exe: &Path,
 ) -> Result<Command, String> {
     let runtime = runtime_config(root, &saved.config)?;
-    let mut command = Command::new(executable()?);
+    let mut command = Command::new(exe);
     command
         .args(["server", "run", "--config"])
         .arg(runtime)
@@ -427,6 +467,11 @@ async fn wait_ready(child: &mut Child, saved: &SavedNode, credentials: &Credenti
 /// Reuse or start the saved service when web/MCP starts. Child lifetime is
 /// independent of IDE refreshes, with authenticated local stop from Settings.
 pub async fn auto_start(root: &Path) -> Result<(), String> {
+    auto_start_with(root, None).await
+}
+
+/// `auto_start`, running `executable` when one is given. For tests.
+pub async fn auto_start_with(root: &Path, executable: Option<&Path>) -> Result<(), String> {
     let Some(saved) = read_saved(root)? else {
         return Ok(());
     };
@@ -442,7 +487,11 @@ pub async fn auto_start(root: &Path) -> Result<(), String> {
     let probe = tokio::net::TcpListener::bind(("127.0.0.1", saved.port))
         .await
         .map_err(|_| "Replication service port is already in use")?;
-    let mut command = node_command(root, &saved, &credentials)?;
+    let exe = match executable {
+        Some(path) => path.to_owned(),
+        None => self::executable()?,
+    };
+    let mut command = node_command(root, &saved, &credentials, &exe)?;
     drop(probe);
     let mut child = command
         .spawn()
@@ -625,7 +674,7 @@ pub async fn start(
         Ok(saved) => saved,
         Err(error) => return Err(fail(StatusCode::BAD_REQUEST, &error)),
     };
-    let exe = match executable() {
+    let exe = match managed.executable.clone().map_or_else(executable, Ok) {
         Ok(v) => v,
         Err(e) => return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, &e)),
     };
@@ -680,7 +729,7 @@ pub async fn start(
             return Err(fail(StatusCode::BAD_REQUEST, "Primary connection failed. Check its URL, cluster, project ID and replication credential; both nodes must support preserve-and-exchange. Existing local data and previous settings were kept."));
         }
     }
-    let mut command = match node_command(&root, &saved, &credentials) {
+    let mut command = match node_command(&root, &saved, &credentials, &exe) {
         Ok(command) => command,
         Err(error) => return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, &error)),
     };

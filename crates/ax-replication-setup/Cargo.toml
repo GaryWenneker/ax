@@ -21,5 +21,21 @@ sha2 = "0.10"
 hex = "0.4"
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
+[features]
+## Builds the stand-in service the tests of this crate start. Never enabled in a release.
+test-fake-node = []
+
+[[bin]]
+name = "ax-replication-fake-node"
+path = "src/bin/fake_node.rs"
+required-features = ["test-fake-node"]
+test = false
+
 [dev-dependencies]
 tempfile = "3"
+ax-global-db = { workspace = true }
+fs2 = { workspace = true }
+
+[[test]]
+name = "tool"
+required-features = ["test-fake-node"]

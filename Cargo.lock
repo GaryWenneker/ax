@@ -1046,6 +1046,7 @@ name = "ax-replication-setup"
 version = "10.1.2"
 dependencies = [
  "ax-db",
+ "ax-global-db",
  "clap",
  "fs2",
  "hex",
