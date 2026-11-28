@@ -1,6 +1,9 @@
-// The halftone dot grid behind the website: accent dots that breathe with slow
-// interference waves. The same grid as ax-admin (crates/ax-admin/web-ui/src/gridBackdrop.ts),
-// kept apart so the site does not depend on the admin's code. No ring, no other effects.
+// The halftone dot grid behind the website, the same field as the ax deck
+// (https://ax-deck.netlify.app): a round halo of accent dots around one focus
+// point, rippled by three slow interference waves. Only the dot grid; the deck's
+// violet silk ring is not part of the website.
+
+export type GridVariant = 'hero' | 'page';
 
 export interface Grid {
   spacing: number;
@@ -8,24 +11,39 @@ export interface Grid {
   rows: Float32Array;
   /** Base weight per dot, row by row. */
   base: Float32Array;
+  /** Largest dot radius. */
+  rmax: number;
+}
+
+/** Strength of the field: full on the homepage, quieter behind the docs (as on the deck's inner slides). */
+export const STRENGTH: Record<GridVariant, number> = { hero: 1, page: 0.45 };
+
+/** Dot opacity for a strength, as on the deck. */
+export function gridAlpha(k: number): number {
+  return 0.09 + 0.2 * k;
 }
 
 /**
- * Grid weight: strongest toward the right edge, calm on the left. On tall
- * (portrait) screens the grid gathers in the top-right corner.
+ * Focus of the halo, as fractions of the viewport. Landscape: right of centre, as
+ * on the deck. Portrait (phones): the upper right, so the copy below stays calm.
  */
-export function gridWeight(fx: number, fy: number, aspect: number): number {
-  if (aspect < 1) {
-    const dx = fx - 0.95;
-    const dy = ((fy - 0.08) / aspect) * 0.55;
-    return 1 - Math.sqrt(dx * dx + dy * dy) * 2;
-  }
-  const dx = (fx - 0.86) * aspect;
-  const dy = fy - 0.45;
-  return 1 - Math.sqrt(dx * dx + dy * dy) * 1.05;
+export function gridFocus(aspect: number): { fx: number; fy: number } {
+  return aspect >= 1 ? { fx: 0.78, fy: 0.5 } : { fx: 0.78, fy: 0.24 };
 }
 
-export function buildGrid(w: number, h: number): Grid {
+/**
+ * Base weight of the dot at (x, y) pixels: 1 at the focus, falling off over two
+ * thirds of the short side. On a landscape screen this is exactly the deck's field;
+ * measuring against the short side keeps the halo round and in proportion on a phone.
+ */
+export function gridWeight(x: number, y: number, w: number, h: number): number {
+  const { fx, fy } = gridFocus(w / h);
+  const dx = x - fx * w;
+  const dy = y - fy * h;
+  return 1 - (1.5 * Math.sqrt(dx * dx + dy * dy)) / Math.min(w, h);
+}
+
+export function buildGrid(w: number, h: number, k = 1): Grid {
   const spacing = Math.max(14, Math.round(w / 96));
   const nx = Math.ceil(w / spacing);
   const ny = Math.ceil(h / spacing);
@@ -34,11 +52,10 @@ export function buildGrid(w: number, h: number): Grid {
   for (let i = 0; i < nx; i++) cols[i] = spacing / 2 + i * spacing;
   for (let j = 0; j < ny; j++) rows[j] = spacing / 2 + j * spacing;
   const base = new Float32Array(nx * ny);
-  const aspect = w / h;
   for (let j = 0; j < ny; j++) {
-    for (let i = 0; i < nx; i++) base[j * nx + i] = gridWeight((cols[i] ?? 0) / w, (rows[j] ?? 0) / h, aspect);
+    for (let i = 0; i < nx; i++) base[j * nx + i] = gridWeight(cols[i] ?? 0, rows[j] ?? 0, w, h);
   }
-  return { spacing, cols, rows, base };
+  return { spacing, cols, rows, base, rmax: spacing * 0.4 * (0.55 + 0.45 * k) };
 }
 
 /**
@@ -47,7 +64,7 @@ export function buildGrid(w: number, h: number): Grid {
  * expanded so every term is one value per column or row.
  */
 export function dotRadii(grid: Grid, t: number, out?: Float32Array): Float32Array {
-  const { cols, rows, base, spacing } = grid;
+  const { cols, rows, base, rmax } = grid;
   const nx = cols.length;
   const ny = rows.length;
   const radii = out && out.length === nx * ny ? out : new Float32Array(nx * ny);
@@ -60,7 +77,6 @@ export function dotRadii(grid: Grid, t: number, out?: Float32Array): Float32Arra
     ex[i] = Math.sin(x * 0.007 + t * 0.3);
     cx[i] = Math.cos(x * 0.007 + t * 0.3);
   }
-  const rmax = spacing * 0.38;
   for (let j = 0; j < ny; j++) {
     const y = rows[j] ?? 0;
     const sy = Math.sin(y * 0.014 - t * 0.45);
@@ -75,12 +91,26 @@ export function dotRadii(grid: Grid, t: number, out?: Float32Array): Float32Arra
   return radii;
 }
 
+/**
+ * Canvas height for a viewport. Phones grow and shrink the viewport while the
+ * browser toolbar slides in and out during scrolling; the canvas keeps the tallest
+ * height seen at this width, so scrolling never rebuilds or stretches the grid.
+ */
+export function stableHeight(width: number, height: number, prev: { width: number; height: number }): number {
+  return width === prev.width ? Math.max(height, prev.height) : height;
+}
+
+/** Frame pacing: 60 redraws a second; a device that cannot keep up drops to 30. */
+export const FRAME_MS = { smooth: 1000 / 60, steady: 1000 / 30 };
+/** Average frame time (ms) over a window above which the device drops to 30 redraws a second. */
+export const SLOW_FRAME_MS = 23;
+
 const TAU = Math.PI * 2;
-/** The grid breathes slowly; 30 redraws a second is plenty. */
-const FRAME_MS = 1000 / 30;
+/** The deck starts its clock at 8 s; so does the website, so both open on the same pattern. */
+const T0 = 8;
 
 /**
- * Draws the grid on the canvas inside `root` and keeps it breathing. Decorative only:
+ * Draws the grid on the canvas inside `root` and keeps it moving. Decorative only:
  * it stands still with reduced motion and pauses while the tab is hidden.
  * Returns a function that stops it.
  */
@@ -88,22 +118,28 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   const el = root.querySelector('canvas');
   const ctx = el?.getContext('2d');
   if (!el || !ctx) return () => {};
+  const k = STRENGTH[root.dataset.axVariant === 'page' ? 'page' : 'hero'];
+  const alpha = gridAlpha(k);
   const readColor = () => getComputedStyle(el).color || '#88c0d0';
   let color = readColor();
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let grid = buildGrid(1, 1);
+  let grid = buildGrid(1, 1, k);
   let radii: Float32Array = new Float32Array(0);
-  let w = 1;
-  let h = 1;
+  let size = { width: 0, height: 0 };
+  let frameMs = FRAME_MS.smooth;
   let frame = 0;
   let last = -Infinity;
+  let slowSum = 0;
+  let slowCount = 0;
   const start = performance.now();
+  const clock = (now: number) => (reduce.matches ? T0 : T0 + (now - start) / 1000);
 
   const draw = (t: number) => {
+    const { width: w, height: h } = size;
     radii = dotRadii(grid, t, radii);
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = color;
-    ctx.globalAlpha = 0.26;
+    ctx.globalAlpha = alpha;
     ctx.beginPath();
     const nx = grid.cols.length;
     for (let j = 0; j < grid.rows.length; j++) {
@@ -120,16 +156,19 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   };
 
   const resize = () => {
-    w = Math.max(1, window.innerWidth);
-    h = Math.max(1, window.innerHeight);
-    // Round dots stay crisp at 1–1.5×.
-    const scale = Math.max(1, Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(3e6 / (w * h))));
-    el.width = Math.ceil(w * scale);
-    el.height = Math.ceil(h * scale);
+    const width = Math.max(1, window.innerWidth);
+    const height = stableHeight(width, Math.max(1, window.innerHeight), size);
+    if (width === size.width && height === size.height) return;
+    size = { width, height };
+    // Round dots stay crisp at 1–1.5×; large screens stay within the deck's pixel budget.
+    const scale = Math.max(1, Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(2.2e6 / (width * height))));
+    el.width = Math.ceil(width * scale);
+    el.height = Math.ceil(height * scale);
+    el.style.height = `${height}px`;
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    grid = buildGrid(w, h);
+    grid = buildGrid(width, height, k);
     color = readColor();
-    draw((performance.now() - start) / 1000);
+    draw(clock(performance.now()));
   };
 
   const schedule = () => {
@@ -137,9 +176,19 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   };
   const loop = (now: number) => {
     frame = 0;
-    if (now - last >= FRAME_MS) {
+    const dt = now - last;
+    // Allow 1 ms of jitter so a 60 Hz display does not skip every other frame.
+    if (dt >= frameMs - 1) {
+      if (frameMs === FRAME_MS.smooth && dt < 250) {
+        slowSum += dt;
+        if (++slowCount >= 45) {
+          if (slowSum / slowCount > SLOW_FRAME_MS) frameMs = FRAME_MS.steady;
+          slowSum = 0;
+          slowCount = 0;
+        }
+      }
       last = now;
-      draw((now - start) / 1000);
+      draw(clock(now));
     }
     schedule();
   };
@@ -149,6 +198,8 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   };
   const onChange = () => {
     stop();
+    last = -Infinity;
+    if (reduce.matches) draw(T0);
     schedule();
   };
 

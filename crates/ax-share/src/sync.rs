@@ -6,7 +6,7 @@ use ax_memory::sync::import_shared;
 use ax_policy::{export_pack, import_pack_with_origin, index_policy, open_rw_pool};
 use sqlx::SqlitePool;
 
-use crate::config::{load_share_config, load_share_config_for_sync, ShareConfig, ShareProvider};
+use crate::config::{load_share_config, ShareConfig, ShareProvider};
 use crate::paths::share_cache_dir;
 use crate::providers::{self, cancel, github, gitlab_api, onedrive};
 use crate::status::{now_secs, save_status, ShareSyncStatus};
@@ -32,10 +32,11 @@ pub async fn run_sync(
     // slow Secret Service over D-Bus), so it is read off the runtime thread.
     let config = {
         let root = project_root.to_path_buf();
-        tokio::task::spawn_blocking(move || load_share_config_for_sync(&root))
+        tokio::task::spawn_blocking(move || load_share_config(&root))
             .await
             .map_err(|e| format!("load share config: {e}"))?
     };
+    require_readable_token(&config)?;
     let mut status = ShareSyncStatus {
         provider: Some(config.provider.as_str().to_string()),
         ..Default::default()
@@ -157,7 +158,19 @@ async fn push_to_remote(
     Ok(())
 }
 
-/// The share config as shown to API clients: `github.hasToken` tells whether
+/// Fails a git sync while the credential store refuses to read the API token:
+/// running without it would switch the transport to plain git.
+fn require_readable_token(config: &ShareConfig) -> Result<(), String> {
+    if config.provider == ShareProvider::Github && config.github.token_unreadable {
+        return Err(
+            "Cannot read the git API token from the OS credential store; unlock it and try again"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// The share config as shown to API clients: `github.tokenSet` tells whether
 /// a git API token is stored; the token itself is never included. Read-only,
 /// but it reads the credential store, which can block: async callers run it
 /// on a blocking thread.
@@ -390,5 +403,28 @@ mod run_dir_tests {
             "a live run was swept"
         );
         assert!(unrelated.is_dir());
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+
+    #[test]
+    fn a_git_sync_fails_while_the_token_cannot_be_read() {
+        let mut config = ShareConfig {
+            provider: ShareProvider::Github,
+            ..Default::default()
+        };
+        assert!(require_readable_token(&config).is_ok());
+        config.github.token_unreadable = true;
+        let err = require_readable_token(&config).expect_err("must not sync without the token");
+        assert!(
+            err.contains("credential store"),
+            "the error does not name the credential store"
+        );
+        // OneDrive does not use the git token.
+        config.provider = ShareProvider::Onedrive;
+        assert!(require_readable_token(&config).is_ok());
     }
 }

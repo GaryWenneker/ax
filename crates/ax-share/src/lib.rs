@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod paths;
 pub mod providers;
+pub mod secret;
 pub mod status;
 pub mod sync;
 
@@ -11,10 +12,9 @@ pub use auth::microsoft::{
     write_ms_client_id_to_config, DeviceFlowStart, MicrosoftAuthStatus, MicrosoftTokenStore,
 };
 pub use config::{
-    git_token_store_path, load_share_config, load_share_config_for_sync, load_share_config_in,
-    migrate_share_token_in, project_config_path, vault_key, write_project_share_config,
-    write_project_share_config_in, GithubShareConfig, KeyringVault, OneDriveShareConfig,
-    ShareConfig, ShareContentConfig, ShareImportMode, ShareProvider, TokenVault,
+    git_token_store_path, load_share_config, load_share_config_with, project_config_path,
+    write_project_share_config, write_project_share_config_with, GithubShareConfig,
+    OneDriveShareConfig, ShareConfig, ShareContentConfig, ShareImportMode, ShareProvider,
     DEFAULT_ONEDRIVE_SHARE_URL,
 };
 pub use status::{
