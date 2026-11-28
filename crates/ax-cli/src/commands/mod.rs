@@ -86,12 +86,7 @@ pub fn resolve_target_dir(path: Option<String>) -> PathBuf {
     path.map(PathBuf::from).unwrap_or_else(current_dir)
 }
 
-/// The project a command works on: `path` as given; otherwise the nearest ancestor of the
-/// current directory that holds an initialized project (`.ax/ax.db`), never `$HOME` (whose
-/// `.ax` is the global ax folder). With no such ancestor it is the current directory, so
-/// the command reports "project not initialized" as before. Every command that reads or
-/// updates an existing project and every hook use this one rule, which matches the MCP
-/// server.
+/// Process exit status requested by [`exit_with_status`].
 static EXIT_STATUS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// Make the process exit with `code` once the command has finished.
@@ -109,6 +104,12 @@ pub fn pending_exit_status() -> i32 {
     EXIT_STATUS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// The project a command works on: `path` as given; otherwise the nearest ancestor of the
+/// current directory that holds an initialized project (`.ax/ax.db`), never `$HOME` (whose
+/// `.ax` is the global ax folder). With no such ancestor it is the current directory, so
+/// the command reports "project not initialized" as before. Every command that reads or
+/// updates an existing project and every hook use this one rule, which matches the MCP
+/// server.
 pub fn resolve_project_root(path: Option<String>) -> PathBuf {
     match path {
         Some(path) => PathBuf::from(path),
