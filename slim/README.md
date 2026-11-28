@@ -1,6 +1,6 @@
-# ax slim — headless build
+# Headless ax (the slim build)
 
-The headless build is ax going forward: the CLI and the MCP server, without a
+Headless ax is ax going forward: the CLI and the MCP server, without a
 built-in interface. It runs on Linux, macOS and Windows, in WSL2, and in
 sandboxes and containers (Vercel Sandbox, Azure Container Apps, CI runners). It
 is not a fork: it is `crates/ax-cli` built with
@@ -19,7 +19,7 @@ is being phased out.
 ## Install
 
 Releases from v10.1.1 on publish `ax-slim-linux-x64.tar.gz` and
-`ax-slim-linux-arm64.tar.gz`; releases after v10.1.2 add
+`ax-slim-linux-arm64.tar.gz`; releases from v10.1.3 add
 `ax-slim-darwin-arm64.tar.gz`, `ax-slim-darwin-x64.tar.gz`,
 `ax-slim-win32-x64.zip` and `ax-slim-win32-arm64.zip` (all in `SHA256SUMS`). Every release also publishes the images
 `ghcr.io/garywenneker/ax-slim:<version>` (distroless) and
@@ -320,7 +320,7 @@ sandbox exec -w /vercel/proj ax-test -- bash -c "time ax init . && ax status"
 
 Point the agent's MCP configuration at `ax serve --mcp` (stdio), started in
 the project directory. `sandbox remove ax-test` deletes the sandbox. The guide
-on the website (Guides → Headless build) has the full walkthrough,
+on the website (Guides → Headless ax) has the full walkthrough,
 including an MCP check and the SDK call.
 
 ### Hosted remote MCP server (Azure, Render, Koyeb)
@@ -349,7 +349,7 @@ docker run --rm -p 8080:8080 -e AX_REPO_URL=https://github.com/<owner>/<repo> -e
 
 ### Azure Container Apps
 
-**One click:** the website's guide (Guides → Headless build) has a
+**One click:** the website's guide (Guides → Headless ax) has a
 *Deploy to Azure* button. It opens `slim/azure/azuredeploy.json` in the Azure
 portal; the site serves a copy at `/deploy/azure-slim.json` whose `axVersion`
 default is the newest release (`site/scripts/write-azure-template.mjs`, run by
@@ -377,7 +377,7 @@ az containerapp job logs show --name ax-index --resource-group my-rg --container
 
 ## Interface
 
-The headless build has no `ax web`. `ax-admin` is a separate application with the
+Headless ax has no `ax web`. `ax-admin` is a separate application with the
 Command Center look that connects to `ax mcp remote serve` and to nothing else.
 It runs on your own computer, has its own installer and needs no `ax` there:
 

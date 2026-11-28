@@ -124,7 +124,7 @@ A turn older than 90 days leaves the hot set. It is not deleted. Preflight does 
 
 ax also keeps decisions, bug fixes, architecture notes, and conventions that agents should not re-discover from scratch. Memories live in `.ax/ax.db`, work fully offline, and the current tier is what preflight may inject.
 
-The full ax, which is being phased out, also serves memories, rules, and skills as a WebDAV drive that Obsidian can open; see [Obsidian Vault](/guides/obsidian-vault/). The headless build has no such drive.
+The full ax, which is being phased out, also serves memories, rules, and skills as a WebDAV drive that Obsidian can open; see [Obsidian Vault](/guides/obsidian-vault/). Headless ax has no such drive.
 
 ## Why Memory matters
 
@@ -431,7 +431,7 @@ The full ax, which is being phased out, also has a Memory page in its Command Ce
 
 A `doc` memory is a file imported from a folder on disk: one per `.md`, `.markdown`, or `.txt` file, tagged `folder:<name>`, with source `folder`. `ax_recall` and `ax recall` find them. Like turns, they are left out of preflight's memory titles and the git-shared memory export.
 
-Adding a folder and syncing it is done in the Command Center of the full ax, which is being phased out. The headless build has no command or MCP tool for it. See [Obsidian vault → Folders](/guides/obsidian-vault/#folders).
+Adding a folder and syncing it is done in the Command Center of the full ax, which is being phased out. Headless ax has no command or MCP tool for it. See [Obsidian vault → Folders](/guides/obsidian-vault/#folders).
 
 ## Project boundaries and linked context
 

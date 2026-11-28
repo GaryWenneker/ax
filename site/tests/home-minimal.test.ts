@@ -171,11 +171,12 @@ test('homepage installer leads with headless ax as Ax, then the admin app and th
   // Menu order: ax (the headless build) first, the full ax last.
   assert.deepEqual(Object.keys(installProducts), ['slim', 'admin', 'ax']);
   assert.equal(defaultProduct, 'slim');
-  assert.equal(installProducts.slim.label, 'Ax');
+  assert.equal(installProducts.slim.label, 'Headless ax');
   assert.equal(installProducts.admin.label, 'Admin app');
   assert.equal(installProducts.ax.label, 'Full ax (phasing out)');
   assert.match(installProducts.ax.help, /phased out/);
-  assert.doesNotMatch(installProducts.slim.label + installProducts.slim.help, /headless/i);
+  // The product is called headless ax on every platform, not headless Linux.
+  assert.doesNotMatch(installProducts.slim.label, /linux/i);
   assert.deepEqual(installProducts.ax.platforms, ['macos', 'linux', 'windows', 'wsl2']);
   assert.deepEqual(installProducts.slim.platforms, ['macos', 'linux', 'windows', 'wsl2']);
   assert.deepEqual(installProducts.admin.platforms, ['macos', 'linux', 'windows']);

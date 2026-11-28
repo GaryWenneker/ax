@@ -11,11 +11,11 @@ This page describes the CLI of the headless ax: the CLI and the MCP server, with
 
 ## Which build has which command
 
-There are two builds of `ax`. The headless build has the CLI and the MCP server. The full ax adds the Command Center, the desktop client and self-update. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). The headless build is released for Linux, macOS, Windows and WSL2 ([Headless build](/guides/headless-linux/)); the CLI and MCP server of the full ax are the same commands.
+There are two builds of `ax`. Headless ax has the CLI and the MCP server. The full ax adds the Command Center, the desktop client and self-update. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS, Windows and WSL2 ([Headless ax](/guides/headless-ax/)); the CLI and MCP server of the full ax are the same commands.
 
 Every command on this page is in both builds, except these:
 
-| Command | In the headless build |
+| Command | In headless ax |
 |---|---|
 | [`ax web`](#ax-web-path) | Exits with a message that it is not part of this build |
 | [`ax share`](#ax-share-path) | Exits with a message that it is not part of this build |
@@ -915,7 +915,7 @@ git diff --name-only main | ax affected --stdin
 
 ### `ax ship [path]`
 
-Git-aware quality gate and draft PRs. The MCP tool `ax_ship` runs the same evaluation (`mode`: `evaluate` or `ci`). `--watch`, with `--port` and `--open`, starts the dashboard of the full ax and is not in the headless build; see [Which build has which command](#which-build-has-which-command).
+Git-aware quality gate and draft PRs. The MCP tool `ax_ship` runs the same evaluation (`mode`: `evaluate` or `ci`). `--watch`, with `--port` and `--open`, starts the dashboard of the full ax and is not in headless ax; see [Which build has which command](#which-build-has-which-command).
 
 | Argument / flag | Type | Default | Description |
 |---|---|---|---|
@@ -950,7 +950,7 @@ Example workflows:
 
 ### `ax share [path]`
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Share Command Center on the LAN with a bearer token (read-only session).
 
@@ -1059,9 +1059,9 @@ ax --version
 
 ### `ax upgrade [version]`
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
-To upgrade a headless build, run its installer again or pull a newer image; see [Headless build](/guides/headless-linux/#install).
+To upgrade headless ax, run its installer again or pull a newer image; see [Headless ax](/guides/headless-ax/#install).
 
 Self-update from GitHub Releases, with [getax.wenneker.io/releases](https://getax.wenneker.io/releases/latest.txt) as the fallback. Non-interactive — no confirmation prompt.
 
@@ -1375,13 +1375,13 @@ ax neural export --out neural-feedback.json
 
 ## Web UI
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
-For a visual interface next to the headless build, use [`ax-admin`](#ax-admin).
+For a visual interface next to headless ax, use [`ax-admin`](#ax-admin).
 
 ### `ax web [path]`
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Local web UI — graph browser, policy editor, token usage dashboard, Command Center tab.
 
@@ -1406,7 +1406,7 @@ ax web ./my-repo --port 8080 --open
 
 ### `ax desktop [path]`
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Native wgpu Command Center (egui/eframe). Embeds `ax-web` in-process — same `/api` as the browser UI, no browser required. See [Desktop Client](/guides/desktop-client/).
 
@@ -1427,7 +1427,7 @@ ax desktop ./my-repo --port 17070 --bind 127.0.0.1
 
 ### Desktop client binary (`ax-desktop`)
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Standalone binary from `crates/ax-desktop-client` (same UI as `ax desktop`):
 
@@ -2064,7 +2064,7 @@ A stale `basedOn` on `ax spec-revise` or `ax spec-amend` comes back as an error 
 ax spec-approve '{"projectId":"ax","artifactKind":"plan","artifactId":"ledger","version":1,"reason":"Ready to build."}'
 ```
 
-The Command Center of the full ax serves the same operations over HTTP. The headless build has no such routes; use the CLI commands.
+The Command Center of the full ax serves the same operations over HTTP. Headless ax has no such routes; use the CLI commands.
 
 | Route (full ax only) | CLI |
 |---|---|
@@ -2166,7 +2166,7 @@ ax-admin version
 
 ## `ax server sync`, `apply` and `run`
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 An enrolled Replica contributes native and locally edited knowledge to the configured Primary and receives the combined cluster snapshot. Empty peers and omitted records cannot delete existing local data. Conflicting origins use separate IDs; prior accepted revisions remain retained. Both nodes must support protocol 3. Full graph, indexed source, logs and project-scoped conversation history travel in verified chunks alongside the knowledge exchange.
 

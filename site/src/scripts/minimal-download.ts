@@ -23,7 +23,7 @@ export const defaultProduct: Product = 'slim';
 /** What the homepage installer offers, in menu order; platforms are in menu order too. */
 export const installProducts: Record<Product, { label: string; platforms: InstallOS[]; guide: string; help: string }> = {
   slim: {
-    label: 'Ax',
+    label: 'Headless ax',
     platforms: ['macos', 'linux', 'windows', 'wsl2'],
     guide: '/getting-started/installation/',
     help: 'Ax, the CLI and MCP server, for macOS, Linux, Windows and WSL2. The installer selects the correct CPU architecture.',

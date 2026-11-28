@@ -39,7 +39,7 @@ You've got ax installed and a graph built. Here's where to go next.
 
 ## Running and deploying
 
-- [Headless build](/guides/headless-linux/) — the build without a built-in interface, for Linux, macOS, Windows and WSL2, and for servers, sandboxes, containers and CI.
+- [Headless ax](/guides/headless-ax/) — the build without a built-in interface, for Linux, macOS, Windows and WSL2, and for servers, sandboxes, containers and CI.
 - [Remote MCP](/guides/remote-mcp/) — `ax mcp remote serve`: authenticated HTTPS access for agents on other machines and for `ax-admin`.
 
 ## Reference

@@ -5,7 +5,7 @@ description: Serve an Ax project over authenticated HTTPS, so that ax-admin, Cha
 
 Remote MCP exposes Ax's existing context tools through an authenticated HTTP endpoint. Ax can run on a server, in a container or on your own computer while ChatGPT, an IDE or [ax-admin](/guides/remote-admin/) on another computer retrieves its rules, graph, memories and working context. The remote connection uses the same [Smart Output](/guides/smart-output/) dispatcher as local stdio.
 
-`ax mcp remote serve` is part of the [headless build](/guides/headless-linux/). A server is set up with a configuration file; see [Configure the server](#configure-the-server). A client gets in with an API key or with a browser sign-in at an external OAuth provider. For a ready-made server for one repository, see [Deploy to the cloud](/guides/headless-linux/#deploy-to-the-cloud).
+`ax mcp remote serve` is part of [headless ax](/guides/headless-ax/). A server is set up with a configuration file; see [Configure the server](#configure-the-server). A client gets in with an API key or with a browser sign-in at an external OAuth provider. For a ready-made server for one repository, see [Deploy to the cloud](/guides/headless-ax/#deploy-to-the-cloud).
 
 This guide describes the remote MCP feature. Availability requires a binary built from the feature or a release containing it. It does not claim that a local build has already been published or that your OAuth provider has been configured.
 
@@ -73,7 +73,7 @@ For the example, connect clients to:
 https://ax.example.com/projects/my-project/mcp
 ```
 
-By default the listener binds `127.0.0.1` and serves plain HTTP. Put an HTTPS tunnel, proxy or ingress in front of it. Pass `--bind 0.0.0.0` only behind such an ingress, as the [hosted deployments](/guides/headless-linux/#deploy-to-the-cloud) do.
+By default the listener binds `127.0.0.1` and serves plain HTTP. Put an HTTPS tunnel, proxy or ingress in front of it. Pass `--bind 0.0.0.0` only behind such an ingress, as the [hosted deployments](/guides/headless-ax/#deploy-to-the-cloud) do.
 
 ### API keys without an OAuth provider
 

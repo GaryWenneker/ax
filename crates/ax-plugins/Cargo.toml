@@ -1,6 +1,6 @@
 [package]
 name = "ax-plugins"
-version = "10.1.2"
+version = "10.1.3"
 edition = "2021"
 description = "ax out-of-tree extractor plugins (process host + optional wasmtime)"
 

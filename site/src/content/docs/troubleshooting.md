@@ -74,7 +74,7 @@ The MCP server auto-syncs on save (wait a couple of seconds). Run `ax sync` manu
 
 ## `ax upgrade` hangs on "Do you want to continue? [Y/n]"
 
-This applies to the full ax. The headless build has no `ax upgrade`: the command exits with a message, and you upgrade by running `install-slim.sh` again.
+This applies to the full ax. Headless ax has no `ax upgrade`: the command exits with a message, and you upgrade by running `install-slim.sh` again.
 
 You are on **ax 0.1.x** installed via `cargo install`. That version uses the `self_update` crate, which waits for keyboard input and looks stuck on `Checking for updates…`.
 
@@ -105,7 +105,7 @@ ax version
 ax upgrade --check      # full ax only
 ```
 
-For headless ax, compare `ax version` with [latest.txt](https://getax.wenneker.io/releases/latest.txt) and run `install-slim.sh` again to upgrade; `--version vX.Y.Z` (or `AX_VERSION`) pins a release. See [Headless build](/guides/headless-linux/#install).
+For headless ax, compare `ax version` with [latest.txt](https://getax.wenneker.io/releases/latest.txt) and run `install-slim.sh` again to upgrade; `--version vX.Y.Z` (or `AX_VERSION`) pins a release. See [Headless ax](/guides/headless-ax/#install).
 
 For the full ax, pin and reinstall when you need a specific release:
 

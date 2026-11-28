@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# ax headless (slim) installer — Linux, WSL2 and macOS, on x86_64 and arm64.
+# Headless ax installer — Linux, WSL2 and macOS, on x86_64 and arm64.
 # For workstations, servers, Vercel Sandbox, container images and CI runners.
 # In WSL2 it installs the Linux build; Windows itself uses install-slim.ps1.
 # The full ax uses install.sh instead.
@@ -34,7 +34,7 @@ fi
 
 usage() {
   cat <<'USAGE'
-ax headless (slim) installer for Linux, WSL2 and macOS, on x86_64 and arm64.
+Headless ax installer for Linux, WSL2 and macOS, on x86_64 and arm64.
 
   curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
   curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v10.1.1

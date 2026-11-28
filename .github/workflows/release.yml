@@ -522,6 +522,9 @@ jobs:
         run: |
           echo "$RELEASE_TAG" > site/public/releases/latest.txt
           cp install.sh install.ps1 install-slim.sh install-slim.ps1 install-admin.sh install-admin.ps1 site/public/
+          # The Docker and Podman downloads pin the server image of the published release.
+          sed -i "s|ax-slim:[0-9][0-9.]*-server|ax-slim:${RELEASE_TAG#v}-server|" \
+            site/public/deploy/containers/compose.yaml site/public/deploy/containers/ax-mcp.container
       - uses: actions/setup-node@v4
         with:
           node-version: 22

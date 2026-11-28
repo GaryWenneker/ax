@@ -12,7 +12,7 @@ try {
     await page.addStyleTag({content:'astro-dev-toolbar{display:none!important}'});
     // Headless ax is the default product and is pressed before any choice is made.
     assert.equal(await page.$eval('[data-ax-product="slim"]',el=>el.getAttribute('aria-pressed')),'true');
-    assert.equal(await page.$eval('[data-ax-product="slim"]',el=>el.textContent.trim()),'Ax');
+    assert.equal(await page.$eval('[data-ax-product="slim"]',el=>el.textContent.trim()),'Headless ax');
     assert.equal(await page.$eval('[data-ax-product="ax"]',el=>el.textContent.trim()),'Full ax (phasing out)');
     // Headless ax first, as the page loads; then the full ax, chosen in the menu.
     for (const [product,unix,windows] of [['slim','install-slim.sh','install-slim.ps1'],['ax','install.sh','install.ps1']]) {

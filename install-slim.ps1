@@ -1,4 +1,4 @@
-# ax headless (slim) installer for Windows (x64 and arm64).
+# Headless ax installer for Windows (x64 and arm64).
 # Headless ax is the CLI and the MCP server, without a built-in interface.
 # In WSL2, on Linux and on macOS use install-slim.sh instead.
 #
