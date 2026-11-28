@@ -572,9 +572,20 @@ where
     tx.commit().await.map_err(|error| error.to_string())
 }
 
-/// The audit detail that records `model_id@version` was measured with `checksum`.
+/// The audit detail that records `model_id` at `version` was measured with
+/// `checksum`. A JSON object, so the free-text fields are compared one by one
+/// and never run together.
 fn measured_detail(model_id: &str, version: &str, checksum: &str) -> String {
-    format!("{model_id}@{version}#{checksum}")
+    serde_json::json!({ "modelId": model_id, "version": version, "checksum": checksum }).to_string()
+}
+
+/// True when `detail` is a measurement record of exactly these three fields.
+fn is_measured_detail(detail: &str, model_id: &str, version: &str, checksum: &str) -> bool {
+    serde_json::from_str::<Value>(detail).is_ok_and(|record| {
+        record["modelId"].as_str() == Some(model_id)
+            && record["version"].as_str() == Some(version)
+            && record["checksum"].as_str() == Some(checksum)
+    })
 }
 
 /// Records that the installed model was measured and admitted for this
@@ -609,12 +620,14 @@ async fn was_measured(
     let Some(checksum) = registered_checksum(&mut *conn, model_id, version).await? else {
         return Ok(false);
     };
-    sqlx::query("SELECT 1 FROM neural_audit WHERE action = 'measured' AND detail = ? LIMIT 1")
-        .bind(measured_detail(model_id, version, &checksum))
-        .fetch_optional(&mut *conn)
-        .await
-        .map(|row| row.is_some())
-        .map_err(|error| error.to_string())
+    let details: Vec<String> =
+        sqlx::query_scalar("SELECT detail FROM neural_audit WHERE action = 'measured'")
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|error| error.to_string())?;
+    Ok(details
+        .iter()
+        .any(|detail| is_measured_detail(detail, model_id, version, &checksum)))
 }
 
 async fn registered_checksum<'e, E>(
@@ -945,26 +958,32 @@ pub async fn last_evaluation(pool: &SqlitePool, project_id: &str) -> Result<Opti
 /// made before ax measured promotions; rollback never selects such a version.
 pub async fn promoted_models(pool: &SqlitePool) -> Result<Vec<Value>, String> {
     let rows = sqlx::query(
-        "SELECT m.model_id, m.version, m.checksum,
-                EXISTS (
-                    SELECT 1 FROM neural_audit a
-                    WHERE a.action = 'measured'
-                      AND a.detail = m.model_id || '@' || m.version || '#' || m.checksum
-                ) AS measured
-         FROM neural_model m WHERE m.promoted = 1 ORDER BY m.model_id",
+        "SELECT model_id, version, checksum FROM neural_model
+         WHERE promoted = 1 ORDER BY model_id",
     )
     .fetch_all(pool)
     .await
     .map_err(|error| error.to_string())?;
+    let details: Vec<String> =
+        sqlx::query_scalar("SELECT detail FROM neural_audit WHERE action = 'measured'")
+            .fetch_all(pool)
+            .await
+            .map_err(|error| error.to_string())?;
     Ok(rows
         .into_iter()
         .map(|row| {
+            let model_id: String = row.get("model_id");
+            let version: String = row.get("version");
+            let checksum: String = row.get("checksum");
+            let measured = details
+                .iter()
+                .any(|detail| is_measured_detail(detail, &model_id, &version, &checksum));
             json!({
-                "modelId": row.get::<String, _>("model_id"),
-                "version": row.get::<String, _>("version"),
-                "checksum": row.get::<String, _>("checksum"),
+                "modelId": model_id,
+                "version": version,
+                "checksum": checksum,
                 // False for a promotion made before ax measured promotions.
-                "measured": row.get::<bool, _>("measured"),
+                "measured": measured,
             })
         })
         .collect())
@@ -1462,6 +1481,38 @@ mod tests {
             promoted_checksum(pool, "m").await.unwrap().as_deref(),
             Some("sum-1")
         );
+    }
+
+    /// Versions and checksums are free text, so a measurement record must not
+    /// be matched by joining them into one string: `1` with `x#blake3:h` and
+    /// `1#x` with `blake3:h` would read the same.
+    #[tokio::test]
+    async fn a_measurement_of_one_version_never_counts_for_a_lookalike_version() {
+        let (_dir, database) = db().await;
+        let pool = database.pool();
+        for (version, checksum) in [("1", "x#blake3:h"), ("1#x", "blake3:h")] {
+            let model = ModelRecord {
+                model_id: "m",
+                version,
+                model_type: "embedding",
+                dataset_version: "ds",
+                checksum,
+                platforms: "macos-arm64",
+                metrics_json: "{}",
+            };
+            register(pool, &model).await.unwrap();
+        }
+        register_versions(pool, "m", &["2"]).await;
+        promote_admitted(pool, "p", "m", "1").await.unwrap();
+        promote_unmeasured(pool, "m", "1#x").await;
+        assert_eq!(
+            promoted_models(pool).await.unwrap(),
+            vec![
+                json!({"modelId": "m", "version": "1#x", "checksum": "blake3:h", "measured": false})
+            ]
+        );
+        promote_admitted(pool, "p", "m", "2").await.unwrap();
+        assert_eq!(rollback(pool, "p", "m").await.unwrap(), "1");
     }
 
     #[tokio::test]
