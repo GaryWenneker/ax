@@ -100,16 +100,29 @@ export function stableHeight(width: number, height: number, prev: { width: numbe
   return width === prev.width ? Math.max(height, prev.height) : height;
 }
 
-/** Frame pacing: 60 redraws a second; a device that cannot keep up drops to 30. */
-export const FRAME_MS = { smooth: 1000 / 60, steady: 1000 / 30 };
-/** Average frame time (ms) over a window above which the device drops to 30 redraws a second. */
-export const SLOW_FRAME_MS = 23;
+/**
+ * Speed of the waves, as a fraction of the deck's. The website moves slower than the
+ * deck, so each frame changes the dots only a little and the motion reads as a calm drift.
+ */
+export const SPEED = 0.35;
 
 /**
  * The grid always moves, on every device. With "reduce motion" switched on it moves
  * at this fraction of its normal speed instead of standing still.
  */
 export const REDUCED_SPEED = 0.5;
+
+/**
+ * Longest step (seconds) the waves advance in one frame. A frame that comes late (a
+ * busy phone, a tab coming back) moves the pattern at most this far, so it never jumps.
+ */
+export const MAX_STEP = 0.05;
+
+/** Advance the wave clock by one frame of `dtMs` milliseconds. */
+export function advance(t: number, dtMs: number, reduced: boolean): number {
+  const step = Math.min(Math.max(dtMs, 0) / 1000, MAX_STEP);
+  return t + step * SPEED * (reduced ? REDUCED_SPEED : 1);
+}
 
 const TAU = Math.PI * 2;
 /** The deck starts its clock at 8 s; so does the website, so both open on the same pattern. */
@@ -133,13 +146,10 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   let grid = buildGrid(1, 1, k);
   let radii: Float32Array = new Float32Array(0);
   let size = { width: 0, height: 0 };
-  let frameMs = FRAME_MS.smooth;
   let frame = 0;
   let last = -Infinity;
-  let slowSum = 0;
-  let slowCount = 0;
-  const start = performance.now();
-  const clock = (now: number) => T0 + ((now - start) / 1000) * (reduce.matches ? REDUCED_SPEED : 1);
+  // The wave clock advances per frame (see `advance`), not with the wall clock.
+  let t = T0;
 
   const draw = (t: number) => {
     const { width: w, height: h } = size;
@@ -167,15 +177,16 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
     const height = stableHeight(width, Math.max(1, window.innerHeight), size);
     if (width === size.width && height === size.height) return;
     size = { width, height };
-    // Round dots stay crisp at 1–1.5×; large screens stay within the deck's pixel budget.
-    const scale = Math.max(1, Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(2.2e6 / (width * height))));
+    // Up to 2× so small dots grow and shrink in fine sub-pixel steps; large screens stay
+    // within a fixed pixel budget.
+    const scale = Math.max(1, Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(3.5e6 / (width * height))));
     el.width = Math.ceil(width * scale);
     el.height = Math.ceil(height * scale);
     el.style.height = `${height}px`;
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     grid = buildGrid(width, height, k);
     color = readColor();
-    draw(clock(performance.now()));
+    draw(t);
   };
 
   const schedule = () => {
@@ -183,20 +194,10 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   };
   const loop = (now: number) => {
     frame = 0;
-    const dt = now - last;
-    // Allow 1 ms of jitter so a 60 Hz display does not skip every other frame.
-    if (dt >= frameMs - 1) {
-      if (frameMs === FRAME_MS.smooth && dt < 250) {
-        slowSum += dt;
-        if (++slowCount >= 45) {
-          if (slowSum / slowCount > SLOW_FRAME_MS) frameMs = FRAME_MS.steady;
-          slowSum = 0;
-          slowCount = 0;
-        }
-      }
-      last = now;
-      draw(clock(now));
-    }
+    // Draw on every display frame (60, 90 or 120 Hz), each a small, even step.
+    if (last !== -Infinity) t = advance(t, now - last, reduce.matches);
+    last = now;
+    draw(t);
     schedule();
   };
   const stop = () => {
@@ -211,7 +212,7 @@ export function mountGridBackdrop(root: HTMLElement): () => void {
   // The docs' theme switch changes the dot colour (frost on dark, deep frost on light).
   const recolor = new MutationObserver(() => {
     color = readColor();
-    draw(clock(performance.now()));
+    draw(t);
   });
 
   resize();
