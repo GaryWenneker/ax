@@ -167,69 +167,110 @@ pub fn secret_shaped(text: &str) -> bool {
     pattern_hit || bearer_token(&compact) || ax_memory::redact_secrets(text) != text
 }
 
-/// Registered metrics that clear the promotion gate on the built-in fixture.
-#[cfg(test)]
-pub(crate) const PASSING_EVIDENCE: &str = r#"{"bakeoff":{"families":{"named_trigger":{"scored":1,"hits":1},"paraphrase":{"scored":1,"hits":1},"abstention":{"scored":1,"hits":1},"delivery_budget":{"scored":1,"hits":1}}}}"#;
+/// The one registry model ax can measure itself: the local ONNX MiniLM
+/// (`~/.ax/models/all-MiniLM-L6-v2.onnx`), run through the embed bake-off.
+pub const MEASURABLE_MODEL_ID: &str = "onnx-minilm-l6-v2";
 
-/// Gates promotion of one registered model version on an explicit command and
-/// on that version's own bake-off evidence: the `bakeoff.families` object in
-/// the metrics it was registered with (`{family: {scored, hits}}`).
-///
-/// The evidence must score the same questions per family as the built-in
-/// coding fixture, keep every locked family fully hit, and beat hash-v1 on
-/// paraphrase. hash-v1 is scored on the fixture in this call, not read from a
-/// stored constant, on the blocking pool so the call never holds an async
-/// runtime thread.
-pub async fn promotion_allowed(explicit: bool, metrics_json: &str) -> Result<(), String> {
+/// The installed ONNX model as the embed bake-off measured it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledModel {
+    /// BLAKE3 checksum of the model file that was measured (`blake3:<hex>`).
+    pub checksum: String,
+    /// True when the bake-off admitted it over hash-v1.
+    pub admitted: bool,
+    /// Why the bake-off did or did not admit it.
+    pub reason: String,
+}
+
+/// First promotion check, before anything is measured: the command must be
+/// explicit and name the one model ax can run itself. Metrics a caller
+/// registered are claims, so a model ax cannot run is refused.
+pub fn promotable_model(explicit: bool, model_id: &str) -> Result<(), String> {
     if !explicit {
         return Err("promotion requires an explicit command".into());
     }
-    let metrics: serde_json::Value = serde_json::from_str(metrics_json).unwrap_or(Value::Null);
-    let Some(candidate) = metrics["bakeoff"]["families"].as_object() else {
-        return Err(
-            "promotion refused: the model version has no bake-off evidence; register it with metrics.bakeoff.families".into(),
-        );
-    };
-    let report = crate::bakeoff::baseline_report_off_runtime().await?;
-    let baseline = &report["families"];
-    for (family, _) in crate::bakeoff::FAMILIES {
-        let expected = baseline[family]["scored"].as_u64().unwrap_or(0);
-        let scored = candidate
-            .get(family)
-            .and_then(|value| value["scored"].as_u64());
-        if scored != Some(expected) {
-            return Err(format!(
-                "promotion refused: the bake-off evidence does not score the built-in fixture ({family} scored {scored:?}, expected {expected})"
-            ));
-        }
-    }
-    if !locked_families_clear(&json!({ "families": candidate })) {
-        return Err(
-            "promotion refused: the candidate misses questions in the locked families".into(),
-        );
-    }
-    let candidate: std::collections::HashMap<String, Value> = candidate
-        .iter()
-        .map(|(family, value)| (family.clone(), value.clone()))
-        .collect();
-    if !crate::lexical::beats_baseline(baseline, &candidate) {
-        return Err(
-            "promotion refused: the candidate does not beat hash-v1 on the built-in fixture".into(),
-        );
+    if model_id != MEASURABLE_MODEL_ID {
+        return Err(format!(
+            "promotion refused: {model_id} cannot be run by ax, so ax cannot measure it. Only the installed ONNX model {MEASURABLE_MODEL_ID} (~/.ax/models/all-MiniLM-L6-v2.onnx) can be promoted, after ax runs it through the bake-off"
+        ));
     }
     Ok(())
 }
 
-/// Locked families must score and hit on every question (paraphrase may miss).
-pub fn locked_families_clear(report: &serde_json::Value) -> bool {
-    for family in ["named_trigger", "abstention", "delivery_budget"] {
-        let scored = report["families"][family]["scored"].as_u64().unwrap_or(0);
-        let hits = report["families"][family]["hits"].as_u64().unwrap_or(0);
-        if scored == 0 || hits < scored {
-            return false;
-        }
+/// Second promotion check: the installed model ax measured must be the file
+/// that was registered (same checksum) and the bake-off must admit it.
+pub fn promotion_allowed(
+    registered_checksum: &str,
+    installed: &InstalledModel,
+) -> Result<(), String> {
+    if installed.checksum != registered_checksum {
+        return Err(format!(
+            "promotion refused: the installed model has checksum {}, but this version was registered with {registered_checksum}",
+            installed.checksum
+        ));
     }
-    true
+    if !installed.admitted {
+        return Err(format!(
+            "promotion refused: the installed model does not pass the bake-off ({})",
+            installed.reason
+        ));
+    }
+    Ok(())
+}
+
+/// Runs the embed bake-off on the installed ONNX model, on the blocking pool so
+/// the call never holds an async runtime thread. A build without the ONNX
+/// runtime (`neural-ort`) cannot measure it and says so.
+pub async fn measure_installed_model() -> Result<InstalledModel, String> {
+    #[cfg(feature = "neural-ort")]
+    {
+        tokio::task::spawn_blocking(|| {
+            installed_from_report(&crate::embed_bakeoff::run_embed_bakeoff(
+                crate::CODING_FIXTURE,
+            )?)
+        })
+        .await
+        .map_err(|error| format!("neural task failed: {error}"))?
+    }
+    #[cfg(not(feature = "neural-ort"))]
+    {
+        Err("promotion refused: this ax build has no ONNX runtime (feature neural-ort), so it cannot measure the installed model".into())
+    }
+}
+
+/// The ONNX candidate of an embed bake-off report.
+#[cfg_attr(not(any(test, feature = "neural-ort")), allow(dead_code))]
+fn installed_from_report(report: &Value) -> Result<InstalledModel, String> {
+    let candidate = report["candidates"]
+        .as_array()
+        .and_then(|candidates| {
+            candidates
+                .iter()
+                .find(|candidate| candidate["id"] == "onnx-runtime-cpu")
+        })
+        .ok_or("promotion refused: the bake-off has no ONNX candidate")?;
+    if candidate["kind"] != "measured" {
+        let why = candidate["reason"]
+            .as_str()
+            .or_else(|| candidate["kind"].as_str())
+            .unwrap_or("unknown");
+        return Err(format!(
+            "promotion refused: the installed ONNX model could not be measured: {why}"
+        ));
+    }
+    let checksum = candidate["checksum"]
+        .as_str()
+        .ok_or("promotion refused: the bake-off did not report the model checksum")?;
+    let admitted = candidate["admitted"].as_bool() == Some(true);
+    let reason = candidate["admissionNote"]
+        .as_str()
+        .unwrap_or("paraphrase recall@3 does not beat hash-v1")
+        .to_string();
+    Ok(InstalledModel {
+        checksum: checksum.to_string(),
+        admitted,
+        reason,
+    })
 }
 
 /// Deterministic train/validation split. `validation_ratio` in (0,1); seed makes it reproducible.
@@ -544,67 +585,83 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn automatic_promotion_flag_is_not_enough() {
+    #[test]
+    fn only_an_explicit_command_for_the_installed_onnx_model_is_promotable() {
         assert_eq!(
-            promotion_allowed(false, PASSING_EVIDENCE)
-                .await
-                .unwrap_err(),
+            promotable_model(false, MEASURABLE_MODEL_ID).unwrap_err(),
             "promotion requires an explicit command"
         );
-        assert!(promotion_allowed(true, PASSING_EVIDENCE).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn a_candidate_without_its_own_bakeoff_evidence_is_refused() {
-        for metrics in ["{}", "not json", r#"{"bakeoff":{}}"#] {
-            let error = promotion_allowed(true, metrics).await.unwrap_err();
-            assert!(error.contains("no bake-off evidence"), "{metrics}: {error}");
+        for other in ["x", "candidate", "hash-v1", "onnx-minilm-l6-v2 "] {
+            let error = promotable_model(true, other).unwrap_err();
+            assert!(error.contains("cannot be run by ax"), "{other}: {error}");
         }
-    }
-
-    #[tokio::test]
-    async fn a_candidate_must_beat_the_measured_baseline_and_keep_the_locked_families() {
-        let tie = PASSING_EVIDENCE.replace(
-            r#""paraphrase":{"scored":1,"hits":1}"#,
-            r#""paraphrase":{"scored":1,"hits":0}"#,
-        );
-        assert_ne!(tie, PASSING_EVIDENCE);
-        let error = promotion_allowed(true, &tie).await.unwrap_err();
-        assert!(error.contains("does not beat"), "{error}");
-        let regressed = PASSING_EVIDENCE.replace(
-            r#""abstention":{"scored":1,"hits":1}"#,
-            r#""abstention":{"scored":1,"hits":0}"#,
-        );
-        let error = promotion_allowed(true, &regressed).await.unwrap_err();
-        assert!(error.contains("locked families"), "{error}");
-        let other_fixture = PASSING_EVIDENCE.replace(
-            r#""named_trigger":{"scored":1,"hits":1}"#,
-            r#""named_trigger":{"scored":7,"hits":7}"#,
-        );
-        let error = promotion_allowed(true, &other_fixture).await.unwrap_err();
-        assert!(error.contains("built-in fixture"), "{error}");
+        assert_eq!(promotable_model(true, MEASURABLE_MODEL_ID), Ok(()));
     }
 
     #[test]
-    fn locked_families_clear_requires_hits_on_each_locked_family() {
-        let ok = serde_json::json!({
-            "families": {
-                "named_trigger": { "scored": 1, "hits": 1 },
-                "abstention": { "scored": 1, "hits": 1 },
-                "delivery_budget": { "scored": 1, "hits": 1 },
-                "paraphrase": { "scored": 1, "hits": 0 }
-            }
-        });
-        assert!(locked_families_clear(&ok));
-        let bad = serde_json::json!({
-            "families": {
-                "named_trigger": { "scored": 1, "hits": 0 },
-                "abstention": { "scored": 1, "hits": 1 },
-                "delivery_budget": { "scored": 1, "hits": 1 }
-            }
-        });
-        assert!(!locked_families_clear(&bad));
+    fn promotion_needs_the_registered_file_and_a_bakeoff_admission() {
+        let measured = |checksum: &str, admitted: bool| InstalledModel {
+            checksum: checksum.into(),
+            admitted,
+            reason: "paraphrase beats hash".into(),
+        };
+        assert_eq!(
+            promotion_allowed("blake3:aa", &measured("blake3:aa", true)),
+            Ok(())
+        );
+        let error = promotion_allowed("blake3:aa", &measured("blake3:bb", true)).unwrap_err();
+        assert!(error.contains("checksum blake3:bb"), "{error}");
+        assert!(error.contains("registered with blake3:aa"), "{error}");
+        let error = promotion_allowed("blake3:aa", &measured("blake3:aa", false)).unwrap_err();
+        assert!(error.contains("does not pass the bake-off"), "{error}");
+    }
+
+    #[test]
+    fn the_onnx_candidate_is_read_from_the_bakeoff_report() {
+        let report = |candidate: Value| json!({ "candidates": [{ "id": "hash-v1" }, candidate] });
+        let admitted = report(json!({
+            "id": "onnx-runtime-cpu",
+            "kind": "measured",
+            "checksum": "blake3:aa",
+            "admitted": true,
+            "admissionNote": "paraphrase > hash"
+        }));
+        assert_eq!(
+            installed_from_report(&admitted),
+            Ok(InstalledModel {
+                checksum: "blake3:aa".into(),
+                admitted: true,
+                reason: "paraphrase > hash".into()
+            })
+        );
+        let refused = report(json!({
+            "id": "onnx-runtime-cpu",
+            "kind": "measured",
+            "checksum": "blake3:aa",
+            "admitted": false
+        }));
+        assert!(!installed_from_report(&refused).unwrap().admitted);
+        for (candidate, expected) in [
+            (
+                json!({ "id": "onnx-runtime-cpu", "kind": "not_built", "reason": "ONNX Runtime not linked" }),
+                "could not be measured: ONNX Runtime not linked",
+            ),
+            (
+                json!({ "id": "onnx-runtime-cpu", "kind": "measured", "admitted": true }),
+                "did not report the model checksum",
+            ),
+            (json!({ "id": "candle-cpu" }), "no ONNX candidate"),
+        ] {
+            let error = installed_from_report(&report(candidate)).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[cfg(not(feature = "neural-ort"))]
+    #[tokio::test]
+    async fn a_build_without_the_onnx_runtime_cannot_measure_a_model() {
+        let error = measure_installed_model().await.unwrap_err();
+        assert!(error.contains("no ONNX runtime"), "{error}");
     }
 
     #[test]

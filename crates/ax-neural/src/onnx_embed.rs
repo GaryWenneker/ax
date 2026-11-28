@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 const MODEL_FILE: &str = "all-MiniLM-L6-v2.onnx";
 const TOKENIZER_FILE: &str = "tokenizer.json";
-const MODEL_ID: &str = "onnx-minilm-l6-v2";
+const MODEL_ID: &str = crate::learning::MEASURABLE_MODEL_ID;
 
 /// Only a successful load is cached; a failed load is retried on the next call.
 static LOADED: OnceLock<Mutex<Option<OnnxMiniLm>>> = OnceLock::new();

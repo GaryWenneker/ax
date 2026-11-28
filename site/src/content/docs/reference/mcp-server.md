@@ -38,7 +38,7 @@ The cost is a larger `tools/list` payload on every turn, which we accepted delib
 
 `ax_files` stays unlisted on purpose: graph queries supersede it. It remains callable.
 
-`ax_neural_feedback`, `ax_neural_graph`, `ax_neural_share`, `ax_neural_register`, `ax_neural_evaluate`, `ax_neural_promote`, and `ax_neural_rollback` stay callable and unlisted. They write feedback, suggestions, evaluations, or model rows. Feedback is refused while `neural.learning.feedback_collection` is off, and graph returns nothing while `neural.graph.enabled` is off. The share packet is never sent; it lists models only with `neural.distribution.enabled` and outcome counts only with `share_learning_data`. Registering does not promote, and promotion still requires `explicit: true`. The training export has no MCP tool; it is `ax neural export --out <file>`.
+`ax_neural_feedback`, `ax_neural_graph`, `ax_neural_share`, `ax_neural_register`, `ax_neural_evaluate`, `ax_neural_promote`, and `ax_neural_rollback` stay callable and unlisted. They write feedback, suggestions, evaluations, or model rows. Feedback is refused while `neural.learning.feedback_collection` is off, and graph returns nothing while `neural.graph.enabled` is off. The share packet is never sent; it lists models only with `neural.distribution.enabled` and outcome counts only with `share_learning_data`. Registering does not promote. Promotion requires `explicit: true` and accepts only the installed ONNX model, which ax measures itself during the promote (see [`ax neural`](/reference/cli/#ax-neural)). The training export has no MCP tool; it is `ax neural export --out <file>`.
 
 ## Opt-in tools
 
