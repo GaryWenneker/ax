@@ -79,3 +79,15 @@ Result: 32 findings fixed, 1 fixed by removing dead code (index-core-052), 0 not
 | `cargo fmt --all --check` | clean for every file this branch touches; `crates/ax-cli/src/main.rs` (from origin/main, not changed here) has a formatting diff |
 
 Not run: `cargo test -p ax-web` (free disk was at the 20 GB guard). ax-web builds and passes clippy with these changes.
+
+## Review rounds
+
+| Round | Finding | State | Tests | RED seen |
+|---|---|---|---|---|
+| 1 | `crates/ax-sync/src/watcher.rs` `IgnoreMatcher::is_kept` panicked (`path is expected to be under the root` in `ignore`) for an event path outside the root once the root `.gitignore` or global excludes were non-empty, killing the event task | fixed: `relative()` returns `None` for a path outside the root (it also tries the canonical root, so a symlinked root still maps), the event loop drops such paths, and `is_kept` rejects absolute or `..` paths before matching | `watcher::tests::a_path_outside_the_root_is_dropped_without_a_panic`, `watcher::tests::relative_maps_a_differently_spelled_root_and_drops_outside_paths` | yes (panic in `ignore-0.4.34/src/gitignore.rs:243`) |
+| 1 | `crates/ax-extraction/src/orchestrator.rs` doc line of `parse_with_plugins` sat on `prepare_task` | fixed: moved back above `parse_with_plugins` | n/a (doc only) | n/a |
+| 1 | `crates/ax-tia/src/reachability.rs` `runner_hint_for` used `--exact <name>` for every fn in `tests/<name>.rs`, which runs zero tests for a test inside a `mod` | fixed: integration tests get `cargo test --test <target> <name>` (name filter, no `--exact`); `reference/cli.md` updated | `reachability::tests::rust_integration_test_in_a_mod_still_runs`, `reachability::tests::rust_integration_test_hint_names_the_target` | yes |
+| 1 | `crates/ax-sync/src/git_hooks.rs` `is_binary_word` accepted any absolute or quoted path, so `/usr/local/bin/mytool sync --quiet` counted as an ax line | fixed: a path or quoted path counts only when its last component is an ax program (`ax`, `ax-*`, `ax_*`, optional `.exe`); `reference/cli.md` uninit text matches the code | `git_hooks::tests::a_line_from_another_program_with_the_same_arguments_is_not_ax` | yes |
+| 1 | `crates/ax-cli/src/main.rs:1169` fmt diff (pre-existing on origin/main) | fixed: `cargo fmt` | `cargo fmt --all -- --check` clean | n/a |
+
+Round 1 runs: `cargo test -p ax-sync -p ax-tia -p ax-extraction` all passed; `cargo test -p ax-cli hook` and `cargo test -p ax-cli uninit` passed; `cargo clippy -p ax-sync -p ax-tia -p ax-extraction --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean.
