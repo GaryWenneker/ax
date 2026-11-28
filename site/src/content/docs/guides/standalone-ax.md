@@ -228,6 +228,7 @@ Blocking a node revokes its credential at once. The shared key still pairs **new
 ## Troubleshooting
 
 - **401 Unauthorized, or "This node has no replication credential":** the replica has not paired, or the Primary no longer accepts its credential (the node was revoked, or the Primary's database was reset). Pair it again, see [Pair a replica again](#pair-a-replica-again).
+- **"The stored node credential ... is invalid" or "is not a regular file":** the credential file under `~/.ax/server/node-credentials/` is damaged. Pair again; pairing discards the damaged file and stores a new credential. If the Primary still holds a live credential for this node ID it answers 409, see the next item.
 - **Enrollment returns 403:** the pairing key does not match a project on the Primary, or the node or its project access was blocked.
 - **Enrollment returns 409 ("already paired"):** another credential is live for this node ID. On the Primary, block the node and choose **Allow re-enrollment**, then pair again.
 - **Replica cannot contact the primary:** check the configured HTTPS origin, TLS termination and TCP port; no automatic discovery-based promotion occurs.

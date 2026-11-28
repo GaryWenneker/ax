@@ -151,7 +151,21 @@ pub async fn enroll_in(
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
-    let stored = load_in(home, primary_url, node_id)?;
+    // A credential that cannot be read is useless; pairing again is the remedy
+    // every load error names, so set it aside and pair as a new node.
+    let stored = match load_in(home, primary_url, node_id) {
+        Ok(stored) => stored,
+        Err(error) => {
+            tracing::warn!("{error}; discarding it and pairing again");
+            remove_in(home, primary_url, node_id).map_err(|remove| {
+                format!(
+                    "{remove}. Delete {} by hand and pair again",
+                    path_in(home, primary_url, node_id).display()
+                )
+            })?;
+            None
+        }
+    };
     let mut request = client
         .post(url)
         .bearer_auth(shared_key)
@@ -290,6 +304,25 @@ mod tests {
         // A replica that never paired gets the pairing instructions.
         remove_in(home.path(), &primary, "node").unwrap();
         assert!(load_in(home.path(), &primary, "node").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn pairing_again_replaces_a_corrupt_stored_credential() {
+        let home = tempfile::tempdir().unwrap();
+        let primary = primary().await;
+        let key = "k".repeat(48);
+        let path = path_in(home.path(), &primary, "node");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"truncated").unwrap();
+        // Loading names the remedy: pair again.
+        let error = load_in(home.path(), &primary, "node").unwrap_err();
+        assert!(error.contains("ax server enroll"), "{error}");
+        // That remedy works: the bad file is set aside and a new credential stored.
+        let reply = enroll_in(home.path(), &primary, "node", &key)
+            .await
+            .unwrap();
+        let stored = load_in(home.path(), &primary, "node").unwrap().unwrap();
+        assert_eq!(reply["node_credential"].as_str(), Some(stored.as_str()));
     }
 
     #[test]
