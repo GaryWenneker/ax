@@ -445,6 +445,32 @@ mod tests {
     }
 
     #[test]
+    fn saving_an_existing_file_keeps_its_entry_order_and_appends_new_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::config::config_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "[reviewers]\n\"zed@example.com\" = \"zed-id\"\n\"kim@example.com\" = \"kim-id\"\n",
+        )
+        .unwrap();
+        let mut config = load_ship_config(dir.path());
+        config
+            .reviewers
+            .insert("amy@example.com".into(), "amy-id".into());
+        save_ship_config(dir.path(), &config).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let order: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.split_once('@').map(|(name, _)| name.trim_matches('"')))
+            .collect();
+        assert_eq!(order, vec!["zed", "kim", "amy"], "{text}");
+        let reloaded = load_ship_config(dir.path());
+        save_ship_config(dir.path(), &reloaded).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
     fn saving_keeps_the_comments_of_the_seeded_template() {
         let dir = tempfile::tempdir().unwrap();
         let ax_dir = dir.path().join(".ax");

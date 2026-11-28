@@ -62,3 +62,13 @@ RED means a test failed on the code before the fix. Where a seam had to be added
 - `cargo clippy -p ax-remote -p ax-remote-client -p ax-ship -p ax-mcp -p ax-admin -p ax-web --all-targets -- -D warnings`: clean.
 - `cargo fmt -p ax-remote -p ax-remote-client -p ax-mcp -p ax-ship --check`: clean. `cargo fmt --all --check` reports one difference in `crates/ax-cli/src/main.rs` that is already on the base and outside this area.
 - Not run: `cargo test -p ax-cli` (no ax-cli source changed; the public APIs it calls are unchanged), Windows.
+
+## Review rounds
+
+| Round | File | Finding | State | Test | RED seen |
+|---|---|---|---|---|---|
+| 1 | `crates/ax-remote/src/github.rs` | An outdated inline comment (`"line": null`) lost its `original_line` | fixed: skip a null `line` before falling back | `github::tests::list_comments_pages_through_conversation_and_review_comments` (new case `"line":null,"original_line":12`) | yes (`left: None, right: Some(12)`) |
+| 1 | `crates/ax-remote-client/src/credentials.rs` | A failed metadata write after `write_tokens` left an unlisted secret behind | fixed: `save` deletes the new secret again (best effort) when the address had no entry; a listed address keeps its secret; `remote-mcp.md` reworded | `credentials::store_tests::save_removes_the_new_secret_again_when_the_metadata_write_fails` (unix, read-only metadata directory) | yes |
+| 1 | `site/src/content/docs/getting-started/configuration.md` | Docs claimed `[reviewers]` / `[ship.target_branches]` are always sorted | fixed (docs): sorted only when ax creates the file; later saves keep the existing order and append new entries | `ship_config::tests::saving_an_existing_file_keeps_its_entry_order_and_appends_new_entries` (pins the documented behavior) | n/a (docs; test passes on the current code) |
+
+Round 1 checks: `cargo test -p ax-remote` 30 passed; `-p ax-remote-client` 36 passed; `cargo clippy -p ax-remote -p ax-remote-client --all-targets -- -D warnings` clean; `cargo fmt -p ax-remote -p ax-remote-client -- --check` clean.
