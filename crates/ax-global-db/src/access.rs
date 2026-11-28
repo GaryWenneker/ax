@@ -1126,6 +1126,51 @@ pub async fn authenticate_node_token_for_project(
     Ok(Some(principal))
 }
 
+/// Key that signs UDP push datagrams between a primary and one replica.
+///
+/// Both sides can compute it: the replica from its node credential, the
+/// primary from the stored verifier of that credential. A holder of only the
+/// shared project key cannot.
+pub fn node_push_key(token: &str) -> String {
+    token_verifier(token)
+}
+
+/// Whether the node holds a credential that is not revoked and not expired.
+pub async fn node_has_live_credential(pool: &SqlitePool, node_id: &str) -> Result<bool> {
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM node_credentials
+         WHERE node_id = ? AND revoked_at IS NULL
+           AND (expires_at IS NULL OR datetime(expires_at) > CURRENT_TIMESTAMP))",
+    )
+    .bind(node_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(live)
+}
+
+/// The push key ([`node_push_key`]) of a trusted node's live credential, when
+/// the node may read `project_id`.
+pub async fn node_push_key_for_project(
+    pool: &SqlitePool,
+    node_id: &str,
+    project_id: &str,
+) -> Result<Option<String>> {
+    let key: Option<String> = sqlx::query_scalar(
+        "SELECT nc.verifier FROM node_credentials nc
+         JOIN replication_nodes rn ON rn.id = nc.node_id
+         JOIN node_project_access a ON a.node_id = nc.node_id
+         WHERE nc.node_id = ? AND a.project_id = ? AND a.revoked_at IS NULL
+           AND rn.trust_state = 'trusted' AND nc.revoked_at IS NULL
+           AND (nc.expires_at IS NULL OR datetime(nc.expires_at) > CURRENT_TIMESTAMP)
+         ORDER BY nc.created_at DESC LIMIT 1",
+    )
+    .bind(node_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(key)
+}
+
 pub async fn revoke_node(pool: &SqlitePool, node_id: &str) -> Result<bool> {
     let mut tx = pool.begin().await?;
     let result = sqlx::query(

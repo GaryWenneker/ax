@@ -919,6 +919,11 @@ enum ServerAction {
         #[arg(long, default_value_t = 5)]
         seconds: u64,
     },
+    /// Pair a replica with its primary and store this node's own credential
+    Enroll {
+        #[arg(long)]
+        config: std::path::PathBuf,
+    },
     /// Exchange local knowledge and stage a verified cluster snapshot
     Sync {
         #[arg(long)]
@@ -2973,6 +2978,7 @@ async fn async_main() {
                     Ok(config) => server_discovery::discover(&config, port, seconds).await,
                     Err(error) => Err(error),
                 },
+            ServerAction::Enroll { config } => server_cli::enroll(&config).await,
             ServerAction::Sync { config } => server_replica::sync(&config).await,
             ServerAction::Apply { config } => server_replica::sync_with_apply(&config, true).await,
         },

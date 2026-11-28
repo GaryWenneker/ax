@@ -5,6 +5,7 @@ pub mod replication_setup;
 pub mod server_config;
 pub mod server_discovery;
 mod server_network;
+pub mod server_node_credential;
 
 mod access_api;
 mod actions;

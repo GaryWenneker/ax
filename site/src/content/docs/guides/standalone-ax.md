@@ -64,7 +64,7 @@ export AX_SERVER_KNOWLEDGE_TOKEN="$(openssl rand -hex 32)"
 
 Store this secret securely. Provide the same token to the trusted replica through its environment or a secrets manager. Never commit the token to Git or place it inside the configuration JSON.
 
-A Replica does not require manual approval on the Primary. When its `primary_url`, cluster/project IDs and project credential are valid, it registers itself automatically with that Primary and synchronization begins. The Primary records the Replica in Settings so operators can see its endpoint, last-seen/sync state and revoke or block it later.
+This token is a **pairing key**: the Primary accepts it only on its enrollment route. A Replica does not require manual approval on the Primary. When it pairs with valid `primary_url`, cluster/project IDs and pairing key, the Primary registers it and answers with a credential that belongs to that node alone (`axn_…`). The Replica stores that credential and sends it, never the pairing key, on every snapshot, exchange, chunk and UDP request. The Primary records the Replica in Settings so operators can see its endpoint, last-seen/sync state and revoke or block it later.
 
 To run on a single computer:
 
@@ -104,7 +104,13 @@ ax server init \
 
 The URL must resolve to the authenticated Ax Primary and be an **origin** without a path, query or user credentials. Use HTTPS for remote access. Explicit private or loopback IP addresses also support HTTP, for example `http://192.168.1.20:9070` on a trusted LAN or `http://127.0.0.1:9070` on the same computer.
 
-Set the same `AX_SERVER_KNOWLEDGE_TOKEN` as on the primary. Make an initial authenticated exchange (local knowledge is contributed first, then the combined snapshot is staged):
+Set the same `AX_SERVER_KNOWLEDGE_TOKEN` as on the primary and pair the replica once:
+
+```sh
+ax server enroll --config ./ax-replica.json
+```
+
+Pairing stores this node's own credential in `~/.ax/server/node-credentials/` (readable only by your user, mode 0600). Synchronization uses that credential; the pairing key is not sent again. Then make an initial authenticated exchange (local knowledge is contributed first, then the combined snapshot is staged):
 
 ```sh
 ax server sync --config ./ax-replica.json
@@ -178,7 +184,7 @@ The knowledge envelope retains its 8 MiB and 10,000-record-per-kind limits; its 
 
 `ax server discover --config ./ax-replica.json --seconds 5` lists candidate peers when a primary was started with `--discovery-port 9071 --advertise https://primary.example.com`. Announcements are public hints, never authentication. The replica continues to trust only its configured `primary_url`.
 
-**UDP registration is different**: it uses `--push-port 9072` and signed messages with the per-project token. Registration never automatically trusts a new node simply because it answered an announcement. The primary listens for UDP on the same address as `--bind`: with the default loopback bind only replicas on the same computer can register, so bind a private interface (with `--allow-private-http`) for LAN replicas. Each signed message carries a one-time nonce, and a captured message sent again is ignored.
+**UDP registration is different**: it uses `--push-port 9072` and messages signed with a key derived from the replica's own node credential, so only a paired node can register and receive change hints. Registration never automatically trusts a new node simply because it answered an announcement. The primary listens for UDP on the same address as `--bind`: with the default loopback bind only replicas on the same computer can register, so bind a private interface (with `--allow-private-http`) for LAN replicas. Each signed message carries a one-time nonce, and a captured message sent again is ignored.
 
 ## 7. Docker, hosting and remote clients
 
@@ -208,9 +214,22 @@ The default Compose port binding is **host-loopback only**. Access from other ma
 
 For backups, stop the service and back up the complete `primary-project/.ax` state and separately back up the server configuration. Keep credentials in your secret store, never in the backup of a public repository. Upgrades: rebuild the image from a tested main release, run `docker compose up -d --build`, and verify the health endpoint.
 
+## Pair a replica again
+
+Replicas paired before per-node credentials existed sent the shared project key on every request. The Primary now accepts that key only for enrollment, so such a replica stops synchronizing and reports that it has no replication credential. There is no transition period. Pair each existing replica once:
+
+- **CLI replica:** with the project's `token_env` variable set, run `ax server enroll --config ./ax-replica.json`, then restart `ax server run`.
+- **Command Center replica:** open **Settings → Replication**, choose **Remove local configuration**, and connect to the Primary again with the same shared key.
+
+Pair again the same way when the replica lost its credential file. If the Primary still holds a live credential for that node ID, enrollment answers 409: block the node on the Primary, choose **Allow re-enrollment**, and pair again.
+
+Blocking a node revokes its credential at once. The shared key still pairs **new** node IDs, so when you block a node because its operator should lose access, also give the project a new pairing key and pair the remaining replicas with it.
+
 ## Troubleshooting
 
-- **401 Unauthorized:** check that the project ID and token environment variable exactly match on both nodes.
+- **401 Unauthorized, or "This node has no replication credential":** the replica has not paired, or the Primary no longer accepts its credential (the node was revoked, or the Primary's database was reset). Pair it again, see [Pair a replica again](#pair-a-replica-again).
+- **Enrollment returns 403:** the pairing key does not match a project on the Primary, or the node or its project access was blocked.
+- **Enrollment returns 409 ("already paired"):** another credential is live for this node ID. On the Primary, block the node and choose **Allow re-enrollment**, then pair again.
 - **Replica cannot contact the primary:** check the configured HTTPS origin, TLS termination and TCP port; no automatic discovery-based promotion occurs.
 - **No immediate LAN update:** verify UDP 9072 is allowed through both firewalls and the primary is still running. Manual sync and periodic polling remain available.
 - **Status shows mirrored, not applied:** default behavior stages snapshots without database modifications. Run `ax server apply --config ...` once or enable `--auto-apply-memories` for continuous graph/source, log, history and memory application. Policy still needs review.
@@ -244,7 +263,7 @@ Open **Settings → Replication → Set up replication** in the local Owner Comm
 
 1. Choose **Primary** on the hosting computer. Select the private interface IP other machines can reach. IDs, a local port and a shared credential are generated automatically. Advanced options provide overrides or a public HTTPS proxy origin.
 2. Copy the shared credential and advertised Primary URL from the overview. The credential is masked with eye/copy controls and kept in the OS credential store.
-3. On another computer, choose **Replica** in the setup modal. Select a discovered Primary or enter its URL, then enter the shared credential. Authenticated enrollment returns cluster/project IDs. An advanced project override is needed only for a Primary serving multiple projects. The Primary port is already in its URL; the Replica's local port is allocated automatically.
+3. On another computer, choose **Replica** in the setup modal. Select a discovered Primary or enter its URL, then enter the shared credential. Authenticated enrollment returns cluster/project IDs and the node's own credential, which the managed node stores under `~/.ax/server/node-credentials/` and uses for every replication request. An advanced project override is needed only for a Primary serving multiple projects. The Primary port is already in its URL; the Replica's local port is allocated automatically.
 4. Choose **Connect to Primary**. Ax exchanges and validates the full project datasets before saving settings. Local records remain protected and received policy requires review. The overview shows real service state, active replicas, dataset counts and completed sync time. Activity respects reduced-motion preferences.
 5. **Stop managed node** stops replication and disables automatic startup until restarted. **Remove local configuration** stops it, removes settings and its credential, and removes the stale local-node card. Synchronized project data is retained. Both actions require confirmation.
 
@@ -260,7 +279,7 @@ These controls ship in v8.1.0.
 
 Open **Settings → Replication** for the local node ID, Primary/Replica role, the Replica's configured Primary URL, and its last sync state. Use the setup controls above, or start/synchronize a separately configured CLI server, to populate this status. Primary lists authenticated replicas with endpoint, last seen and last successful snapshot. Online means seen within two minutes; older records are marked not seen recently.
 
-A Replica must explicitly configure its Primary and project credential. Successful authenticated registration adds it automatically; no manual approval is needed. **Block node** asks for confirmation and blocks future snapshots and registration for that node ID. **Remove revoked node** removes a blocked entry from the visible list after confirmation, while preserving its revocation marker and synchronized project data. Discovery and shared-key registration cannot restore it. Revoking a node's access to one project works the same way: the project credential cannot grant that project again, and only an explicit grant from an administrator restores it. **Allow re-enrollment** explicitly clears the block, but keeps previous node credentials revoked; the Replica must authenticate again with its project enrollment credential. UDP presence never chooses or changes the configured Primary. Client tokens (`axc_`) and node credentials (`axn_`) cannot be used interchangeably. A node has one live credential: issuing a new one revokes all earlier credentials for that node. Shared project credentials remain the automatic enrollment mechanism for existing standalone deployments; treat them as enrollment secrets.
+A Replica must explicitly configure its Primary and project credential. Successful authenticated registration adds it automatically; no manual approval is needed. **Block node** asks for confirmation and blocks future snapshots and registration for that node ID. **Remove revoked node** removes a blocked entry from the visible list after confirmation, while preserving its revocation marker and synchronized project data. Discovery and shared-key registration cannot restore it. Revoking a node's access to one project works the same way: the project credential cannot grant that project again, and only an explicit grant from an administrator restores it. **Allow re-enrollment** explicitly clears the block, but keeps previous node credentials revoked; the Replica must pair again with the project's shared key, which issues it a new credential. UDP presence never chooses or changes the configured Primary. Client tokens (`axc_`) and node credentials (`axn_`) cannot be used interchangeably. A node has one live credential: issuing a new one revokes all earlier credentials for that node. The shared project credential is accepted only for enrollment. Once a node ID holds a live credential, the shared key alone cannot enroll under that ID again, and it never reaches snapshot, exchange or chunk routes.
 
 Disabling or revoking access does not delete a team member's existing data. These controls govern authorization; export/import and shared/non-shared or active/inactive data selection retain their existing rules.
 

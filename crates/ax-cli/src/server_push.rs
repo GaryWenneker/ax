@@ -3,6 +3,8 @@
 //! Replica -> primary: signed REGISTER heartbeats (node, project and socket).
 //! Primary -> replica: signed CHANGE hints containing only the new revision.
 //! A hint causes an authenticated HTTPS pull. UDP never transports Ax data.
+//! Both directions are signed with the replica's push key, derived from the
+//! credential it got when it paired; the shared project key signs nothing.
 //! The primary listens on its HTTP bind address only. Every UDP message is
 //! size-bounded and short-lived, and a nonce is accepted once. No automatic leader
 //! election, no change to export/share settings and no unauthenticated peers.
@@ -141,19 +143,6 @@ fn decode(raw: &[u8], config: &ServerConfig, kind: &str, token: &str) -> Option<
     }
 }
 
-fn token_for(config: &ServerConfig, project_id: &str) -> Option<String> {
-    let project = config.projects.iter().find(|p| p.id == project_id)?;
-    let token = std::env::var(&project.token_env).ok()?;
-    if token.len() < 32
-        || token.len() > 4096
-        || !token.is_ascii()
-        || token.bytes().any(|b| b.is_ascii_whitespace())
-    {
-        return None;
-    }
-    Some(token)
-}
-
 fn local_lan(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
@@ -207,6 +196,8 @@ impl ReplayGuard {
 struct Registration {
     address: SocketAddr,
     last_seen: u64,
+    /// The node's push key: change hints to it are signed with it.
+    key: String,
 }
 
 type Registry = Arc<Mutex<HashMap<(String, String), Registration>>>;
@@ -317,6 +308,34 @@ async fn bind_primary_socket(http_bind: SocketAddr, udp_port: u16) -> Result<Udp
 
 /// Primary: register only authenticated replicas. Never trust a discovered
 /// primary or a claimed IP in packet JSON: use the UDP socket source address.
+/// A heartbeat from a paired replica, with that replica's push key.
+///
+/// Only a node that holds a live credential with access to the project can
+/// sign one: the key comes from its own credential, never from the shared
+/// project key, so a holder of that key cannot redirect another node's hints.
+async fn accept_registration(
+    access_db: &sqlx::SqlitePool,
+    config: &ServerConfig,
+    raw: &[u8],
+) -> Option<(Datagram, String)> {
+    let untrusted = serde_json::from_slice::<Datagram>(raw).ok()?;
+    if !valid_id(&untrusted.node_id) || !valid_id(&untrusted.project_id) {
+        return None;
+    }
+    if !config.projects.iter().any(|p| p.id == untrusted.project_id) {
+        return None;
+    }
+    let key = ax_global_db::access::node_push_key_for_project(
+        access_db,
+        &untrusted.node_id,
+        &untrusted.project_id,
+    )
+    .await
+    .ok()??;
+    let message = decode(raw, config, "register", &key)?;
+    Some((message, key))
+}
+
 /// `http_bind` is the HTTP listener's address; UDP binds the same IP.
 pub async fn primary(
     config: ServerConfig,
@@ -346,23 +365,18 @@ pub async fn primary(
             if !local_lan(sender.ip()) || length > MAX_MESSAGE_BYTES {
                 continue;
             }
-            let Ok(untrusted) = serde_json::from_slice::<Datagram>(&buf[..length]) else {
-                continue;
-            };
-            let Some(token) = token_for(&receive_config, &untrusted.project_id) else {
-                continue;
-            };
-            let Some(message) = decode(&buf[..length], &receive_config, "register", &token) else {
+            let Some((message, push_key)) =
+                accept_registration(&receive_access_db, &receive_config, &buf[..length]).await
+            else {
                 continue;
             };
             if !replays.first_use(&message, now_seconds()) {
                 continue;
             }
-            if let Err(error) = crate::server_http::ensure_trusted_replica(
+            if let Err(error) = crate::server_http::record_replica_endpoint(
                 &receive_access_db,
                 &message.node_id,
-                Some(&sender.to_string()),
-                &message.project_id,
+                &sender.to_string(),
             )
             .await
             {
@@ -385,6 +399,7 @@ pub async fn primary(
                     Registration {
                         address: sender,
                         last_seen: now_seconds(),
+                        key: push_key,
                     },
                 );
             }
@@ -394,7 +409,7 @@ pub async fn primary(
     let usage_db = ax_usage::usage_db_path();
     loop {
         for project in &config.projects {
-            let peers: Vec<SocketAddr> = {
+            let peers: Vec<(SocketAddr, String)> = {
                 let mut registry = registry.lock().await;
                 registry.retain(|_, peer| {
                     now_seconds().saturating_sub(peer.last_seen) <= REGISTRATION_LIFETIME_SECS
@@ -402,7 +417,7 @@ pub async fn primary(
                 registry
                     .iter()
                     .filter(|((id, _), _)| id == &project.id)
-                    .map(|(_, registration)| registration.address)
+                    .map(|(_, registration)| (registration.address, registration.key.clone()))
                     .collect()
             };
             let Some(revision) = detector
@@ -420,14 +435,17 @@ pub async fn primary(
             else {
                 continue;
             };
-            let Some(token) = token_for(&config, &project.id) else {
-                continue;
-            };
-            let message = packet("changed", &config, &project.id, Some(revision), &token);
-            let Ok(payload) = serde_json::to_vec(&message) else {
-                continue;
-            };
-            for peer in peers {
+            for (peer, key) in peers {
+                let message = packet(
+                    "changed",
+                    &config,
+                    &project.id,
+                    Some(revision.clone()),
+                    &key,
+                );
+                let Ok(payload) = serde_json::to_vec(&message) else {
+                    continue;
+                };
                 if let Err(error) = socket.send_to(&payload, peer).await {
                     tracing::warn!("UDP change notification send failed: {}", error);
                 }
@@ -465,6 +483,9 @@ pub async fn replica(
             "UDP notifications are LAN-only; use periodic HTTPS sync for remote primary".into(),
         );
     }
+    // Heartbeats and change hints are signed with this node's own key, so a
+    // node that never paired gets no push and polling reports the reason.
+    let key = ax_global_db::access::node_push_key(&server_replica::node_credential(&config)?);
     let socket = Arc::new(
         UdpSocket::bind(("0.0.0.0", 0))
             .await
@@ -472,13 +493,17 @@ pub async fn replica(
     );
     let heartbeat_socket = socket.clone();
     let heartbeat_config = config.clone();
+    let heartbeat_key = key.clone();
     let _registration_task = tokio::spawn(async move {
         loop {
             for project in &heartbeat_config.projects {
-                let Some(token) = token_for(&heartbeat_config, &project.id) else {
-                    continue;
-                };
-                let message = packet("register", &heartbeat_config, &project.id, None, &token);
+                let message = packet(
+                    "register",
+                    &heartbeat_config,
+                    &project.id,
+                    None,
+                    &heartbeat_key,
+                );
                 if let Ok(payload) = serde_json::to_vec(&message) {
                     for address in &primary_addresses {
                         let _ = heartbeat_socket.send_to(&payload, address).await;
@@ -502,10 +527,10 @@ pub async fn replica(
         let Ok(untrusted) = serde_json::from_slice::<Datagram>(&buf[..length]) else {
             continue;
         };
-        let Some(token) = token_for(&config, &untrusted.project_id) else {
+        if !config.projects.iter().any(|p| p.id == untrusted.project_id) {
             continue;
-        };
-        let Some(message) = decode(&buf[..length], &config, "changed", &token) else {
+        }
+        let Some(message) = decode(&buf[..length], &config, "changed", &key) else {
             continue;
         };
         if !replays.first_use(&message, now_seconds()) {
@@ -580,6 +605,51 @@ mod tests {
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         )
         .is_none());
+    }
+
+    #[tokio::test]
+    async fn only_a_paired_node_signs_a_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+        let db = ax_global_db::open_and_init(&dir.path().join("access.db"))
+            .await
+            .unwrap();
+        ax_global_db::access::register_trusted_replica(&db, "replica", "replica", None, "work")
+            .await
+            .unwrap();
+        let credential = ax_global_db::access::issue_node_credential(&db, "replica", None)
+            .await
+            .unwrap()
+            .token;
+        let mut primary = config(NodeRole::Primary);
+        primary.projects = vec![crate::server_config::ProjectRegistration {
+            id: "work".into(),
+            path: dir.path().into(),
+            token_env: "AX_TEST_UNUSED_PUSH_KEY".into(),
+        }];
+        let mut replica = config(NodeRole::Replica);
+        replica.node_id = "replica".into();
+        let heartbeat = |key: &str| {
+            serde_json::to_vec(&packet("register", &replica, "work", None, key)).unwrap()
+        };
+        let key = ax_global_db::access::node_push_key(&credential);
+        let (message, accepted) = accept_registration(&db, &primary, &heartbeat(&key))
+            .await
+            .unwrap();
+        assert_eq!(message.node_id, "replica");
+        assert_eq!(accepted, key);
+        // The shared project key (or any other secret) does not sign a heartbeat.
+        let shared = "s".repeat(48);
+        assert!(accept_registration(&db, &primary, &heartbeat(&shared))
+            .await
+            .is_none());
+        // A revoked node's key is gone with its credential.
+        ax_global_db::access::revoke_node(&db, "replica")
+            .await
+            .unwrap();
+        assert!(accept_registration(&db, &primary, &heartbeat(&key))
+            .await
+            .is_none());
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! Local-owner setup of a persistent standalone node. No shell, arbitrary
-//! config paths or remote-client control. Credentials exist only in memory and
-//! the child environment and OS credential store; JSON contains only settings.
+//! config paths or remote-client control. The shared key and control secret
+//! exist only in memory, the child environment and the OS credential store; a
+//! replica's own node credential is a 0600 file under `~/.ax/server/`. JSON
+//! contains only settings.
 use crate::{
     access_api::Actor,
     server_config::{NodeRole, ProjectRegistration, ServerConfig},
@@ -299,39 +301,15 @@ fn bind_address(saved: &SavedNode) -> std::net::SocketAddr {
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     std::net::SocketAddr::new(ip, saved.port)
 }
+/// Pair this node with the Primary. The first pairing stores the node's own
+/// credential under `~/.ax/server/node-credentials/` (mode 0600); the managed
+/// node sends only that credential on replication requests.
 async fn enroll(request: &mut SetupRequest, node: &str, token: &str) -> Result<(), String> {
     let origin = request
         .primary_url
         .as_deref()
         .ok_or("Enter the Primary URL")?;
-    crate::server_config::validate_primary_url(origin)?;
-    let url = reqwest::Url::parse(origin)
-        .map_err(|e| e.to_string())?
-        .join("/v1/enrollment")
-        .map_err(|e| e.to_string())?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut response = client
-        .post(url)
-        .bearer_auth(token)
-        .header("x-ax-node-id", node)
-        .send()
-        .await
-        .map_err(|e| format!("Cannot reach Primary: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("Primary enrollment failed: {}", response.status()));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-        if bytes.len() + chunk.len() > 16384 {
-            return Err("Enrollment response too large".into());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let body: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let body = crate::server_node_credential::enroll(origin, node, token).await?;
     if body["protocol_version"] != 3 {
         let version = body["ax_version"]
             .as_str()
@@ -946,6 +924,13 @@ pub(crate) async fn remove(
             .await
         {
             return fail(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string());
+        }
+        if let Some(primary) = saved.config.primary_url.as_deref() {
+            if let Err(error) =
+                crate::server_node_credential::remove(primary, &saved.config.node_id)
+            {
+                return fail(StatusCode::INTERNAL_SERVER_ERROR, &error);
+            }
         }
         let env_credentials =
             std::env::var(TOKEN_ENV).is_ok() && std::env::var(CONTROL_ENV).is_ok();
