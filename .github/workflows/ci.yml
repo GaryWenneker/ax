@@ -192,5 +192,5 @@ jobs:
             policy-restore-diff-race.spec.ts project-browser-browse.spec.ts \
             project-switch-failure.spec.ts project-switch-trash.spec.ts remote-mcp-login-poll.spec.ts \
             remote-mcp-publish.spec.ts remote-mcp.spec.ts replication-setup.spec.ts \
-            ship-config-load.spec.ts specs-page.spec.ts specs-unsaved.spec.ts \
+            share-token-write-only.spec.ts ship-config-load.spec.ts specs-page.spec.ts specs-unsaved.spec.ts \
             workspace-request-failures.spec.ts
