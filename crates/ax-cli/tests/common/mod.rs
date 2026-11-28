@@ -9,23 +9,38 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+
 /// A temporary home directory shared by the tests of one test binary.
 ///
-/// The first call also points this process at it (`HOME`, `AX_HOME_DIR`,
-/// the global and usage databases) and turns off telemetry and the update
-/// check, so in-process calls such as `ax_mcp::call_tool` never read or write
-/// the developer's `~/.ax`, IDE configs or the network.
+/// This process already points at it (`HOME`, `AX_HOME_DIR`, the global and
+/// usage databases) with telemetry and the update check off, so in-process
+/// calls such as `ax_mcp::call_tool` never read or write the developer's
+/// `~/.ax`, IDE configs or the network.
 pub fn isolated_home() -> &'static Path {
-    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
-    HOME.get_or_init(|| {
-        let home = tempfile::tempdir().expect("temporary home");
-        for (name, value) in isolation_env(home.path()) {
-            std::env::set_var(name, value);
-        }
-        home
-    })
-    .path()
+    HOME.get_or_init(new_isolated_home).path()
 }
+
+fn new_isolated_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().expect("temporary home");
+    for (name, value) in isolation_env(home.path()) {
+        std::env::set_var(name, value);
+    }
+    home
+}
+
+/// Sets the isolated environment before `main`, while the process has one
+/// thread. Setting it lazily from a test would race with the other test
+/// threads reading the environment (in `getenv` from C code as well).
+extern "C" fn isolate_before_main() {
+    HOME.get_or_init(new_isolated_home);
+}
+
+#[used]
+#[cfg_attr(target_vendor = "apple", link_section = "__DATA,__mod_init_func")]
+#[cfg_attr(all(unix, not(target_vendor = "apple")), link_section = ".init_array")]
+#[cfg_attr(windows, link_section = ".CRT$XCU")]
+static ISOLATE_BEFORE_MAIN: extern "C" fn() = isolate_before_main;
 
 /// Variables that keep a child `ax` inside `home` and off the network.
 pub fn isolation_env(home: &Path) -> Vec<(&'static str, std::ffi::OsString)> {

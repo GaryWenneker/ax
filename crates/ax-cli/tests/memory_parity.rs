@@ -22,6 +22,21 @@ fn run_ax(root: &std::path::Path, args: &[&str]) -> Value {
         .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&out.stdout)))
 }
 
+/// The isolated home is in place before any test thread starts, so no test
+/// reads the real home while another one is still setting the variables.
+#[test]
+fn the_home_is_isolated_before_any_test_runs() {
+    // Deliberately no call to `isolated_home()` before reading the environment.
+    let home = std::env::var_os("AX_HOME_DIR").map(std::path::PathBuf::from);
+    let no_update = std::env::var_os("AX_NO_UPDATE_CHECK");
+    assert_eq!(home.as_deref(), Some(isolated_home()));
+    assert_eq!(
+        std::env::var_os("HOME").as_deref(),
+        Some(isolated_home().as_os_str())
+    );
+    assert_eq!(no_update.as_deref(), Some(std::ffi::OsStr::new("1")));
+}
+
 #[tokio::test]
 async fn cue_lookup_matches_across_library_cli_and_mcp() {
     let dir = tempfile::tempdir().unwrap();
