@@ -80,7 +80,6 @@ impl ExtractionOrchestrator {
         }
     }
 
-    /// Run out-of-tree plugins first, then tree-sitter parse pool.
     /// Read one file for parsing: skip unreadable and generated files, store
     /// its text and hash, index a context manifest on the spot, and queue
     /// anything else as a parse task. Shared by `index_all` and `index_files`
@@ -241,6 +240,7 @@ impl ExtractionOrchestrator {
         Ok(())
     }
 
+    /// Run out-of-tree plugins first, then tree-sitter parse pool.
     fn parse_with_plugins(
         &self,
         tasks: Vec<ParseTask>,
