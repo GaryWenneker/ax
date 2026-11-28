@@ -79,7 +79,7 @@ Releases still ship the full ax for Windows, macOS and Linux, with `install.ps1`
 The installers in this section install the full ax, with the built-in Command Center. It is being phased out. The headless build becomes ax on every platform, and `ax-admin` becomes the only visual interface. No date is set. See [Headless ax and ax-admin](/guides/phase-out/).
 :::
 
-The homepage copies the same shell command. Open **Other platforms** there to choose macOS, Linux, Windows, or WSL2.
+The homepage copies the headless installer by default. To copy the commands in this section there, open **Platforms and apps**, choose **Full ax (phasing out)** and then macOS, Linux, Windows or WSL2.
 
 ![Ax homepage with the native download button and platform selector](/screenshots/home-install-desktop.png)
 
