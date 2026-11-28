@@ -6,11 +6,23 @@ use ax_types::{Node, NodeKind, ReferenceKind, UnresolvedReference};
 
 use crate::strip_comments::strip_comments_for_regex;
 
-use super::extract::{language_for_path, now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{
+    language_for_path, now_ms, stable_node_id, static_regex, FrameworkExtractResult, LineIndex,
+};
 
-const HTTP_METHODS: &[&str] = &[
-    "Get", "Post", "Put", "Patch", "Delete", "Head", "Options", "All",
-];
+/// The HTTP method decorators, each with its pattern compiled once.
+fn http_methods() -> [(&'static str, &'static Regex); 8] {
+    [
+        ("Get", static_regex!(r"@(Get)\s*\(")),
+        ("Post", static_regex!(r"@(Post)\s*\(")),
+        ("Put", static_regex!(r"@(Put)\s*\(")),
+        ("Patch", static_regex!(r"@(Patch)\s*\(")),
+        ("Delete", static_regex!(r"@(Delete)\s*\(")),
+        ("Head", static_regex!(r"@(Head)\s*\(")),
+        ("Options", static_regex!(r"@(Options)\s*\(")),
+        ("All", static_regex!(r"@(All)\s*\(")),
+    ]
+}
 
 pub fn detect(project_root: &std::path::Path) -> bool {
     let pkg_path = project_root.join("package.json");
@@ -42,12 +54,12 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
 
     let lang = language_for_path(file_path);
     let safe = strip_comments_for_regex(content, lang);
+    let safe_lines = LineIndex::new(&safe);
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
 
-    for method in HTTP_METHODS {
-        let pattern = format!(r"@({})\s*\(", method);
-        let re = Regex::new(&pattern).expect("method regex");
+    let controllers = controller_prefixes(&safe);
+    for (method, re) in http_methods() {
         for m in re.find_iter(&safe) {
             let open = m.end() - 1;
             let args_end = read_balanced_paren_end(&safe, open);
@@ -56,9 +68,9 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
             }
             let args = safe[open + 1..args_end].trim();
             let method_path = parse_string_arg(args);
-            let prefix = controller_prefix_before(&safe, m.start());
+            let prefix = controller_prefix_before(&controllers, m.start());
             let path = join_http_path(&prefix, &method_path);
-            let line = safe[..m.start()].matches('\n').count() as i32 + 1;
+            let line = safe_lines.line_of(m.start());
             let handler = method_name_after(&safe, args_end + 1);
             let qualified = format!("{}::{}:{}", file_path, method.to_uppercase(), path);
             let route_id = stable_node_id(file_path, &qualified);
@@ -105,18 +117,25 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
     out
 }
 
-fn controller_prefix_before(safe: &str, index: usize) -> String {
-    let before = &safe[..index];
-    let re = Regex::new(r#"@Controller\s*\(\s*["']([^"']*)["']\s*\)"#).expect("controller re");
-    re.captures_iter(before)
-        .last()
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_string())
+/// Every `@Controller('prefix')` as (end offset, prefix), in file order,
+/// found in one pass.
+fn controller_prefixes(safe: &str) -> Vec<(usize, String)> {
+    static_regex!(r#"@Controller\s*\(\s*["']([^"']*)["']\s*\)"#)
+        .captures_iter(safe)
+        .filter_map(|c| Some((c.get(0)?.end(), c.get(1)?.as_str().to_string())))
+        .collect()
+}
+
+/// The prefix of the last controller that ends before `index`.
+fn controller_prefix_before(controllers: &[(usize, String)], index: usize) -> String {
+    let n = controllers.partition_point(|(end, _)| *end <= index);
+    n.checked_sub(1)
+        .map(|i| controllers[i].1.clone())
         .unwrap_or_default()
 }
 
 fn parse_string_arg(args: &str) -> String {
-    let re = Regex::new(r#"['"]([^'"]*)['"]"#).expect("str arg");
+    let re = static_regex!(r#"['"]([^'"]*)['"]"#);
     re.captures(args)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())
@@ -143,7 +162,7 @@ fn join_http_path(prefix: &str, path: &str) -> String {
 
 fn method_name_after(safe: &str, from: usize) -> Option<String> {
     let tail = safe.get(from..).unwrap_or("");
-    let re = Regex::new(r"\b(?:async\s+)?(\w+)\s*\(").expect("method name");
+    let re = static_regex!(r"\b(?:async\s+)?(\w+)\s*\(");
     re.captures(tail)
         .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
 }
@@ -179,4 +198,39 @@ fn read_balanced_paren_end(s: &str, open: usize) -> usize {
         i += 1;
     }
     usize::MAX
+}
+
+#[cfg(test)]
+mod perf_shape_tests {
+    use super::*;
+
+    #[test]
+    fn each_route_takes_the_prefix_of_its_own_controller() {
+        let src = "@Controller('users')\nclass A {\n  @Get(':id')\n  one() {}\n}\n\
+                   @Controller('posts')\nclass B {\n  @Post()\n  create() {}\n}\n";
+        let out = extract_file("src/app.controller.ts", src);
+        let mut routes: Vec<(String, i32)> = out
+            .nodes
+            .iter()
+            .map(|n| (n.name.clone(), n.start_line))
+            .collect();
+        routes.sort();
+        assert_eq!(
+            routes,
+            vec![
+                ("GET /users/:id".to_string(), 3),
+                ("POST /posts".to_string(), 8)
+            ]
+        );
+    }
+
+    #[test]
+    fn line_index_numbers_lines_from_one() {
+        let idx = super::super::extract::LineIndex::new("a\nb\n\nc");
+        assert_eq!(idx.line_of(0), 1);
+        assert_eq!(idx.line_of(1), 1);
+        assert_eq!(idx.line_of(2), 2);
+        assert_eq!(idx.line_of(4), 3);
+        assert_eq!(idx.line_of(5), 4);
+    }
 }

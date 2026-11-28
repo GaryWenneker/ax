@@ -8,7 +8,7 @@ use ax_types::{Language, Node, NodeKind, ReferenceKind, UnresolvedReference};
 use crate::strip_comments::strip_comments_for_regex;
 use crate::types::UnresolvedRef;
 
-use super::extract::{now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{now_ms, stable_node_id, static_regex, FrameworkExtractResult, LineIndex};
 
 const MODEL_DIRS: &[&str] = &["models", "app/models", "src/models"];
 const VIEW_DIRS: &[&str] = &["views", "app/views", "src/views", "api/views"];
@@ -39,19 +39,20 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
     }
 
     let safe = strip_comments_for_regex(content, Language::Python);
+
+    let safe_lines = LineIndex::new(&safe);
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
 
-    let route_re = regex::Regex::new(
-        r#"\b(path|re_path|url)\s*\(\s*r?['"]([^'"]+)['"]\s*,\s*([\w.]+(?:\s*\([^)]*\))?)"#,
-    )
-    .expect("django route re");
+    let route_re = static_regex!(
+        r#"\b(path|re_path|url)\s*\(\s*r?['"]([^'"]+)['"]\s*,\s*([\w.]+(?:\s*\([^)]*\))?)"#
+    );
 
     for cap in route_re.captures_iter(&safe) {
         let url_path = cap.get(2).map(|m| m.as_str()).unwrap_or("");
         let handler_expr = cap.get(3).map(|m| m.as_str()).unwrap_or("");
         let match_start = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let line = safe[..match_start].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(match_start);
         let qualified = format!("{}::route:{}", file_path, url_path);
         let route_id = stable_node_id(file_path, &qualified);
 
@@ -90,8 +91,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         }
     }
 
-    let router_re = regex::Regex::new(r#"\.register\s*\(\s*r?['"]([^'"]+)['"]\s*,\s*([\w.]+)"#)
-        .expect("drf router re");
+    let router_re = static_regex!(r#"\.register\s*\(\s*r?['"]([^'"]+)['"]\s*,\s*([\w.]+)"#);
     for cap in router_re.captures_iter(&safe) {
         let prefix = cap
             .get(1)
@@ -111,7 +111,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
             continue;
         }
         let match_start = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let line = safe[..match_start].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(match_start);
         let qualified = format!("{}::route:VIEWSET:{}", file_path, prefix);
         let route_id = stable_node_id(file_path, &qualified);
 
@@ -192,7 +192,7 @@ struct HandlerTarget {
 
 fn resolve_handler_name(expr: &str) -> Option<HandlerTarget> {
     let trimmed = expr.trim();
-    let include_re = regex::Regex::new(r#"^include\s*\(\s*['"]([^'"]+)['"]"#).expect("include");
+    let include_re = static_regex!(r#"^include\s*\(\s*['"]([^'"]+)['"]"#);
     if let Some(cap) = include_re.captures(trimmed) {
         return Some(HandlerTarget {
             name: cap.get(1)?.as_str().to_string(),
@@ -201,16 +201,13 @@ fn resolve_handler_name(expr: &str) -> Option<HandlerTarget> {
     }
 
     let mut head = trimmed.to_string();
-    let as_view_re = regex::Regex::new(r"\.as_view\s*\([^)]*\)\s*$").expect("as_view");
+    let as_view_re = static_regex!(r"\.as_view\s*\([^)]*\)\s*$");
     head = as_view_re.replace(&head, "").to_string();
-    let method_call_re = regex::Regex::new(r"\.\w+\s*\([^)]*\)\s*$").expect("method call");
+    let method_call_re = static_regex!(r"\.\w+\s*\([^)]*\)\s*$");
     head = method_call_re.replace(&head, "").to_string();
 
     let last = head.split('.').rfind(|s| !s.is_empty())?;
-    if !regex::Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$")
-        .expect("ident")
-        .is_match(last)
-    {
+    if !static_regex!(r"^[A-Za-z_][A-Za-z0-9_]*$").is_match(last) {
         return None;
     }
 

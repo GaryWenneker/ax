@@ -1,14 +1,12 @@
 //! Go HTTP route extraction (Gin, Chi, net/http) — CG: frameworks/go.ts
 
-use regex::Regex;
-
 use ax_db::queries::QueryBuilder;
 use ax_types::{Language, Node, NodeKind, ReferenceKind, UnresolvedReference};
 
 use crate::strip_comments::strip_comments_for_regex;
 use crate::types::UnresolvedRef;
 
-use super::extract::{now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{now_ms, stable_node_id, static_regex, FrameworkExtractResult, LineIndex};
 
 const HANDLER_DIRS: &[&str] = &[
     "handler",
@@ -39,10 +37,11 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
     }
 
     let safe = strip_comments_for_regex(content, Language::Go);
-    let route_re = Regex::new(
-        r#"\b\w+\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Get|Post|Put|Patch|Delete|Handle|HandleFunc)\s*\(\s*"([^"]+)"\s*,\s*([^)]+)\)"#,
-    )
-    .expect("go route regex");
+
+    let safe_lines = LineIndex::new(&safe);
+    let route_re = static_regex!(
+        r#"\b\w+\.(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|Get|Post|Put|Patch|Delete|Handle|HandleFunc)\s*\(\s*"([^"]+)"\s*,\s*([^)]+)\)"#
+    );
 
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
@@ -52,7 +51,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         let route_path = cap.get(2).map(|m| m.as_str()).unwrap_or("");
         let handler_expr = cap.get(3).map(|m| m.as_str()).unwrap_or("");
         let match_start = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let line = safe[..match_start].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(match_start);
 
         let method = if raw_method == "Handle" || raw_method == "HandleFunc" {
             "ANY".to_string()
@@ -189,7 +188,7 @@ async fn resolve_by_name_and_kind(
 
 fn extract_go_tail_ident(expr: &str) -> Option<String> {
     let cleaned = expr.trim().replace(' ', "").replace("()", "");
-    let re = Regex::new(r"(?:\.|^)([A-Za-z_][A-Za-z0-9_]*)$").expect("go tail ident");
+    let re = static_regex!(r"(?:\.|^)([A-Za-z_][A-Za-z0-9_]*)$");
     re.captures(&cleaned)
         .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
 }
