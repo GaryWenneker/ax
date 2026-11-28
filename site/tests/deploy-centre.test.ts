@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { providerLogo } from '../src/lib/provider-logos.mjs';
+import { axEnv, build, hasResources, needsHostname, newKey, userData, zip } from '../src/scripts/deploy-centre.ts';
+
+// The deployment centre (/deploy/) and its configurator, generated from deploy/registry.
+const site = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repo = path.resolve(site, '..');
+const data = JSON.parse(readFileSync(path.join(site, 'src/generated/deploy-registry.json'), 'utf8'));
+const { registry } = data;
+const byId = new Map(registry.entries.map((e: any) => [e.id, e]));
+const page = readFileSync(path.join(site, 'src/pages/deploy/index.astro'), 'utf8');
+const key = 'k'.repeat(64);
+const settings = (id: string, extra: Record<string, unknown> = {}) => ({
+  entry: byId.get(id), version: registry.axVersion, profile: 'server', arch: 'amd64', repoUrl: 'https://github.com/acme/app',
+  hostname: 'ax.acme.dev', projectId: 'project', apiKey: key, write: false, private: false, cpu: 0.5, memoryGiB: 1, storageGiB: 5, ...extra,
+});
+
+test('the generated data is the registry, and every template is published on the site', () => {
+  assert.deepEqual(registry, JSON.parse(readFileSync(path.join(repo, 'deploy/registry/registry.json'), 'utf8')));
+  for (const e of registry.entries) {
+    for (const t of e.templates ?? []) {
+      const files = data.published[t.path];
+      assert.ok(files?.length, `${e.id}: ${t.path} is published`);
+      for (const f of files) assert.ok(existsSync(path.join(site, 'public', f.site)), `${f.site} exists`);
+    }
+  }
+  assert.ok(existsSync(path.join(site, 'public/deploy/registry/registry.json')));
+  assert.ok(existsSync(path.join(site, 'public/deploy/registry/schema-v1.json')));
+});
+
+test('every entry has a mark, and the page builds its cards and filters from the registry', () => {
+  for (const e of registry.entries) assert.match(providerLogo(e.logo, e.provider), /^<svg[^>]+role="img"/, e.id);
+  assert.match(page, /import data from '\.\.\/\.\.\/generated\/deploy-registry\.json'/);
+  assert.match(page, /entries\.map\(\(e: any\) =>/);
+  for (const id of ['dc-search', 'dc-category', 'dc-status', 'dc-profile', 'dc-platform', 'dc-download']) assert.match(page, new RegExp(`id="${id}"`));
+  // The configurator lists only platforms that can run ax.
+  assert.match(page, /e\.status !== 'unsupported'\)\.map/);
+});
+
+test('one-click buttons only where the provider offers one; AWS has none', () => {
+  const allowed = new Set(['portal.azure.com', 'render.com', 'app.koyeb.com', 'cloud.digitalocean.com']);
+  for (const e of registry.entries) {
+    if (e.deploy?.kind !== 'one-click') continue;
+    assert.ok(allowed.has(new URL(e.deploy.url).host), `${e.id}: ${e.deploy.url}`);
+  }
+  for (const e of registry.entries.filter((x: any) => x.provider === 'Amazon Web Services')) {
+    assert.notEqual(e.deploy?.kind, 'one-click', `${e.id} cannot have a Launch Stack button (templates must be on S3)`);
+  }
+  // Every Deploy to Azure button opens a template that this site publishes.
+  for (const e of registry.entries.filter((x: any) => x.deploy?.url?.startsWith('https://portal.azure.com/'))) {
+    const template = decodeURIComponent(e.deploy.url.split('/uri/')[1]).replace('https://getax.wenneker.io', '');
+    const local = template === '/deploy/azure-slim.json' ? null : path.join(site, 'public', template);
+    if (local) assert.ok(existsSync(local), `${e.id}: ${template}`);
+  }
+});
+
+test('the settings file and the cloud-init user data get exactly the user values', () => {
+  const env = axEnv(data.files['docker/ax.env.example'], settings('docker-compose', { write: true }));
+  assert.match(env, /^AX_PUBLIC_URL=https:\/\/ax\.acme\.dev$/m);
+  assert.match(env, /^AX_REPO_URL=https:\/\/github\.com\/acme\/app$/m);
+  assert.match(env, new RegExp(`^AX_API_KEY=${key}$`, 'm'));
+  assert.match(env, /^AX_API_KEY_WRITE=1$/m);
+  const ud = userData(data.files['cloud-init/user-data.yaml'], settings('linux-vm'));
+  assert.match(ud, /^ {6}AX_PUBLIC_URL=https:\/\/ax\.acme\.dev$/m);
+  assert.match(ud, new RegExp(`^ {6}AX_API_KEY=${key}$`, 'm'));
+  assert.equal(ud.split(key).length - 1, 1, 'the key appears once, in the env file only');
+  assert.doesNotMatch(ud, /^ {6}AX_REPO_URL=https:\/\/github\.com\/OWNER\/REPO$/m);
+});
+
+test('the configurator offers only what a platform supports and never a latest tag', () => {
+  assert.equal(needsHostname(byId.get('azure-container-apps')), false, 'Container Apps has its own HTTPS name');
+  assert.equal(needsHostname(byId.get('docker-compose')), true);
+  assert.equal(hasResources(byId.get('helm')), true);
+  assert.equal(hasResources(byId.get('synology')), false);
+  for (const e of registry.entries.filter((x: any) => x.status !== 'unsupported')) {
+    const { outputs } = build(data, settings(e.id, { profile: e.profiles[0], arch: e.platforms.architectures[0] }));
+    assert.ok(outputs.length > 0, e.id);
+    for (const o of outputs) assert.doesNotMatch(o.text, /ax-slim:latest|latest-server/, `${e.id}/${o.name}`);
+  }
+  const helm = build(data, settings('azure-kubernetes-service')).outputs.find((o) => o.name === 'install.sh')!.text;
+  assert.match(helm, /create secret generic ax-mcp/);
+  assert.match(helm, /-f \.\/helm\/values\/aks\.yaml/);
+  assert.match(helm, /--set publicUrl=https:\/\/ax\.acme\.dev/);
+  const fargate = build(data, settings('aws-ecs-fargate', { arch: 'arm64' })).outputs.find((o) => o.name === 'deploy.sh')!.text;
+  assert.match(fargate, /secretsmanager create-secret --name ax-mcp\/api-key/);
+  assert.match(fargate, /CpuArchitecture=ARM64/);
+  const { notes } = build(data, settings('azure-container-apps'));
+  assert.ok(notes.some((n) => n.startsWith('State is not kept on')), 'storage limitation is shown');
+});
+
+test('keys come from the cryptographic generator and the package is a valid ZIP', () => {
+  const a = newKey();
+  assert.match(a, /^[0-9a-f]{64}$/);
+  assert.notEqual(a, newKey());
+  const dir = mkdtempSync(path.join(tmpdir(), 'ax-zip-'));
+  const file = path.join(dir, 'p.zip');
+  writeFileSync(file, zip([{ name: 'ax/a.txt', data: new TextEncoder().encode('hello\n') }, { name: 'ax/run.sh', data: new TextEncoder().encode('echo ok\n') }]));
+  const listing = execFileSync('unzip', ['-l', file], { encoding: 'utf8' });
+  assert.match(listing, /ax\/a\.txt/);
+  assert.match(listing, /ax\/run\.sh/);
+  execFileSync('unzip', ['-tq', file]);
+  assert.equal(execFileSync('unzip', ['-p', file, 'ax/a.txt'], { encoding: 'utf8' }), 'hello\n');
+});
+
+test('the deployment centre is in the docs navigation and nothing is posted anywhere', () => {
+  assert.match(readFileSync(path.join(site, 'astro.config.mjs'), 'utf8'), /label: 'Deployment centre', link: '\/deploy\/'/);
+  const script = readFileSync(path.join(site, 'src/scripts/deploy-centre.ts'), 'utf8');
+  assert.doesNotMatch(script, /method:\s*'POST'|sendBeacon|XMLHttpRequest|localStorage/);
+  assert.match(script, /crypto\.getRandomValues/);
+});

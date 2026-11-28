@@ -70,11 +70,12 @@
   status = 302
   force = true
 
-# "Deploy to Azure" template (scripts/write-azure-template.mjs). The Azure portal fetches it
-# from the browser, so it needs CORS.
+# Deployment templates under /deploy/ (scripts/write-deploy-assets.mjs and
+# write-azure-template.mjs). The Azure portal fetches the ARM templates from the browser, so
+# they need CORS. Netlify sets the content type from the extension; forcing JSON here would
+# also turn the deployment centre page (/deploy/) and the YAML downloads into JSON.
 [[headers]]
   for = "/deploy/*"
   [headers.values]
     Access-Control-Allow-Origin = "*"
-    Content-Type = "application/json; charset=utf-8"
     Cache-Control = "public, max-age=300"

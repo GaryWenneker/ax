@@ -188,6 +188,7 @@ export default defineConfig({
 				{
 					label: 'Run and deploy',
 					items: [
+						{ label: 'Deployment centre', link: '/deploy/' },
 						{ label: 'Headless ax', slug: 'guides/headless-ax' },
 						{ label: 'Remote MCP & OAuth', slug: 'guides/remote-mcp' },
 					],

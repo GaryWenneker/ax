@@ -332,7 +332,7 @@ Without the script, create a job from `ghcr.io/garywenneker/ax-slim:<version>-ub
 
 ## Deploy to the cloud
 
-These buttons run headless ax as a hosted **remote MCP server** for one repository. The `-server` image's entry point, `ax-serve-repo`, clones the repository, runs `ax init` and starts `ax mcp remote serve --bind 0.0.0.0 --port $PORT` behind the platform's HTTPS ingress. Agents and IDEs then connect to:
+The [deployment centre](/deploy/) lists every platform ax runs on (containers, Kubernetes, virtual machines, NAS and cloud providers), with its compatibility status, templates and a configurator. These buttons run headless ax as a hosted **remote MCP server** for one repository. The `-server` image's entry point, `ax-serve-repo`, clones the repository, runs `ax init` and starts `ax mcp remote serve --bind 0.0.0.0 --port $PORT` behind the platform's HTTPS ingress. Agents and IDEs then connect to:
 
 ```text
 https://<your service>/projects/project/mcp
@@ -342,10 +342,10 @@ Authorization: Bearer <AX_API_KEY>
 ### Azure Container Apps
 
 <div class="ax-deploy-row">
-<a class="ax-deploy" data-provider="azure" href="https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgetax.wenneker.io%2Fdeploy%2Fazure-slim-server.json" target="_blank" rel="noopener noreferrer">Deploy to Azure</a>
+<a class="ax-deploy" data-provider="azure" href="https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgetax.wenneker.io%2Fdeploy%2Fazure%2Fcontainer-apps%2Fazuredeploy.json" target="_blank" rel="noopener noreferrer">Deploy to Azure</a>
 </div>
 
-Log Analytics workspace, Container Apps environment and an always-on Container App with HTTPS ingress. The MCP URL is in the deployment's **Outputs**.
+Log Analytics workspace, Container Apps environment and an always-on Container App (one replica) with HTTPS ingress. The MCP URL is in the deployment's **Outputs**. The template is [`deploy/azure/container-apps/main.bicep`](https://github.com/GaryWenneker/ax/blob/main/deploy/azure/container-apps/main.bicep); Container Apps offers only Azure Files for volumes, which is not safe for the index, so the checkout and index are rebuilt when the app restarts.
 
 ### Render
 
@@ -358,7 +358,7 @@ A web service from `render.yaml` in the repository (plan `starter`). Render gene
 ### Koyeb
 
 <div class="ax-deploy-row">
-<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3Alatest-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
+<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3A10.1.2-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
 </div>
 
 A web service from the image. Replace `AX_REPO_URL` and `AX_API_KEY` in the form before you deploy; the placeholder key is rejected on purpose.
@@ -390,8 +390,9 @@ On your own server or VM, the same `-server` image runs with [Caddy](https://cad
 | [`ax-mcp.container`](/deploy/containers/ax-mcp.container) | Podman Quadlet: the ax server as a systemd service |
 | [`ax-caddy.container`](/deploy/containers/ax-caddy.container) | Podman Quadlet: Caddy as a systemd service |
 | [`ax-mcp.network`](/deploy/containers/ax-mcp.network) | Podman Quadlet: the network both containers share |
+| [`ax-data.volume`](/deploy/containers/ax-data.volume) | Podman Quadlet: the volume that keeps the checkout and the index |
 
-Before you start, point your domain's DNS at the host and open ports 80 and 443. The files pin the ax release they were published with and an exact Caddy version; change the image version in them to upgrade.
+Before you start, point your domain's DNS at the host and open ports 80 and 443. The files pin the ax release they were published with and an exact Caddy version; change the image version in them to upgrade. The checkout, the index and memories live on a volume (`ax-data`, mounted at `/home/ax`), so they survive restarts and upgrades. The sources are in [`deploy/docker`](https://github.com/GaryWenneker/ax/tree/main/deploy/docker) and [`deploy/podman`](https://github.com/GaryWenneker/ax/tree/main/deploy/podman); on a fresh Linux server, [`install-host.sh`](/deploy/scripts/install-host.sh) installs Podman and these units in one step.
 
 ### Docker or Podman Compose
 
@@ -416,12 +417,12 @@ Rootless Podman may bind ports 80 and 443 only after `sudo sysctl net.ipv4.ip_un
 
 ### Podman as a systemd service
 
-Quadlet turns the three unit files into systemd services that start at boot (rootless shown):
+Quadlet turns the four unit files into systemd services that start at boot (rootless shown):
 
 ```bash
 mkdir -p ~/.config/containers/systemd ~/.config/ax-mcp
 cd ~/.config/containers/systemd
-for f in ax-mcp.container ax-caddy.container ax-mcp.network; do curl -fsSLO "https://getax.wenneker.io/deploy/containers/$f"; done
+for f in ax-mcp.container ax-caddy.container ax-mcp.network ax-data.volume; do curl -fsSLO "https://getax.wenneker.io/deploy/containers/$f"; done
 cd ~/.config/ax-mcp
 for f in Caddyfile ax.env; do curl -fsSLO "https://getax.wenneker.io/deploy/containers/$f"; done
 ```
