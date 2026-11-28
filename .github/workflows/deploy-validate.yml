@@ -1,0 +1,200 @@
+name: Deploy templates
+
+# Validates deploy/ (spec docs/specs/universal-deployment, UD-10 and UD-15). Manual-only: the owner
+# suspended automatic pipelines on 2026-10-11. When automation resumes, add:
+#   pull_request: { paths: ["deploy/**", "site/public/deploy/**", "slim/**", "render.yaml"] }
+on:
+  workflow_dispatch:
+    inputs:
+      smoke:
+        description: Start the published server image and test health and authentication
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  registry:
+    name: registry, pins and syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Registry, files, release pins, secure defaults
+        run: node deploy/scripts/validate.mjs
+      - name: Generated templates up to date
+        run: node deploy/scripts/render.mjs --check
+      - name: Syntax and JSON Schema
+        run: |
+          python3 -m pip install --quiet pyyaml jsonschema
+          python3 deploy/tests/check_syntax.py
+      - name: Website packages build
+        run: node deploy/scripts/render.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deploy-packages
+          path: site/public/deploy/packages
+          if-no-files-found: error
+
+  containers:
+    name: compose and shell
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose bundle (Docker, Podman Compose, Portainer, NAS)
+        working-directory: site/public/deploy/containers
+        run: docker compose -f compose.yaml config --quiet
+      - name: Standalone node Compose file
+        env:
+          AX_SERVER_KNOWLEDGE_TOKEN: 0123456789abcdef0123456789abcdef
+        run: docker compose -f deploy/standalone/compose.yaml config --quiet
+      - name: shellcheck
+        run: shellcheck --shell=sh deploy/linux/install-server.sh slim/ax-serve-repo.sh
+      - name: Podman Quadlet units
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq podman
+          generator=$(ls /usr/lib/systemd/system-generators/podman-system-generator /usr/libexec/podman/quadlet 2>/dev/null | head -1)
+          if [ -z "$generator" ]; then echo "::warning::quadlet generator not found; skipped"; exit 0; fi
+          mkdir -p "$HOME/.config/containers/systemd"
+          cp site/public/deploy/containers/ax-mcp.container site/public/deploy/containers/ax-mcp.network \
+             site/public/deploy/containers/ax-caddy.container "$HOME/.config/containers/systemd/"
+          QUADLET_UNIT_DIRS="$HOME/.config/containers/systemd" "$generator" --user --dryrun
+
+  azure:
+    name: bicep build (ARM output)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build every Bicep file to ARM JSON
+        run: |
+          az bicep install
+          mkdir -p arm
+          for f in deploy/azure/*/main.bicep; do
+            name=$(basename "$(dirname "$f")")
+            az bicep build --file "$f" --outfile "arm/$name.json"
+            echo "built $f -> arm/$name.json"
+          done
+      - name: Existing Deploy to Azure templates are valid JSON
+        run: for f in slim/azure/*.json; do jq empty "$f"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: azure-arm
+          path: arm
+
+  aws:
+    name: cfn-lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --quiet cfn-lint
+      - run: cfn-lint deploy/aws/fargate/ax-mcp-fargate.yaml deploy/aws/ec2/ax-mcp-ec2.yaml
+
+  kubernetes:
+    name: helm, kustomize, kubeconform
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: helm lint
+        run: |
+          helm lint deploy/helm/ax-mcp --strict --set ax.publicUrl=https://ax.example.com --set ax.existingSecret=ax-mcp
+          helm lint deploy/helm/ax-mcp --strict --set ax.publicUrl=https://ax.example.com --set ax.existingSecret=ax-mcp \
+            --set ingress.enabled=true --set ingress.host=ax.example.com --set persistence.enabled=true --set fixedUid=false
+      - name: Render manifests
+        run: |
+          mkdir -p rendered
+          helm template ax-mcp deploy/helm/ax-mcp --set ax.publicUrl=https://ax.example.com --set ax.existingSecret=ax-mcp \
+            --set ingress.enabled=true --set ingress.host=ax.example.com --set persistence.enabled=true > rendered/helm.yaml
+          for overlay in base overlays/ingress overlays/private overlays/openshift; do
+            kubectl kustomize "deploy/kubernetes/$overlay" > "rendered/$(echo "$overlay" | tr / -).yaml"
+          done
+      - name: kubeconform (strict)
+        run: |
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          ./kubeconform -strict -summary -kubernetes-version 1.31.0 -skip Route rendered/*.yaml
+      - name: Every Deployment runs one replica with Recreate
+        run: |
+          python3 - rendered/*.yaml <<'EOF'
+          import sys, yaml
+          for path in sys.argv[1:]:
+              for doc in yaml.safe_load_all(open(path)):
+                  if doc and doc.get("kind") == "Deployment":
+                      assert doc["spec"]["replicas"] == 1, path
+                      assert doc["spec"]["strategy"]["type"] == "Recreate", path
+          EOF
+
+  opentofu:
+    name: tofu validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: opentofu/setup-opentofu@v1
+      - name: init and validate every root
+        run: |
+          tofu fmt -check -diff -recursive deploy || echo "::warning::tofu fmt would reformat files in deploy/"
+          for dir in deploy/terraform/modules/ax-cloud-init deploy/terraform/hetzner deploy/gcp/cloud-run deploy/gcp/compute-engine; do
+            (cd "$dir" && tofu init -backend=false -input=false >/dev/null && tofu validate)
+          done
+
+  workflows:
+    name: actionlint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint .github/workflows/deploy-validate.yml .github/workflows/deploy-maintenance.yml
+
+  smoke:
+    name: server image smoke test
+    if: inputs.smoke
+    needs: registry
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Published image exists for amd64 and arm64
+        run: |
+          version=$(sed 's/^v//' site/public/releases/latest.txt)
+          image="ghcr.io/garywenneker/ax-slim:${version}-server"
+          docker manifest inspect "$image" > manifest.json
+          for arch in amd64 arm64; do
+            jq -e --arg a "$arch" '.manifests[] | select(.platform.architecture == $a)' manifest.json > /dev/null \
+              || { echo "::error::$image has no $arch image"; exit 1; }
+          done
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Start, wait for /health, check authentication
+        run: |
+          key=$(openssl rand -hex 32)
+          docker run -d --name ax -p 127.0.0.1:8080:8080 \
+            -e AX_REPO_URL=https://github.com/octocat/Hello-World \
+            -e AX_API_KEY="$key" -e AX_PUBLIC_URL=https://localhost "$IMAGE"
+          for _ in $(seq 1 120); do
+            curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1 && break
+            sleep 5
+          done
+          curl -fsS http://127.0.0.1:8080/health
+          body='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+          anon=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' -d "$body" http://127.0.0.1:8080/projects/project/mcp)
+          authed=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' -H "Authorization: Bearer $key" -d "$body" \
+            http://127.0.0.1:8080/projects/project/mcp)
+          echo "without key: $anon, with key: $authed"
+          test "$anon" = 401 -o "$anon" = 403
+          test "$authed" = 200
+      - name: Restart recovers
+        run: |
+          docker restart ax
+          for _ in $(seq 1 120); do curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1 && exit 0; sleep 5; done
+          exit 1
+      - name: Logs
+        if: always()
+        run: docker logs ax 2>&1 | tail -50
