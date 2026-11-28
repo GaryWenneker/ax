@@ -353,6 +353,19 @@ li.acc-empty { padding: 24px 4px; }
 .acc-level:disabled { opacity: 0.55; cursor: default; }
 .acc-level-name { font-weight: 600; color: var(--stg-hi); }
 .acc-level-about { font-size: 12px; line-height: 1.45; color: var(--stg-dim); }
+.acc-node { margin-top: 14px; }
+.acc-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 18px; margin: 0; }
+.acc-facts dt { font-size: 12px; color: var(--stg-dim); }
+.acc-facts dd { margin: 2px 0 0; color: var(--stg-hi); overflow-wrap: anywhere; }
+.acc-facts code { font-family: var(--stg-mono); font-size: 12px; }
+.stg .acc-sub--list { margin-top: 24px; }
+.acc-more { border-top: 1px solid var(--stg-line); padding-top: 10px; }
+.acc-more summary { cursor: pointer; font-size: 13px; color: var(--stg-dim); }
+.acc-more summary:focus-visible { outline: 2px solid var(--stg-accent-text); outline-offset: 2px; }
+.acc-more[open] summary { margin-bottom: 12px; }
+.acc-more label + label { margin-top: 12px; }
+.acc-found { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.acc-found .stg-btn { width: 100%; justify-content: space-between; gap: 12px; }
 .acc-card-title h3 code { font-family: var(--stg-mono); font-size: 15px; }
 .acc-token + .stg-panel-about { padding: 0 var(--card-pad-x, 18px) var(--card-pad-y, 14px); color: var(--stg-dim); }
 

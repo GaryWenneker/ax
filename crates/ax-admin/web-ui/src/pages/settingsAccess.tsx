@@ -11,6 +11,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import { useToast } from '../store/hooks';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
+import { ThisNodeCard } from './settingsReplication';
 
 export type AccessSection = 'access-team' | 'access-clients' | 'access-nodes';
 
@@ -376,7 +377,7 @@ function ClientsPanel({ info }: { info: AccessInfo }) {
 
 // ---------- Replication nodes ----------
 
-function NodesPanel() {
+function NodesPanel({ local }: { local: boolean }) {
   const { call, busy, error, environment } = useAccess();
   const toast = useToast();
   const [nodes, setNodes] = useState<Node[] | null>(null);
@@ -393,11 +394,13 @@ function NodesPanel() {
   return (
     <section aria-label="Replication">
       <Head icon="server" title="Replication" about="The Ax nodes that replicate with this one, and whether each is trusted." action={<button type="button" className="stg-btn" disabled={busy} onClick={() => void apply({ action: 'nodes.list' })}><Icon name="refresh" /> Refresh</button>} />
+      {local && <ThisNodeCard />}
+      {local && <h3 className="acc-sub acc-sub--list">Trusted nodes <span>the Ax machines that replicate with this one</span></h3>}
       <MachineWide environment={environment} />
       <Problem message={error} />
       {nodes === null ? <div className="stg-loading" role="status"><span className="stg-spinner" aria-hidden="true" /> Loading nodes…</div> : (
         <ul className="acc-list" aria-label="Nodes">
-          {nodes.length === 0 && <li className="acc-empty">No node has registered. Replication is set up on the machine itself, in the Command Center.</li>}
+          {nodes.length === 0 && <li className="acc-empty">No node has registered.</li>}
           {nodes.map((node) => {
             const blocked = node.trust === 'revoked';
             return (
@@ -427,10 +430,10 @@ function NodesPanel() {
   );
 }
 
-export function AccessPanel({ section, info }: { section: AccessSection; info: AccessInfo }) {
+export function AccessPanel({ section, info, localNode = false }: { section: AccessSection; info: AccessInfo; localNode?: boolean }) {
   switch (section) {
     case 'access-team': return <TeamPanel info={info} />;
     case 'access-clients': return <ClientsPanel info={info} />;
-    case 'access-nodes': return <NodesPanel />;
+    case 'access-nodes': return <NodesPanel local={localNode} />;
   }
 }

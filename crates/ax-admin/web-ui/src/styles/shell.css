@@ -233,7 +233,8 @@ kbd {
 .md-link:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
 .md-link--missing { color: var(--text-dim); text-decoration-style: dotted; text-decoration-color: currentColor; cursor: help; }
 .link-pick { display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 6px 20px 16px; }
-.link-pick-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 0; max-height: min(52vh, 480px); }
+/* contain: a long one-line description must not widen the dialog's column. */
+.link-pick-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 0; max-height: min(52vh, 480px); contain: inline-size; }
 .link-pick-row:disabled { cursor: default; }
 .link-pick-row:disabled .admin-row-main { opacity: 0.55; }
 .link-pick-empty { padding: 12px 0; }
