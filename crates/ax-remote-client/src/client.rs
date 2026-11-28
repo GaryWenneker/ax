@@ -164,8 +164,13 @@ async fn bounded_body(
 
 /// The JSON-RPC message of an MCP reply. The server may answer with one JSON
 /// document or, as the Streamable HTTP transport allows, with a
-/// `text/event-stream` whose `data:` lines carry the message.
-async fn mcp_reply(response: reqwest::Response, limit: usize) -> Result<Value, String> {
+/// `text/event-stream` whose `data:` lines carry the message. `id` is the id
+/// of the request this replies to.
+async fn mcp_reply(
+    response: reqwest::Response,
+    limit: usize,
+    id: Option<&Value>,
+) -> Result<Value, String> {
     let event_stream = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -173,7 +178,7 @@ async fn mcp_reply(response: reqwest::Response, limit: usize) -> Result<Value, S
         .is_some_and(|t| t.trim_start().starts_with("text/event-stream"));
     let bytes = bounded_body(response, limit, "Remote MCP").await?;
     let message = if event_stream {
-        event_stream_message(&String::from_utf8_lossy(&bytes))
+        event_stream_message(&String::from_utf8_lossy(&bytes), id)
     } else {
         serde_json::from_slice(&bytes).ok()
     };
@@ -181,9 +186,12 @@ async fn mcp_reply(response: reqwest::Response, limit: usize) -> Result<Value, S
 }
 
 /// The JSON-RPC response in an event stream: the first event whose data is a
-/// response (has `result` or `error`), else the last JSON event.
-fn event_stream_message(text: &str) -> Option<Value> {
-    let mut last = None;
+/// response (has `result` or `error`) to the request with `id` (to any
+/// request when `id` is `None`). Notifications and server-to-client requests
+/// are skipped, and a stream that ends without the response gives `None`, so
+/// the caller reports an error instead of passing on a notification as the
+/// reply.
+fn event_stream_message(text: &str, id: Option<&Value>) -> Option<Value> {
     let normalized = text.replace("\r\n", "\n");
     for event in normalized.split("\n\n") {
         let data: Vec<&str> = event
@@ -197,12 +205,12 @@ fn event_stream_message(text: &str) -> Option<Value> {
         let Ok(value) = serde_json::from_str::<Value>(&data.join("\n")) else {
             continue;
         };
-        if value.get("result").is_some() || value.get("error").is_some() {
+        let is_response = value.get("result").is_some() || value.get("error").is_some();
+        if is_response && id.is_none_or(|id| value.get("id") == Some(id)) {
             return Some(value);
         }
-        last = Some(value);
     }
-    last
+    None
 }
 
 async fn discover(url: &str) -> Result<(ResourceMetadata, OAuthMetadata), String> {
@@ -625,7 +633,7 @@ async fn verify_connection(client: &reqwest::Client, url: &str, token: &str) -> 
         .get("mcp-session-id")
         .and_then(|h| h.to_str().ok())
         .map(str::to_owned);
-    let value = mcp_reply(response, 128 * 1024)
+    let value = mcp_reply(response, 128 * 1024, Some(&json!(1)))
         .await
         .map_err(Verify::Unavailable)?;
     if value.get("result").is_none() {
@@ -1123,7 +1131,7 @@ async fn forward<T: TokenSource>(
         if status == reqwest::StatusCode::ACCEPTED {
             return Ok(None);
         }
-        let value = mcp_reply(response, MAX_REPLY)
+        let value = mcp_reply(response, MAX_REPLY, request.get("id"))
             .await
             .map_err(|_| ProxyError::from("Invalid reply from remote MCP server".to_string()))?;
         if is_initialize {
@@ -1156,7 +1164,7 @@ async fn reinitialize(
         .get("mcp-session-id")
         .and_then(|h| h.to_str().ok())
         .map(str::to_owned);
-    let value = mcp_reply(response, MAX_REPLY)
+    let value = mcp_reply(response, MAX_REPLY, initialize.get("id"))
         .await
         .map_err(|_| ProxyError::from("Invalid reply from remote MCP server".to_string()))?;
     if let Some(v) = value
@@ -1910,6 +1918,53 @@ mod proxy_tests {
         assert_eq!(replies[1]["id"], 2);
         assert_eq!(replies[1]["result"]["ok"], true, "{replies:?}");
         task.abort();
+    }
+
+    /// Answers every POST with a `text/event-stream` that carries only a
+    /// progress notification and a server-to-client request, then ends
+    /// before the response arrives.
+    async fn serve_event_stream_without_response() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!(
+            "http://{}/projects/demo/mcp",
+            listener.local_addr().unwrap()
+        );
+        let app = Router::new().route(
+            "/projects/demo/mcp",
+            post(|| async {
+                let progress = json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":1}});
+                let ask = json!({"jsonrpc":"2.0","id":"s1","method":"sampling/createMessage","params":{}});
+                let body = format!("data: {progress}\n\ndata: {ask}\n\n");
+                ([("content-type", "text/event-stream")], body)
+            })
+            .delete(|| async { StatusCode::OK }),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, task)
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_without_a_response_becomes_a_json_rpc_error() {
+        let (url, task) = serve_event_stream_without_response().await;
+        let tokens = FakeTokens::new("fresh");
+        let replies = run(&url, &tokens, &[call(2, "ok")]).await;
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0]["id"], 2, "{replies:?}");
+        assert!(replies[0]["error"].is_object(), "{replies:?}");
+        assert!(replies[0].get("method").is_none(), "{replies:?}");
+        task.abort();
+    }
+
+    #[test]
+    fn an_event_stream_response_for_another_request_is_not_taken_as_the_reply() {
+        let other = json!({"jsonrpc":"2.0","id":7,"result":{}});
+        let mine = json!({"jsonrpc":"2.0","id":2,"result":{"ok":true}});
+        let text = format!("data: {other}\n\ndata: {mine}\n\n");
+        assert_eq!(event_stream_message(&text, Some(&json!(2))), Some(mine));
+        let only_other = format!("data: {other}\n\n");
+        assert_eq!(event_stream_message(&only_other, Some(&json!(2))), None);
     }
 
     #[tokio::test]
