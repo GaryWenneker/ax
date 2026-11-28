@@ -17,10 +17,7 @@ pub async fn run_summary(
     to: Option<String>,
     json: bool,
 ) -> Result<(), String> {
-    let period = period
-        .as_deref()
-        .and_then(UsagePeriod::parse)
-        .unwrap_or(UsagePeriod::MonthToDate);
+    let period = super::costs::parse_period(period.as_deref())?;
 
     if period == UsagePeriod::Custom && from.is_none() {
         return Err("custom period requires --from YYYY-MM-DD (optional --to)".into());

@@ -1121,7 +1121,7 @@ Estimated context-token savings from graph queries. Stored locally in `~/.ax/usa
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--period` | string | `month_to_date` | `week` \| `month_to_date` \| `month` \| `year` \| `custom` |
+| `--period` | string | `month_to_date` | `week` \| `month_to_date` \| `month` \| `year` \| `custom`. Any other value is an error (also for `ax costs`) |
 | `--from` | `YYYY-MM-DD` | — | Start date (required for `custom`) |
 | `--to` | `YYYY-MM-DD` | — | End date (optional for `custom`); a `--to` before `--from` is rejected |
 | `--json` | flag | — | JSON summary with per-tool and daily breakdown |
@@ -1213,7 +1213,7 @@ Plan, simulate, and store a local monthly budget. Decisions are allow, warn, or 
 | Subcommand | Description |
 |---|---|
 | `plan` | Monthly, daily, and hourly allowance (`--json`) |
-| `simulate` | Scale recorded cycle cost (`--cycles`, `--days`, `--model`, `--strategy`, `--cost-per-cycle`, `--json`) |
+| `simulate` | Scale recorded cycle cost (`--cycles`, `--days`, `--model`, `--strategy`, `--cost-per-cycle`, `--json`). `--strategy` takes `cheap`, `balanced` or `quality`; any other value is an error |
 | `set` | Write `~/.ax/config.json` (`--monthly`, `--currency`, `--usd-per-eur`, `--working-days`, `--hours`, `--warning`, `--critical`, `--hard`) |
 
 ```bash

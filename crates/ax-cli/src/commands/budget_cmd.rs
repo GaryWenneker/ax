@@ -98,10 +98,11 @@ pub async fn run_simulate(
         to: None,
     };
     let (report, _, _) = collect_report(&query, project).await?;
-    let mode = strategy
-        .as_deref()
-        .and_then(parse_mode)
-        .unwrap_or(settings.mode);
+    let mode = match strategy.as_deref() {
+        None => settings.mode,
+        Some(value) => parse_mode(value)
+            .ok_or_else(|| format!("unknown strategy '{value}'; use cheap, balanced or quality"))?,
+    };
     let stats = if cost_per_cycle.is_some() {
         None
     } else {
