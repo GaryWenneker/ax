@@ -479,6 +479,20 @@ See also [Share Command Center](/guides/share/) for LAN/PWA collaboration.
 Draft PRs call the AzDO REST API; the local git remote can be GitHub or AzDO — the remote provider only affects where PRs are created.
 
 
+## Run the browser tests
+
+The Command Center has Playwright tests in `crates/ax-web/web-ui/e2e`. `e2e/backends.ts` lists each spec as `mocked` (it answers every API call itself) or `live` (it needs a running `ax web` with project data). A unit test fails when a spec is missing from that list.
+
+```bash
+cd crates/ax-web/web-ui
+npm ci
+npm run test:e2e -- --project=desktop-chrome
+```
+
+By default this runs the `mocked` specs. Playwright starts its own Vite server on `127.0.0.1:5190` and sends API calls that a spec does not mock to a closed port, so the run never reads from or writes to a real `ax web`. CI runs the same set.
+
+To run the `live` specs, start `ax web` on a scratch project and set `AX_E2E_BACKEND=live` (or `all`). They use `AX_WEB_URL` (default `http://127.0.0.1:7070`). `memory-files` and `vault-folders` add a memory and a vault folder to that project and remove them when they finish. Setting `AX_WEB_URL` for a mocked run uses that server instead of starting one.
+
 ## Recreate documentation screenshots
 
 Build the UI and capture its production pages with Puppeteer and synthetic API responses. This mode does not require a Rust, backend or Docker build:

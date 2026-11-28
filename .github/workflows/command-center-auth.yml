@@ -79,8 +79,12 @@ jobs:
           cat /tmp/auth-vite.log
           exit 1
       - name: Check authenticated desktop and mobile layouts
+        env:
+          AX_WEB_URL: http://127.0.0.1:7070
         run: npx playwright test e2e/command-center-auth.spec.ts --project=desktop-chrome --project=mobile-chrome
       - name: Regression test existing Settings, roles and Remote MCP flows
+        env:
+          AX_WEB_URL: http://127.0.0.1:7070
         run: |
           npx playwright test \
             e2e/access-settings.spec.ts \
