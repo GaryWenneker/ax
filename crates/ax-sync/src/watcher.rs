@@ -131,7 +131,7 @@ impl FileWatcher {
                 let rels: Vec<String> = event
                     .paths
                     .iter()
-                    .map(|path| relative(&root, path))
+                    .filter_map(|path| relative(&root, path))
                     .collect();
                 if rels.iter().any(|r| is_ignore_file(r)) {
                     ignores = IgnoreMatcher::new(&root);
@@ -279,10 +279,19 @@ impl FileWatcher {
     }
 }
 
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"))
+/// The project-relative path of an event path, or `None` when the path is
+/// not under the root. The root is tried as given and then canonicalized,
+/// because a backend may report the real path of a symlinked root.
+fn relative(root: &Path, path: &Path) -> Option<String> {
+    let rel = path
+        .strip_prefix(root)
+        .ok()
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            let canonical = root.canonicalize().ok()?;
+            path.strip_prefix(&canonical).ok().map(Path::to_path_buf)
+        })?;
+    Some(rel.to_string_lossy().replace('\\', "/"))
 }
 
 fn is_ignore_file(rel: &str) -> bool {
@@ -353,6 +362,11 @@ impl IgnoreMatcher {
 
     pub(crate) fn is_kept(&mut self, rel: &str) -> bool {
         if rel.is_empty() || rel.contains("/.ax/") || rel.starts_with(".ax/") || rel == ".ax" {
+            return false;
+        }
+        // The gitignore matcher asserts that a path is under its root; a path
+        // that is not relative to the project is never pending.
+        if Path::new(rel).has_root() || rel.split('/').any(|s| s == "..") {
             return false;
         }
         for segment in rel.split('/') {
@@ -616,6 +630,34 @@ mod tests {
         assert!(!pending_path_is_kept(root, "local.rs"));
         assert!(pending_path_is_kept(root, "packages/web/app.ts"));
         assert!(pending_path_is_kept(root, "gen.ts"));
+    }
+
+    #[test]
+    fn a_path_outside_the_root_is_dropped_without_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        // `relative` used to hand back the absolute path for an event outside
+        // the root; the gitignore matcher asserts on such a path.
+        assert!(!pending_path_is_kept(root, "/elsewhere/src/main.rs"));
+    }
+
+    #[test]
+    fn relative_maps_a_differently_spelled_root_and_drops_outside_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(canonical.join("src")).unwrap();
+        let file = canonical.join("src/a.rs");
+        // The watcher root may be spelled through a symlink (for example
+        // /var vs /private/var on macOS) while events carry the real path.
+        let link_parent = tempfile::tempdir().unwrap();
+        let link = link_parent.path().join("proj");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&canonical, &link).unwrap();
+        #[cfg(unix)]
+        assert_eq!(relative(&link, &file).as_deref(), Some("src/a.rs"));
+        assert_eq!(relative(&canonical, &file).as_deref(), Some("src/a.rs"));
+        assert_eq!(relative(&canonical, Path::new("/elsewhere/a.rs")), None);
     }
 
     #[test]
