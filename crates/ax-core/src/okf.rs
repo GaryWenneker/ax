@@ -633,16 +633,21 @@ pub fn validate_okf_bundle(out_dir: &Path) -> Result<OkfValidateReport, String> 
     Ok(report)
 }
 
+/// Markdown files under `dir`. Symlinks are skipped, never followed: the
+/// stale-page cleanup deletes what this returns, so a linked folder must
+/// not reach outside `dir`, and a link loop must not recurse forever.
 fn collect_md_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
             collect_md_files(&path, out)?;
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        } else if kind.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("md"))
         {
             out.push(path);
         }
@@ -1258,5 +1263,26 @@ mod tests {
         .unwrap();
         let v = validate_okf_bundle(&report.out_dir).unwrap();
         assert!(v.ok, "dangling={:?}", v.dangling_links);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_page_cleanup_never_follows_a_symlinked_folder() {
+        let outside = tempfile::tempdir().unwrap();
+        let page = format!("---\n{OKF_PAGE_MARK}---\nold\n");
+        let foreign = outside.path().join("concepts").join("x.md");
+        std::fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+        std::fs::write(&foreign, &page).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let out_dir = out.path().to_path_buf();
+        std::os::unix::fs::symlink(outside.path(), out_dir.join("linked")).unwrap();
+        // A loop back to the output folder must not recurse forever.
+        std::os::unix::fs::symlink(&out_dir, out_dir.join("loop")).unwrap();
+        let stale = out_dir.join("concepts").join("gone.md");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, &page).unwrap();
+        remove_stale_pages(&out_dir, &HashSet::new());
+        assert!(foreign.exists(), "deleted a page outside the output folder");
+        assert!(!stale.exists(), "a stale page inside the folder stays");
     }
 }
