@@ -1,22 +1,48 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildGrid, dotRadii, gridWeight } from '../src/scripts/grid-backdrop.ts';
+import {
+  FRAME_MS,
+  STRENGTH,
+  buildGrid,
+  dotRadii,
+  gridAlpha,
+  gridFocus,
+  gridWeight,
+  stableHeight,
+} from '../src/scripts/grid-backdrop.ts';
 
-test('the grid is calm on the left and strongest toward the right, as on the website', () => {
-  assert.ok(gridWeight(0.86, 0.45, 16 / 9) > 0.95);
-  assert.ok(gridWeight(0.1, 0.5, 16 / 9) < 0);
-  // Portrait: gathered in the top-right corner.
-  assert.ok(gridWeight(0.95, 0.08, 0.5) > 0.95);
-  assert.ok(gridWeight(0.1, 0.9, 0.5) < 0);
+test('landscape: the halo sits right of centre, exactly as on the deck', () => {
+  const [w, h] = [1600, 900];
+  assert.deepEqual(gridFocus(w / h), { fx: 0.78, fy: 0.5 });
+  assert.equal(gridWeight(0.78 * w, 0.5 * h, w, h), 1);
+  // The deck's field: 1 − 1.5 · distance, with x scaled by the aspect ratio.
+  const [fx, fy] = [0.6, 0.3];
+  const deck = 1 - 1.5 * Math.hypot((fx - 0.78) * (w / h), fy - 0.5);
+  assert.ok(Math.abs(gridWeight(fx * w, fy * h, w, h) - deck) < 1e-9);
+  assert.ok(gridWeight(0.1 * w, 0.5 * h, w, h) < -0.6);
+});
+
+test('portrait (phones): a round halo in the upper right, the copy below stays calm', () => {
+  const [w, h] = [390, 844];
+  const { fx, fy } = gridFocus(w / h);
+  assert.equal(gridWeight(fx * w, fy * h, w, h), 1);
+  // Round: the same weight at the same pixel distance across and down.
+  assert.ok(Math.abs(gridWeight(fx * w - 100, fy * h, w, h) - gridWeight(fx * w, fy * h + 100, w, h)) < 1e-9);
+  // The lower quarter has no dots, whatever the waves do (they add at most 0.6).
+  const grid = buildGrid(w, h);
+  const nx = grid.cols.length;
+  for (let j = 0; j < grid.rows.length; j++) {
+    if ((grid.rows[j] ?? 0) < h * 0.75) continue;
+    for (let i = 0; i < nx; i++) assert.ok((grid.base[j * nx + i] ?? 0) + 0.6 <= 0.04);
+  }
 });
 
 test('dots stay inside their cell and the left side stays empty', () => {
   const grid = buildGrid(1600, 900);
-  const radii = dotRadii(grid, 3.2);
+  const radii = dotRadii(grid, 11.2);
   const nx = grid.cols.length;
   assert.equal(radii.length, nx * grid.rows.length);
-  for (const r of radii) assert.ok(r >= 0 && r <= grid.spacing * 0.38 + 1e-6);
-  // The left tenth (behind the copy on the site) has no dots.
+  for (const r of radii) assert.ok(r >= 0 && r <= grid.spacing * 0.4 + 1e-6);
   const leftCols = Math.floor(nx / 10);
   for (let j = 0; j < grid.rows.length; j++) {
     for (let i = 0; i < leftCols; i++) assert.equal(radii[j * nx + i], 0);
@@ -24,13 +50,28 @@ test('dots stay inside their cell and the left side stays empty', () => {
   assert.ok(radii.some((r) => r > 0));
 });
 
+test('the docs get the quieter field of the deck’s inner slides', () => {
+  assert.ok(Math.abs(gridAlpha(STRENGTH.hero) - 0.29) < 1e-9);
+  assert.ok(Math.abs(gridAlpha(STRENGTH.page) - 0.18) < 1e-9);
+  assert.ok(buildGrid(1600, 900, STRENGTH.page).rmax < buildGrid(1600, 900, STRENGTH.hero).rmax);
+});
+
 test('the waves move the dots over time and reuse the output buffer', () => {
   const grid = buildGrid(800, 600);
-  const a = dotRadii(grid, 0).slice();
+  const a = dotRadii(grid, 8).slice();
   const buffer = new Float32Array(a.length);
-  const b = dotRadii(grid, 1.5, buffer);
+  const b = dotRadii(grid, 9.5, buffer);
   assert.equal(b, buffer);
   assert.notDeepEqual(Array.from(a), Array.from(b));
+});
+
+test('a phone toolbar sliding in or out does not rebuild the grid', () => {
+  const prev = { width: 390, height: 844 };
+  assert.equal(stableHeight(390, 760, prev), 844);
+  assert.equal(stableHeight(390, 900, prev), 900);
+  // Rotating the phone is a new layout.
+  assert.equal(stableHeight(844, 390, prev), 390);
+  assert.ok(FRAME_MS.smooth < FRAME_MS.steady);
 });
 
 test('the homepage and the docs put the grid behind the page, without the ring', async () => {
@@ -47,5 +88,5 @@ test('the homepage and the docs put the grid behind the page, without the ring',
   assert.match(styles, /:root\[data-theme="light"\] \.ax-grid \{\s*display: none;/);
   // Still with reduced motion, paused in a hidden tab, and no violet ring.
   assert.match(script, /!reduce\.matches && document\.visibilityState === 'visible'/);
-  assert.doesNotMatch(script + styles + component, /silk|#6d28d9|#7c3aed|#a78bfa|#d946ef/i);
+  assert.doesNotMatch(script + styles + component, /#6d28d9|#7c3aed|#a78bfa|#d946ef|#b9f53b/i);
 });
