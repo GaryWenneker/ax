@@ -1,8 +1,9 @@
 #!/bin/sh
 #
-# ax headless (slim) installer — Linux x86_64 and arm64.
-# For Vercel Sandbox, Azure Container Apps images, CI runners and other Linux hosts.
-# The full desktop/web ax uses install.sh instead.
+# Headless ax installer — Linux, WSL2 and macOS, on x86_64 and arm64.
+# For workstations, servers, Vercel Sandbox, container images and CI runners.
+# In WSL2 it installs the Linux build; Windows itself uses install-slim.ps1.
+# The full ax uses install.sh instead.
 #
 #   curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 #   wget -qO- https://getax.wenneker.io/install-slim.sh | sh
@@ -13,7 +14,7 @@
 #   --force                           replace an existing full ax installation
 #   --uninstall                       remove the slim binary from the bin directory
 #
-# Installs one static binary. No agent configuration, no ~/.ax install tree and no
+# Installs one binary (static on Linux). No agent configuration, no ~/.ax install tree and no
 # self-update: re-run this script to upgrade.
 set -eu
 
@@ -33,7 +34,7 @@ fi
 
 usage() {
   cat <<'USAGE'
-ax headless (slim) installer for Linux x86_64 and arm64.
+Headless ax installer for Linux, WSL2 and macOS, on x86_64 and arm64.
 
   curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
   curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v10.1.1
@@ -77,13 +78,34 @@ if [ "$UNINSTALL" = 1 ]; then
   exit 0
 fi
 
-[ "$(uname -s)" = "Linux" ] || die "the headless build is Linux-only; on $(uname -s) use https://getax.wenneker.io/install.sh"
+case "$(uname -s)" in
+  Linux) OS="linux" ;;
+  Darwin) OS="darwin" ;;
+  *) die "unsupported system '$(uname -s)'; this installer is for Linux, macOS and WSL2. On Windows, run in PowerShell: irm https://getax.wenneker.io/install-slim.ps1 | iex (or run this installer inside a WSL2 distribution)" ;;
+esac
 case "$(uname -m)" in
   x86_64|amd64) ARCH="x64" ;;
   aarch64|arm64) ARCH="arm64" ;;
   *) die "unsupported architecture '$(uname -m)' (x86_64 and arm64 only)" ;;
 esac
-ASSET="ax-slim-linux-$ARCH.tar.gz"
+# A shell running under Rosetta reports x86_64 on Apple silicon; install the native build.
+if [ "$OS" = darwin ] && [ "$ARCH" = x64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+  ARCH="arm64"
+fi
+# WSL runs the Linux build. WSL 1 kernels end in "-Microsoft"; WSL2 kernels contain
+# "microsoft-standard-WSL2".
+WSL=""
+if [ "$OS" = linux ]; then
+  case "$(uname -r 2>/dev/null || true)" in
+    *WSL2*) WSL=2 ;;
+    *-Microsoft) WSL=1 ;;
+    *microsoft*) WSL=2 ;;
+  esac
+fi
+NAME="ax-slim-$OS-$ARCH"
+ASSET="$NAME.tar.gz"
+PLATFORM="$OS-$ARCH"
+if [ -n "$WSL" ]; then PLATFORM="$PLATFORM, WSL $WSL"; fi
 
 if command -v curl >/dev/null 2>&1; then
   fetch() {
@@ -171,7 +193,7 @@ if [ -e "$TARGET_BIN" ] && is_full_ax "$TARGET_BIN" && [ "$FORCE" != 1 ]; then
 fi
 
 TAG="$(resolve_version)"
-say "installing headless ax $TAG (linux-$ARCH) to $TARGET_BIN"
+say "installing headless ax $TAG ($PLATFORM) to $TARGET_BIN"
 
 TMP="$(mktemp -d 2>/dev/null || mktemp -d -t ax-slim)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
@@ -183,18 +205,34 @@ actual="$(sha256 "$TMP/$ASSET")"
 [ "$expected" = "$actual" ] || die "checksum mismatch for $ASSET (expected $expected, got $actual)"
 
 tar -xzf "$TMP/$ASSET" -C "$TMP"
-SRC="$TMP/ax-slim-linux-$ARCH/ax"
-[ -f "$SRC" ] || die "archive $ASSET does not contain ax-slim-linux-$ARCH/ax"
+SRC="$TMP/$NAME/ax"
+[ -f "$SRC" ] || die "archive $ASSET does not contain $NAME/ax"
 
 mkdir -p "$BIN_DIR" 2>/dev/null || die "cannot create $BIN_DIR; run as root or pass --bin-dir"
 [ -w "$BIN_DIR" ] || die "$BIN_DIR is not writable; run as root (sudo) or pass --bin-dir"
 cp "$SRC" "$TARGET_BIN.new"
 chmod 0755 "$TARGET_BIN.new"
+# An existing ax is replaced only by one that runs on this host.
+if ! "$TARGET_BIN.new" version >/dev/null 2>&1; then
+  rm -f "$TARGET_BIN.new"
+  die "the downloaded ax does not run on this host; $TARGET_BIN was left as it was"
+fi
 mv -f "$TARGET_BIN.new" "$TARGET_BIN"
-
-"$TARGET_BIN" version >/dev/null 2>&1 || die "installed $TARGET_BIN but it does not run on this host"
 say "installed $("$TARGET_BIN" version 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')"
+
 case ":${PATH:-}:" in
-  *":$BIN_DIR:"*) ;;
+  *":$BIN_DIR:"*)
+    # Another ax earlier on PATH (a full ax from install.sh or Homebrew) would still win.
+    first="$(command -v ax 2>/dev/null || true)"
+    if [ -n "$first" ] && [ "$first" != "$TARGET_BIN" ] && ! [ "$first" -ef "$TARGET_BIN" ] 2>/dev/null; then
+      say "note: 'ax' on PATH is $first, not $TARGET_BIN; put $BIN_DIR first in PATH or remove the other ax"
+    fi
+    ;;
   *) say "add $BIN_DIR to PATH: export PATH=\"$BIN_DIR:\$PATH\"" ;;
 esac
+if [ "$WSL" = 1 ]; then
+  say "note: this is WSL 1; ax is supported on WSL2. Convert the distribution from PowerShell: wsl --set-version <distribution> 2"
+fi
+if [ -n "$WSL" ]; then
+  say "note: keep projects on the Linux filesystem (~/...), not under /mnt/c: file locks and indexing are unreliable and slow on Windows drives"
+fi

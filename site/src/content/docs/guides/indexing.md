@@ -121,4 +121,4 @@ Doc counts by extension appear automatically in every `ax_preflight` response (`
 
 Every file whose extension maps to a [supported language](/reference/languages/), minus dependency/build directories excluded by default (`node_modules`, `vendor`, `dist`, …), anything your `.gitignore` excludes, and files over 1 MB. See [Configuration](/getting-started/configuration/).
 
-`ax files` lists the indexed files. In [ax-admin](/guides/remote-admin/), the **Files** page shows them for the connected environment; it needs the admin grant. The [headless build](/guides/headless-linux/#languages) links only the core grammars by default: files in the other languages are listed but get no symbols.
+`ax files` lists the indexed files. In [ax-admin](/guides/remote-admin/), the **Files** page shows them for the connected environment; it needs the admin grant. The [headless ax](/guides/headless-ax/#languages) links only the core grammars by default: files in the other languages are listed but get no symbols.

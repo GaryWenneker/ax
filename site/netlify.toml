@@ -56,6 +56,13 @@
 [functions."latest-release"]
   timeout = 5
 
+# The headless guide was called "Headless Linux build"; old links keep working.
+[[redirects]]
+  from = "/guides/headless-linux/*"
+  to = "/guides/headless-ax/:splat"
+  status = 301
+  force = true
+
 # Legacy /releases/:version/* CDN URLs redirect to GitHub Releases (binaries no longer mirrored on Netlify).
 [[redirects]]
   from = "/releases/:version/*"
