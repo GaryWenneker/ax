@@ -321,6 +321,35 @@ pub fn vault_key(project_root: &Path, repo_url: &str) -> String {
     format!("{}\n{}", root.display(), repo_url.trim())
 }
 
+/// The vault key of a marker that this project no longer takes the token of
+/// `repo_url` from the older per-user token file. That file is shared by
+/// every project on the machine, so clearing the token marks this project
+/// instead of removing the shared entry.
+fn legacy_skip_key(project_root: &Path, repo_url: &str) -> String {
+    format!("{}\nno-older-token", vault_key(project_root, repo_url))
+}
+
+/// Whether this project has cleared the token of `repo_url` (see
+/// [`legacy_skip_key`]).
+fn legacy_skipped(vault: &dyn TokenVault, project_root: &Path, repo_url: &str) -> bool {
+    matches!(
+        vault.get(&legacy_skip_key(project_root, repo_url)),
+        Ok(Some(_))
+    )
+}
+
+/// The older token file's token for `repo_url`, unless this project
+/// cleared it.
+fn legacy_token_for(
+    vault: &dyn TokenVault,
+    project_root: &Path,
+    legacy_store: &Path,
+    repo_url: &str,
+) -> Option<String> {
+    let token = read_git_token(legacy_store, repo_url)?;
+    (!legacy_skipped(vault, project_root, repo_url)).then_some(token)
+}
+
 fn warn_vault_unavailable(error: &str) {
     static WARNED: std::sync::Once = std::sync::Once::new();
     WARNED.call_once(|| {
@@ -363,7 +392,7 @@ pub fn load_share_config_in(
                 }
             };
             stored
-                .or_else(|| read_git_token(legacy_store, &repo_url))
+                .or_else(|| legacy_token_for(vault, project_root, legacy_store, &repo_url))
                 .unwrap_or_default()
         };
     }
@@ -411,7 +440,7 @@ pub fn migrate_share_token_in(project_root: &Path, vault: &dyn TokenVault, legac
         return;
     }
     if let Ok(None) = vault.get(&key) {
-        if let Some(token) = read_git_token(legacy_store, repo_url) {
+        if let Some(token) = legacy_token_for(vault, project_root, legacy_store, repo_url) {
             if let Err(e) = vault.set(&key, &token) {
                 warn_vault_unavailable(&e);
             }
@@ -471,18 +500,26 @@ fn read_git_token(store: &Path, repo_url: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Removes the token for `repo_url` from the older token file, if any.
-fn forget_legacy_git_token(store: &Path, repo_url: &str) -> Result<(), String> {
-    if read_git_token(store, repo_url).is_none() {
+/// Stops this project from using the older token file's token for
+/// `repo_url`. The file itself is left alone: other projects that use the
+/// same URL may still need their copy.
+fn skip_legacy_git_token(
+    vault: &dyn TokenVault,
+    project_root: &Path,
+    legacy_store: &Path,
+    repo_url: &str,
+) -> Result<(), String> {
+    if read_git_token(legacy_store, repo_url).is_none() {
         return Ok(());
     }
-    let key = token_key(repo_url);
-    update_json_object(store, |obj| {
-        if let Some(tokens) = obj.get_mut("tokens").and_then(|t| t.as_object_mut()) {
-            tokens.remove(&key);
-        }
-        Ok(())
-    })
+    vault
+        .set(&legacy_skip_key(project_root, repo_url), "1")
+        .map_err(|e| {
+            format!(
+                "{e}; {} still holds a token for {repo_url} that other projects may use; remove it there",
+                legacy_store.display()
+            )
+        })
 }
 
 /// Save share config to project `ax.json`. A git API token goes to the OS
@@ -512,10 +549,12 @@ pub fn write_project_share_config_in(
     let mut store_error = None;
     if github.clear_token {
         if !repo_url.is_empty() {
-            // ax.json and the older token file are cleared even when the
-            // store cannot be reached; that is reported after the save.
-            store_error = vault.delete(&vault_key(project_root, repo_url)).err();
-            forget_legacy_git_token(legacy_store, repo_url)?;
+            // ax.json is cleared even when the store cannot be reached; that
+            // is reported after the save. The shared older token file is
+            // not edited: this project is marked to stop using it.
+            let deleted = vault.delete(&vault_key(project_root, repo_url));
+            let skipped = skip_legacy_git_token(vault, project_root, legacy_store, repo_url);
+            store_error = skipped.err().or(deleted.err());
         }
     } else if !new_token.is_empty() {
         if repo_url.is_empty() {
@@ -548,8 +587,10 @@ pub fn write_project_share_config_in(
         .map(|g| g.repo_url.trim().to_string())
         .filter(|old| !old.is_empty() && old != repo_url);
     if let Some(old_url) = old_url {
+        // Only this project's entries go. The older token file is shared
+        // by every project on the machine and stays as it is.
         let removed = vault.delete(&vault_key(project_root, &old_url));
-        forget_legacy_git_token(legacy_store, &old_url)?;
+        let _ = vault.delete(&legacy_skip_key(project_root, &old_url));
         match removed {
             Err(e) if github.clear_token => store_error = store_error.or(Some(e)),
             Err(e) => {
@@ -1311,6 +1352,78 @@ mod tests {
         let cfg = load_share_config_in(project.path(), &vault, &legacy);
         assert_eq!(cfg.github.token, "");
         assert!(!cfg.github.has_token);
-        assert!(!fs::read_to_string(&legacy).unwrap().contains("glpat-file"));
+        // A sync does not bring the older token back either.
+        migrate_share_token_in(project.path(), &vault, &legacy);
+        let cfg = load_share_config_in(project.path(), &vault, &legacy);
+        assert_eq!(cfg.github.token, "", "the older token came back");
+    }
+
+    /// The older token file is shared by every project on the machine. A
+    /// project that clears its token must not take the token away from
+    /// another project that has not synced since the upgrade.
+    #[test]
+    fn clearing_the_token_leaves_the_shared_older_token_file_alone() {
+        let one = TempDir::new().unwrap();
+        let two = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("git-share.json");
+        fs::write(
+            &legacy,
+            serde_json::json!({"tokens": {REPO: "glpat-file"}}).to_string(),
+        )
+        .unwrap();
+        write_share_json(
+            &two.path().join(CONFIG_FILENAME),
+            serde_json::json!({"provider": "github", "github": {"repoUrl": REPO}}),
+        );
+        let vault = MemoryVault::default();
+        let mut clear = github_with_token("");
+        clear.github.clear_token = true;
+        write_project_share_config_in(one.path(), &clear, &vault, &legacy).unwrap();
+        assert_eq!(
+            load_share_config_in(one.path(), &vault, &legacy)
+                .github
+                .token,
+            ""
+        );
+        assert_eq!(
+            load_share_config_in(two.path(), &vault, &legacy)
+                .github
+                .token,
+            "glpat-file",
+            "another project lost its older token"
+        );
+    }
+
+    /// The same when a project moves to another repository URL.
+    #[test]
+    fn changing_the_repo_url_leaves_the_shared_older_token_file_alone() {
+        let one = TempDir::new().unwrap();
+        let two = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("git-share.json");
+        fs::write(
+            &legacy,
+            serde_json::json!({"tokens": {REPO: "glpat-file"}}).to_string(),
+        )
+        .unwrap();
+        write_share_json(
+            &two.path().join(CONFIG_FILENAME),
+            serde_json::json!({"provider": "github", "github": {"repoUrl": REPO}}),
+        );
+        let vault = MemoryVault::default();
+        write_project_share_config_in(one.path(), &github_with_token(""), &vault, &legacy).unwrap();
+        let mut moved = github_with_token("");
+        moved.github.repo_url = "https://gitlab.example.com/team/other.git".into();
+        write_project_share_config_in(one.path(), &moved, &vault, &legacy).unwrap();
+        assert_eq!(
+            load_share_config_in(two.path(), &vault, &legacy)
+                .github
+                .token,
+            "glpat-file",
+            "another project lost its older token"
+        );
+        // The moved project's own copy of the old URL's token is gone.
+        assert!(vault.get(&vault_key(one.path(), REPO)).unwrap().is_none());
     }
 }
