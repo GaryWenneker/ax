@@ -166,6 +166,7 @@ Same call already answered in this conversation; cited files unchanged. Use the 
 
 - **Same call** means the same conversation, project, tool, and arguments. Argument order and whitespace do not matter.
 - **Freshness** is checked on every lookup. Each entry records the files its answer cites, with the content hash on disk and the indexed `content_hash`, plus a fingerprint of the whole index. If a cited file was edited or deleted, or any file was re-indexed (a new caller can live in a file the answer never cited), the call runs again. Answers that cite no file are never cached.
+- **Cost of the check:** the index fingerprint is one row of the project database, a counter that every write to the indexed file list bumps in the same transaction (index, sync, removals, replication). The fingerprint is taken before the tool runs, so a sync that lands while it runs makes the stored answer look older than the index, never newer. Indexed hashes are then read only for the files an answer cites, so a lookup, a preflight and an `ax_session` call no longer load every indexed file.
 - **`fresh: true`** on any of these tools skips the cache for that call.
 - **Preflight** adds an `<ax_session_context>` block (about 1,500 tokens at most) listing what this conversation already asked, with cited files and ids, so the agent can reuse it before searching again. Each entry is listed once per MCP session.
 - **Not cached**: replies of 200 tokens or less (a reference would not save anything), and replies citing more than 64 files.
@@ -174,7 +175,7 @@ Same call already answered in this conversation; cited files unchanged. Use the 
   2. the Cursor window binding in `~/.ax/cursor-sessions/` that `ax session-hook` wrote for this project and the call's `window_id` in the last 10 minutes (one file per window, so two windows never share a binding);
   3. the session last used on the same MCP connection (one Cursor window).
   
-  A preflight with none of these starts a new chat with a new id. A forgotten id therefore costs a cold start, never another chat's answers. A usable id is 1 to 128 ASCII letters, digits, or `-_.:`; any other value is ignored, as if no id was given. `graph=` is the first 16 hex characters of the index fingerprint; it changes with every re-index.
+  A preflight with none of these starts a new chat with a new id. A forgotten id therefore costs a cold start, never another chat's answers. A usable id is 1 to 128 ASCII letters, digits, or `-_.:`; any other value is ignored, as if no id was given. `graph=` is the index fingerprint (16 hex characters); it changes whenever any indexed file changes. After an upgrade to this scheme it changes once, so working-context notes written before it show `stale=true` until the next `compact`.
 - **Size**: at most `AX_REUSE_CACHE_BYTES` (default 2 MB) of answers per conversation; the oldest go first. `AX_CONTEXT_CACHE=off` disables this too.
 - **Savings** are logged per hit (`tokensAvoided` = original answer tokens minus the reference) and appear in the savings report.
 
