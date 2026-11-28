@@ -107,10 +107,12 @@ impl PrProvider for GithubProvider {
                     .into(),
                 body: c.get("body").and_then(|v| v.as_str()).unwrap_or("").into(),
                 path: c.get("path").and_then(|v| v.as_str()).map(String::from),
+                // An outdated inline comment sends `"line": null` and keeps
+                // the position in `original_line`, so skip a null `line`.
                 line: c
                     .get("line")
-                    .or_else(|| c.get("original_line"))
-                    .and_then(|v| v.as_u64())
+                    .and_then(serde_json::Value::as_u64)
+                    .or_else(|| c.get("original_line").and_then(serde_json::Value::as_u64))
                     .and_then(|n| u32::try_from(n).ok()),
             })
             .collect())
@@ -232,7 +234,7 @@ mod tests {
             }
             if target.starts_with("/repos/o/r/pulls/7/comments") {
                 let body = if page == 1 {
-                    r#"[{"id":900,"user":{"login":"lee"},"body":"inline","path":"src/a.rs","line":12}]"#
+                    r#"[{"id":900,"user":{"login":"lee"},"body":"inline","path":"src/a.rs","line":12},{"id":901,"user":{"login":"lee"},"body":"outdated","path":"src/b.rs","line":null,"original_line":12}]"#
                 } else {
                     "[]"
                 };
@@ -245,7 +247,7 @@ mod tests {
             .list_comments(&pr_ref())
             .await
             .unwrap();
-        assert_eq!(comments.len(), 102, "{}", comments.len());
+        assert_eq!(comments.len(), 103, "{}", comments.len());
         let inline = comments
             .iter()
             .find(|c| c.id == "900")
@@ -253,6 +255,15 @@ mod tests {
         assert_eq!(inline.author, "lee");
         assert_eq!(inline.path.as_deref(), Some("src/a.rs"));
         assert_eq!(inline.line, Some(12));
+        let outdated = comments
+            .iter()
+            .find(|c| c.id == "901")
+            .expect("outdated review comment");
+        assert_eq!(
+            outdated.line,
+            Some(12),
+            "an outdated comment sends line: null and keeps original_line"
+        );
         assert!(comments.iter().any(|c| c.id == "101"));
     }
 
