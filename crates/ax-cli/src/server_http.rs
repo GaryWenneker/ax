@@ -169,8 +169,10 @@ fn header_node_id(headers: &HeaderMap) -> Option<&str> {
 ///
 /// Only a node's own credential is accepted. The shared project key pairs a
 /// node through `/v1/enrollment` and is refused here, so a holder of that key
-/// cannot act as a paired node, come back under a new id after a revoke, or
-/// read data without pairing. Returns the authenticated node id.
+/// cannot act as a paired node or read data without pairing. A revoke blocks
+/// only that node id: the shared key can still pair a new node id, so rotate
+/// the project's pairing key to lock its holder out. Returns the
+/// authenticated node id.
 async fn authorize_project(
     state: &StateData,
     id: &str,
