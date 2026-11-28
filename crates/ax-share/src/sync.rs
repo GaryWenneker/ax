@@ -6,7 +6,7 @@ use ax_memory::sync::import_shared;
 use ax_policy::{export_pack, import_pack_with_origin, index_policy, open_rw_pool};
 use sqlx::SqlitePool;
 
-use crate::config::{load_share_config, ShareConfig, ShareProvider};
+use crate::config::{load_share_config, load_share_config_for_sync, ShareConfig, ShareProvider};
 use crate::paths::share_cache_dir;
 use crate::providers::{github, gitlab_api, onedrive};
 use crate::status::{now_secs, save_status, ShareSyncStatus};
@@ -28,7 +28,14 @@ pub async fn run_sync(
     pool: &SqlitePool,
     direction: SyncDirection,
 ) -> Result<SyncRunResult, String> {
-    let config = load_share_config(project_root);
+    // The credential store can block (a macOS Keychain access prompt, a
+    // slow Secret Service over D-Bus), so it is read off the runtime thread.
+    let config = {
+        let root = project_root.to_path_buf();
+        tokio::task::spawn_blocking(move || load_share_config_for_sync(&root))
+            .await
+            .map_err(|e| format!("load share config: {e}"))?
+    };
     let mut status = ShareSyncStatus {
         provider: Some(config.provider.as_str().to_string()),
         ..Default::default()
@@ -141,7 +148,9 @@ async fn push_to_remote(
 }
 
 /// The share config as shown to API clients: `github.hasToken` tells whether
-/// a git API token is stored; the token itself is never included.
+/// a git API token is stored; the token itself is never included. Read-only,
+/// but it reads the credential store, which can block: async callers run it
+/// on a blocking thread.
 pub fn share_config_for_api(project_root: &Path) -> ShareConfig {
     redacted_for_api(load_share_config(project_root))
 }

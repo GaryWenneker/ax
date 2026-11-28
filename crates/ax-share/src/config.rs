@@ -332,10 +332,12 @@ fn warn_vault_unavailable(error: &str) {
 
 /// [`load_share_config`] with an explicit vault and older token file.
 ///
-/// The token comes from the vault. A token still in `ax.json` (older
-/// versions) is moved into the vault and removed from `ax.json`; one in the
-/// older per-user token file is copied into the vault. When the vault is
-/// unavailable those older tokens are still read, but nothing is written.
+/// Read-only: it never writes `ax.json` or the credential store, so a
+/// settings page or `ax policy share config` has no side effects. The token
+/// comes from, in order: `ax.json` (older versions kept it there), the
+/// credential store, and the older per-user token file. Moving those older
+/// tokens into the store is [`migrate_share_token_in`], done on save and
+/// sync.
 pub fn load_share_config_in(
     project_root: &Path,
     vault: &dyn TokenVault,
@@ -350,46 +352,79 @@ pub fn load_share_config_in(
     let from_ax_json = std::mem::take(&mut cfg.github.token).trim().to_string();
     let repo_url = cfg.github.repo_url.trim().to_string();
     if !repo_url.is_empty() {
-        let key = vault_key(project_root, &repo_url);
-        cfg.github.token = match vault.get(&key) {
-            Ok(stored) => {
-                if !from_ax_json.is_empty() {
-                    match vault.set(&key, &from_ax_json) {
-                        Ok(()) => {
-                            if let Err(e) = remove_token_from_ax_json(&config_path) {
-                                tracing::warn!(
-                                    "could not remove the git share token from {}: {e}",
-                                    config_path.display()
-                                );
-                            }
-                        }
-                        Err(e) => warn_vault_unavailable(&e),
-                    }
-                    from_ax_json
-                } else if let Some(token) = stored.filter(|t| !t.trim().is_empty()) {
-                    token
-                } else if let Some(token) = read_git_token(legacy_store, &repo_url) {
-                    if let Err(e) = vault.set(&key, &token) {
-                        warn_vault_unavailable(&e);
-                    }
-                    token
-                } else {
-                    String::new()
+        cfg.github.token = if !from_ax_json.is_empty() {
+            from_ax_json
+        } else {
+            let stored = match vault.get(&vault_key(project_root, &repo_url)) {
+                Ok(stored) => stored.filter(|t| !t.trim().is_empty()),
+                Err(e) => {
+                    warn_vault_unavailable(&e);
+                    None
                 }
-            }
-            Err(e) => {
-                warn_vault_unavailable(&e);
-                if from_ax_json.is_empty() {
-                    read_git_token(legacy_store, &repo_url).unwrap_or_default()
-                } else {
-                    from_ax_json
-                }
-            }
+            };
+            stored
+                .or_else(|| read_git_token(legacy_store, &repo_url))
+                .unwrap_or_default()
         };
     }
     cfg.github.has_token = !cfg.github.token.trim().is_empty();
     cfg.github.token_set = cfg.github.has_token;
     cfg
+}
+
+/// The share config for a sync: older tokens are moved into the credential
+/// store first ([`migrate_share_token_in`]). Makes blocking credential-store
+/// calls; async callers run it on a blocking thread.
+pub fn load_share_config_for_sync(project_root: &Path) -> ShareConfig {
+    let legacy = git_token_store_path();
+    migrate_share_token_in(project_root, &KeyringVault, &legacy);
+    load_share_config_in(project_root, &KeyringVault, &legacy)
+}
+
+/// Moves an older git share token into the credential store: one still in
+/// `ax.json` is stored and then removed from `ax.json`; one in the older
+/// per-user token file is copied when the store has none. When the store is
+/// unavailable nothing changes, so the older token keeps working.
+pub fn migrate_share_token_in(project_root: &Path, vault: &dyn TokenVault, legacy_store: &Path) {
+    let config_path = project_root.join(CONFIG_FILENAME);
+    let Some(github) = read_share_section(&config_path).and_then(|s| s.github) else {
+        return;
+    };
+    let repo_url = github.repo_url.trim();
+    if repo_url.is_empty() {
+        return;
+    }
+    let key = vault_key(project_root, repo_url);
+    let from_ax_json = github.token.trim();
+    if !from_ax_json.is_empty() {
+        match vault.set(&key, from_ax_json) {
+            Ok(()) => {
+                if let Err(e) = remove_token_from_ax_json(&config_path) {
+                    tracing::warn!(
+                        "could not remove the git share token from {}: {e}",
+                        config_path.display()
+                    );
+                }
+            }
+            Err(e) => warn_vault_unavailable(&e),
+        }
+        return;
+    }
+    if let Ok(None) = vault.get(&key) {
+        if let Some(token) = read_git_token(legacy_store, repo_url) {
+            if let Err(e) = vault.set(&key, &token) {
+                warn_vault_unavailable(&e);
+            }
+        }
+    }
+}
+
+/// `share.github.token` in `ax.json`, if any (older versions kept it there).
+fn ax_json_token(path: &Path) -> Option<String> {
+    read_share_section(path)?
+        .github
+        .map(|g| g.token.trim().to_string())
+        .filter(|t| !t.is_empty())
 }
 
 /// Removes `share.github.token` from `ax.json`, keeping everything else.
@@ -473,9 +508,13 @@ pub fn write_project_share_config_in(
     let github = &config.github;
     let repo_url = github.repo_url.trim();
     let new_token = github.token.trim();
+    let mut keep_token = None;
+    let mut store_error = None;
     if github.clear_token {
         if !repo_url.is_empty() {
-            vault.delete(&vault_key(project_root, repo_url))?;
+            // ax.json and the older token file are cleared even when the
+            // store cannot be reached; that is reported after the save.
+            store_error = vault.delete(&vault_key(project_root, repo_url)).err();
             forget_legacy_git_token(legacy_store, repo_url)?;
         }
     } else if !new_token.is_empty() {
@@ -487,16 +526,44 @@ pub fn write_project_share_config_in(
             .map_err(|e| {
                 format!("{e}; the token was not saved (ax never stores it in plain text)")
             })?;
+    } else {
+        // A save without a token (the Command Center sends an empty one)
+        // moves an older ax.json token into the store. When the store is
+        // unavailable the token stays in ax.json, where it already was,
+        // as long as it is still for the same repository.
+        migrate_share_token_in(project_root, vault, legacy_store);
+        let same_repo = read_share_section(&path)
+            .and_then(|s| s.github)
+            .is_some_and(|g| !repo_url.is_empty() && g.repo_url.trim() == repo_url);
+        if same_repo {
+            keep_token = ax_json_token(&path);
+        }
     }
-    write_share_at(&path, config)?;
+    write_share_at(&path, config, keep_token.as_deref())?;
+    if let Some(e) = store_error {
+        return Err(format!(
+            "{e}; the token was removed from {} but may still be in the credential store",
+            path.display()
+        ));
+    }
     Ok(path)
 }
 
-fn write_share_at(path: &Path, config: &ShareConfig) -> Result<(), String> {
+/// Writes `config` as the `share` section of `path`. `keep_token` is an
+/// older plain-text token already in `ax.json` that has nowhere else to go
+/// (no credential store); a new token is never written here.
+fn write_share_at(
+    path: &Path,
+    config: &ShareConfig,
+    keep_token: Option<&str>,
+) -> Result<(), String> {
     let mut share = serde_json::to_value(config).map_err(|e| e.to_string())?;
     if let Some(github) = share.get_mut("github").and_then(|g| g.as_object_mut()) {
         github.remove("hasToken");
         github.remove("tokenSet");
+        if let Some(token) = keep_token {
+            github.insert("token".into(), token.into());
+        }
     }
     // The project's ax.json sits in the repository root next to committed
     // files, so it is written atomically without the sibling `.lock` file
@@ -955,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn a_token_in_ax_json_moves_to_the_credential_store_on_load() {
+    fn a_token_in_ax_json_moves_to_the_credential_store_on_sync() {
         let project = TempDir::new().unwrap();
         let home = TempDir::new().unwrap();
         let legacy = home.path().join("git-share.json");
@@ -970,6 +1037,7 @@ mod tests {
         )
         .unwrap();
         let vault = MemoryVault::default();
+        migrate_share_token_in(project.path(), &vault, &legacy);
         let cfg = load_share_config_in(project.path(), &vault, &legacy);
         assert_eq!(cfg.github.token, "glpat-old");
         let on_disk = fs::read_to_string(&path).unwrap();
@@ -999,6 +1067,7 @@ mod tests {
             serde_json::json!({"provider": "github", "github": {"repoUrl": REPO}}),
         );
         let vault = MemoryVault::default();
+        migrate_share_token_in(project.path(), &vault, &legacy);
         assert_eq!(
             load_share_config_in(project.path(), &vault, &legacy)
                 .github
@@ -1042,6 +1111,104 @@ mod tests {
         assert!(err.contains("credential store"), "{err}");
         assert!(!legacy.exists());
         assert!(!fs::read_to_string(&path).unwrap().contains("glpat-new"));
+    }
+
+    /// Reading the config (settings page GET, `ax policy share config`, a
+    /// read-only server) never writes `ax.json` or the credential store.
+    #[test]
+    fn reading_the_config_writes_nothing() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("git-share.json");
+        let path = project.path().join(CONFIG_FILENAME);
+        write_share_json(
+            &path,
+            serde_json::json!({"provider": "github", "github": {"repoUrl": REPO, "token": "glpat-old"}}),
+        );
+        let before = fs::read(&path).unwrap();
+        let vault = MemoryVault::default();
+        let cfg = load_share_config_in(project.path(), &vault, &legacy);
+        assert_eq!(cfg.github.token, "glpat-old");
+        assert!(cfg.github.has_token);
+        assert_eq!(fs::read(&path).unwrap(), before, "ax.json was rewritten");
+        assert!(
+            vault.tokens.lock().unwrap().is_empty(),
+            "the store was written"
+        );
+
+        // The same for a token in the older per-user token file.
+        write_share_json(
+            &path,
+            serde_json::json!({"provider": "github", "github": {"repoUrl": REPO}}),
+        );
+        fs::write(
+            &legacy,
+            serde_json::json!({"tokens": {REPO: "glpat-file"}}).to_string(),
+        )
+        .unwrap();
+        let cfg = load_share_config_in(project.path(), &vault, &legacy);
+        assert_eq!(cfg.github.token, "glpat-file");
+        assert!(
+            vault.tokens.lock().unwrap().is_empty(),
+            "the store was written"
+        );
+    }
+
+    /// Without a credential store, a settings save (the Command Center sends
+    /// an empty token) keeps the older token in `ax.json`: there is nowhere
+    /// else to keep it, and sync would silently lose its API access.
+    #[test]
+    fn saving_other_settings_without_a_store_keeps_the_older_token() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("git-share.json");
+        let path = project.path().join(CONFIG_FILENAME);
+        write_share_json(
+            &path,
+            serde_json::json!({"provider": "github", "github": {"repoUrl": REPO, "token": "glpat-old"}}),
+        );
+        let vault = MemoryVault {
+            unavailable: true,
+            ..Default::default()
+        };
+        let mut other = github_with_token("");
+        other.github.branch = "release".into();
+        write_project_share_config_in(project.path(), &other, &vault, &legacy).unwrap();
+        let on_disk = fs::read_to_string(&path).unwrap();
+        assert!(on_disk.contains("release"), "{on_disk}");
+        let cfg = load_share_config_in(project.path(), &vault, &legacy);
+        assert_eq!(cfg.github.token, "glpat-old", "the older token was lost");
+
+        // Clearing it still removes it.
+        let mut clear = github_with_token("");
+        clear.github.clear_token = true;
+        let _ = write_project_share_config_in(project.path(), &clear, &vault, &legacy);
+        assert!(!fs::read_to_string(&path).unwrap().contains("glpat-old"));
+    }
+
+    /// With a credential store, a settings save moves an older `ax.json`
+    /// token into the store instead of dropping it.
+    #[test]
+    fn saving_other_settings_moves_the_older_token_to_the_store() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let legacy = home.path().join("git-share.json");
+        let path = project.path().join(CONFIG_FILENAME);
+        write_share_json(
+            &path,
+            serde_json::json!({"provider": "github", "github": {"repoUrl": REPO, "token": "glpat-old"}}),
+        );
+        let vault = MemoryVault::default();
+        write_project_share_config_in(project.path(), &github_with_token(""), &vault, &legacy)
+            .unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("glpat-old"));
+        assert_eq!(
+            vault
+                .get(&vault_key(project.path(), REPO))
+                .unwrap()
+                .as_deref(),
+            Some("glpat-old")
+        );
     }
 
     #[test]

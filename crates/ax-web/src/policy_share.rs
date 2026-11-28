@@ -80,11 +80,34 @@ fn config_response(root: &std::path::Path, config: ShareConfig) -> ShareConfigRe
     }
 }
 
+/// Runs `work` on a blocking thread: share settings read and write the OS
+/// credential store, which can block (a macOS Keychain access prompt, a slow
+/// Secret Service over D-Bus) and must not hold a runtime worker.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, (StatusCode, Json<ApiError>)> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r)
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiError { error: e }),
+            )
+        })
+}
+
 async fn get_share_config(
     State(hub): State<WebHub>,
 ) -> Result<Json<ShareConfigResponse>, (StatusCode, Json<ApiError>)> {
     let root = project_root(&hub).await?;
-    Ok(Json(config_response(&root, share_config_for_api(&root))))
+    let config = blocking({
+        let root = root.clone();
+        move || Ok(share_config_for_api(&root))
+    })
+    .await?;
+    Ok(Json(config_response(&root, config)))
 }
 
 async fn put_share_config(
@@ -100,13 +123,15 @@ async fn put_share_config(
         ));
     }
     let root = project_root(&hub).await?;
-    write_project_share_config(&root, &body).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(ApiError { error: e }),
-        )
-    })?;
-    Ok(Json(config_response(&root, share_config_for_api(&root))))
+    let config = blocking({
+        let root = root.clone();
+        move || {
+            write_project_share_config(&root, &body)?;
+            Ok(share_config_for_api(&root))
+        }
+    })
+    .await?;
+    Ok(Json(config_response(&root, config)))
 }
 
 async fn get_share_status(

@@ -101,14 +101,18 @@ If your GitLab instance forces SSH and git-HTTP through a browser SSO login (so 
 
 Tokens from older versions are picked up and moved:
 
-- A `token` under `share.github` in `ax.json` is moved into the credential store the first time the config is loaded, and removed from `ax.json` (the rest of the file is kept as it was).
-- A token in `~/.ax/auth/git-share.json` (keyed by `repoUrl`) is copied into the credential store for each project that uses that `repoUrl`. Once all those projects have synced, delete the file. Clearing the token in the Command Center also removes its entry from that file.
+- A `token` under `share.github` in `ax.json` is moved into the credential store on the next sync or settings save, and removed from `ax.json` (the rest of the file is kept as it was).
+- A token in `~/.ax/auth/git-share.json` (keyed by `repoUrl`) is copied into the credential store on the next sync or settings save of each project that uses that `repoUrl`. Once all those projects have synced, delete the file. Clearing the token in the Command Center also removes its entry from that file.
 
-When the credential store is not available (for example a Linux server without a Secret Service), ax still reads a token from those two older places and logs a warning once, but it refuses to save a new token rather than write it in plain text.
+Reading the settings (the Command Center's settings page, `GET /api/policy/share/config`, `ax policy share config`) never changes `ax.json` or the credential store, also on a read-only server. Until the next sync or save, an older token is used from where it is.
+
+When the credential store is not available (for example a Linux server without a Secret Service), ax still reads a token from those two older places and logs a warning once, but it refuses to save a new token rather than write it in plain text. Saving other settings keeps an older token in `ax.json` for the same `repoUrl`, so sync keeps its API access; clearing the token removes it.
+
+On macOS the Keychain may ask once whether an ax program may read the token, for example after `ax upgrade` or when the CLI reads a token that `ax web` saved. Choose **Always Allow**. Until the prompt is answered, the settings page and the sync that need the token wait; other requests keep working, because ax reads the credential store off its request threads.
 
 When `token` is set (and `repoUrl` is http/https), ax uses GitLab's `/api/v4` REST API instead of raw git — no SSH key or git credential needed.
 
-Sync runs unattended. git and Git Credential Manager are told never to prompt (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, no stdin), so missing credentials fail the sync with git's error instead of waiting for input. Each git command is stopped after 5 minutes, and each HTTP request (OneDrive, Microsoft sign-in, GitLab API) after 10 seconds to connect or 60 seconds in all. Every sync works in its own scratch folder under `~/.ax/share/cache/run-…`, removed when the sync ends, so syncs of several projects at the same time do not disturb each other.
+Sync runs unattended. git and Git Credential Manager are told never to prompt (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, no stdin), so missing credentials fail the sync with git's error instead of waiting for input. Use an SSH key without a passphrase prompt (for example through `ssh-agent`): git runs in its own process group, so `ssh` cannot ask for a passphrase in your terminal. Each git command is stopped after 5 minutes, together with the helpers it started (such as `git-remote-https` or `ssh`), and each HTTP request (OneDrive, Microsoft sign-in, GitLab API) after 10 seconds to connect or 60 seconds in all. Every sync works in its own scratch folder under `~/.ax/share/cache/run-…`, removed when the sync ends, so syncs of several projects at the same time do not disturb each other.
 
 ---
 
