@@ -140,9 +140,15 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let scope = cancel::task_scope();
-    tokio::task::spawn_blocking(move || cancel::with_thread_scope(scope, f))
-        .await
-        .map_err(|e| format!("share sync worker failed: {e}"))?
+    // The hold keeps a cancelled scope cancelled until this thread is done,
+    // even when the caller has already given up on it.
+    let hold = scope.map(cancel::hold);
+    tokio::task::spawn_blocking(move || {
+        let _hold = hold;
+        cancel::with_thread_scope(scope, f)
+    })
+    .await
+    .map_err(|e| format!("share sync worker failed: {e}"))?
 }
 
 /// Cancelling a share sync. git runs in its own process group (see
@@ -150,7 +156,7 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
 /// sync stops the process groups of the commands it started instead.
 pub(crate) mod cancel {
     use std::cell::Cell;
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
 
@@ -164,7 +170,9 @@ pub(crate) mod cancel {
 
     /// Running commands as (scope, process group id).
     static RUNNING: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
-    static CANCELLED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+    static CANCELLED: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+    /// Live holds per scope (see [`hold`]).
+    static HOLDERS: Mutex<BTreeMap<u64, usize>> = Mutex::new(BTreeMap::new());
     static NEXT: AtomicU64 = AtomicU64::new(1);
 
     pub(crate) fn new_scope() -> u64 {
@@ -200,15 +208,25 @@ pub(crate) mod cancel {
     pub(crate) fn is_cancelled(scope: u64) -> bool {
         CANCELLED
             .lock()
-            .map(|set| set.as_ref().is_some_and(|set| set.contains(&scope)))
+            .map(|set| set.contains(&scope))
             .unwrap_or(false)
+    }
+
+    /// Fails when the running code's scope is cancelled. Code that would take
+    /// a fallback path after a failed command calls it first, so a command
+    /// stopped by a cancel is not followed by another one.
+    pub(crate) fn check() -> Result<(), String> {
+        if current_scope().is_some_and(is_cancelled) {
+            return Err("the share sync was cancelled".into());
+        }
+        Ok(())
     }
 
     /// Marks `scope` cancelled and stops every command it is running. A
     /// command it would start later is refused.
     pub(crate) fn cancel(scope: u64) {
         if let Ok(mut set) = CANCELLED.lock() {
-            set.get_or_insert_with(HashSet::new).insert(scope);
+            set.insert(scope);
         }
         let groups: Vec<u32> = RUNNING
             .lock()
@@ -225,11 +243,39 @@ pub(crate) mod cancel {
         }
     }
 
-    /// Forgets a finished scope.
-    pub(crate) fn release(scope: u64) {
-        if let Ok(mut set) = CANCELLED.lock() {
-            if let Some(set) = set.as_mut() {
-                set.remove(&scope);
+    /// Keeps `scope` alive: a cancel stays in force until every hold on
+    /// the scope is dropped. The sync itself holds its scope, and so does
+    /// each blocking thread it starts, because a blocking thread keeps
+    /// running after the sync has been dropped. The last hold to go forgets
+    /// the scope.
+    pub(crate) fn hold(scope: u64) -> Hold {
+        if let Ok(mut holders) = HOLDERS.lock() {
+            *holders.entry(scope).or_insert(0) += 1;
+        }
+        Hold(scope)
+    }
+
+    /// See [`hold`].
+    pub(crate) struct Hold(u64);
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            let last = HOLDERS
+                .lock()
+                .map(|mut holders| {
+                    let count = holders.entry(self.0).or_insert(1);
+                    *count -= 1;
+                    let last = *count == 0;
+                    if last {
+                        holders.remove(&self.0);
+                    }
+                    last
+                })
+                .unwrap_or(false);
+            if last {
+                if let Ok(mut set) = CANCELLED.lock() {
+                    set.remove(&self.0);
+                }
             }
         }
     }
@@ -393,6 +439,63 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(!marker.exists(), "a git helper outlived the cancel");
+    }
+
+    /// A blocking thread keeps running after the sync gave up on it. A
+    /// command it starts after the cancel (a fallback after the killed one)
+    /// must be refused, not run in a scope that was forgotten.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_command_starts_after_a_cancel_in_a_multi_command_sequence() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("fallback-ran");
+        let fallback_marker = marker.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let work = run_blocking(move || {
+            let mut first = std::process::Command::new("sleep");
+            first.arg("5");
+            let first = run_timed(first, Duration::from_secs(30));
+            if !first.is_ok_and(|out| out.status.success()) {
+                // Like push_github: a failed command falls through to
+                // another. Give the caller time to return first.
+                std::thread::sleep(Duration::from_millis(500));
+                let mut fallback = std::process::Command::new("touch");
+                fallback.arg(&fallback_marker);
+                let result = run_timed(fallback, Duration::from_secs(5));
+                let _ = done_tx.send(result.map(|_| ()));
+            }
+            Ok(())
+        });
+        let cancel = tokio::time::sleep(Duration::from_millis(300));
+        let err = crate::sync::until_cancelled(work, cancel)
+            .await
+            .unwrap_err();
+        assert!(err.contains("cancelled"), "{err}");
+        let fallback = tokio::task::spawn_blocking(move || {
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(
+            fallback.as_ref().is_err_and(|e| e.contains("cancelled")),
+            "{fallback:?}"
+        );
+        assert!(!marker.exists(), "a command started after the cancel");
+    }
+
+    /// Once the last hold on a cancelled scope is gone, the scope is
+    /// forgotten.
+    #[test]
+    fn a_cancelled_scope_is_forgotten_after_its_last_hold() {
+        let scope = cancel::new_scope();
+        let sync = cancel::hold(scope);
+        let thread = cancel::hold(scope);
+        cancel::cancel(scope);
+        drop(sync);
+        assert!(cancel::is_cancelled(scope), "released while a thread runs");
+        assert!(cancel::with_thread_scope(Some(scope), cancel::check).is_err());
+        drop(thread);
+        assert!(!cancel::is_cancelled(scope));
     }
 
     #[cfg(unix)]

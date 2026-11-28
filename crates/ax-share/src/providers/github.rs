@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::GithubShareConfig;
-use crate::providers::{git_command, run_timed, PullResult, GIT_TIMEOUT};
+use crate::providers::{cancel, git_command, run_timed, PullResult, GIT_TIMEOUT};
 use crate::status::copy_dir_recursive;
 
 pub fn pull_github(config: &GithubShareConfig, dest_root: &Path) -> Result<PullResult, String> {
@@ -206,6 +206,8 @@ pub fn push_github(
     }
 
     if run_git(&clone_dir, &["checkout", branch]).is_err() {
+        // A cancel kills the running command; that is not a missing branch.
+        cancel::check()?;
         run_git(&clone_dir, &["checkout", "-b", branch])?;
     }
 
@@ -256,6 +258,8 @@ pub fn push_github(
     )?;
 
     if push_head(&clone_dir, branch).is_err() {
+        // A push stopped by a cancel is not retried.
+        cancel::check()?;
         run_git(&clone_dir, &["pull", "--rebase", "origin", branch])?;
         push_head(&clone_dir, branch)?;
     }

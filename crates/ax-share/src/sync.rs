@@ -261,19 +261,18 @@ pub async fn until_cancelled<T>(
     cancel: impl std::future::Future<Output = ()>,
 ) -> Result<T, String> {
     let scope = cancel::new_scope();
-    let result = {
-        let work = cancel::scoped(scope, work);
-        tokio::pin!(work);
-        tokio::select! {
-            result = &mut work => result,
-            () = cancel => {
-                cancel::cancel(scope);
-                Err("share sync cancelled; git was stopped and nothing more was sent".into())
-            }
+    // A blocking thread of the sync can outlive this call; it holds the
+    // scope too, so the cancel stays in force until that thread is done.
+    let _hold = cancel::hold(scope);
+    let work = cancel::scoped(scope, work);
+    tokio::pin!(work);
+    tokio::select! {
+        result = &mut work => result,
+        () = cancel => {
+            cancel::cancel(scope);
+            Err("share sync cancelled; git was stopped and nothing more was sent".into())
         }
-    };
-    cancel::release(scope);
-    result
+    }
 }
 
 /// Scratch directories older than this are left over from a sync that was
