@@ -53,8 +53,52 @@ where
         if let Some(rest) = trimmed.strip_prefix("event:") {
             event = rest.trim().to_string();
         } else if let Some(rest) = trimmed.strip_prefix("data:") {
-            data_lines.push(rest.trim_start().to_string());
+            // Only one space after the colon belongs to the syntax.
+            data_lines.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn events(raw: &str) -> Vec<SseEvent> {
+        let mut out = Vec::new();
+        consume_sse_blocking(raw.as_bytes(), |ev| {
+            out.push(ev);
+            true
+        })
+        .unwrap();
+        out
+    }
+
+    #[test]
+    fn multi_line_data_with_crlf_line_ends() {
+        let got = events("event: graph\r\ndata: one\r\ndata: two\r\n\r\ndata: tail");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].event, "graph");
+        assert_eq!(got[0].data, "one\ntwo");
+        assert_eq!(got[1].event, "message");
+        assert_eq!(got[1].data, "tail");
+    }
+
+    /// Only the one space after `data:` belongs to the syntax.
+    #[test]
+    fn only_one_leading_space_is_removed() {
+        let got = events("data:  indented\ndata:tight\n\n");
+        assert_eq!(got[0].data, " indented\ntight");
+    }
+
+    #[test]
+    fn returning_false_stops_the_stream() {
+        let mut seen = 0;
+        consume_sse_blocking("data: a\n\ndata: b\n\n".as_bytes(), |_| {
+            seen += 1;
+            false
+        })
+        .unwrap();
+        assert_eq!(seen, 1);
+    }
 }
