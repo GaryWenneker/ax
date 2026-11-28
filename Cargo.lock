@@ -1042,6 +1042,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ax-replication-setup"
+version = "10.1.2"
+dependencies = [
+ "ax-db",
+ "clap",
+ "fs2",
+ "hex",
+ "if-addrs",
+ "keyring",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ax-resolution"
 version = "10.1.2"
 dependencies = [
@@ -1247,6 +1268,7 @@ dependencies = [
  "ax-quality",
  "ax-reasoning",
  "ax-remote",
+ "ax-replication-setup",
  "ax-resolution",
  "ax-share",
  "ax-ship",

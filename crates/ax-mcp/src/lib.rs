@@ -20,7 +20,6 @@ pub mod proxy;
 pub mod proxy_pump;
 pub mod query_pool;
 pub mod remote;
-pub mod replication_credentials;
 pub mod request_context;
 pub mod server;
 pub mod settings_tool;
