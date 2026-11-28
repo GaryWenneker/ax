@@ -1,0 +1,7 @@
+# Base plus an Ingress with TLS. Set the host (twice) and, without cert-manager, create the TLS
+# secret "ax-mcp-tls" yourself. AX_PUBLIC_URL in the base ConfigMap must be https://<host>.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ingress.yaml

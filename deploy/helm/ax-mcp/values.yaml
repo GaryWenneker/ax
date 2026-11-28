@@ -1,0 +1,58 @@
+# Values for the ax remote MCP server. One instance per repository: replicaCount is fixed at 1
+# (each pod clones and indexes on start; the SQLite index stays on the pod's local disk).
+image:
+  repository: ghcr.io/garywenneker/ax-slim
+  # Defaults to "<appVersion>-server". Pin explicitly; do not use latest.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+ax:
+  # Public HTTPS origin clients connect to, without a path (required).
+  publicUrl: ""
+  # Repository to serve and the bearer key come from a Secret with the keys AX_REPO_URL and
+  # AX_API_KEY. Create it yourself (recommended) and name it here:
+  existingSecret: ""
+  # ...or let the chart create it from these values (they end up in Helm's release secret).
+  repoUrl: ""
+  apiKey: ""
+  repoRef: ""
+  allowWrites: false
+  projectId: project
+
+service:
+  type: ClusterIP
+  port: 8080
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: ""
+  # TLS secret for the host; with cert-manager set the issuer annotation and any name here.
+  tlsSecretName: ax-mcp-tls
+
+# Keep $HOME/.ax (user-level memories and settings) across restarts on block storage.
+# The project index itself is rebuilt on start and stays on emptyDir.
+persistence:
+  enabled: false
+  storageClass: ""
+  size: 1Gi
+
+networkPolicy:
+  enabled: true
+  # Namespaces allowed to reach port 8080. Empty = any namespace.
+  clientNamespaceSelector: {}
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 2Gi
+
+workdirSizeLimit: 10Gi
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# OpenShift restricted-v2 assigns UIDs; set to false there.
+fixedUid: true

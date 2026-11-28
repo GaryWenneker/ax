@@ -1,0 +1,43 @@
+# systemd unit for the ax remote MCP server on a Linux host or VM (no containers).
+# Installed by install-server.sh; settings in /etc/ax-mcp/ax.env.
+# ax-serve-repo listens on all interfaces with plain HTTP: keep port 8080 closed in the host
+# firewall and publish it only through the HTTPS proxy on this host (Caddyfile in this package).
+[Unit]
+Description=ax remote MCP server (headless ax)
+Documentation=https://getax.wenneker.io/deploy/
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=ax-mcp
+Group=ax-mcp
+EnvironmentFile=/etc/ax-mcp/ax.env
+Environment=HOME=/var/lib/ax-mcp AX_WORKDIR=/var/lib/ax-mcp/project AX_NO_UPDATE_CHECK=1 PORT=8080
+ExecStart=/usr/local/lib/ax-mcp/ax-serve-repo
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+StateDirectory=ax-mcp
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,105 @@
+AWSTemplateFormatVersion: "2010-09-09"
+# SOURCE TEMPLATE: deploy/scripts/render.mjs writes ax-mcp-ec2.yaml from this file with the
+# cloud-init from deploy/cloud-init/ax-mcp.yaml embedded. Edit this file, not the generated one.
+Description: >-
+  ax remote MCP server on one Amazon EC2 instance (Ubuntu 24.04) via cloud-init: Docker, the Compose
+  bundle and Caddy (automatic HTTPS for PublicUrl). No SSH port: use Session Manager. The API key is
+  generated on the instance at first boot (sudo cat /opt/ax-mcp/api-key). Point PublicUrl's DNS at
+  the PublicIp output.
+
+Parameters:
+  PublicUrl:
+    Type: String
+    AllowedPattern: "^https://[A-Za-z0-9.:-]+$"
+    Description: Public HTTPS origin, e.g. https://ax.example.com (DNS A record to PublicIp).
+  RepoUrl:
+    Type: String
+    NoEcho: true
+    Description: Git URL of the repository to serve.
+  RepoRef:
+    Type: String
+    Default: ""
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    Description: t3.medium (x86_64) or t4g.medium (arm64, then use the arm64 ImageId path).
+  ImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+    Description: Ubuntu 24.04 AMI. For arm64 replace amd64 with arm64 in the path.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: A public subnet.
+
+Resources:
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: HTTPS to ax (Caddy); no SSH
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: udp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs: { VolumeSize: 30, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds: [!Ref SecurityGroup]
+      IamInstanceProfile: !Ref InstanceProfile
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      Tags:
+        - { Key: Name, Value: !Ref AWS::StackName }
+      UserData:
+        Fn::Base64: !Sub |
+{{CLOUD_INIT}}
+
+  PublicIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Instance
+
+Outputs:
+  PublicIp:
+    Description: Point the PublicUrl host (A record) at this address.
+    Value: !Ref PublicIp
+  McpUrl:
+    Value: !Sub ${PublicUrl}/projects/project/mcp
+  Session:
+    Value: !Sub aws ssm start-session --target ${Instance}

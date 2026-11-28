@@ -1,0 +1,95 @@
+# One replica by design: each pod clones and indexes on start, and ax keeps its SQLite index on
+# local disk (emptyDir), never on shared or network storage. Recreate avoids two pods at once.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ax-mcp
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ax-mcp
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ax-mcp
+    spec:
+      serviceAccountName: ax-mcp
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: ax
+          image: ghcr.io/garywenneker/ax-slim:10.1.2-server
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "8080"
+            - name: HOME
+              value: /home/ax
+            - name: AX_WORKDIR
+              value: /work/project
+          envFrom:
+            - configMapRef:
+                name: ax-mcp-config
+            - secretRef:
+                name: ax-mcp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          # Cloning and indexing happen before the server listens: allow up to 15 minutes.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 90
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: home
+              mountPath: /home/ax
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 10Gi
+        - name: home
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi

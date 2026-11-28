@@ -1,0 +1,32 @@
+# ax remote MCP server on DigitalOcean App Platform (image from GHCR).
+# Fill in the two secrets (or set them in the control panel afterwards), then:
+#   doctl apps create --spec app.yaml
+# ${APP_URL} is filled in by App Platform with the app's public HTTPS URL.
+name: ax-mcp
+region: ams
+services:
+  - name: ax
+    image:
+      registry_type: GHCR
+      registry: garywenneker
+      repository: ax-slim
+      tag: 10.1.2-server
+    http_port: 8080
+    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-2gb
+    health_check:
+      http_path: /health
+      initial_delay_seconds: 300
+      period_seconds: 30
+    envs:
+      - key: AX_PUBLIC_URL
+        scope: RUN_TIME
+        value: ${APP_URL}
+      - key: AX_REPO_URL
+        scope: RUN_TIME
+        type: SECRET
+        value: https://github.com/OWNER/REPO
+      - key: AX_API_KEY
+        scope: RUN_TIME
+        type: SECRET
+        value: CHANGE_ME

@@ -1,0 +1,11 @@
+apiVersion: v2
+name: ax-mcp
+description: ax as a hosted remote MCP server for one repository (headless ax, ax-serve-repo).
+type: application
+# Chart and app version follow the ax release (deploy/scripts/render.mjs --bump).
+version: 10.1.2
+appVersion: "10.1.2"
+home: https://getax.wenneker.io/deploy/
+sources:
+  - https://github.com/GaryWenneker/ax
+keywords: [ax, mcp, code-intelligence]

@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<!-- Unraid Docker template for the ax remote MCP server.
+     Copy to /boot/config/plugins/dockerMan/templates-user/my-ax-mcp.xml, then Docker > Add Container
+     > Template: ax-mcp. Put it behind your HTTPS reverse proxy (SWAG, Nginx Proxy Manager) and set
+     AX_PUBLIC_URL to that proxy's https:// address. The key field must be filled in (openssl rand -hex 32). -->
+<Container version="2">
+  <Name>ax-mcp</Name>
+  <Repository>ghcr.io/garywenneker/ax-slim:10.1.2-server</Repository>
+  <Registry>https://github.com/GaryWenneker/ax/pkgs/container/ax-slim</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/GaryWenneker/ax/issues</Support>
+  <Project>https://getax.wenneker.io/</Project>
+  <Overview>ax as a remote MCP server for one repository: clones it, indexes it and serves code intelligence over authenticated HTTP.</Overview>
+  <Category>Tools: Productivity:</Category>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon>https://getax.wenneker.io/favicon.svg</Icon>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
+  <Config Name="HTTP port (LAN only; publish through your HTTPS proxy)" Target="8080" Default="8080" Mode="tcp" Description="Plain HTTP. Do not forward this port to the internet." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="AX_PUBLIC_URL" Target="AX_PUBLIC_URL" Default="" Mode="" Description="Public https:// origin of your reverse proxy, without a path." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="AX_REPO_URL" Target="AX_REPO_URL" Default="" Mode="" Description="Git URL of the repository to serve." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="AX_API_KEY" Target="AX_API_KEY" Default="" Mode="" Description="Bearer key, at least 32 characters (openssl rand -hex 32)." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="AX_API_KEY_WRITE" Target="AX_API_KEY_WRITE" Default="0" Mode="" Description="1 lets the key write memories and policy." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+</Container>

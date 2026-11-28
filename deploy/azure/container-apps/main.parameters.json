@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "repoUrl": { "value": "https://github.com/OWNER/REPO" },
+    "apiKey": { "value": "CHANGE_ME" },
+    "axVersion": { "value": "10.1.2" },
+    "cpu": { "value": "1.0" }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["ax", "image"],
+  "properties": {
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string", "not": {"pattern": "^latest"}},
+        "pullPolicy": {"enum": ["IfNotPresent", "Always", "Never"]}
+      }
+    },
+    "ax": {
+      "type": "object",
+      "required": ["publicUrl"],
+      "properties": {
+        "publicUrl": {"type": "string", "pattern": "^https://[A-Za-z0-9.:-]+$"},
+        "existingSecret": {"type": "string"},
+        "repoUrl": {"type": "string"},
+        "apiKey": {"type": "string", "anyOf": [{"maxLength": 0}, {"minLength": 32}]},
+        "repoRef": {"type": "string"},
+        "allowWrites": {"type": "boolean"},
+        "projectId": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"}
+      }
+    },
+    "persistence": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
+    "fixedUid": {"type": "boolean"}
+  }
+}

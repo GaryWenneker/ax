@@ -1,0 +1,111 @@
+{{- if not .Values.ax.publicUrl }}{{ fail "set ax.publicUrl to the public https:// origin" }}{{ end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ax-mcp.fullname" . }}
+  labels: {{- include "ax-mcp.labels" . | nindent 4 }}
+spec:
+  # Fixed: one instance per repository and store. Not configurable on purpose.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "ax-mcp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ax-mcp.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "ax-mcp.fullname" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        {{- if .Values.fixedUid }}
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        {{- end }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ax
+          image: {{ include "ax-mcp.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "8080"
+            - name: HOME
+              value: /home/ax
+            - name: AX_WORKDIR
+              value: /work/project
+            - name: AX_PUBLIC_URL
+              value: {{ .Values.ax.publicUrl | quote }}
+            - name: AX_PROJECT_ID
+              value: {{ .Values.ax.projectId | quote }}
+            - name: AX_API_KEY_WRITE
+              value: {{ ternary "1" "0" .Values.ax.allowWrites | quote }}
+            {{- with .Values.ax.repoRef }}
+            - name: AX_REPO_REF
+              value: {{ . | quote }}
+            {{- end }}
+            - name: AX_REPO_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ax-mcp.secretName" . }}
+                  key: AX_REPO_URL
+            - name: AX_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ax-mcp.secretName" . }}
+                  key: AX_API_KEY
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            failureThreshold: 90
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 30
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: home, mountPath: /home/ax}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: {{ .Values.workdirSizeLimit }}
+        - name: home
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "ax-mcp.fullname" . }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: 1Gi
+          {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

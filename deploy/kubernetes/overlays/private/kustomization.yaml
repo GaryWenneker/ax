@@ -1,0 +1,21 @@
+# Enterprise profile: no Ingress. Reach ax from inside the cluster or through your own private
+# load balancer / service mesh with TLS. Egress stays limited to DNS, HTTPS and SSH.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+patches:
+  - target:
+      kind: NetworkPolicy
+      name: ax-mcp
+    patch: |-
+      - op: replace
+        path: /spec/ingress
+        value:
+          - from:
+              - namespaceSelector:
+                  matchLabels:
+                    ax.wenneker.io/clients: "true"
+            ports:
+              - port: 8080
+                protocol: TCP

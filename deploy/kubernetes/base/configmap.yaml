@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ax-mcp-config
+data:
+  # Public HTTPS origin clients use (the Ingress/Route host). No path.
+  AX_PUBLIC_URL: https://ax.example.com
+  # Branch or tag to serve; empty = default branch.
+  AX_REPO_REF: ""
+  # "1" lets the key write memories and policy. Read-only by default.
+  AX_API_KEY_WRITE: "0"
+  AX_PROJECT_ID: project

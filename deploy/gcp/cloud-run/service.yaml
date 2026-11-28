@@ -1,0 +1,54 @@
+# Cloud Run service for: gcloud run services replace service.yaml --region REGION
+# Prerequisites (once): an Artifact Registry remote repository "ghcr" for https://ghcr.io, two
+# Secret Manager secrets (ax-mcp-repo-url, ax-mcp-api-key) readable by SERVICE_ACCOUNT. Replace
+# REGION, PROJECT_ID, PROJECT_NUMBER and SERVICE_ACCOUNT. main.tf in this folder does all of it.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: ax-mcp
+  annotations:
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/startup-cpu-boost: "true"
+        run.googleapis.com/execution-environment: gen2
+    spec:
+      serviceAccountName: SERVICE_ACCOUNT
+      containerConcurrency: 80
+      timeoutSeconds: 3600
+      containers:
+        - image: REGION-docker.pkg.dev/PROJECT_ID/ghcr/garywenneker/ax-slim:10.1.2-server
+          ports:
+            - containerPort: 8080
+          resources:
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          env:
+            - name: AX_PUBLIC_URL
+              value: https://ax-mcp-PROJECT_NUMBER.REGION.run.app
+            - name: AX_REPO_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ax-mcp-repo-url
+                  key: latest
+            - name: AX_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ax-mcp-api-key
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /health
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 90
+          livenessProbe:
+            httpGet:
+              path: /health
+            periodSeconds: 30

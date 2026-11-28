@@ -1,0 +1,33 @@
+# ax remote MCP server on Fly.io. Replace APP_NAME (twice), then:
+#   fly apps create APP_NAME
+#   fly secrets set --app APP_NAME AX_REPO_URL=https://github.com/OWNER/REPO AX_API_KEY="$(openssl rand -hex 32)"
+#   fly deploy --config fly.toml --ha=false
+# --ha=false keeps one Machine: each Machine would clone and index its own copy.
+app = "APP_NAME"
+primary_region = "ams"
+
+[build]
+  image = "ghcr.io/garywenneker/ax-slim:10.1.2-server"
+
+[env]
+  PORT = "8080"
+  AX_PUBLIC_URL = "https://APP_NAME.fly.dev"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Stopping the Machine would re-clone and re-index on the next request.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10m"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "2gb"

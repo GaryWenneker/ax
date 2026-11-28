@@ -1,0 +1,40 @@
+#cloud-config
+# ax remote MCP server on a fresh Ubuntu 24.04 VM (amd64 or arm64): Docker, the Compose bundle
+# from https://getax.wenneker.io/deploy/containers/ and Caddy for automatic HTTPS.
+#
+# SOURCE TEMPLATE. deploy/scripts/render.mjs writes deploy/cloud-init/ax-mcp.yaml from it with the
+# Compose file and Caddyfile embedded. Edit this file, not the generated one.
+#
+# Before use, replace the three __AX_…__ values (IaC templates in deploy/ do this for you):
+#   __AX_PUBLIC_URL__  public HTTPS origin, e.g. https://ax.example.com. Point its DNS at the VM
+#                      and allow inbound 80 and 443; Caddy then obtains the certificate.
+#   __AX_REPO_URL__    git URL of the repository to serve.
+#   __AX_REPO_REF__    branch or tag; leave empty for the default branch.
+# The API key is generated on first boot and never leaves the VM:  sudo cat /opt/ax-mcp/api-key
+# The bundle refuses to start while a placeholder is left.
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - openssl
+write_files:
+  - path: /opt/ax-mcp/compose.yaml
+    permissions: "0644"
+    content: |
+{{COMPOSE}}
+  - path: /opt/ax-mcp/Caddyfile
+    permissions: "0644"
+    content: |
+{{CADDYFILE}}
+  - path: /opt/ax-mcp/ax.env.in
+    permissions: "0600"
+    content: |
+      AX_PUBLIC_URL=__AX_PUBLIC_URL__
+      AX_REPO_URL=__AX_REPO_URL__
+      AX_REPO_REF=__AX_REPO_REF__
+runcmd:
+  - [sh, -c, "if grep -q '__AX_' /opt/ax-mcp/ax.env.in; then echo 'ax-mcp: fill in /opt/ax-mcp/ax.env.in first' >&2; exit 1; fi"]
+  - [sh, -c, "umask 077; test -s /opt/ax-mcp/api-key || openssl rand -hex 32 > /opt/ax-mcp/api-key"]
+  - [sh, -c, "umask 077; { cat /opt/ax-mcp/ax.env.in; printf 'AX_API_KEY=%s\\n' \"$(cat /opt/ax-mcp/api-key)\"; } > /opt/ax-mcp/ax.env"]
+  - [systemctl, enable, --now, docker]
+  - [docker, compose, --project-directory, /opt/ax-mcp, up, --detach]

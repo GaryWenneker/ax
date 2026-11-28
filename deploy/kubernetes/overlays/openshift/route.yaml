@@ -1,0 +1,16 @@
+# Set host to your domain (or remove it for the cluster's default *.apps host), and set
+# AX_PUBLIC_URL in the base ConfigMap to the same https:// origin.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: ax-mcp
+spec:
+  host: ax.apps.example.com
+  to:
+    kind: Service
+    name: ax-mcp
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

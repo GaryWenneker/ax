@@ -1,0 +1,21 @@
+# ax remote MCP server for Kubernetes (kubectl, K3s, MicroK8s, AKS, EKS, GKE, Rancher).
+# Create the secret first, then apply:
+#   kubectl create namespace ax
+#   kubectl -n ax create secret generic ax-mcp \
+#     --from-literal=AX_REPO_URL=https://github.com/OWNER/REPO \
+#     --from-literal=AX_API_KEY="$(openssl rand -hex 32)"
+#   kubectl -n ax apply -k deploy/kubernetes/base        # or overlays/ingress, overlays/openshift
+# Edit configmap.yaml (AX_PUBLIC_URL) before applying. Guide: https://getax.wenneker.io/deploy/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs:
+      app.kubernetes.io/name: ax-mcp
+      app.kubernetes.io/part-of: ax
+    includeSelectors: false
+resources:
+  - serviceaccount.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml

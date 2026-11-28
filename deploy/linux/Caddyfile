@@ -1,0 +1,5 @@
+# /etc/caddy/Caddyfile: HTTPS in front of the ax remote MCP server on the same host.
+# Replace the address with your domain (the same origin as AX_PUBLIC_URL in /etc/ax-mcp/ax.env).
+ax.example.com {
+	reverse_proxy 127.0.0.1:8080
+}

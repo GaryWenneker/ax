@@ -1,0 +1,3 @@
+name: ax-mcp
+runtime: nodejs
+description: ax remote MCP server on any Kubernetes cluster, from the Helm chart in deploy/helm/ax-mcp.

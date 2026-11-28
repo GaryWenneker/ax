@@ -1,0 +1,7 @@
+ax remote MCP server: {{ .Values.ax.publicUrl }}/projects/{{ .Values.ax.projectId }}/mcp
+Clients send "Authorization: Bearer <AX_API_KEY>" (Secret {{ include "ax-mcp.secretName" . }}).
+The first start clones and indexes the repository; watch it with:
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "ax-mcp.fullname" . }} -f
+{{- if not .Values.ingress.enabled }}
+No Ingress was created. Expose the Service through your own TLS ingress, or set ingress.enabled.
+{{- end }}

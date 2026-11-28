@@ -1,0 +1,79 @@
+# ax remote MCP server on Debian/Ubuntu hosts with Docker Compose and Caddy (automatic HTTPS).
+# Uses the published Compose bundle (site/public/deploy/containers/). The API key is generated on
+# the host once and kept there (/opt/ax-mcp/api-key, root only).
+#   ansible-playbook -i inventory ax-mcp.yml -e ax_public_url=https://ax.example.com -e ax_repo_url=https://github.com/OWNER/REPO
+- name: ax remote MCP server
+  hosts: ax
+  become: true
+  vars:
+    ax_dir: /opt/ax-mcp
+    ax_repo_ref: ""
+    # Downloaded package: compose.yaml sits next to this playbook. Repository checkout: the
+    # published bundle in site/public/deploy/containers.
+    ax_bundle_dir: "{{ lookup('ansible.builtin.first_found', [playbook_dir ~ '/compose.yaml', playbook_dir ~ '/../../site/public/deploy/containers/compose.yaml']) | dirname }}"
+  tasks:
+    - name: Check required variables
+      ansible.builtin.assert:
+        that:
+          - ax_public_url is defined and ax_public_url is match('^https://[A-Za-z0-9.:-]+$')
+          - ax_repo_url is defined and ax_repo_url | length > 0
+        fail_msg: "Set ax_public_url (https:// origin) and ax_repo_url."
+
+    - name: Install Docker and Compose
+      ansible.builtin.apt:
+        name: [docker.io, docker-compose-v2, openssl]
+        state: present
+        update_cache: true
+
+    - name: Enable Docker
+      ansible.builtin.systemd:
+        name: docker
+        enabled: true
+        state: started
+
+    - name: Create the bundle directory
+      ansible.builtin.file:
+        path: "{{ ax_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: Copy the Compose file and Caddyfile
+      ansible.builtin.copy:
+        src: "{{ ax_bundle_dir }}/{{ item }}"
+        dest: "{{ ax_dir }}/{{ item }}"
+        mode: "0644"
+      loop: [compose.yaml, Caddyfile]
+      notify: Restart ax
+
+    - name: Generate the API key once
+      ansible.builtin.shell: umask 077 && openssl rand -hex 32 > {{ ax_dir }}/api-key
+      args:
+        creates: "{{ ax_dir }}/api-key"
+      no_log: true
+
+    - name: Read the API key
+      ansible.builtin.slurp:
+        src: "{{ ax_dir }}/api-key"
+      register: ax_key
+      no_log: true
+
+    - name: Write ax.env
+      ansible.builtin.copy:
+        dest: "{{ ax_dir }}/ax.env"
+        mode: "0600"
+        content: |
+          AX_PUBLIC_URL={{ ax_public_url }}
+          AX_REPO_URL={{ ax_repo_url }}
+          AX_REPO_REF={{ ax_repo_ref }}
+          AX_API_KEY={{ ax_key.content | b64decode | trim }}
+      no_log: true
+      notify: Restart ax
+
+    - name: Start the bundle
+      ansible.builtin.command: docker compose --project-directory {{ ax_dir }} up --detach
+      register: ax_up
+      changed_when: "'Started' in ax_up.stderr or 'Created' in ax_up.stderr"
+
+  handlers:
+    - name: Restart ax
+      ansible.builtin.command: docker compose --project-directory {{ ax_dir }} up --detach --force-recreate
