@@ -127,10 +127,12 @@ fn read_connections_at(path: &std::path::Path) -> Result<Vec<Connection>, String
 }
 
 pub fn connection(url: &str) -> Result<Connection, String> {
-    connections()?
-        .into_iter()
-        .find(|c| c.url == url)
-        .ok_or_else(|| "Remote server is not connected".into())
+    find_connection(url)?.ok_or_else(|| "Remote server is not connected".into())
+}
+
+/// The metadata entry of `url`, or `None` when there is none.
+pub fn find_connection(url: &str) -> Result<Option<Connection>, String> {
+    Ok(connections()?.into_iter().find(|c| c.url == url))
 }
 
 fn write_connections(connections: &[Connection]) -> Result<(), String> {
@@ -143,25 +145,46 @@ fn write_connections_at(path: &std::path::Path, connections: &[Connection]) -> R
     let temp = parent.join(format!("remote-connections-{}.tmp", uuid::Uuid::new_v4()));
     let bytes =
         serde_json::to_vec_pretty(connections).map_err(|_| "Cannot encode connection metadata")?;
-    std::fs::write(&temp, bytes).map_err(|_| "Cannot write connection metadata")?;
+    let written = write_private(&temp, &bytes);
+    // rename replaces an existing file on every platform (on Windows through
+    // MoveFileExW with MOVEFILE_REPLACE_EXISTING), so the old file stays in
+    // place until the new one takes over.
+    let result = written.and_then(|()| {
+        std::fs::rename(&temp, path).map_err(|_| "Cannot update connection metadata".to_string())
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Creates `path` (which must not exist) readable only by the owner, then
+/// writes `bytes`. The mode is set at creation, so the content is never
+/// readable by others, not even briefly.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))
-            .map_err(|_| "Cannot protect connection metadata")?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    // Windows rename cannot replace a file; use a serialized metadata update there.
-    #[cfg(windows)]
-    if path.exists() {
-        std::fs::remove_file(path).map_err(|_| "Cannot update connection metadata")?;
-    }
-    std::fs::rename(&temp, path).map_err(|_| "Cannot update connection metadata".into())
+    let mut file = options
+        .open(path)
+        .map_err(|_| "Cannot write connection metadata")?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|_| "Cannot write connection metadata".to_string())
 }
 
 pub fn save(connection: Connection, tokens: &Tokens) -> Result<(), String> {
     let _lock = lock_file("remote-connections.lock")?;
-    write_tokens(&entry(&connection.url)?, tokens)?;
+    // Read the metadata first: a secret stored while the list cannot be read
+    // or written would have no entry that lets a command find and remove it.
+    let entry = entry(&connection.url)?;
     let list = merged(read_connections()?, connection);
+    write_tokens(&entry, tokens)?;
     write_connections(&list)
 }
 
@@ -354,5 +377,179 @@ mod tests {
             released(list, "https://ax.example/projects/none/mcp", USER_ADMIN),
             Release::Keep(_)
         ));
+    }
+}
+
+/// Tests against a shared in-memory credential store and a temporary home.
+#[cfg(test)]
+pub(crate) mod store_tests {
+    use super::*;
+    use keyring::credential::{Credential, CredentialApi, CredentialBuilderApi};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    type Secrets = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+
+    #[derive(Debug)]
+    struct Shared(Secrets, String);
+
+    impl CredentialApi for Shared {
+        fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(self.1.clone(), secret.to_vec());
+            Ok(())
+        }
+        fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+            self.0
+                .lock()
+                .unwrap()
+                .get(&self.1)
+                .cloned()
+                .ok_or(keyring::Error::NoEntry)
+        }
+        fn delete_credential(&self) -> keyring::Result<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .remove(&self.1)
+                .map(|_| ())
+                .ok_or(keyring::Error::NoEntry)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[derive(Debug)]
+    struct Builder(Secrets);
+
+    impl CredentialBuilderApi for Builder {
+        fn build(
+            &self,
+            _target: Option<&str>,
+            service: &str,
+            user: &str,
+        ) -> keyring::Result<Box<Credential>> {
+            Ok(Box::new(Shared(
+                self.0.clone(),
+                format!("{service}/{user}"),
+            )))
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// The in-memory store, installed once as the default for this process.
+    fn secrets() -> Secrets {
+        static SECRETS: OnceLock<Secrets> = OnceLock::new();
+        SECRETS
+            .get_or_init(|| {
+                let secrets = Secrets::default();
+                keyring::set_default_credential_builder(Box::new(Builder(secrets.clone())));
+                secrets
+            })
+            .clone()
+    }
+
+    /// Serializes the tests that point `AX_HOME_DIR` at a temporary home.
+    pub(crate) fn temp_home() -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir) {
+        static HOME: Mutex<()> = Mutex::new(());
+        let guard = HOME.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("AX_HOME_DIR", dir.path());
+        secrets().lock().unwrap().clear();
+        (guard, dir)
+    }
+
+    const URL: &str = "https://ax.example/projects/store/mcp";
+
+    /// Runs `future` to completion; the home lock is a std mutex, which an
+    /// async test must not hold across an await.
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    fn has_secret(url: &str) -> bool {
+        entry(url).unwrap().get_password().is_ok()
+    }
+
+    fn tokens() -> Tokens {
+        Tokens {
+            access_token: "a".into(),
+            refresh_token: Some("r".into()),
+        }
+    }
+
+    fn connection() -> Connection {
+        Connection {
+            url: URL.into(),
+            client_id: "native".into(),
+            issuer: "https://issuer.example/".into(),
+            resource: "https://ax.example".into(),
+            token_endpoint: "https://issuer.example/token".into(),
+            revocation_endpoint: None,
+            expires_at: 1,
+            users: vec![USER_AX.into()],
+        }
+    }
+
+    #[test]
+    fn save_checks_the_metadata_before_it_writes_the_secret() {
+        let (_guard, _home) = temp_home();
+        let path = metadata_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ damaged").unwrap();
+        assert!(save(connection(), &tokens()).is_err());
+        assert!(
+            !has_secret(URL),
+            "a secret was stored that no command can find"
+        );
+        std::fs::remove_file(&path).unwrap();
+        save(connection(), &tokens()).unwrap();
+        assert!(has_secret(URL));
+        assert_eq!(connections().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn logout_removes_a_secret_whose_metadata_entry_is_missing() {
+        let (_guard, _home) = temp_home();
+        write_tokens(&entry(URL).unwrap(), &tokens()).unwrap();
+        assert!(connections().unwrap().is_empty());
+        block_on(crate::client::logout(URL)).unwrap();
+        assert!(!has_secret(URL));
+    }
+
+    #[test]
+    fn logout_removes_the_secret_and_the_metadata_entry() {
+        let (_guard, _home) = temp_home();
+        save(connection(), &tokens()).unwrap();
+        block_on(crate::client::logout(URL)).unwrap();
+        assert!(!has_secret(URL));
+        assert!(connections().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_metadata_replace_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory in the way makes the rename fail.
+        let path = dir.path().join("remote-connections.json");
+        std::fs::create_dir_all(path.join("blocker")).unwrap();
+        assert!(write_connections_at(&path, &[connection()]).is_err());
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            names,
+            vec![std::ffi::OsString::from("remote-connections.json")]
+        );
     }
 }
