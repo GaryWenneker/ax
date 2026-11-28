@@ -1,4 +1,5 @@
 //! Authenticated remote MCP and native browser sign-in. Stdio remains unchanged.
+pub mod api_keys;
 pub mod auth;
 pub mod config;
 pub mod export;

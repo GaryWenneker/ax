@@ -96,6 +96,8 @@ export AX_ADMIN_URL="$ADMIN"
 export AX_E2E_ALPHA_URL="$REMOTE/projects/alpha/mcp"
 export AX_E2E_BETA_URL="$REMOTE/projects/beta/mcp"
 export AX_E2E_ALPHA_DIR="$WORK/alpha"
+# For the leak checks of the API keys story: a new key must reach none of these.
+export AX_E2E_REMOTE_CONFIG="$WORK/remote-mcp.json" AX_E2E_REMOTE_LOG="$WORK/remote.log" AX_E2E_ADMIN_LOG="$WORK/admin.log"
 export AX_E2E_CONTEXT_KEY="$CONTEXT_KEY" AX_E2E_ADMIN_KEY="$ADMIN_KEY" AX_E2E_BETA_KEY="$BETA_KEY"
 
 if [[ "$MODE" == "--serve" ]]; then

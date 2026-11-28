@@ -22,11 +22,15 @@ MODEL = f"{UI}/src/settingsModel.ts"
 GUARD = f"{UI}/src/leaveGuard.ts"
 ACCESS = "crates/ax-mcp/src/access_tool.rs"
 ACCESS_MODEL = f"{UI}/src/accessModel.ts"
+KEYS = "crates/ax-mcp/src/remote/api_keys.rs"
+AUTH = "crates/ax-mcp/src/remote/auth.rs"
+KEYS_MODEL = f"{UI}/src/apiKeysModel.ts"
 
 LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "settings_tool"]
 REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin"]
-NODE = ["node", "--experimental-strip-types", "--test", "src/settingsModel.test.ts", "src/leaveGuard.test.ts", "src/pages.test.ts", "src/accessModel.test.ts"]
+NODE = ["node", "--experimental-strip-types", "--test", "src/settingsModel.test.ts", "src/leaveGuard.test.ts", "src/pages.test.ts", "src/accessModel.test.ts", "src/apiKeysModel.test.ts"]
 ACCESS_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "access_tool"]
+KEYS_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::api_keys"]
 
 # (name, file, original text, mutated text, command, working directory)
 MUTANTS = [
@@ -54,6 +58,33 @@ MUTANTS = [
     ("a client may carry any scope", ACCESS_MODEL, "return info.roles.find((r) => r.id === member?.role)?.scopes ?? [];", "return info.scopes;", NODE, UI),
     ("the last owner can be removed", ACCESS_MODEL, "return isOwner(member) && member.active && !members.some(", "return false && isOwner(member) && member.active && !members.some(", NODE, UI),
     ("a member can be left without a role", ACCESS_MODEL, "if (next.length === 0) return [...current];", "", NODE, UI),
+    # API keys (docs/specs/remote-admin-access/SPEC.md, slice B)
+    ("a key of any project can be changed from here", KEYS, "if key.projects.len() != 1 || key.projects[0] != caller.project {", "if false {", KEYS_LIB, "."),
+    ("a key that also covers another project can be changed", KEYS, "if key.projects.len() != 1 || key.projects[0] != caller.project {", "if key.projects[0] != caller.project {", KEYS_LIB, "."),
+    ("a caller hands out the admin grant it does not hold", KEYS, "if admin && !caller.admin {", "if false {", KEYS_LIB, "."),
+    ("a caller hands out write access it does not hold", KEYS, "if write && !caller.write {", "if false {", KEYS_LIB, "."),
+    ("a caller changes a key that holds more than it does", KEYS, "if (key.admin && !caller.admin) || (key.write && !caller.write) {", "if false {", KEYS_LIB, "."),
+    ("the caller removes the key it is connected with", KEYS, "if caller.key_id.as_deref() == Some(id.as_str()) {", "if false {", KEYS_LIB, "."),
+    ("the caller takes the admin grant from its own key", KEYS, "Some(id.as_str()) && key.admin && !admin {", "Some(id.as_str()) && key.admin && !admin && false {", KEYS_LIB, "."),
+    ("admin without write is accepted", KEYS, "if admin && !write {", "if false {", KEYS_LIB, "."),
+    ("the running server changes although saving failed", KEYS, "self.save(path, &text)?;", "let _ = self.save(path, &text);", KEYS_LIB, "."),
+    ("the running server keeps the old keys after a change", KEYS, "= Arc::new(after.api_keys);", "= Arc::new(before.api_keys);", KEYS_LIB, "."),
+    ("the hash of a key is listed", KEYS, '"id": k.id,\n                    "projects": k.projects,', '"id": k.id,\n                    "sha256": k.sha256,\n                    "projects": k.projects,', KEYS_LIB, "."),
+    ("keys of other projects are listed", KEYS, ".filter(|k| k.projects.contains(&caller.project))", ".filter(|_| true)", KEYS_LIB, "."),
+    ("the number of keys is unbounded", KEYS, "if keys.len() >= MAX_KEYS {", "if false {", KEYS_LIB, "."),
+    ("a new key gets no write access when asked for it", KEYS, '"projects": [project], "write": write});', '"projects": [project], "write": false});', KEYS_LIB, "."),
+    ("the temporary file is left behind when saving fails", KEYS, "let _ = std::fs::remove_file(&temporary);", "", KEYS_LIB, "."),
+    ("a refusal is not audited", KEYS, "        if let Some(reason) = denied {", "        if let Some(reason) = denied.filter(|_| false) {", KEYS_LIB, "."),
+    ("API keys are offered without the admin grant", SERVER, "        None => admin,\n    };\n    allowed.then", "        None => true,\n    };\n    allowed.then", REMOTE, "."),
+    ("every client token may manage API keys", SERVER, "Some(client) => crate::access_tool::Actor::client(client).clients,", "Some(_) => true,", REMOTE, "."),
+    ("a removed key keeps working until a restart", AUTH, "for key in self.api_keys.current().iter() {", "for key in self.config.api_keys.iter() {", REMOTE, "."),
+    ("a client token counts as holding the admin grant", SERVER, "        write: principal.can_write(project),\n        admin,", "        write: principal.can_write(project),\n        admin: true,", REMOTE, "."),
+    ("the connected key can be lowered in the page", KEYS_MODEL, "  if (key?.current && key.admin && !admin) return false;\n", "", NODE, UI),
+    ("a level above the caller's own can be chosen", KEYS_MODEL, "  if ((admin && !data.can.admin) || (write && !data.can.write)) return false;\n", "", NODE, UI),
+    ("the connected key can be removed in the page", KEYS_MODEL, "return !key.current && lockReason(data, key) === null;", "return lockReason(data, key) === null;", NODE, UI),
+    ("a key of other projects is open in the page", KEYS_MODEL, "if (key.projects.length !== 1 || key.projects[0] !== data.project) {", "if (key.projects[0] !== data.project) {", NODE, UI),
+    ("anything truthy counts as write access", KEYS_MODEL, "write: k.write === true,", "write: Boolean(k.write),", NODE, UI),
+    ("an existing name passes the check", KEYS_MODEL, "if (existing.some((k) => k.id === id)) return 'A key with this name already exists.';", "", NODE, UI),
     ("every setting is sent, changed or not", MODEL, ".filter((key) => draft[key] !== server[key])", ".filter(() => true)", NODE, UI),
     ("a dependent row is always shown", MODEL, "return !def.when || draft[def.when.key] === def.when.equals;", "return true;", NODE, UI),
     ("a number outside the range passes the check", MODEL, "value < min || value > max", "value < min && value > max", NODE, UI),

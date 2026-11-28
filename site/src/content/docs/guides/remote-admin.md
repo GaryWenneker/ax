@@ -216,13 +216,14 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Users & roles | Members, their roles, add, disable, enable, remove |
 | Clients & tokens | Applications per member, their permissions, issue, rotate and revoke tokens |
 | Replication | Trusted nodes: block, allow re-enrollment, remove |
+| API keys | The server's API keys for this project: create, change access, remove |
 | This browser | The experience mode. It is kept in the browser; nothing is sent to the server |
 
 An edited row is marked as modified and a bar shows how many changes are unsaved. **Save changes** sends them in one call. If the server refuses a value, nothing is saved and the row says why. **Discard** drops the edits, and the arrow on a row sets it back to its default. Leaving the page with unsaved changes asks first; choosing **Leave** drops them.
 
 ### Access
 
-The three Access sections manage the access database of the machine behind the environment. A change there applies to **every project on that host**, and each section says so.
+**Users & roles**, **Clients & tokens** and **Replication** manage the access database of the machine behind the environment. A change there applies to **every project on that host**, and each section says so.
 
 They appear for a connection with the admin grant, and for a client token that carries `admin:team`, `admin:clients` or `admin:nodes` (then only the sections its scopes name). Unlike the project settings, these actions apply at once; the ones that take access away ask first and name the environment.
 
@@ -231,6 +232,18 @@ They appear for a connection with the admin grant, and for a client token that c
 - The last active owner, your own member and the client you are connected with cannot be disabled, removed or revoked from here.
 
 Setting this Ax up as a replication Primary or Replica, member passwords and passkeys stay in the Command Center on the machine.
+
+### API keys
+
+**API keys** lists the keys of the server that open the project of this environment, and lets you make, change and remove them without editing the server's configuration file. It appears for a connection with the admin grant, and for a client token that carries `admin:clients`.
+
+- **New key** asks for a name and an access level: **Read**, **Read & write** or **Admin**. The server makes the key and the page shows it once, in a dialog with **Copy**. The server keeps only a hash.
+- Changing a key's access is a draft until **Save access**. Giving admin access asks first.
+- **Remove** asks first. A removed key is refused from its next request.
+- A change is saved in the server's configuration file and applies at once. The server does not restart and open connections stay open.
+- A key always belongs to the project of the environment. A key that also opens another project is shown but locked; change it in the configuration file.
+- The key you are connected with keeps its admin access and cannot be removed from here. You cannot give a key more access than your own connection has.
+- If the server was not started with `--config`, the keys are shown and cannot be changed.
 
 The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
 
@@ -250,7 +263,9 @@ Management tools are off unless the server's remote MCP configuration grants the
 }
 ```
 
-For an external OAuth provider, list the subject under `admin_subjects` of the project (it must also be in `write_subjects`) and issue the token with the `ax:admin` scope. Restart `ax mcp remote serve` after changing the configuration. See [Admin access](/guides/remote-mcp/#admin-access) for the rules.
+For an external OAuth provider, list the subject under `admin_subjects` of the project (it must also be in `write_subjects`) and issue the token with the `ax:admin` scope. Restart `ax mcp remote serve` after changing the configuration by hand. See [Admin access](/guides/remote-mcp/#admin-access) for the rules.
+
+The first admin key is made this way. Once you are connected with it, further keys are made, changed and removed on the **Settings** page under [API keys](#api-keys), without a restart.
 
 ## Limits
 

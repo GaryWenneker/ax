@@ -14,6 +14,7 @@ import { useMode, useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { PageHero, PageShell } from '../ui/Layout';
 import { AccessPanel, accessSections, type AccessSection } from './settingsAccess';
+import { API_KEYS_SECTION, ApiKeysPanel } from './settingsApiKeys';
 import '../styles/pages/settings.css';
 
 const STATUS = 'status';
@@ -210,6 +211,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   // A credential may have the project settings, the access tools, or both.
   const hasSettings = tools.some((tool) => tool.name === 'ax_settings');
   const hasAccess = tools.some((tool) => tool.name === 'ax_access');
+  const hasKeys = tools.some((tool) => tool.name === 'ax_api_keys');
   const connection = useActiveConnection();
   const { id: connectionId, changed: connectionChanged } = connection;
   const [load, setLoad] = useState<Load>({ state: 'loading' });
@@ -393,7 +395,10 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
     ));
   const found = query ? sections.map((s) => ({ ...s, defs: s.defs.filter((def) => matches(def, query) && isVisible(def, draft)) })).filter((s) => s.defs.length > 0) : [];
   const countIn = (defs: readonly SettingDef[]) => defs.filter((def) => changed.includes(def.key)).length;
-  const accessItems = accessSections(access);
+  const accessItems: { id: string; label: string; icon: string }[] = [
+    ...accessSections(access),
+    ...(hasKeys ? [{ id: API_KEYS_SECTION, label: 'API keys', icon: 'lock' }] : []),
+  ];
   const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
     ...(hasSettings ? [{ id: STATUS, label: 'Status', icon: 'pulse', count: 0 }] : []),
@@ -457,6 +462,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
                 <div className="stg-rows">{rows(s.defs)}</div>
               </section>
             ))
+          ) : shownSection === API_KEYS_SECTION ? (
+            <ApiKeysPanel />
           ) : accessSection && access ? (
             <AccessPanel key={accessSection} section={accessSection} info={access} />
           ) : shownSection === BROWSER ? (

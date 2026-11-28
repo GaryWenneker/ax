@@ -530,6 +530,138 @@ test('access: an admin adds a member and a client, sees a new token once, and ta
   await expect(card).toHaveCount(0);
 });
 
+test('api keys: an admin makes a key, sees it once, uses it at once, changes its access and removes it', async ({ page, request }) => {
+  // docs/specs/remote-admin-access/SPEC.md, slice B.
+  const connect = (url: string, key: string) => request.post(url, {
+    headers: { authorization: `Bearer ${key}`, accept: 'application/json, text/event-stream' },
+    data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } },
+  });
+  const toolsOf = async (key: string): Promise<string[]> => {
+    const opened = await connect(ALPHA, key);
+    const session = opened.headers()['mcp-session-id'] ?? '';
+    const listed = await request.post(ALPHA, {
+      headers: { authorization: `Bearer ${key}`, accept: 'application/json, text/event-stream', 'mcp-session-id': session, 'mcp-protocol-version': '2025-11-25' },
+      data: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    });
+    const body = await listed.json() as { result: { tools: { name: string }[] } };
+    return body.result.tools.map((tool) => tool.name);
+  };
+  const configFile = () => readFileSync(env('AX_E2E_REMOTE_CONFIG'), 'utf8');
+  const before = JSON.parse(configFile()) as Record<string, unknown>;
+
+  await page.goto('/#/system/settings');
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  await sections.getByRole('button', { name: 'API keys' }).click();
+  const panel = page.getByRole('region', { name: 'API keys' });
+  await expect(panel).toContainText('applies at once, without a restart');
+  await expect(panel).toContainText('Only keys of the project alpha can be changed here.');
+
+  // This project's keys only; the key of this connection is protected.
+  const keys = panel.getByRole('list', { name: 'Keys' });
+  await expect(keys.locator('[data-key]')).toHaveCount(2);
+  await expect(keys.locator('[data-key="beta"]')).toHaveCount(0);
+  const own = keys.locator('[data-key="admin"]');
+  await expect(own).toContainText('This connection');
+  await expect(own.getByRole('radio', { name: /^Admin/ })).toHaveAttribute('aria-checked', 'true');
+  await expect(own.getByRole('radio', { name: /^Read & write/ })).toBeDisabled();
+  await expect(own.getByRole('button', { name: 'Remove' })).toBeDisabled();
+  await expect(keys.locator('[data-key="context"]').getByRole('radio', { name: /^Read\b(?! &)/ })).toHaveAttribute('aria-checked', 'true');
+
+  // The form says what is wrong before anything is sent.
+  await panel.getByRole('button', { name: 'New key' }).click();
+  const form = page.getByRole('dialog', { name: 'New API key' });
+  await form.getByRole('button', { name: 'Create key' }).click();
+  await expect(form.getByRole('alert')).toHaveText('Enter a name for the key.');
+  await form.getByLabel('Name').fill('my key');
+  await form.getByRole('button', { name: 'Create key' }).click();
+  await expect(form.getByRole('alert')).toHaveText('Use letters, digits, - and _ only.');
+  await form.getByLabel('Name').fill('admin');
+  await form.getByRole('button', { name: 'Create key' }).click();
+  await expect(form.getByRole('alert')).toHaveText('A key with this name already exists.');
+  await form.getByLabel('Name').fill('ci-runner');
+  await form.getByRole('radio', { name: /^Read & write/ }).click();
+  await form.getByRole('button', { name: 'Create key' }).click();
+
+  // The key is shown once.
+  const shown = page.getByRole('dialog', { name: 'New key ci-runner' });
+  await expect(shown).toContainText('It is shown once');
+  const key = await shown.getByRole('textbox', { name: 'New API key' }).inputValue();
+  expect(key).toMatch(/^axk_[0-9a-f]{64}$/);
+  if (process.env.AX_E2E_SCREENSHOTS) await page.waitForTimeout(400); // the dialog fades in
+  await shot(page, 'ax-admin-api-key-new');
+  await shown.getByRole('button', { name: 'I have stored it' }).click();
+  await expect(shown).toHaveCount(0);
+  const card = keys.locator('[data-key="ci-runner"]');
+  await expect(card.getByRole('radio', { name: /^Read & write/ })).toHaveAttribute('aria-checked', 'true');
+  expect(await page.content()).not.toContain(key);
+  expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain(key);
+  await page.reload();
+  await sections.getByRole('button', { name: 'API keys' }).click();
+  await expect(card).toBeVisible();
+  expect(await page.content()).not.toContain(key);
+  await shot(page, 'ax-admin-api-keys');
+  // At phone width nothing is cut off or scrolls sideways.
+  const desktop = page.viewportSize();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(card).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await card.scrollIntoViewIfNeeded();
+  await shot(page, 'ax-admin-api-keys-phone');
+  if (desktop) await page.setViewportSize(desktop);
+
+  // It works on the running server at once: for alpha, with write, and not for beta.
+  expect((await connect(ALPHA, key)).status()).toBe(200);
+  expect((await connect(BETA, key)).status()).toBe(403);
+  expect(await toolsOf(key)).toContain('ax_remember');
+  expect(await toolsOf(key)).not.toContain('ax_index');
+  // The file has the new entry, only its hash, and everything else as it was.
+  const saved = JSON.parse(configFile()) as Record<string, unknown> & { api_keys: Record<string, unknown>[] };
+  expect(configFile()).not.toContain(key);
+  expect(saved.api_keys.map((k) => k.id)).toEqual(['context', 'admin', 'beta', 'ci-runner']);
+  expect(saved.api_keys[3]).toMatchObject({ id: 'ci-runner', projects: ['alpha'], write: true });
+  expect(String(saved.api_keys[3]?.sha256)).toMatch(/^[0-9a-f]{64}$/);
+  for (const field of ['public_url', 'oauth', 'projects']) expect(saved[field]).toEqual(before[field]);
+
+  // Admin access asks first; Cancel changes nothing.
+  await card.getByRole('radio', { name: /^Admin/ }).click();
+  await card.getByRole('button', { name: 'Save access' }).click();
+  const grant = page.getByRole('dialog', { name: 'Give ci-runner admin access?' });
+  await expect(grant).toContainText('on Alpha admin');
+  await grant.getByRole('button', { name: 'Cancel' }).click();
+  expect(await toolsOf(key)).not.toContain('ax_index');
+  await card.getByRole('button', { name: 'Save access' }).click();
+  await grant.getByRole('button', { name: 'Give admin access' }).click();
+  await expect(card.getByRole('button', { name: 'Save access' })).toHaveCount(0);
+  await expect(card.getByRole('radio', { name: /^Admin/ })).toHaveAttribute('aria-checked', 'true');
+  expect(await toolsOf(key)).toContain('ax_index');
+
+  // Down to read only: a draft until it is saved.
+  await card.getByRole('radio', { name: /^Read\b(?! &)/ }).click();
+  expect(await toolsOf(key)).toContain('ax_index');
+  await card.getByRole('button', { name: 'Save access' }).click();
+  await expect(card.getByRole('button', { name: 'Save access' })).toHaveCount(0);
+  const reduced = await toolsOf(key);
+  expect(reduced).not.toContain('ax_index');
+  expect(reduced).not.toContain('ax_remember');
+
+  // Removing asks first and names the environment; afterwards the key is refused.
+  await card.getByRole('button', { name: 'Remove' }).click();
+  const remove = page.getByRole('dialog', { name: 'Remove the key ci-runner?' });
+  await expect(remove).toContainText('connects to Alpha admin with this key is refused');
+  await remove.getByRole('button', { name: 'Cancel' }).click();
+  expect((await connect(ALPHA, key)).status()).toBe(200);
+  await card.getByRole('button', { name: 'Remove' }).click();
+  await remove.getByRole('button', { name: 'Remove key' }).click();
+  await expect(card).toHaveCount(0);
+  expect((await connect(ALPHA, key)).status()).toBe(401);
+  // The admin's own connection is still open, and the file is back to its three keys.
+  await expect(keys.locator('[data-key]')).toHaveCount(2);
+  expect((JSON.parse(configFile()) as { api_keys: { id: string }[] }).api_keys.map((k) => k.id)).toEqual(['context', 'admin', 'beta']);
+  // The key reached neither process log.
+  for (const log of ['AX_E2E_REMOTE_LOG', 'AX_E2E_ADMIN_LOG']) expect(readFileSync(env(log), 'utf8')).not.toContain(key);
+});
+
 test('E6, E9: every operation asks first, runs on the environment, and its new code is found there only', async ({ page }) => {
   // New code appears in the alpha project on the server.
   writeFileSync(join(ALPHA_DIR, 'added.rs'), 'pub fn added_while_testing() -> u32 { 7 }\n');

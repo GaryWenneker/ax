@@ -26,7 +26,7 @@ export function accessSections(info: AccessInfo | null): { id: AccessSection; la
 
 const DEFAULT_SCOPES = ['memory:read', 'memory:write', 'preflight:read', 'context:read'];
 
-interface Ask {
+export interface Ask {
   title: string;
   message: string;
   label: string;
@@ -34,10 +34,11 @@ interface Ask {
 }
 
 /**
- * Calls `ax_access` for the environment the page shows. The answer never goes
- * through the shared answer cache: a new token must not reach browser storage.
+ * Calls an access tool (`ax_access` unless named) for the environment the page
+ * shows. The answer never goes through the shared answer cache: a new token or
+ * key must not reach browser storage.
  */
-function useAccess() {
+export function useAccess(tool = 'ax_access') {
   const { id, name, changed } = useActiveConnection();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,7 +46,7 @@ function useAccess() {
     setBusy(true);
     setError(null);
     try {
-      const result = await callTool(id, 'ax_access', args);
+      const result = await callTool(id, tool, args);
       if (result.isError) {
         setError(result.text || 'The environment refused this.');
         return null;
@@ -61,11 +62,11 @@ function useAccess() {
     } finally {
       setBusy(false);
     }
-  }, [id, changed]);
+  }, [id, changed, tool]);
   return { call, busy, error, setError, environment: name };
 }
 
-function Problem({ message }: { message: string | null }) {
+export function Problem({ message }: { message: string | null }) {
   return message ? <div className="stg-banner stg-banner--error" role="alert"><Icon name="error" /><span>{message}</span></div> : null;
 }
 
@@ -78,7 +79,7 @@ function MachineWide({ environment }: { environment: string }) {
   );
 }
 
-function Head({ icon, title, about, action }: { icon: string; title: string; about: string; action?: ReactNode }) {
+export function Head({ icon, title, about, action }: { icon: string; title: string; about: string; action?: ReactNode }) {
   return (
     <div className="acc-head">
       <div>
@@ -211,26 +212,31 @@ function TeamPanel({ info }: { info: AccessInfo }) {
 
 // ---------- Clients & tokens ----------
 
-function TokenDialog({ token, client, onClose }: { token: IssuedToken; client: string; onClose: () => void }) {
+/** A secret shown once, with Copy. `label` names the field for assistive technology. */
+export function SecretDialog({ title, label, secret, about, onClose }: { title: string; label: string; secret: string; about: string; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(token.token);
+      await navigator.clipboard.writeText(secret);
       setCopied(true);
     } catch {
       field.current?.select();
     }
   };
   return (
-    <Dialog title={`New token for ${client}`} subtitle="Copy it now. It is shown once: Ax keeps only a hash and cannot show it again." onClose={onClose} footer={<div className="acc-actions acc-actions--end"><button type="button" className="stg-btn stg-btn--primary" onClick={onClose}>I have stored it</button></div>}>
+    <Dialog title={title} subtitle="Copy it now. It is shown once: Ax keeps only a hash and cannot show it again." onClose={onClose} footer={<div className="acc-actions acc-actions--end"><button type="button" className="stg-btn stg-btn--primary" onClick={onClose}>I have stored it</button></div>}>
       <div className="acc-token" data-testid="issued-token">
-        <input ref={field} className="stg-input stg-input--mono" readOnly aria-label="New token" value={token.token} onFocus={(e) => e.target.select()} />
+        <input ref={field} className="stg-input stg-input--mono" readOnly aria-label={label} value={secret} onFocus={(e) => e.target.select()} />
         <button type="button" className="stg-btn" onClick={() => void copy()}><Icon name={copied ? 'check' : 'copy'} /> {copied ? 'Copied' : 'Copy'}</button>
       </div>
-      <p className="stg-panel-about">Give it to the application as its Bearer token. Anyone who has it can act as this client until it is revoked.</p>
+      <p className="stg-panel-about">{about}</p>
     </Dialog>
   );
+}
+
+function TokenDialog({ token, client, onClose }: { token: IssuedToken; client: string; onClose: () => void }) {
+  return <SecretDialog title={`New token for ${client}`} label="New token" secret={token.token} about="Give it to the application as its Bearer token. Anyone who has it can act as this client until it is revoked." onClose={onClose} />;
 }
 
 function ClientsPanel({ info }: { info: AccessInfo }) {

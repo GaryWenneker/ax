@@ -78,6 +78,7 @@ Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror hig
 | `ax_logs` | Read-only MCP call log of this project, newest first: time, tool, transport, outcome, duration, response size and the savings estimate (`savingsEligible`, `tokensSaved`, `counterfactualFiles`, `counterfactualTokens`, `counterfactualExactFiles`; `replicaOrigin` for a row copied from another machine). Numbers only: no arguments or result bodies. `limit` (default 100, maximum 500), `before` (the previous page's `nextBefore`) and `tool` (only that tool) are optional |
 | `ax_settings` | Read or change the project settings an admin manages. `action: "get"` (default) returns every value with its schema (type, allowed values, default, group). `action: "set"` with `values` changes only the keys it names. One invalid value fails the whole call and nothing is written. Keys: `ui.verbose_mcp`, `context.budgetTokens`, `ui.timezone`, `reviews.commentLanguage`, `ship.target_branch`, `quality_gate.tests.runner`, `quality_gate.index_mode`, `remote.provider` and `remote.azure_devops.org`, `.project`, `.repo_id`, `.token_env`. The token setting holds the name of an environment variable, never the token. |
 | `ax_access` | Remote MCP only. Manage who may use this Ax machine: members and roles, client applications and scopes, client tokens, and replication nodes (see [Access](#access-ax_access)) |
+| `ax_api_keys` | Remote MCP only. The API keys of the server for the project of the connection: list, create, change grants, remove (see [API keys](#api-keys-ax_api_keys)) |
 
 `ax_sync` is **not** in this list — it is advertised by default, because `prefer-mcp-ops` requires agents to call it after edits rather than running `ax sync` in a shell.
 
@@ -97,7 +98,7 @@ ax_settings({ "action": "set", "values": { "ship.target_branch": "main", "review
 
 ### Management tools over remote MCP
 
-The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings` and `ax_access`, whatever `AX_MCP_TOOLS` is set to. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
+The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_access` and `ax_api_keys`, whatever `AX_MCP_TOOLS` is set to. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
 
 ## Policy tools
 
@@ -168,6 +169,39 @@ ax_memory_manage({ "action": "list", "kind": "decision", "enabled": true, "limit
 ax_memory_manage({ "action": "get", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff" })
 ax_memory_manage({ "action": "update", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff", "title": "Use WAL mode", "tags": ["sqlite"] })
 ax_memory_manage({ "action": "forget", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff" })
+```
+
+### API keys: `ax_api_keys`
+
+`ax_api_keys` manages the `api_keys` of the remote MCP server's configuration file, for **the project of the connection**. It exists only on the remote MCP server.
+
+It is offered to a credential with the project admin grant, and to a client token (`axc_…`) that carries `admin:clients`.
+
+| `action` | Arguments | Result |
+|---|---|---|
+| `list` (default) | | `keys`: `id`, `projects`, `write`, `admin`, `editable`, `current` (the key of this connection). Also `project`, `writable` and `can` (the caller's own `write` and `admin`). Never a hash |
+| `create` | `id` (letters, digits, `-`, `_`; at most 64), `write`, `admin` (both default `false`) | The list, plus `key`: the new key (`axk_` and 64 hex characters), **once** |
+| `set_grants` | `id`, `write`, `admin` (both required) | The list |
+| `remove` | `id` | The list |
+
+Rules the server enforces:
+
+- The server makes the key from 256 random bits and stores only its SHA-256. No later call returns it.
+- A new key is for the project of the connection only. A key that also covers another project is listed with `editable: false` and cannot be changed or removed from here; keys of other projects are not listed.
+- `admin` requires `write`.
+- Nobody hands out or touches more than they hold: giving `write` needs write access, giving `admin` needs the admin grant, and a key that holds a grant the caller lacks cannot be changed or removed. A client token never holds the admin grant.
+- The caller cannot remove the key it is connected with, or take its admin grant.
+- A change is written to the configuration file first (a temporary file, then a rename) and then applied to the running server. Open sessions stay open; a removed key is refused on its next request, and a changed grant applies to the key's next request. If the file cannot be saved, nothing changes.
+- Only `api_keys` is rewritten; every other field and value of the file stays as it is. A file that no longer loads is not rewritten. A key added to the file by hand since the server started is kept, and is taken into use by the next change.
+- A server that was not started with `serve --config` answers `list` with `writable: false` and refuses changes.
+- At most 200 keys.
+- Every change and every refusal by one of these rules is written to the audit table with the key id, the grants and who did it; never the key or its hash.
+
+```text
+ax_api_keys({})
+ax_api_keys({ "action": "create", "id": "ci-runner", "write": true })
+ax_api_keys({ "action": "set_grants", "id": "ci-runner", "write": true, "admin": false })
+ax_api_keys({ "action": "remove", "id": "ci-runner" })
 ```
 
 ### Access: `ax_access`

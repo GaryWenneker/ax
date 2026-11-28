@@ -454,6 +454,85 @@ async fn access_call(
     rpc(id, Ok(result))
 }
 
+/// Who may use `ax_api_keys`, and with which grants of its own: a credential
+/// with the project admin grant, or a client token that may manage clients.
+fn api_keys_caller(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    project: &Project,
+    admin: bool,
+) -> Option<super::api_keys::Caller> {
+    let allowed = match client {
+        Some(client) => crate::access_tool::Actor::client(client).clients,
+        None => admin,
+    };
+    allowed.then(|| super::api_keys::Caller {
+        project: project.id.clone(),
+        key_id: principal.id.strip_prefix("key:").map(str::to_owned),
+        write: principal.can_write(project),
+        admin,
+    })
+}
+
+/// Runs `ax_api_keys`. Like `ax_access` it is answered before the project
+/// engine, so a new key never reaches a trace or the call log.
+async fn api_keys_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    caller: super::api_keys::Caller,
+    args: Value,
+) -> Response {
+    let store = state.verifier.api_keys().clone();
+    // The change reads and writes the configuration file.
+    let done = tokio::task::spawn_blocking(move || {
+        let mut audit = Vec::new();
+        let result = store.tool(&caller, &args, &mut audit);
+        (result, audit)
+    })
+    .await;
+    let Ok((result, audit)) = done else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "API keys unavailable");
+    };
+    if !audit.is_empty() {
+        // Best effort, as for `ax_access`: the change stands without its row.
+        let pool = match ax_global_db::global_db_path() {
+            Ok(path) => ax_global_db::open_and_init(&path).await.ok(),
+            Err(_) => None,
+        };
+        if let Some(pool) = pool {
+            for row in audit {
+                let mut details = row.details;
+                details["actor"] = json!(principal.id);
+                details["via"] = json!("remote-mcp");
+                let _ = ax_global_db::access::audit(
+                    &pool,
+                    client.map(|c| c.member_id.as_str()),
+                    client.map(|c| c.client_id.as_str()),
+                    row.event,
+                    "api_key",
+                    &row.key,
+                    &details,
+                )
+                .await;
+            }
+        }
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
 pub fn admin_tool_permitted(name: &str, admin: bool) -> bool {
     admin && ADMIN_TOOLS.contains(&name)
 }
@@ -483,6 +562,8 @@ fn client_tool_permitted(
     let scope = match name {
         // Decided by `access_actor`: the admin:* scopes, not a context scope.
         "ax_access" => return true,
+        // Decided by `api_keys_caller`.
+        "ax_api_keys" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -696,6 +777,28 @@ async fn post(
                 );
             }
             return access_call(request.id, &actor, &args).await;
+        }
+        if name == "ax_api_keys" {
+            let Some(caller) = api_keys_caller(&principal, client.as_ref(), &project, admin) else {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            };
+            if !args.is_object() {
+                return rpc(
+                    request.id,
+                    Err(("Tool arguments must be an object", -32602)),
+                );
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return api_keys_call(&state, request.id, &principal, client.as_ref(), caller, args)
+                .await;
         }
         if admin_tool_permitted(&name, admin) {
             timeout = state.admin_timeout;
@@ -978,9 +1081,13 @@ async fn post(
             if access_actor(&principal, client.as_ref(), admin).is_some() {
                 tools.push(crate::access_tool::definition());
             }
+            if api_keys_caller(&principal, client.as_ref(), &project, admin).is_some() {
+                tools.push(super::api_keys::definition());
+            }
             for tool in tools {
                 let name = tool["name"].as_str().unwrap_or("").to_owned();
-                let admin_tool = ADMIN_TOOLS.contains(&name.as_str()) || name == "ax_access";
+                let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
+                    || matches!(name.as_str(), "ax_access" | "ax_api_keys");
                 let requires_write = WRITE_TOOLS.contains(&name.as_str())
                     || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
                 let policy_capture = name == "ax_policy_capture";
@@ -1004,6 +1111,7 @@ async fn post(
                             | "ax_policy_capture"
                             | "ax_settings"
                             | "ax_access"
+                            | "ax_api_keys"
                     );
                 tool["annotations"] =
                     json!({"readOnlyHint":read_only,"destructiveHint":false,"openWorldHint":false});
@@ -1187,6 +1295,11 @@ async fn serve_with_launch(
             .map_err(|e| e.to_string())?;
     let config = Arc::new(config);
     let verifier = TokenVerifier::discover(config.clone()).await?;
+    // Started from a file: API key changes can be saved to it.
+    let verifier = match &launch {
+        Some(launch) => verifier.with_api_key_file(launch.config.clone()),
+        None => verifier,
+    };
     let listener = bind_on(host, port).await?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let bridge = start_socket_bridge(socket.as_deref(), addr).await?;
