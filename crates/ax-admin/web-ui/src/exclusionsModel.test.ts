@@ -36,8 +36,8 @@ test('the exclusions answer is read, cleaned and de-duplicated', () => {
   ]);
   assert.equal(e.gitignore.enabled, true);
   assert.equal(e.gitignore.files.length, 2);
-  assert.deepEqual(e.gitignore.files[0].patterns, ['out/', '*.log']);
-  assert.equal(e.gitignore.files[1].truncated, false);
+  assert.deepEqual(e.gitignore.files[0]!.patterns, ['out/', '*.log']);
+  assert.equal(e.gitignore.files[1]!.truncated, false);
   assert.equal(e.note, 'Add patterns to "exclude" in ax.json.');
   assert.equal(exclusionCount(e), 3 + 3 + 2);
 });
