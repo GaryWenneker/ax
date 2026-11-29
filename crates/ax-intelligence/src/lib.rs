@@ -9,8 +9,12 @@ pub mod cache;
 pub mod config;
 pub mod contract;
 pub mod credentials;
+pub mod endpoint;
 pub mod error;
+pub mod policy;
+pub mod privacy;
 pub mod provider;
+pub mod router;
 pub mod runtime;
 pub mod storage;
 
