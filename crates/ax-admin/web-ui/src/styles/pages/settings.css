@@ -432,3 +432,8 @@ section[aria-label='Knowledge export'] .acc-actions { margin-top: 14px; }
 .stg-review-text:focus-visible { outline: 2px solid var(--stg-accent-text); outline-offset: 2px; }
 @media (max-width: 900px) { .stg-review-texts { grid-template-columns: 1fr; } }
 .stg-invalid { display: block; margin-top: 4px; }
+
+/* ---------- Slice J: policy pack and packages ---------- */
+.stg .stg-names { height: auto; min-height: 0; padding: 8px 10px; line-height: 1.5; resize: vertical; }
+.stg-file { margin-top: 10px; color: var(--stg-text); }
+.stg-file::file-selector-button { margin-right: 12px; padding: 6px 12px; border: 1px solid var(--stg-line-hi); border-radius: var(--stg-radius); background: var(--stg-panel); color: var(--stg-hi); font: inherit; cursor: pointer; }
