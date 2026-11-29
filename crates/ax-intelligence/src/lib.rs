@@ -24,6 +24,7 @@ pub mod proposals;
 pub mod provider;
 pub mod router;
 pub mod runtime;
+pub mod shared;
 pub mod storage;
 
 pub use contract::CONTRACT_VERSION;

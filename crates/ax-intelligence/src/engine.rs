@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use sqlx::SqlitePool;
 use tokio::sync::Semaphore;
 
-use crate::budget::{self, Ledger, Price, ReserveRequest};
+use crate::budget::{self, BudgetLimit, Ledger, Period, Price, ReserveRequest};
 use crate::cache::{Cache, CacheHit, CacheKey};
 use crate::config::IntelligenceConfig;
 use crate::contract::{
@@ -293,6 +293,37 @@ impl Engine<'_> {
                         continue;
                     }
                 };
+                // A Replica cannot see what the Primary and the other
+                // Replicas spent. It spends only from a quota that was set
+                // aside for it, kept as a hard budget in its own ledger.
+                if request.context.node_role == "replica" {
+                    let Some(quota) = self
+                        .config
+                        .budget
+                        .offline_quota
+                        .filter(|quota| *quota > 0.0)
+                    else {
+                        routing.push(format!(
+                            "skipped {}/{}: budget_coordination_unavailable",
+                            target.provider_id, target.model_id
+                        ));
+                        last_error = IntelligenceError::BudgetCoordinationUnavailable;
+                        last_step = Step::Budget;
+                        continue;
+                    };
+                    if let Some(user_db) = self.user_db {
+                        Ledger::new(user_db)
+                            .set_limit(&BudgetLimit {
+                                scope: "user".into(),
+                                scope_id: "*".into(),
+                                period: Period::Month,
+                                limit_micros: (quota * budget::MICROS).round() as i64,
+                                currency: self.config.budget.currency.clone(),
+                                hard: true,
+                            })
+                            .await?;
+                    }
+                }
                 let Some(user_db) = self.user_db else {
                     last_error = IntelligenceError::BudgetCoordinationUnavailable;
                     last_step = Step::Budget;

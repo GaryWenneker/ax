@@ -41,6 +41,9 @@ pub struct BudgetConfig {
     /// Price per million tokens used when a model has none. `None` refuses.
     pub unknown_price: Option<f64>,
     pub usd_per_eur: Option<f64>,
+    /// What a Replica may spend per month on its own, in the budget
+    /// currency. Without it a Replica makes no external call.
+    pub offline_quota: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +147,7 @@ impl Default for IntelligenceConfig {
                 fallback_to_local: true,
                 unknown_price: None,
                 usd_per_eur: None,
+                offline_quota: None,
             },
             security: SecurityConfig {
                 external_processing: false,
@@ -572,6 +576,9 @@ fn apply(
         if let Some(rate) = number(budget, "usdPerEur", "budget.usdPerEur", true)? {
             config.budget.usd_per_eur = Some(rate);
         }
+        if let Some(quota) = number(budget, "offlineQuota", "budget.offlineQuota", false)? {
+            config.budget.offline_quota = Some(quota);
+        }
     }
     if let Some(security) = child(root, "security", "security")? {
         let s = &mut config.security;
@@ -768,6 +775,10 @@ fn escalation(user: &IntelligenceConfig, project: &IntelligenceConfig) -> Option
         (
             project.budget.unknown_price != user.budget.unknown_price,
             "budget.unknownPrice",
+        ),
+        (
+            project.budget.offline_quota.unwrap_or(0.0) > user.budget.offline_quota.unwrap_or(0.0),
+            "budget.offlineQuota",
         ),
     ];
     if let Some((_, key)) = checks.iter().find(|(hit, _)| *hit) {

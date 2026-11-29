@@ -10,7 +10,7 @@ Updated 2026-11-29, the latest commit on `feat/ax-intelligence` (worktree `/User
 - Leave the deleted `.agents/skills/old-coder*` folders of the main tree alone.
 - Old ax (`crates/ax-web`, `crates/ax-desktop-client`, `web`/`desktop`-gated code) is never written.
 
-## Built and tested (crate `crates/ax-intelligence`, 183 tests, clippy clean)
+## Built and tested (crate `crates/ax-intelligence`, 194 tests, clippy clean)
 
 | Module | Plan | What it does |
 |---|---|---|
@@ -32,6 +32,10 @@ Updated 2026-11-29, the latest commit on `feat/ax-intelligence` (worktree `/User
 | `capability::specs` | 12 | Checkboxes with evidence, stale plans, drift, ambiguity, requirement to plan to test trace |
 | `capability::replay` | 13 | Replay package, exact verification, cited summaries, comparison, rendering |
 | `jobs` | 17 | Cron (fixed UTC offset, no DST), schedules, missed-run policies, events, lease with fencing |
+| `capability::code`, `predictive`, `agents` | 16, 15, 14 | Findings from graph facts the caller hands in; predictions with a hit and miss tracker; a capability matrix that states only what has a source |
+| `learning` | 18 | Versioned strategies; activation needs a holdout result, a `better` verdict and an approved proposal; rollback; feedback counts |
+| `shared` | 19 | Shared collections with owner, members and provenance (user schema version 2) |
+| `engine` replica rule | 23 | A Replica spends only from `budget.offlineQuota`; otherwise `budget_coordination_unavailable` and the local answer |
 | `evaluation` | 20 | Datasets with hash and split, metrics, paired bootstrap comparison, stored results |
 
 Run: `CARGO_TARGET_DIR=target-intelligence cargo test -p ax-intelligence --offline`, then delete `target-intelligence`.
@@ -42,8 +46,7 @@ Mutants: `python3 docs/specs/ax-intelligence/mutants.py` (87 mutants for plans 0
 1. Done: `models` in configuration and `assemble`. Still open from it: prices from the `ax-usage` catalog (today only prices the user states are used).
 2. Plan 09 leftovers: the preflight hook in `crates/ax-mcp/src/tools.rs` (with plan 22), a context dataset under `crates/ax-intelligence/fixtures/eval/` and the measured token reduction. Plan 10 neural: reranker behind `ax_neural::recovery::select_context`, benchmark arms. Dispatch actions `context_analyse`, `evaluate`.
 3. Done in-crate: 11, 12, 13, 17. Open from them: the optional model passes (memory contradiction check, spec ambiguity check, replay summary) that go through the engine; built-in jobs (cache cleanup, memory quality, spec drift, cost report) and the runner loop in `ax mcp remote serve`; datasets with labels for memory, specs and replay.
-4. Plan 16 code findings (the caller hands in graph facts from `ax-graph`/`ax-core`/`ax-tia`; the crate does not depend on them), plan 15 predictive, plan 14 agent matching over installer targets.
-5. Plans 18 (feedback, versioned strategies, approval, rollback), 19 (shared collections), 23 (offline quota on a replica; `jobs::may_run` exists).
+4. Done in-crate: 14 (reduced), 15, 16, 18, 19, 23. Open from them: prefetch into the cache from predictions (needs the preflight hook), mixed-version and reconnection behaviour on real nodes (plan 23 acceptance), datasets with labels.
 5a. Dispatch actions for every capability: `context_analyse`, `memory_analyse`, `spec_validate`, `plan_validate`, `replay_validate`, `evaluate`, `benchmark`, `proposal_*`, `job_*`, `schedule_*`. The surfaces read the data (memories, specs, sessions) with the existing ax crates and hand it to the crate.
 6. Plan 22 wiring: cargo feature `intelligence` in `ax-cli` and `ax-mcp`, `ax intelligence` command group, `ax_intelligence` tool, REST routes with OpenAPI, tool classes in `remote/server.rs`. Scenarios A1, A3, K1 to K3.
 7. Plan 21 admin section.

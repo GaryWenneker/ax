@@ -33,7 +33,15 @@ pub struct SchemaVersion {
     pub down: &'static [&'static str],
 }
 
-pub const CURRENT: u32 = 1;
+/// The newest schema version of a scope.
+pub fn current(scope: Scope) -> u32 {
+    VERSIONS
+        .iter()
+        .filter(|step| step.scope == scope)
+        .map(|step| step.version)
+        .max()
+        .unwrap_or(0)
+}
 
 const VERSION_TABLE: &str = "CREATE TABLE IF NOT EXISTS intelligence_schema_versions (
     scope TEXT NOT NULL,
@@ -216,6 +224,33 @@ pub const VERSIONS: &[SchemaVersion] = &[
             "DROP TABLE IF EXISTS intelligence_providers",
         ],
     },
+    SchemaVersion {
+        version: 2,
+        scope: Scope::User,
+        up: &[
+            "CREATE TABLE intelligence_shared (
+                collection TEXT NOT NULL,
+                item_kind TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                owner_project TEXT NOT NULL,
+                item_json TEXT NOT NULL,
+                shared_by TEXT NOT NULL,
+                shared_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (collection, item_kind, item_id)
+            )",
+            "CREATE TABLE intelligence_shared_members (
+                collection TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                granted_by TEXT NOT NULL,
+                granted_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (collection, project_id)
+            )",
+        ],
+        down: &[
+            "DROP TABLE IF EXISTS intelligence_shared_members",
+            "DROP TABLE IF EXISTS intelligence_shared",
+        ],
+    },
 ];
 
 fn storage(error: sqlx::Error) -> IntelligenceError {
@@ -255,7 +290,7 @@ pub async fn version(pool: &SqlitePool, scope: Scope) -> Result<u32, Intelligenc
     Ok(row.get::<i64, _>("v") as u32)
 }
 
-/// Bring `scope` to [`CURRENT`]. Each version is one transaction: a failure
+/// Bring `scope` to its newest version. Each version is one transaction: a failure
 /// leaves the database as it was before that version.
 pub async fn migrate(pool: &SqlitePool, scope: Scope) -> Result<u32, IntelligenceError> {
     migrate_inner(pool, scope, None).await

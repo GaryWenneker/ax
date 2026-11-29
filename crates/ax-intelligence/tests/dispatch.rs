@@ -74,7 +74,7 @@ async fn a2_status_on_an_unused_installation_reports_off_and_creates_nothing() {
     assert_eq!(status["level"], 0);
     assert_eq!(
         status["schema"],
-        json!({"project": 0, "user": 0, "current": 1})
+        json!({"project": 0, "user": 0, "current": {"project": 1, "user": 2}})
     );
     assert_eq!(status["budgets"], json!([]));
     assert_eq!(status["configError"], Value::Null);

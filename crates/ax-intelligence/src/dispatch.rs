@@ -230,8 +230,7 @@ async fn status(context: &Context<'_>) -> Result<Value, IntelligenceError> {
         Some(pool) => storage::version(pool, Scope::User).await?,
         None => 0,
     };
-    out["schema"] =
-        json!({ "project": project_version, "user": user_version, "current": storage::CURRENT });
+    out["schema"] = json!({ "project": project_version, "user": user_version, "current": { "project": storage::current(Scope::Project), "user": storage::current(Scope::User) } });
     out["budgets"] = match &user {
         Some(pool) => Value::Array(budget_rows(pool, context.now_ms).await?),
         None => json!([]),
@@ -639,7 +638,7 @@ async fn schema(
         }
         _ => storage::version(pool, scope).await?,
     };
-    Ok(json!({ "scope": scope.name(), "version": version, "current": storage::CURRENT }))
+    Ok(json!({ "scope": scope.name(), "version": version, "current": storage::current(scope) }))
 }
 
 /// Run one action. `Err` carries the same error body a surface prints.

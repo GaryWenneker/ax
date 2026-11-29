@@ -4,7 +4,7 @@ use ax_intelligence::cache::{Cache, CacheHit, CacheKey};
 use ax_intelligence::contract::{
     Execution, IntelligenceResponse, ResponseStatus, TaskKind, Usage, CONTRACT_VERSION,
 };
-use ax_intelligence::storage::{self, Scope, CURRENT, VERSIONS};
+use ax_intelligence::storage::{self, Scope, VERSIONS};
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Row, SqlitePool};
 
@@ -136,7 +136,7 @@ async fn h1_first_use_creates_version_1_with_every_table() {
     let pool = existing_db(&dir).await;
     assert_eq!(
         storage::migrate(&pool, Scope::Project).await.unwrap(),
-        CURRENT
+        storage::current(Scope::Project)
     );
     assert_eq!(storage::version(&pool, Scope::Project).await.unwrap(), 1);
     assert_eq!(storage::version(&pool, Scope::User).await.unwrap(), 0);
@@ -168,7 +168,8 @@ async fn h1_the_user_scope_has_its_own_tables() {
     let pool = storage::open_user(&dir.path().join("nested").join("intelligence.db"))
         .await
         .unwrap();
-    assert_eq!(storage::migrate(&pool, Scope::User).await.unwrap(), 1);
+    assert_eq!(storage::migrate(&pool, Scope::User).await.unwrap(), 2);
+    assert_eq!(storage::current(Scope::User), 2);
     assert_eq!(
         intelligence_tables(&pool).await,
         [
@@ -177,6 +178,8 @@ async fn h1_the_user_scope_has_its_own_tables() {
             "intelligence_policies",
             "intelligence_providers",
             "intelligence_schema_versions",
+            "intelligence_shared",
+            "intelligence_shared_members",
             "intelligence_usage",
         ]
     );
@@ -207,7 +210,10 @@ async fn h1_a_failure_at_any_statement_leaves_no_table() {
             );
             assert_eq!(storage::version(&pool, scope).await.unwrap(), 0);
             // The same database migrates cleanly afterwards.
-            assert_eq!(storage::migrate(&pool, scope).await.unwrap(), 1);
+            assert_eq!(
+                storage::migrate(&pool, scope).await.unwrap(),
+                storage::current(scope)
+            );
         }
     }
 }
@@ -234,7 +240,7 @@ async fn h2_up_then_down_gives_back_the_database_as_it_was() {
     assert_eq!(storage::version(&pool, Scope::Project).await.unwrap(), 0);
     assert_eq!(
         storage::version(&pool, Scope::User).await.unwrap(),
-        1,
+        2,
         "the other scope is untouched"
     );
     assert!(intelligence_tables(&pool)
@@ -304,7 +310,17 @@ fn h2_every_version_drops_exactly_the_tables_it_creates() {
             );
         }
     }
-    assert_eq!(VERSIONS.iter().map(|v| v.version).max(), Some(CURRENT));
+    assert_eq!(
+        VERSIONS.iter().map(|v| v.version).max(),
+        Some(storage::current(Scope::User))
+    );
+    assert_eq!(
+        (
+            storage::current(Scope::Project),
+            storage::current(Scope::User)
+        ),
+        (1, 2)
+    );
 }
 
 // ---- H3 ----------------------------------------------------------------------
@@ -572,4 +588,59 @@ async fn a_row_this_build_cannot_read_is_a_miss() {
         .await
         .unwrap();
     assert_eq!(cache.get(&key(), 2_000).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn h1_h2_an_installation_at_version_1_moves_to_2_and_back_without_losing_version_1_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = existing_db(&dir).await;
+    // Bring the user scope to version 1 only, as an earlier build left it.
+    let v1 = VERSIONS
+        .iter()
+        .find(|v| v.scope == Scope::User && v.version == 1)
+        .unwrap();
+    sqlx::query("CREATE TABLE intelligence_schema_versions (scope TEXT NOT NULL, version INTEGER NOT NULL, applied_at_ms INTEGER NOT NULL, PRIMARY KEY (scope, version))").execute(&pool).await.unwrap();
+    for statement in v1.up {
+        sqlx::query(*statement).execute(&pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO intelligence_schema_versions VALUES ('user', 1, 0)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO intelligence_budgets (scope, scope_id, period, limit_micros, currency) VALUES ('user', '*', 'month', 10000000, 'EUR')").execute(&pool).await.unwrap();
+    let at_one = snapshot(&pool).await;
+    assert_eq!(storage::version(&pool, Scope::User).await.unwrap(), 1);
+
+    // A failure inside version 2 leaves version 1 exactly as it was.
+    for index in 0..2 {
+        assert_eq!(
+            storage::migrate_failing_at(&pool, Scope::User, index)
+                .await
+                .unwrap_err()
+                .code(),
+            "storage"
+        );
+        assert_eq!(snapshot(&pool).await, at_one);
+        assert_eq!(storage::version(&pool, Scope::User).await.unwrap(), 1);
+    }
+    assert_eq!(storage::migrate(&pool, Scope::User).await.unwrap(), 2);
+    assert!(intelligence_tables(&pool)
+        .await
+        .contains(&"intelligence_shared".to_string()));
+    let kept: i64 = sqlx::query("SELECT limit_micros FROM intelligence_budgets")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get("limit_micros");
+    assert_eq!(kept, 10_000_000, "version 1 data survives the upgrade");
+
+    // Down one version: back to the version 1 schema, budget row still there.
+    assert_eq!(storage::rollback(&pool, Scope::User, 1).await.unwrap(), 1);
+    assert_eq!(snapshot(&pool).await, at_one);
+    let kept: i64 = sqlx::query("SELECT COUNT(*) AS n FROM intelligence_budgets")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get("n");
+    assert_eq!(kept, 1);
 }
