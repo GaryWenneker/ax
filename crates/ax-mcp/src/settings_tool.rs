@@ -231,7 +231,11 @@ fn current(ship: &ShipConfig, ax_json: &Value, global: Option<&str>) -> Map<Stri
     let layers = [ax_json.get("policy"), global_policy.as_ref()];
     let review = layers
         .iter()
-        .find_map(|layer| layer.and_then(|p| p.get("requireReview")).and_then(Value::as_bool))
+        .find_map(|layer| {
+            layer
+                .and_then(|p| p.get("requireReview"))
+                .and_then(Value::as_bool)
+        })
         .unwrap_or(false);
     let storage = layers
         .iter()
@@ -251,7 +255,10 @@ fn current(ship: &ShipConfig, ax_json: &Value, global: Option<&str>) -> Map<Stri
         .unwrap_or_else(|| ".agents".to_string());
     map.insert(
         POLICY_SYNC.into(),
-        json!(ax_json.get("policySync").and_then(Value::as_bool).unwrap_or(false)),
+        json!(ax_json
+            .get("policySync")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)),
     );
     map.insert(POLICY_REVIEW.into(), json!(review));
     map.insert(POLICY_STORAGE.into(), json!(storage.as_str()));
@@ -1064,20 +1071,33 @@ mod tests {
         assert_eq!(out["settings"][POLICY_REVIEW], json!(false));
         assert_eq!(out["settings"][POLICY_STORAGE], json!("files"));
         assert_eq!(out["settings"][POLICY_DIR], json!(".agents"));
-        assert_eq!(out["settings"][POLICY_SYNC], json!(ax_policy::policy_sync_enabled(dir.path())));
-        assert_eq!(out["settings"][POLICY_DIR], json!(ax_policy::agents_dir_name(dir.path())));
+        assert_eq!(
+            out["settings"][POLICY_SYNC],
+            json!(ax_policy::policy_sync_enabled(dir.path()))
+        );
+        assert_eq!(
+            out["settings"][POLICY_DIR],
+            json!(ax_policy::agents_dir_name(dir.path()))
+        );
     }
 
     #[test]
     fn policy_settings_are_saved_where_the_policy_engine_reads_them() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("ax.json"), r#"{"name":"demo","policy":{"stacks":["rust"]}}"#).unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"name":"demo","policy":{"stacks":["rust"]}}"#,
+        )
+        .unwrap();
         let out = run(
             dir.path(),
             json!({ "action": "set", "values": { POLICY_SYNC: true, POLICY_REVIEW: true, POLICY_STORAGE: "database" } }),
         )
         .unwrap();
-        assert_eq!(out["changed"], json!([POLICY_SYNC, POLICY_REVIEW, POLICY_STORAGE]));
+        assert_eq!(
+            out["changed"],
+            json!([POLICY_SYNC, POLICY_REVIEW, POLICY_STORAGE])
+        );
         assert_eq!(
             ax_json(dir.path()),
             json!({"name":"demo","policySync":true,"policy":{"stacks":["rust"],"requireReview":true,"storage":"database"}})
@@ -1085,10 +1105,20 @@ mod tests {
         assert!(ax_policy::policy_sync_enabled(dir.path()));
         assert!(ship_text(dir.path()).is_none(), "no ship setting changed");
         // One at a time, and back again.
-        assert_eq!(set_one(dir.path(), POLICY_SYNC, json!(false)).unwrap()["changed"], json!([POLICY_SYNC]));
+        assert_eq!(
+            set_one(dir.path(), POLICY_SYNC, json!(false)).unwrap()["changed"],
+            json!([POLICY_SYNC])
+        );
         assert!(!ax_policy::policy_sync_enabled(dir.path()));
-        assert_eq!(set_one(dir.path(), POLICY_STORAGE, json!("files")).unwrap()["settings"][POLICY_STORAGE], json!("files"));
-        assert_eq!(set_one(dir.path(), POLICY_REVIEW, json!(false)).unwrap()["settings"][POLICY_REVIEW], json!(false));
+        assert_eq!(
+            set_one(dir.path(), POLICY_STORAGE, json!("files")).unwrap()["settings"]
+                [POLICY_STORAGE],
+            json!("files")
+        );
+        assert_eq!(
+            set_one(dir.path(), POLICY_REVIEW, json!(false)).unwrap()["settings"][POLICY_REVIEW],
+            json!(false)
+        );
         assert_eq!(ax_json(dir.path())["policy"]["stacks"], json!(["rust"]));
     }
 
@@ -1096,37 +1126,80 @@ mod tests {
     fn a_bad_policy_value_names_the_key_and_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         for (key, bad, message) in [
-            (POLICY_STORAGE, json!("cloud"), "policy.storage must be one of: files, database"),
-            (POLICY_STORAGE, json!(true), "policy.storage must be one of: files, database"),
-            (POLICY_SYNC, json!("yes"), "policy.sync must be true or false"),
-            (POLICY_REVIEW, json!(1), "policy.requireReview must be true or false"),
+            (
+                POLICY_STORAGE,
+                json!("cloud"),
+                "policy.storage must be one of: files, database",
+            ),
+            (
+                POLICY_STORAGE,
+                json!(true),
+                "policy.storage must be one of: files, database",
+            ),
+            (
+                POLICY_SYNC,
+                json!("yes"),
+                "policy.sync must be true or false",
+            ),
+            (
+                POLICY_REVIEW,
+                json!(1),
+                "policy.requireReview must be true or false",
+            ),
         ] {
             assert_eq!(set_one(dir.path(), key, bad).unwrap_err(), message);
         }
         // A good value next to a bad one is not saved either.
-        let err = run(dir.path(), json!({ "action": "set", "values": { POLICY_SYNC: true, POLICY_STORAGE: "cloud" } })).unwrap_err();
+        let err = run(
+            dir.path(),
+            json!({ "action": "set", "values": { POLICY_SYNC: true, POLICY_STORAGE: "cloud" } }),
+        )
+        .unwrap_err();
         assert_eq!(err, "policy.storage must be one of: files, database");
         assert!(!dir.path().join("ax.json").exists());
         std::fs::write(dir.path().join("ax.json"), r#"{"policy":7}"#).unwrap();
-        assert_eq!(set_one(dir.path(), POLICY_REVIEW, json!(true)).unwrap_err(), "ax.json policy is not a JSON object");
+        assert_eq!(
+            set_one(dir.path(), POLICY_REVIEW, json!(true)).unwrap_err(),
+            "ax.json policy is not a JSON object"
+        );
     }
 
     #[test]
     fn the_rules_folder_is_shown_and_never_moved() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("team-rules")).unwrap();
-        std::fs::write(dir.path().join("ax.json"), r#"{"policy":{"agentsDir":"team-rules"}}"#).unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"policy":{"agentsDir":"team-rules"}}"#,
+        )
+        .unwrap();
         let before = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
-        assert_eq!(run(dir.path(), json!({})).unwrap()["settings"][POLICY_DIR], json!("team-rules"));
+        assert_eq!(
+            run(dir.path(), json!({})).unwrap()["settings"][POLICY_DIR],
+            json!("team-rules")
+        );
         for value in [json!(".agents"), json!("other"), json!(""), Value::Null] {
-            assert_eq!(set_one(dir.path(), POLICY_DIR, value).unwrap_err(), "policy.agentsDir is read-only");
+            assert_eq!(
+                set_one(dir.path(), POLICY_DIR, value).unwrap_err(),
+                "policy.agentsDir is read-only"
+            );
         }
-        assert_eq!(std::fs::read_to_string(dir.path().join("ax.json")).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ax.json")).unwrap(),
+            before
+        );
         assert!(dir.path().join("team-rules").is_dir());
         assert!(!dir.path().join("other").exists());
         // A stored name the policy engine refuses reads as the default, as there.
-        std::fs::write(dir.path().join("ax.json"), r#"{"policy":{"agentsDir":"../up"}}"#).unwrap();
-        assert_eq!(run(dir.path(), json!({})).unwrap()["settings"][POLICY_DIR], json!(".agents"));
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"policy":{"agentsDir":"../up"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run(dir.path(), json!({})).unwrap()["settings"][POLICY_DIR],
+            json!(".agents")
+        );
         assert_eq!(ax_policy::agents_dir_name(dir.path()), ".agents");
     }
 
@@ -1138,25 +1211,53 @@ mod tests {
         assert_eq!(out["settings"][POLICY_STORAGE], json!("database"));
         assert_eq!(out["settings"][POLICY_REVIEW], json!(true));
         // The project's own value wins.
-        std::fs::write(dir.path().join("ax.json"), r#"{"policy":{"storage":"files","requireReview":false}}"#).unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"policy":{"storage":"files","requireReview":false}}"#,
+        )
+        .unwrap();
         let out = settings_with_global(dir.path(), &json!({}), Some(global)).unwrap();
         assert_eq!(out["settings"][POLICY_STORAGE], json!("files"));
         assert_eq!(out["settings"][POLICY_REVIEW], json!(false));
         // A global file that is not JSON is ignored.
-        let out = settings_with_global(tempfile::tempdir().unwrap().path(), &json!({}), Some("{nope")).unwrap();
+        let out = settings_with_global(
+            tempfile::tempdir().unwrap().path(),
+            &json!({}),
+            Some("{nope"),
+        )
+        .unwrap();
         assert_eq!(out["settings"][POLICY_STORAGE], json!("files"));
     }
 
     #[test]
     fn the_schema_describes_the_policy_rows() {
         let schema = schema_json();
-        let def = |key: &str| schema.as_array().unwrap().iter().find(|d| d["key"] == key).unwrap().clone();
+        let def = |key: &str| {
+            schema
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["key"] == key)
+                .unwrap()
+                .clone()
+        };
         for key in [POLICY_SYNC, POLICY_REVIEW, POLICY_STORAGE, POLICY_DIR] {
             assert_eq!(def(key)["group"], "policy", "{key}");
         }
-        assert_eq!(def(POLICY_STORAGE)["options"], json!([{"value":"files","label":"Files in the project"},{"value":"database","label":"Database"}]));
+        assert_eq!(
+            def(POLICY_STORAGE)["options"],
+            json!([{"value":"files","label":"Files in the project"},{"value":"database","label":"Database"}])
+        );
         assert_eq!(def(POLICY_DIR)["readOnly"], json!(true));
         assert_eq!(def(POLICY_DIR)["type"], "text");
-        assert_eq!(schema.as_array().unwrap().iter().filter(|d| d.get("readOnly").is_some()).count(), 2);
+        assert_eq!(
+            schema
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|d| d.get("readOnly").is_some())
+                .count(),
+            2
+        );
     }
 }

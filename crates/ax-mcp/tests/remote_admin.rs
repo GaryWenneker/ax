@@ -3012,3 +3012,182 @@ async fn settings_report_what_the_server_says_about_itself_and_no_secret() {
         );
     }
 }
+
+// Slice E, E2: knowledge export is for the admin grant, stays in the project
+// folder, and never names a path of the server machine.
+#[tokio::test]
+async fn knowledge_export_is_for_the_admin_grant_and_names_no_server_path() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_knowledge_export".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for action in ["status", "export", "validate"] {
+            let (status, body) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_knowledge_export",
+                json!({"action":action}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{action}");
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+    assert!(
+        !root.join(".ax/knowledge").exists(),
+        "a refused export wrote nothing"
+    );
+
+    assert!(tool_names(&app, "alpha", ADMIN_KEY)
+        .await
+        .contains(&"ax_knowledge_export".to_string()));
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let mut answers = Vec::new();
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            call(
+                &app,
+                "alpha",
+                ADMIN_KEY,
+                &session,
+                "ax_knowledge_export",
+                arguments,
+            )
+            .await
+        }
+    };
+
+    // Before any export: usable, nothing there.
+    let (status, body) = ask(json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(got["enabled"], json!(true), "{body}");
+    assert_eq!(got["outDir"], json!(".ax/knowledge"));
+    assert_eq!(got["usable"], json!(true));
+    assert_eq!(got["bundle"], json!(false));
+    assert_eq!(got["written"], Value::Null);
+    answers.push(body.to_string());
+
+    // Validating before an export says what is missing, as an answer.
+    let (_, body) = ask(json!({"action":"validate"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    answers.push(body.to_string());
+
+    let (status, body) = ask(json!({"action":"export"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(got["outDir"], json!(".ax/knowledge"));
+    assert!(got["exported"].as_u64().is_some(), "{body}");
+    assert!(got["byKind"].is_object());
+    assert!(root.join(".ax/knowledge/index.md").is_file());
+    answers.push(body.to_string());
+
+    let (_, body) = ask(json!({"action":"status"})).await;
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(got["bundle"], json!(true), "{body}");
+    assert!(
+        got["written"]
+            .as_i64()
+            .is_some_and(|ms| ms > 1_600_000_000_000),
+        "{body}"
+    );
+    answers.push(body.to_string());
+
+    let (_, body) = ask(json!({"action":"validate"})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(got["missingIndex"], json!(false));
+    assert!(got["pages"].as_u64().is_some());
+    assert!(got["danglingLinks"].is_array());
+    answers.push(body.to_string());
+
+    // A call cannot name a folder or another project.
+    for arguments in [
+        json!({"action":"export","out":"/tmp/elsewhere"}),
+        json!({"action":"export","outDir":"../beta"}),
+        json!({"action":"status","limit":"x"}),
+        json!({"action":"publish"}),
+        json!({"action":"anything"}),
+    ] {
+        let (_, body) = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        answers.push(body.to_string());
+    }
+    let (_, body) = ask(json!({"action":"export","projectPath":"/tmp"})).await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    assert!(!dir.path().join("beta/.ax/knowledge").exists());
+
+    // An export folder outside the project is refused before anything is written.
+    std::fs::write(root.join("ax.json"), r#"{"okf":{"outDir":"../outside"}}"#).unwrap();
+    let (_, body) = ask(json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["usable"],
+        json!(false),
+        "{body}"
+    );
+    answers.push(body.to_string());
+    let (_, body) = ask(json!({"action":"export"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(!dir.path().join("outside").exists());
+    answers.push(body.to_string());
+    // Switched off in the project: said in status, refused on export.
+    std::fs::write(root.join("ax.json"), r#"{"okf":{"enabled":false}}"#).unwrap();
+    let (_, body) = ask(json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["enabled"],
+        json!(false),
+        "{body}"
+    );
+    let (_, body) = ask(json!({"action":"export"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    answers.push(body.to_string());
+
+    let here = dir.path().to_str().unwrap();
+    for answer in &answers {
+        assert!(!answer.contains(here), "{answer}");
+        assert!(!answer.contains(ADMIN_KEY));
+    }
+
+    // The audit trail: the export and the refusals, by who asked.
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT event_type, subject_id, details FROM security_audit_log WHERE subject_type = 'knowledge_export' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let events: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| **e == "knowledge.exported")
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        events.iter().filter(|e| **e == "knowledge.denied").count(),
+        6,
+        "{events:?}"
+    );
+    for (event, subject, details) in &rows {
+        assert_eq!(subject, "alpha", "{event}");
+        assert!(details.contains("\"via\":\"remote-mcp\""), "{details}");
+        assert!(!details.contains(here), "{details}");
+    }
+    assert!(rows
+        .iter()
+        .any(|r| r.0 == "knowledge.exported" && r.2.contains("key:adm")));
+}
