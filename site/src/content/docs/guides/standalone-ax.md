@@ -194,7 +194,7 @@ For browser login and AI clients such as ChatGPT, use the existing [Remote MCP a
 
 ## 8. Run the primary in Docker Compose
 
-A production-oriented starting point is available at [deploy/standalone/compose.yaml](https://github.com/GaryWenneker/ax/blob/feature/standalone-ax/deploy/standalone/compose.yaml). The image is built from the Rust workspace and contains the bundled Command Center, but it runs only the standalone authenticated server by default.
+A production-oriented starting point is available at [deploy/standalone/compose.yaml](https://github.com/GaryWenneker/ax/blob/main/deploy/standalone/compose.yaml). The image is built from the Rust workspace and contains the bundled Command Center, but it runs only the standalone authenticated server by default.
 
 1. Create `deploy/standalone/primary-project`, make the directory writable by Linux UID/GID **10001**, and initialize it with `ax init` (from the host if Ax is installed, or by using the container: `docker compose run --rm primary init /data/project`). It needs a writable `.ax` directory.
 2. Create a `primary.json` configuration using `ax server init`. When storing it for the container, set the registered project `path` to **`/data/project`**, not the host's absolute path. Do not change the stable generated node ID or the token environment-variable name.
@@ -209,6 +209,8 @@ docker compose ps
 docker compose logs -f primary
 curl -fsS http://127.0.0.1:9070/health
 ```
+
+The image compiles the whole Rust workspace, so the build needs room. Give Docker or the Podman machine at least **8 GB of memory and 60 GB of free disk**. With 4 GB the compiler is killed for lack of memory: limit the parallel jobs with `docker compose build --build-arg CARGO_BUILD_JOBS=2`, the same `--build-arg` works with `podman build`. On Podman, `--layers=false` keeps the large build stage from being stored as a layer when disk is tight.
 
 The default Compose port binding is **host-loopback only**. Access from other machines requires a trusted HTTPS reverse proxy; do not expose the plaintext Ax listener directly. If the replicas are on a private LAN, explicitly enable the commented **UDP 9072** host port and start Ax with `--push-port 9072`. If they are on different networks or your host firewall blocks UDP, keep `--push-port 0`: periodic authenticated HTTPS polling is still supported.
 
