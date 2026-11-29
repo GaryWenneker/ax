@@ -187,6 +187,11 @@ pub struct RemoteState {
     shutdown: Option<tokio::sync::watch::Sender<bool>>,
     /// The projects a knowledge export is running for.
     exports: super::knowledge_export::Running,
+    /// The projects whose vault folders are being changed.
+    vault_changes: super::knowledge_export::Running,
+    /// Where plugin trust is recorded when it is not the machine's own store.
+    /// Tests set it, so they never write to this computer's store.
+    plugin_trust: Option<std::path::PathBuf>,
     /// Set when this process can run the replication service; `ax_replication`
     /// exists only then.
     #[cfg(feature = "replication")]
@@ -213,6 +218,8 @@ impl RemoteState {
             control: None,
             shutdown: None,
             exports: super::knowledge_export::Running::default(),
+            vault_changes: super::knowledge_export::Running::default(),
+            plugin_trust: None,
             #[cfg(feature = "replication")]
             replication: None,
             client_db: Arc::new(tokio::sync::OnceCell::new()),
@@ -227,6 +234,18 @@ impl RemoteState {
     }
 
     /// Uses `pool` (the global database) to authenticate `axc_` client tokens.
+    /// Lets `ax_server` stop this server: sending `true` begins the shutdown.
+    pub fn with_shutdown(mut self, shutdown: tokio::sync::watch::Sender<bool>) -> Self {
+        self.shutdown = Some(shutdown);
+        self
+    }
+
+    /// Records plugin trust in `store` instead of the machine's own store.
+    pub fn with_plugin_trust_store(mut self, store: std::path::PathBuf) -> Self {
+        self.plugin_trust = Some(store);
+        self
+    }
+
     pub fn with_client_db(self, pool: sqlx::SqlitePool) -> Self {
         Self {
             client_db: Arc::new(tokio::sync::OnceCell::new_with(Some(pool))),
@@ -709,19 +728,274 @@ fn knowledge_export_allowed(
     client.is_none() && admin
 }
 
-/// Who may use `ax_plugins`: a credential with the project admin grant.
+/// Who may use `ax_vault_folders`: a credential with the project admin grant.
+/// By the owner's decision that credential may add any folder the server
+/// process can read; a client token never holds the grant.
+fn vault_folders_allowed(
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> bool {
+    client.is_none() && admin
+}
+
+/// One audit row for `ax_vault_folders`. Best effort.
+async fn vault_audit(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    event: &str,
+    folder: &str,
+    mut details: Value,
+) {
+    let Ok(path) = ax_global_db::global_db_path() else {
+        return;
+    };
+    let Ok(pool) = ax_global_db::open_and_init(&path).await else {
+        return;
+    };
+    details["actor"] = json!(principal.id);
+    details["via"] = json!("remote-mcp");
+    let _ = ax_global_db::access::audit(
+        &pool,
+        client.map(|c| c.member_id.as_str()),
+        client.map(|c| c.client_id.as_str()),
+        event,
+        "vault_folder",
+        folder,
+        &details,
+    )
+    .await;
+}
+
+/// Runs `ax_vault_folders`. A change runs to its end also when this request
+/// is cancelled: the list and the memories never disagree because nobody waited.
+async fn vault_folders_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let running = state.vault_changes.clone();
+    let root = project.root.clone();
+    let project_id = project.id.clone();
+    let work = async move {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.join(".ax/ax.db"))
+                    .busy_timeout(Duration::from_secs(15)),
+            )
+            .await;
+        let mut audit = Vec::new();
+        let result = match pool {
+            Ok(pool) => {
+                let result = super::vault_folders::tool(
+                    &running,
+                    &project_id,
+                    &root,
+                    &pool,
+                    &args,
+                    &mut audit,
+                )
+                .await;
+                pool.close().await;
+                result
+            }
+            Err(_) => Err("Cannot open the project database".to_string()),
+        };
+        (result, audit)
+    };
+    let Ok((result, audit)) = tokio::spawn(work).await else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Vault folders unavailable",
+        );
+    };
+    for row in audit {
+        let mut details = row.details;
+        details["project"] = json!(project.id);
+        vault_audit(principal, None, row.event, &row.folder, details).await;
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
+/// One audit row for a tool of the admin grant. Best effort: the answer
+/// stands without its row.
+async fn admin_audit(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    subject_type: &str,
+    subject: &str,
+    event: &str,
+    mut details: Value,
+) {
+    let Ok(path) = ax_global_db::global_db_path() else {
+        return;
+    };
+    let Ok(pool) = ax_global_db::open_and_init(&path).await else {
+        return;
+    };
+    details["actor"] = json!(principal.id);
+    details["via"] = json!("remote-mcp");
+    let _ = ax_global_db::access::audit(
+        &pool,
+        client.map(|c| c.member_id.as_str()),
+        client.map(|c| c.client_id.as_str()),
+        event,
+        subject_type,
+        subject,
+        &details,
+    )
+    .await;
+}
+
+/// The one action name of `args` that is in `known`, else "other": an audit
+/// row never holds the caller's own text.
+fn known_action(args: &Value, known: &[&'static str], default: &'static str) -> &'static str {
+    match args.get("action").and_then(Value::as_str) {
+        None => default,
+        Some(action) => known
+            .iter()
+            .copied()
+            .find(|name| *name == action)
+            .unwrap_or("other"),
+    }
+}
+
+/// Who may use `ax_server`: a credential with the project admin grant.
+fn server_stop_allowed(
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> bool {
+    client.is_none() && admin
+}
+
+fn server_definition() -> Value {
+    json!({
+        "name": "ax_server",
+        "description": "Remote MCP only. This server process. status (default) says whether it can be stopped from here and how many projects it serves. stop with confirm: true shuts the whole server down for every project and every connected client, after running index operations finished. It cannot be started again through this connection: somebody at the machine, or its service manager, starts it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["status", "stop"], "description": "Default status" },
+                "confirm": { "type": "boolean", "description": "For stop: must be true" }
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
+/// Runs `ax_server`. The stop is recorded before it begins, and the answer
+/// is sent while the server shuts down gracefully.
+async fn server_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let fail = |message: &str| json!({"content":[{"type":"text","text":message}],"isError":true});
+    let can_stop = state.shutdown.is_some();
+    let result = 'answer: {
+        let Some(arguments) = args.as_object() else {
+            break 'answer fail("Tool arguments must be an object");
+        };
+        if let Some(extra) = arguments
+            .keys()
+            .find(|key| !matches!(key.as_str(), "action" | "confirm" | "session"))
+        {
+            break 'answer fail(&format!("unknown argument {extra:?}"));
+        }
+        match args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("status")
+        {
+            "status" => {
+                let projects = state.config.projects.len();
+                json!({
+                    "content":[{"type":"text","text":format!("This server serves {projects} projects")}],
+                    "structuredContent":{"canStop":can_stop,"projects":projects},
+                    "isError":false
+                })
+            }
+            "stop" => {
+                if args.get("confirm") != Some(&Value::Bool(true)) {
+                    break 'answer fail("Nothing was stopped. To stop this server, call stop with confirm: true. It ends the server for every project and every client, and it cannot be started again through this connection.");
+                }
+                let Some(shutdown) = state.shutdown.as_ref() else {
+                    break 'answer fail("This server cannot be stopped from here");
+                };
+                admin_audit(
+                    principal,
+                    None,
+                    "server",
+                    &state.config.public_url,
+                    "server.stopped",
+                    json!({ "project": project.id }),
+                )
+                .await;
+                if shutdown.send(true).is_err() {
+                    break 'answer fail("This server cannot be stopped from here");
+                }
+                json!({
+                    "content":[{"type":"text","text":"The server is stopping. Start it again on the machine itself."}],
+                    "structuredContent":{"stopping":true},
+                    "isError":false
+                })
+            }
+            other => fail(&format!("unknown action {other:?}: use status or stop")),
+        }
+    };
+    rpc(id, Ok(result))
+}
+
+/// Who may use `ax_plugins`: a credential with the project admin grant. It
+/// may trust a plugin, which lets that plugin's code run on this machine.
 fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {
     client.is_none() && admin
 }
 
-/// Runs `ax_plugins`: reads the plugin folders of the project and the trust
-/// store of this machine. It changes nothing.
-async fn plugins_call(id: Option<Value>, project: &Project, args: Value) -> Response {
+/// Runs `ax_plugins`: reads the plugin folders of the project, and reads or
+/// changes the trust store of this machine.
+async fn plugins_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
     let root = project.root.clone();
-    let Ok(result) = tokio::task::spawn_blocking(move || super::plugins::tool(&root, &args)).await
-    else {
+    let store = state
+        .plugin_trust
+        .clone()
+        .or_else(ax_plugins::trust_store_path);
+    let done = tokio::task::spawn_blocking(move || {
+        let mut audit = Vec::new();
+        let result = super::plugins::tool(&root, &args, store.as_deref(), &mut audit);
+        (result, audit)
+    })
+    .await;
+    let Ok((result, audit)) = done else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "Plugins unavailable");
     };
+    for row in audit {
+        let mut details = row.details;
+        details["project"] = json!(project.id);
+        admin_audit(principal, None, "plugin", &row.plugin, row.event, details).await;
+    }
     let result = match result {
         Ok(mut value) => {
             let text = value
@@ -1028,6 +1302,10 @@ fn client_tool_permitted(
         "ax_knowledge_export" => return true,
         // Decided by `plugins_allowed`.
         "ax_plugins" => return true,
+        // Decided by `vault_folders_allowed`.
+        "ax_vault_folders" => return true,
+        // Decided by `server_stop_allowed`.
+        "ax_server" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -1192,8 +1470,18 @@ async fn post(
             )
             .await;
         }
-        if name == "ax_plugins" {
-            if !plugins_allowed(client.as_ref(), admin) {
+        if name == "ax_server" {
+            if !server_stop_allowed(client.as_ref(), admin) {
+                let action = known_action(&args, &["status", "stop"], "status");
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "server",
+                    &state.config.public_url,
+                    "server.denied",
+                    json!({ "action": action, "project": project.id }),
+                )
+                .await;
                 return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
             }
             if args.get("projectPath").is_some() || args.get("project_path").is_some() {
@@ -1205,19 +1493,69 @@ async fn post(
                     )),
                 );
             }
-            return plugins_call(request.id, &project, args).await;
+            return server_call(&state, request.id, &principal, &project, args).await;
         }
-        if name == "ax_knowledge_export" {
-            if !knowledge_export_allowed(client.as_ref(), admin) {
-                let action = args
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .unwrap_or("status");
+        if name == "ax_vault_folders" {
+            if !vault_folders_allowed(client.as_ref(), admin) {
+                let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
                 // Only a known action name is recorded, never the caller's own text.
-                let action = ["status", "export", "validate"]
+                let action = ["list", "add", "sync", "set_index", "remove"]
                     .into_iter()
                     .find(|known| *known == action)
                     .unwrap_or("other");
+                vault_audit(
+                    &principal,
+                    client.as_ref(),
+                    "vault.denied",
+                    &project.id,
+                    json!({ "action": action, "project": project.id }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return vault_folders_call(&state, request.id, &principal, &project, args).await;
+        }
+        if name == "ax_plugins" {
+            if !plugins_allowed(client.as_ref(), admin) {
+                let action = known_action(&args, &["list", "trust", "untrust"], "list");
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "plugin",
+                    &project.id,
+                    "plugin.denied",
+                    json!({ "action": action, "project": project.id }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return plugins_call(&state, request.id, &principal, &project, args).await;
+        }
+        if name == "ax_knowledge_export" {
+            if !knowledge_export_allowed(client.as_ref(), admin) {
+                let action = known_action(
+                    &args,
+                    &["status", "export", "validate", "publish"],
+                    "status",
+                );
                 knowledge_audit(
                     &principal,
                     client.as_ref(),
@@ -1773,6 +2111,12 @@ fn rewrite_tool_list(
         if plugins_allowed(client, admin) {
             tools.push(super::plugins::definition());
         }
+        if vault_folders_allowed(client, admin) {
+            tools.push(super::vault_folders::definition());
+        }
+        if server_stop_allowed(client, admin) {
+            tools.push(server_definition());
+        }
         for tool in tools {
             let name = tool["name"].as_str().unwrap_or("").to_owned();
             let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
@@ -1783,6 +2127,8 @@ fn rewrite_tool_list(
                         | "ax_replication"
                         | "ax_knowledge_export"
                         | "ax_plugins"
+                        | "ax_vault_folders"
+                        | "ax_server"
                 );
             let requires_write = WRITE_TOOLS.contains(&name.as_str())
                 || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
@@ -1810,6 +2156,9 @@ fn rewrite_tool_list(
                         | "ax_api_keys"
                         | "ax_replication"
                         | "ax_knowledge_export"
+                        | "ax_vault_folders"
+                        | "ax_plugins"
+                        | "ax_server"
                 );
             // ax_remember action=purge deletes a memory permanently.
             let destructive = name == "ax_remember";
@@ -2120,9 +2469,11 @@ async fn serve_with_launch(
         });
     }
     let admin_running = state.admin_running.clone();
+    // The local control address needs its credential; `ax_server` needs the
+    // admin grant. Both stop the server through this one channel.
+    state.shutdown = Some(shutdown);
     if let Some(control) = control {
         state.control = Some(control);
-        state.shutdown = Some(shutdown);
     }
     let result = axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {

@@ -232,11 +232,12 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Reviews | Language of the comments an agent posts on a pull request |
 | Ship | Target branch, test runner, index scope |
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
-| Policy | Policy sync, review required, the default storage for new rules and skills, and (read-only) the name of the rules folder |
+| Policy | Policy sync, review required, the default storage for new rules and skills, and the name of the rules folder |
 | Command Center | The dashboard port of the Command Center on that machine, and (read-only) the git repositories it found in the project |
-| Knowledge export | Write the Open Knowledge Format bundle of the project on the server, and check it |
-| Plugins | Read-only: the extractor plugins of the project and whether each is trusted to run |
-| Status | Read-only: the environment, its embeddings model, what the server reports about itself (public address, project address, how people sign in, whether replication can run there), and the state of Neural Intelligence |
+| Knowledge export | Write the Open Knowledge Format bundle of the project on the server, check it, and publish it to the project's wiki |
+| Plugins | The extractor plugins of the project, what each runs, and trusting or untrusting one |
+| Vault folders | Folders of the server machine that the project lists and can import into memory: add, sync, switch importing, remove |
+| Status | The environment, its embeddings model, what the server reports about itself (public address, project address, how people sign in, whether replication can run there), and the state of Neural Intelligence. One action: **Stop this server** |
 | Users & roles | Members, their roles, add, disable, enable, remove |
 | Clients & tokens | Applications per member, their permissions, issue, rotate and revoke tokens |
 | Replication | This node: set up as Primary or Replica, start, stop, credential, remove. Trusted nodes: block, allow re-enrollment, remove |
@@ -248,15 +249,23 @@ An edited row is marked as modified and a bar shows how many changes are unsaved
 
 ### Policy
 
-**Review required** makes a new or changed rule or skill wait for approval before agents receive it. **Default storage** decides where a new rule or skill is kept; existing ones stay where they are. The name of the rules folder is shown but not changed here: changing it moves that folder, which is done on the machine itself.
+**Review required** makes a new or changed rule or skill wait for approval before agents receive it. **Default storage** decides where a new rule or skill is kept; existing ones stay where they are. Saving another name for the **Rules folder** moves that folder on the server machine, with every rule and skill in it; the admin asks before it does. A name that is already a folder there is refused and nothing moves.
 
 ### Knowledge export
 
-**Settings → Knowledge export** shows the export folder of the project and whether a bundle is there. **Export** asks first, then writes the bundle on the server; **Check the bundle** reports the number of pages and any links that lead nowhere. The folder is the one in the project's `ax.json` (`okf.outDir`) and cannot be chosen in the admin. The bundle is not downloaded through the admin, and publishing it to a wiki is done on the machine itself.
+**Settings → Knowledge export** shows the export folder of the project and whether a bundle is there. **Export** asks first, then writes the bundle on the server; **Check the bundle** reports the number of pages and any links that lead nowhere. The folder is the one in the project's `ax.json` (`okf.outDir`) and cannot be chosen in the admin. The bundle is not downloaded through the admin.
+
+When the project sets a wiki remote (`okf.azdoWiki` in `ax.json`), **Preview** says how many pages a publish would copy, and **Publish to wiki** copies the bundle into that wiki, commits and pushes. The push uses the git credentials of the server machine, so the admin asks first. The address of the remote is not shown.
 
 ### Plugins
 
-**Settings → Plugins** lists the extractor plugins in the project's `.ax/plugins` folder: the name, the file types each handles, whether it is a program or a WebAssembly module, and whether it may run. The list cannot be changed in the admin. A plugin runs code on the server, so it is trusted on that machine: `ax plugins trust <name>`.
+**Settings → Plugins** lists the extractor plugins in the project's `.ax/plugins` folder: the name, the file types each handles, what it runs (the command with its arguments, or the WebAssembly module), and whether it may run. **Trust** asks first and shows that command again: a trusted program is started by the server, with the server's own rights, for every matching file. **Stop trusting** ends that. Trust is bound to the plugin's files, so a changed plugin stops running until it is trusted again.
+
+### Vault folders
+
+**Settings → Vault folders** shows the folders of the server machine that the project lists, with their paths. **Add folder** takes a name and an absolute path on that machine. With **Import its text files as memories** on, every text file in the folder becomes a memory in the project's archive, which agents find with an archive recall. Switching importing off, or removing the folder, deletes those memories; the folder on disk is never touched. Each of these asks first.
+
+An admin can add any folder the server process can read, also one outside the project, and read its text files back through recall. Give the admin grant only to people who may read that machine. Every change is in the audit trail with the folder's path and who made it. The vault drive itself (the WebDAV mount) is set up in the Command Center on the machine.
 
 ### Command Center port
 
@@ -302,7 +311,11 @@ At the top of **Replication**, the card **This node** sets the Ax behind the env
 
 The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
 
-Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installers, trusting a plugin, the vault mount, passkeys and member passwords, sharing the Command Center on the local network, policy sharing, publishing knowledge to a wiki, and moving the rules folder. The server is not started or stopped from the admin: stopping it would cut the admin's own connection.
+### Stop the server
+
+**Settings → Status → Stop this server** shuts the server down, for every project it serves and every connected agent, after running index operations finished. The admin asks first. It then loses its connection and cannot start the server again: somebody at the machine, or its service manager, does that.
+
+Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installers, the vault drive, passkeys and member passwords, sharing the Command Center on the local network, and policy sharing. Starting a stopped server is done on the machine as well.
 
 ## Give a key the admin grant
 

@@ -123,6 +123,14 @@ fn set(root: &Path, params: &Value, global: Option<&str>) -> Result<Value, Strin
         .filter(|key| before.get(*key) != after.get(*key))
         .collect();
     let ax_text = serde_json::to_string_pretty(&ax_json).map_err(|e| e.to_string())? + "\n";
+    // Renaming the rules folder moves it on disk. That can still fail (a
+    // folder with the new name exists), so it goes first: when it fails,
+    // nothing else is saved.
+    if changed.contains(&POLICY_DIR) {
+        let name = after.get(POLICY_DIR).and_then(Value::as_str).unwrap_or("");
+        ax_policy::set_agents_dir(root, name)
+            .map_err(|problem| format!("{POLICY_DIR} {problem}"))?;
+    }
     if changed.iter().any(|key| in_ship_toml(key)) {
         ax_remote::save_ship_config(root, &ship)?;
     }
@@ -289,7 +297,13 @@ fn apply(
         AZDO_REPO => azdo(ship).repo_id = line(key, value, true)?,
         AZDO_TOKEN_ENV => azdo(ship).token_env = env_name(key, value)?,
         WEB_PORT => ship.ship.web_port = port(key, value)?,
-        GIT_ROOTS | POLICY_DIR => return Err(format!("{key} is read-only")),
+        GIT_ROOTS => return Err(format!("{key} is read-only")),
+        POLICY_DIR => {
+            // The policy engine's own rule: one folder name, never `.ax` or `.git`.
+            let name = ax_policy::validate_agents_dir_name(text(key, value)?)
+                .map_err(|problem| format!("{key} {problem}"))?;
+            object_at(ax_json, "policy")?.insert("agentsDir".into(), json!(name));
+        }
         POLICY_SYNC => {
             let on = boolean(key, value)?;
             ax_json
@@ -477,7 +491,7 @@ const SCHEMA: &[Def] = &[
     Def { key: POLICY_SYNC, group: "policy", label: "Policy sync", description: "Keep rules and skills in step between this project and its policy roots. Hooks pick a change up at the next sync.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: POLICY_REVIEW, group: "policy", label: "Review required", description: "A new or changed rule or skill waits for approval before agents receive it.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: POLICY_STORAGE, group: "policy", label: "Default storage", description: "Where a new rule or skill is kept. Existing ones stay where they are.", kind: "enum", default: || json!("files"), options: STORAGES },
-    Def { key: POLICY_DIR, group: "policy", label: "Rules folder", description: "Name of the folder with rules and skills in the project. Changing it moves that folder, so it is done on the machine itself.", kind: "text", default: || json!(".agents"), options: NO_OPTIONS },
+    Def { key: POLICY_DIR, group: "policy", label: "Rules folder", description: "Name of the folder with rules and skills in the project. Saving another name moves that folder on the server machine.", kind: "string", default: || json!(".agents"), options: NO_OPTIONS },
 ];
 
 fn schema_json() -> Value {
@@ -508,7 +522,7 @@ fn schema_json() -> Value {
                 entry["min"] = json!(1);
                 entry["max"] = json!(65535);
             }
-            if def.key == GIT_ROOTS || def.key == POLICY_DIR {
+            if def.key == GIT_ROOTS {
                 entry["readOnly"] = json!(true);
             }
             if def.key.starts_with("remote.azure_devops.") {
@@ -1164,43 +1178,113 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_rules_folder_is_shown_and_never_moved() {
+    // Slice L, L2: the rules folder is renamed by moving it, under the policy engine's rules.
+    fn rules_project() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("team-rules")).unwrap();
-        std::fs::write(
-            dir.path().join("ax.json"),
-            r#"{"policy":{"agentsDir":"team-rules"}}"#,
-        )
-        .unwrap();
-        let before = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
-        assert_eq!(
-            run(dir.path(), json!({})).unwrap()["settings"][POLICY_DIR],
-            json!("team-rules")
-        );
-        for value in [json!(".agents"), json!("other"), json!(""), Value::Null] {
-            assert_eq!(
-                set_one(dir.path(), POLICY_DIR, value).unwrap_err(),
-                "policy.agentsDir is read-only"
-            );
-        }
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("ax.json")).unwrap(),
-            before
-        );
-        assert!(dir.path().join("team-rules").is_dir());
-        assert!(!dir.path().join("other").exists());
-        // A stored name the policy engine refuses reads as the default, as there.
-        std::fs::write(
-            dir.path().join("ax.json"),
-            r#"{"policy":{"agentsDir":"../up"}}"#,
-        )
-        .unwrap();
+        std::fs::create_dir_all(dir.path().join(".agents/rules")).unwrap();
+        std::fs::write(dir.path().join(".agents/rules/one.mdc"), "# one\n").unwrap();
+        std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+        std::fs::write(dir.path().join(".ax/keep"), "x").unwrap();
+        dir
+    }
+
+    #[test]
+    fn renaming_the_rules_folder_moves_it_and_saves_the_name() {
+        let dir = rules_project();
         assert_eq!(
             run(dir.path(), json!({})).unwrap()["settings"][POLICY_DIR],
             json!(".agents")
         );
-        assert_eq!(ax_policy::agents_dir_name(dir.path()), ".agents");
+        let out = set_one(dir.path(), POLICY_DIR, json!("team-rules")).unwrap();
+        assert_eq!(out["changed"], json!([POLICY_DIR]));
+        assert_eq!(out["settings"][POLICY_DIR], json!("team-rules"));
+        assert!(
+            dir.path().join("team-rules/rules/one.mdc").is_file(),
+            "the folder moved with its files"
+        );
+        assert!(!dir.path().join(".agents").exists());
+        assert_eq!(ax_policy::agents_dir_name(dir.path()), "team-rules");
+        assert_eq!(
+            ax_json(dir.path())["policy"]["agentsDir"],
+            json!("team-rules")
+        );
+        // The same name again changes and moves nothing.
+        assert_eq!(
+            set_one(dir.path(), POLICY_DIR, json!("team-rules")).unwrap()["changed"],
+            json!([])
+        );
+        // An empty name is the default again, and the folder moves back.
+        let out = set_one(dir.path(), POLICY_DIR, json!("  ")).unwrap();
+        assert_eq!(out["settings"][POLICY_DIR], json!(".agents"));
+        assert!(dir.path().join(".agents/rules/one.mdc").is_file());
+        assert!(!dir.path().join("team-rules").exists());
+    }
+
+    #[test]
+    fn a_refused_rename_moves_and_saves_nothing() {
+        let dir = rules_project();
+        std::fs::create_dir_all(dir.path().join("taken")).unwrap();
+        std::fs::write(dir.path().join("ax.json"), r#"{"name":"demo"}"#).unwrap();
+        let before = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        for bad in [
+            json!(".ax"),
+            json!(".git"),
+            json!("a/b"),
+            json!("..\\up"),
+            json!("../up"),
+            json!("/abs"),
+            json!("C:rules"),
+            json!(7),
+            Value::Null,
+        ] {
+            let err = set_one(dir.path(), POLICY_DIR, bad.clone()).unwrap_err();
+            assert!(err.starts_with("policy.agentsDir "), "{bad}: {err}");
+        }
+        // A folder with that name is already there.
+        let err = set_one(dir.path(), POLICY_DIR, json!("taken")).unwrap_err();
+        assert_eq!(
+            err,
+            "policy.agentsDir cannot rename policy directory to taken: that folder already exists"
+        );
+        // A bad value next to a good name: checked before anything moves.
+        let err = run(
+            dir.path(),
+            json!({ "action": "set", "values": { POLICY_DIR: "fine", POLICY_STORAGE: "cloud" } }),
+        )
+        .unwrap_err();
+        assert_eq!(err, "policy.storage must be one of: files, database");
+        // A move that fails saves none of the other values either.
+        let err = run(dir.path(), json!({ "action": "set", "values": { POLICY_DIR: "taken", POLICY_SYNC: true, VERBOSE: false } })).unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+        assert!(
+            dir.path().join(".agents/rules/one.mdc").is_file(),
+            "the folder stayed"
+        );
+        assert!(!dir.path().join("fine").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ax.json")).unwrap(),
+            before
+        );
+        assert!(ship_text(dir.path()).is_none());
+        assert!(dir.path().join(".ax/keep").is_file(), ".ax is never moved");
+    }
+
+    #[test]
+    fn a_rename_is_saved_together_with_the_other_values() {
+        let dir = rules_project();
+        let out = run(dir.path(), json!({ "action": "set", "values": { POLICY_DIR: "shared", POLICY_REVIEW: true, BRANCH: "develop" } })).unwrap();
+        assert_eq!(out["changed"], json!([BRANCH, POLICY_REVIEW, POLICY_DIR]));
+        assert!(dir.path().join("shared/rules/one.mdc").is_file());
+        assert_eq!(
+            ax_json(dir.path())["policy"],
+            json!({"agentsDir":"shared","requireReview":true})
+        );
+        assert!(ship_text(dir.path()).unwrap().contains("develop"));
+        // A project without a rules folder just takes the name.
+        let empty = tempfile::tempdir().unwrap();
+        set_one(empty.path(), POLICY_DIR, json!("later")).unwrap();
+        assert_eq!(ax_policy::agents_dir_name(empty.path()), "later");
+        assert!(!empty.path().join("later").exists());
     }
 
     #[test]
@@ -1248,8 +1332,8 @@ mod tests {
             def(POLICY_STORAGE)["options"],
             json!([{"value":"files","label":"Files in the project"},{"value":"database","label":"Database"}])
         );
-        assert_eq!(def(POLICY_DIR)["readOnly"], json!(true));
-        assert_eq!(def(POLICY_DIR)["type"], "text");
+        assert_eq!(def(POLICY_DIR).get("readOnly"), None);
+        assert_eq!(def(POLICY_DIR)["type"], "string");
         assert_eq!(
             schema
                 .as_array()
@@ -1257,7 +1341,7 @@ mod tests {
                 .iter()
                 .filter(|d| d.get("readOnly").is_some())
                 .count(),
-            2
+            1
         );
     }
 }

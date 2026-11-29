@@ -525,7 +525,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_process_counts_as_running_until_it_has_exited() {
-        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
         assert!(process_running(child.id()));
         child.kill().unwrap();
         child.wait().unwrap();
@@ -657,8 +660,18 @@ mod tests {
             7081
         ));
         assert!(!ok("ax", &abs("/etc/ax/remote.json"), "127.0.0.1", 7081));
-        assert!(!ok(&abs("/bin/sh"), &abs("/etc/ax/remote.json"), "127.0.0.1", 7081));
-        assert!(!ok(&abs("/usr/local/bin/ax"), "remote.json", "127.0.0.1", 7081));
+        assert!(!ok(
+            &abs("/bin/sh"),
+            &abs("/etc/ax/remote.json"),
+            "127.0.0.1",
+            7081
+        ));
+        assert!(!ok(
+            &abs("/usr/local/bin/ax"),
+            "remote.json",
+            "127.0.0.1",
+            7081
+        ));
         assert!(!ok(
             &abs("/usr/local/bin/ax"),
             &abs("/etc/ax/remote.json"),
@@ -851,7 +864,13 @@ mod tests {
         else {
             panic!("a pid of another process must not be stopped");
         };
-        assert!(message.contains("nothing was stopped"), "{message}");
+        // Windows cannot read the process command line here, so it refuses with its own message.
+        let expected = if cfg!(windows) {
+            "restart the server where it runs"
+        } else {
+            "nothing was stopped"
+        };
+        assert!(message.contains(expected), "{message}");
     }
 
     #[cfg(unix)]

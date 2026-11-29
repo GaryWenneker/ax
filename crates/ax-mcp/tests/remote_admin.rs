@@ -50,6 +50,8 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_knowledge_export",
     "ax_neural_status",
     "ax_plugins",
+    "ax_vault_folders",
+    "ax_server",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -3186,10 +3188,10 @@ async fn knowledge_export_is_for_the_admin_grant_and_names_no_server_path() {
         .await
         .unwrap();
     let events: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    // The publish test exports too, as another credential; this key exported once.
     assert_eq!(
-        events
-            .iter()
-            .filter(|e| **e == "knowledge.exported")
+        rows.iter()
+            .filter(|r| r.0 == "knowledge.exported" && r.2.contains("key:adm"))
             .count(),
         1,
         "{events:?}"
@@ -3272,16 +3274,26 @@ async fn neural_status_is_read_by_the_admin_grant_only() {
     assert_eq!(tool["annotations"]["readOnlyHint"], json!(true), "{tool}");
 }
 
-// Slice F: the plugins of the project are listed for the admin grant, read-only,
-// without a command line or a path of the server machine.
+// Slices F and L: the plugins of the project are listed for the admin grant, with
+// what each runs, and that grant trusts and untrusts them. Nobody else does.
 #[tokio::test]
-async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
-    let (dir, app) = fixture().await;
+async fn plugins_are_listed_and_trusted_by_the_admin_grant_only() {
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = store_dir.path().join("plugin-trust.json");
+    let real_store = ax_plugins::trust_store_path();
+    let real_before = real_store
+        .as_ref()
+        .and_then(|path| std::fs::read(path).ok());
+    let (dir, app) = fixture_with({
+        let store = store.clone();
+        move |state| state.with_plugin_trust_store(store)
+    })
+    .await;
     let plugins = dir.path().join("alpha/.ax/plugins");
     std::fs::create_dir_all(plugins.join("proto")).unwrap();
     std::fs::write(
         plugins.join("proto/plugin.toml"),
-        "name = \"proto\"\nextensions = [\".proto\", \".pb\"]\ncommand = \"/opt/secret-tools/extract\"\nargs = [\"--token\", \"hunter2\"]\ncwd = \"work\"\n",
+        "name = \"proto\"\nextensions = [\".proto\", \".pb\"]\ncommand = \"/opt/tools/extract\"\nargs = [\"--mode\", \"fast\"]\n",
     )
     .unwrap();
     std::fs::create_dir_all(plugins.join("shader")).unwrap();
@@ -3300,60 +3312,105 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
             .await
             .contains(&"ax_plugins".to_string()));
         let session = open(&app, "alpha", secret).await;
-        let (status, body) = call(&app, "alpha", secret, &session, "ax_plugins", json!({})).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert_eq!(body["error"], "Tool is unavailable remotely");
+        for arguments in [json!({}), json!({"action":"trust","name":"proto"})] {
+            let (status, body) =
+                call(&app, "alpha", secret, &session, "ax_plugins", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
     }
+    assert!(!store.exists(), "a refused call trusted nothing");
 
     let session = open(&app, "alpha", ADMIN_KEY).await;
-    let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_plugins", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            call(&app, "alpha", ADMIN_KEY, &session, "ax_plugins", arguments)
+                .await
+                .1
+        }
+    };
+    let listed = |trusted: [bool; 2]| {
+        json!([
+            {"name": "proto", "extensions": [".proto", ".pb"], "mode": "process", "runs": "/opt/tools/extract --mode fast", "trusted": trusted[0]},
+            {"name": "shader", "extensions": [".glsl"], "mode": "wasm", "runs": "build/shader.wasm", "trusted": trusted[1]},
+        ])
+    };
+    let body = ask(json!({})).await;
     assert_eq!(body["result"]["isError"], json!(false), "{body}");
     assert_eq!(
         body["result"]["structuredContent"],
-        json!({
-            "count": 2,
-            "trustedCount": 0,
-            "plugins": [
-                {"name": "proto", "extensions": [".proto", ".pb"], "mode": "process", "trusted": false},
-                {"name": "shader", "extensions": [".glsl"], "mode": "wasm", "trusted": false},
-            ],
-        }),
+        json!({"count": 2, "trustedCount": 0, "plugins": listed([false, false])}),
         "{body}"
     );
-    let whole = body.to_string();
-    for hidden in [
-        "secret-tools",
-        "hunter2",
-        "--token",
-        "shader.wasm",
-        "work",
-        dir.path().to_str().unwrap(),
-    ] {
-        assert!(!whole.contains(hidden), "{hidden} in {whole}");
-    }
+    assert!(
+        !body.to_string().contains(dir.path().to_str().unwrap()),
+        "{body}"
+    );
 
-    // It takes no argument: nothing can be asked of it but the list.
-    for arguments in [
-        json!({"action":"trust","name":"proto"}),
-        json!({"trust":"proto"}),
-        json!({"name":"proto"}),
+    // Trusting one plugin lets that one run, and says so in the list.
+    let body = ask(json!({"action":"trust","name":"proto"})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["plugins"],
+        listed([true, false]),
+        "{body}"
+    );
+    assert_eq!(
+        body["result"]["structuredContent"]["trustedCount"],
+        json!(1)
+    );
+    let host = ax_plugins::PluginHost::load_with_store(&dir.path().join("alpha"), &store);
+    assert_eq!(
+        host.manifests()
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>(),
+        ["proto"]
+    );
+    // Trust is bound to the files: a changed plugin must be trusted again.
+    std::fs::write(plugins.join("proto/extra.sh"), "echo changed").unwrap();
+    let body = ask(json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["plugins"],
+        listed([false, false]),
+        "{body}"
+    );
+    ask(json!({"action":"trust","name":"proto"})).await;
+    ask(json!({"action":"trust","name":"shader"})).await;
+    let body = ask(json!({"action":"untrust","name":"proto"})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["plugins"],
+        listed([false, true]),
+        "{body}"
+    );
+
+    for (arguments, message) in [
+        (json!({"action":"trust"}), "name is required"),
+        (json!({"action":"trust","name":"nobody"}), "no such plugin"),
+        (json!({"action":"trust","name":"broken"}), "no such plugin"),
+        (
+            json!({"action":"untrust","name":"nobody"}),
+            "no such plugin",
+        ),
+        (json!({"action":"install","name":"proto"}), "unknown action"),
+        (
+            json!({"action":"trust","name":"proto","path":"/tmp/x"}),
+            "unknown argument",
+        ),
     ] {
-        let (_, body) = call(
-            &app,
-            "alpha",
-            ADMIN_KEY,
-            &session,
-            "ax_plugins",
-            arguments.clone(),
-        )
-        .await;
+        let body = ask(arguments.clone()).await;
         assert_eq!(
             body["result"]["isError"],
             json!(true),
             "{arguments}: {body}"
         );
-        assert_eq!(text(&body), "ax_plugins takes no arguments: it only lists");
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
     }
     let (_, body) = call(
         &app,
@@ -3365,11 +3422,20 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
     )
     .await;
     assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    let body = ask(json!({"session": session})).await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_knowledge_export",
+        json!({"session": session}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
 
-    // Another project has none, and it is described as changing nothing.
-    let beta = open(&app, "beta", BETA_KEY).await;
-    let (status, _) = call(&app, "beta", BETA_KEY, &beta, "ax_plugins", json!({})).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    // It is described as a tool that changes things, with its own arguments.
     let (_, _, list) = send(
         &app,
         "alpha",
@@ -3385,35 +3451,709 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
         .find(|t| t["name"] == "ax_plugins")
         .unwrap()
         .clone();
-    assert_eq!(tool["annotations"]["readOnlyHint"], json!(true), "{tool}");
-    // Only the chat id the server adds to every tool: nothing of its own.
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(false), "{tool}");
     assert_eq!(
-        tool["inputSchema"]["properties"]
-            .as_object()
+        tool["inputSchema"]["properties"]["action"]["enum"],
+        json!(["list", "trust", "untrust"])
+    );
+
+    // This computer's own trust store was never touched.
+    assert_eq!(
+        real_store
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok()),
+        real_before
+    );
+
+    // The audit trail names the plugin, what it runs and who trusted it.
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT event_type, subject_id, details FROM security_audit_log WHERE subject_type = 'plugin' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let mine: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| r.2.contains("key:adm"))
+        .map(|r| (r.0.as_str(), r.1.as_str()))
+        .collect();
+    assert_eq!(
+        mine,
+        [
+            ("plugin.trusted", "proto"),
+            ("plugin.trusted", "proto"),
+            ("plugin.trusted", "shader"),
+            ("plugin.untrusted", "proto")
+        ],
+        "{rows:?}"
+    );
+    let trusted = rows.iter().find(|r| r.0 == "plugin.trusted").unwrap();
+    assert!(
+        trusted.2.contains("/opt/tools/extract --mode fast"),
+        "{}",
+        trusted.2
+    );
+    assert!(rows.iter().all(|r| r.2.contains("\"via\":\"remote-mcp\"")));
+    for actor in ["key:ctx", "key:wr"] {
+        assert!(
+            rows.iter().any(|r| r.0 == "plugin.denied"
+                && r.2.contains(&format!("\"actor\":\"{actor}\""))
+                && r.2.contains("\"action\":\"trust\"")),
+            "no refusal recorded for {actor}: {rows:?}"
+        );
+    }
+}
+
+/// What a write credential finds in the archive, where folder documents live.
+async fn archive_text(app: &Router, query: &str) -> String {
+    let session = open(app, "alpha", WRITE_KEY).await;
+    let (status, body) = call(
+        app,
+        "alpha",
+        WRITE_KEY,
+        &session,
+        "ax_recall",
+        json!({"query":query,"depth":"archive"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    text(&body)
+}
+
+// Slice H: an admin adds, imports, switches and removes vault folders; nobody else does.
+#[tokio::test]
+async fn vault_folders_are_managed_by_the_admin_grant_and_every_change_is_recorded() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    let notes = dir.path().join("team notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(
+        notes.join("launch.md"),
+        "# Launch\n\nThe launch code word is tangerine-harbor.\n",
+    )
+    .unwrap();
+    let real = notes.canonicalize().unwrap();
+    let list_file = root.join(".ax/vault-folders.json");
+
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_vault_folders".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"add","name":"notes","path":real,"index":true}),
+        ] {
+            let (status, body) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_vault_folders",
+                arguments,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+    assert!(!list_file.exists(), "a refused call saved nothing");
+    assert!(!archive_text(&app, "launch code word")
+        .await
+        .contains("tangerine-harbor"));
+
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            call(
+                &app,
+                "alpha",
+                ADMIN_KEY,
+                &session,
+                "ax_vault_folders",
+                arguments,
+            )
+            .await
+            .1
+        }
+    };
+    let folders = |body: &Value| body["result"]["structuredContent"]["folders"].clone();
+
+    let body = ask(json!({})).await;
+    assert_eq!(folders(&body), json!([]), "{body}");
+
+    // What the Command Center refuses is refused here, and nothing is saved.
+    std::fs::write(dir.path().join("a-file.txt"), "x").unwrap();
+    for (arguments, message) in [
+        (
+            json!({"action":"add","name":"notes","path":"relative/notes"}),
+            "the path must be absolute",
+        ),
+        (
+            json!({"action":"add","name":"notes","path":dir.path().join("missing")}),
+            "the folder does not exist",
+        ),
+        (
+            json!({"action":"add","name":"notes","path":dir.path().join("a-file.txt")}),
+            "not a folder",
+        ),
+        (
+            json!({"action":"add","name":"bad/name","path":real}),
+            "a name is 1-32 letters",
+        ),
+        (
+            json!({"action":"add","name":"","path":real}),
+            "a name is 1-32 letters",
+        ),
+        (json!({"action":"add","name":"notes"}), "path is required"),
+        (json!({"action":"add","path":real}), "name is required"),
+        (
+            json!({"action":"add","name":"notes","path":real,"index":"yes"}),
+            "index must be true or false",
+        ),
+        (json!({"action":"sync","name":"notes"}), "no such folder"),
+        (json!({"action":"remove","name":"notes"}), "no such folder"),
+        (json!({"action":"anything"}), "unknown action"),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
+    }
+    assert!(!list_file.exists());
+
+    // Added without indexing: listed, nothing imported.
+    let body = ask(json!({"action":"add","name":"notes","path":notes})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        folders(&body),
+        json!([{"name":"notes","path":real,"index":false,"exists":true}]),
+        "{body}"
+    );
+    assert_eq!(
+        ax_memory::vault_folders::load(&root),
+        vec![ax_memory::vault_folders::VaultFolder {
+            name: "notes".into(),
+            path: real.clone(),
+            index: false
+        }],
+        "the Command Center reads the same list"
+    );
+    assert!(!archive_text(&app, "launch code word")
+        .await
+        .contains("tangerine-harbor"));
+    let body = ask(json!({"action":"sync","name":"notes"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert_eq!(
+        text(&body),
+        "indexing is off for this folder; turn it on to sync it"
+    );
+    // The same name again, in another case, is refused.
+    let body = ask(json!({"action":"add","name":"Notes","path":notes})).await;
+    assert!(text(&body).contains("is used twice"), "{body}");
+
+    // Indexing on imports the folder: recall finds its text.
+    let body = ask(json!({"action":"set_index","name":"notes","index":true})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["report"]["added"],
+        json!(1),
+        "{body}"
+    );
+    assert_eq!(folders(&body)[0]["index"], json!(true));
+    let found = archive_text(&app, "launch code word").await;
+    assert!(found.contains("tangerine-harbor"), "{found}");
+
+    // A changed file is picked up by a sync.
+    std::fs::write(
+        notes.join("launch.md"),
+        "# Launch\n\nThe launch code word is now walnut-meridian.\n",
+    )
+    .unwrap();
+    let body = ask(json!({"action":"sync","name":"notes"})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["report"]["updated"],
+        json!(1),
+        "{body}"
+    );
+    assert!(archive_text(&app, "launch code word")
+        .await
+        .contains("walnut-meridian"));
+
+    // Indexing off deletes what came from the folder; the folder stays listed.
+    let body = ask(json!({"action":"set_index","name":"notes","index":false})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["removedMemories"],
+        json!(1),
+        "{body}"
+    );
+    assert_eq!(folders(&body)[0]["index"], json!(false));
+    assert!(!archive_text(&app, "launch code word")
+        .await
+        .contains("walnut-meridian"));
+
+    // Added with indexing in one call, then removed: the memories go, the files stay.
+    let body = ask(json!({"action":"remove","name":"notes"})).await;
+    assert_eq!(folders(&body), json!([]), "{body}");
+    let body = ask(json!({"action":"add","name":"notes","path":notes,"index":true})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["report"]["added"],
+        json!(1),
+        "{body}"
+    );
+    assert!(archive_text(&app, "launch code word")
+        .await
+        .contains("walnut-meridian"));
+    let body = ask(json!({"action":"remove","name":"notes"})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["removedMemories"],
+        json!(1),
+        "{body}"
+    );
+    assert_eq!(folders(&body), json!([]));
+    assert!(!archive_text(&app, "launch code word")
+        .await
+        .contains("walnut-meridian"));
+    assert!(
+        notes.join("launch.md").is_file(),
+        "the folder on disk is not touched"
+    );
+    assert_eq!(ax_memory::vault_folders::load(&root), vec![]);
+
+    // A folder that is gone from disk is still listed, and says so.
+    let gone = dir.path().join("short lived");
+    std::fs::create_dir_all(&gone).unwrap();
+    ask(json!({"action":"add","name":"temp","path":gone})).await;
+    std::fs::remove_dir(&gone).unwrap();
+    let body = ask(json!({})).await;
+    assert_eq!(folders(&body)[0]["exists"], json!(false), "{body}");
+    ask(json!({"action":"remove","name":"temp"})).await;
+
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_vault_folders",
+        json!({"projectPath":"/tmp"}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    assert!(!dir.path().join("beta/.ax/vault-folders.json").exists());
+
+    // The audit trail says which folder was added, by whom.
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT event_type, subject_id, details FROM security_audit_log WHERE subject_type = 'vault_folder' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let mine: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| r.2.contains("key:adm"))
+        .map(|r| (r.0.as_str(), r.1.as_str()))
+        .collect();
+    assert_eq!(
+        mine,
+        [
+            ("vault.added", "notes"),
+            ("vault.index_changed", "notes"),
+            ("vault.synced", "notes"),
+            ("vault.index_changed", "notes"),
+            ("vault.removed", "notes"),
+            ("vault.added", "notes"),
+            ("vault.removed", "notes"),
+            ("vault.added", "temp"),
+            ("vault.removed", "temp"),
+        ],
+        "{rows:?}"
+    );
+    let added = rows
+        .iter()
+        .find(|r| r.0 == "vault.added" && r.2.contains("key:adm"))
+        .unwrap();
+    assert!(added.2.contains(real.to_str().unwrap()), "{}", added.2);
+    assert!(added.2.contains("\"via\":\"remote-mcp\""));
+    for actor in ["key:ctx", "key:wr"] {
+        assert!(
+            rows.iter().any(|r| r.0 == "vault.denied"
+                && r.2.contains(&format!("\"actor\":\"{actor}\""))
+                && r.2.contains("\"action\":\"add\"")),
+            "no refusal recorded for {actor}: {rows:?}"
+        );
+    }
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+// Slice L, L3: the admin grant publishes the bundle to the project's wiki remote.
+#[tokio::test]
+async fn knowledge_is_published_to_the_wiki_by_the_admin_grant_only() {
+    // The commit in the wiki clone needs an author; a build machine may have none.
+    static IDENTITY: std::sync::Once = std::sync::Once::new();
+    IDENTITY.call_once(|| {
+        for (key, value) in [
+            ("GIT_AUTHOR_NAME", "Ax test"),
+            ("GIT_AUTHOR_EMAIL", "ax-test@example.invalid"),
+            ("GIT_COMMITTER_NAME", "Ax test"),
+            ("GIT_COMMITTER_EMAIL", "ax-test@example.invalid"),
+        ] {
+            std::env::set_var(key, value);
+        }
+    });
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    let wiki = dir.path().join("team-wiki.git");
+    std::fs::create_dir_all(&wiki).unwrap();
+    git_in(&wiki, &["init", "--bare", "-q"]);
+    let remote = wiki.to_str().unwrap().replace('\\', "/");
+    let commits = || {
+        std::process::Command::new("git")
+            .args(["rev-list", "--all", "--count"])
+            .current_dir(&wiki)
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
             .unwrap()
-            .keys()
-            .collect::<Vec<_>>(),
-        ["session"],
-        "{tool}"
+    };
+
+    // An admin subject of the external provider: its audit rows stay apart from
+    // those of the API key the export test uses.
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let session = open(&app, "alpha", &admin).await;
+    let mut answers = Vec::new();
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        let admin = admin.clone();
+        async move {
+            call(
+                &app,
+                "alpha",
+                &admin,
+                &session,
+                "ax_knowledge_export",
+                arguments,
+            )
+            .await
+            .1
+        }
+    };
+
+    // Switched off, or without a remote: said in status, refused on publish.
+    let body = ask(json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["wiki"],
+        json!({"enabled": false, "remote": false}),
+        "{body}"
+    );
+    let body = ask(json!({"action":"publish"})).await;
+    assert_eq!(
+        text(&body),
+        "Publishing to a wiki is switched off for this project (okf.azdoWiki.enabled in ax.json)"
+    );
+    std::fs::write(
+        root.join("ax.json"),
+        r#"{"okf":{"azdoWiki":{"enabled":true}}}"#,
+    )
+    .unwrap();
+    let body = ask(json!({"action":"publish"})).await;
+    assert_eq!(
+        text(&body),
+        "No wiki remote is set for this project (okf.azdoWiki.remote in ax.json)"
+    );
+
+    std::fs::write(
+        root.join("ax.json"),
+        json!({"okf":{"azdoWiki":{"enabled":true,"remote":remote,"subdir":"ax-knowledge"}}})
+            .to_string(),
+    )
+    .unwrap();
+    let body = ask(json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["wiki"],
+        json!({"enabled": true, "remote": true}),
+        "{body}"
+    );
+    answers.push(body.to_string());
+
+    // A credential without the admin grant publishes nothing.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        let other = open(&app, "alpha", secret).await;
+        let (status, _) = call(
+            &app,
+            "alpha",
+            secret,
+            &other,
+            "ax_knowledge_export",
+            json!({"action":"publish"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    // Nothing to publish before an export.
+    let body = ask(json!({"action":"publish"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    answers.push(body.to_string());
+    ask(json!({"action":"export"})).await;
+
+    // A call cannot name a remote, and the two switches are real booleans.
+    for arguments in [
+        json!({"action":"publish","remote":"https://attacker.example/wiki.git"}),
+        json!({"action":"publish","subdir":"../.."}),
+        json!({"action":"publish","dry_run":"yes"}),
+        json!({"action":"publish","no_push":1}),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        answers.push(body.to_string());
+    }
+    assert_eq!(commits(), "0");
+
+    // A dry run says what would be copied and changes nothing.
+    let body = ask(json!({"action":"publish","dry_run":true})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(got["dryRun"], json!(true), "{body}");
+    assert!(
+        got["filesCopied"].as_u64().is_some_and(|n| n >= 1),
+        "{body}"
+    );
+    assert_eq!(
+        (got["committed"].clone(), got["pushed"].clone()),
+        (json!(false), json!(false))
+    );
+    assert_eq!(got["subdir"], json!("ax-knowledge"));
+    assert_eq!(commits(), "0");
+    answers.push(body.to_string());
+
+    // The real thing commits and pushes to the project's remote.
+    let body = ask(json!({"action":"publish"})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(
+        (
+            got["committed"].clone(),
+            got["pushed"].clone(),
+            got["dryRun"].clone()
+        ),
+        (json!(true), json!(true), json!(false)),
+        "{body}"
+    );
+    assert_eq!(commits(), "1");
+    assert!(
+        git_in(&wiki, &["ls-tree", "-r", "--name-only", "HEAD"]).contains("ax-knowledge/index.md")
+    );
+    answers.push(body.to_string());
+    // Nothing new: nothing is committed or pushed again.
+    let body = ask(json!({"action":"publish"})).await;
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(
+        (got["committed"].clone(), got["pushed"].clone()),
+        (json!(false), json!(false)),
+        "{body}"
+    );
+    assert_eq!(commits(), "1");
+    answers.push(body.to_string());
+
+    // A remote that cannot be reached is an answer without its address.
+    let secret_remote = "https://user:hunter2@wiki.invalid/secret-wiki.git";
+    std::fs::remove_dir_all(root.join(".ax/okf-wiki")).ok();
+    std::fs::write(
+        root.join("ax.json"),
+        json!({"okf":{"azdoWiki":{"enabled":true,"remote":secret_remote,"local":".ax/other-wiki"}}}).to_string(),
+    )
+    .unwrap();
+    let body = ask(json!({"action":"publish"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    answers.push(body.to_string());
+
+    let here = dir.path().to_str().unwrap();
+    for answer in &answers {
+        assert!(!answer.contains(here), "{answer}");
+        assert!(
+            !answer.contains("hunter2") && !answer.contains("wiki.invalid"),
+            "{answer}"
+        );
+        assert!(!answer.contains("team-wiki"), "{answer}");
+    }
+
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT event_type, details FROM security_audit_log WHERE subject_type = 'knowledge_export' AND event_type LIKE 'knowledge.publish%' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2, "the dry run is not a publication: {rows:?}");
+    assert!(
+        rows[0].1.contains("\"pushed\":true") && rows[0].1.contains("\"via\":\"remote-mcp\""),
+        "{}",
+        rows[0].1
+    );
+    assert!(rows[1].1.contains("\"pushed\":false"), "{}", rows[1].1);
+    for (_, details) in &rows {
+        assert!(
+            !details.contains("team-wiki") && !details.contains(here),
+            "{details}"
+        );
+    }
+    let denied: Vec<(String,)> = sqlx::query_as("SELECT details FROM security_audit_log WHERE event_type = 'knowledge.denied' AND details LIKE '%\"action\":\"publish\"%'")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(denied.len() >= 2, "{denied:?}");
+}
+
+// Slice L, L4: the admin grant stops the server, on purpose and on the record.
+#[tokio::test]
+async fn the_server_is_stopped_by_the_admin_grant_and_only_when_confirmed() {
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    let (_dir, app) = fixture_with(move |state| state.with_shutdown(stop)).await;
+
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_server".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        let (status, body) = call(
+            &app,
+            "alpha",
+            secret,
+            &session,
+            "ax_server",
+            json!({"action":"stop","confirm":true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    assert!(!*stopping.borrow(), "a refused call stopped nothing");
+
+    // Another identity than the API key, so this test's audit rows stand apart.
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let session = open(&app, "alpha", &admin).await;
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        let admin = admin.clone();
+        async move {
+            call(&app, "alpha", &admin, &session, "ax_server", arguments)
+                .await
+                .1
+        }
+    };
+
+    let body = ask(json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["canStop"],
+        json!(true),
+        "{body}"
+    );
+    assert_eq!(
+        body["result"]["structuredContent"]["projects"],
+        json!(2),
+        "it serves both projects: {body}"
+    );
+    assert!(!*stopping.borrow());
+
+    // Without the confirmation it explains and stops nothing.
+    for arguments in [
+        json!({"action":"stop"}),
+        json!({"action":"stop","confirm":false}),
+        json!({"action":"stop","confirm":"true"}),
+        json!({"action":"stop","confirm":1}),
+        json!({"action":"restart","confirm":true}),
+        json!({"action":"stop","confirm":true,"force":true}),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(!*stopping.borrow(), "{arguments}");
+    }
+    let body = ask(json!({"action":"stop"})).await;
+    assert!(text(&body).contains("confirm: true"), "{}", text(&body));
+    assert!(
+        text(&body).contains("cannot be started again"),
+        "{}",
+        text(&body)
+    );
+
+    let body = ask(json!({"action":"stop","confirm":true})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(body["result"]["structuredContent"]["stopping"], json!(true));
+    assert!(*stopping.borrow(), "the shutdown was asked for");
+
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT event_type, details FROM security_audit_log WHERE subject_type = 'server' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().filter(|r| r.0 == "server.stopped").count(),
+        1,
+        "{rows:?}"
+    );
+    let stopped = rows.iter().find(|r| r.0 == "server.stopped").unwrap();
+    assert!(
+        stopped.1.contains("\"via\":\"remote-mcp\"") && stopped.1.contains("\"project\":\"alpha\""),
+        "{}",
+        stopped.1
+    );
+    assert!(
+        rows.iter().filter(|r| r.0 == "server.denied").count() >= 2,
+        "{rows:?}"
+    );
+
+    // A server that was not started with a way to stop says so.
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_server", json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["canStop"],
+        json!(false),
+        "{body}"
     );
     let (_, body) = call(
         &app,
         "alpha",
         ADMIN_KEY,
         &session,
-        "ax_plugins",
-        json!({"session": session}),
+        "ax_server",
+        json!({"action":"stop","confirm":true}),
     )
     .await;
-    assert_ne!(body["result"]["isError"], json!(true), "{body}");
-    let (_, body) = call(
-        &app,
-        "alpha",
-        ADMIN_KEY,
-        &session,
-        "ax_knowledge_export",
-        json!({"session": session}),
-    )
-    .await;
-    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert_eq!(text(&body), "This server cannot be stopped from here");
 }

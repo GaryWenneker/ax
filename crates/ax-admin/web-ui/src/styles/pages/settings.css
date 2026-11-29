@@ -404,3 +404,22 @@ section[aria-label='Knowledge export'] .acc-actions { margin-top: 14px; }
 .stg-table thead th { font-family: var(--stg-mono); font-size: 11px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stg-dim); }
 .stg-table tbody th { font-weight: 600; color: var(--stg-hi); }
 .stg-table td .chip + .chip { margin-left: 6px; }
+
+/* ---------- Slice H: vault folders ---------- */
+.stg-path { font-family: var(--stg-mono); font-size: 12px; overflow-wrap: anywhere; }
+.stg-result + .stg-sub, .stg-table + .stg-sub { margin-top: 28px; }
+.stg-row-actions { white-space: nowrap; text-align: right; }
+.stg-row-actions .stg-btn + .stg-btn { margin-left: 6px; }
+.stg-vault-form { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 10px 12px; align-items: center; margin-top: 12px; max-width: 760px; }
+.stg-vault-form > label { color: var(--stg-dim); }
+.stg-vault-form > .stg-check, .stg-vault-form > .stg-row-problem, .stg-vault-form > .acc-actions { grid-column: 2; }
+.stg-check { display: flex; align-items: center; gap: 8px; color: var(--stg-text); }
+.stg-check input { width: 16px; height: 16px; accent-color: var(--stg-accent); }
+@media (max-width: 640px) { .stg-vault-form { grid-template-columns: 1fr; } .stg-vault-form > .stg-check, .stg-vault-form > .stg-row-problem, .stg-vault-form > .acc-actions { grid-column: 1; } }
+
+/* ---------- Slice L: stop the server ---------- */
+.stg-danger-zone { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 16px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--stg-danger) 45%, var(--stg-line)); border-radius: var(--stg-radius); }
+.stg-danger-zone strong { color: var(--stg-hi); }
+.stg-danger-zone .stg-panel-about { margin: 2px 0 0; }
+.stg-danger-zone .stg-btn { white-space: nowrap; }
+.stg .stg-sub { margin-top: 26px; }

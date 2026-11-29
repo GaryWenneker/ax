@@ -219,3 +219,23 @@ export function errorDetail(message: string, key: string): string {
 export function unsavedLabel(count: number): string {
   return `${count} unsaved change${count === 1 ? '' : 's'}`;
 }
+
+const RULES_FOLDER = 'policy.agentsDir';
+
+/**
+ * The question before a save that renames the rules folder: the server moves
+ * that folder. `null` when the save does not rename it.
+ */
+export function renameAsk(environment: string, server: Values, draft: Values): { title: string; message: string; confirm: string } | null {
+  const from = server[RULES_FOLDER];
+  const next = draft[RULES_FOLDER];
+  if (typeof from !== 'string' || typeof next !== 'string') return null;
+  const to = next.trim() || '.agents';
+  if (to === from) return null;
+  return {
+    title: `Move the rules folder of ${environment}?`,
+    message: `The folder ${from} on the server machine is renamed to ${to}, with every rule and skill in it.`,
+    confirm: 'Save and move',
+  };
+}
+

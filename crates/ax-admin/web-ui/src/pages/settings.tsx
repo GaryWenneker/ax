@@ -7,7 +7,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import { setLeaveGuard } from '../leaveGuard';
 import { MODES, modeAllows, type Mode } from '../pages';
 import {
-  changedKeys, errorDetail, errorKey, isVisible, matches, parseSettings, payload, problems, sectionsOf, unsavedLabel,
+  changedKeys, errorDetail, errorKey, isVisible, matches, parseSettings, payload, problems, renameAsk, sectionsOf, unsavedLabel,
   type SettingDef, type SettingValue, type SettingsData, type Values,
 } from '../settingsModel';
 import AccentPicker from '../components/AccentPicker';
@@ -20,7 +20,9 @@ import { AccessPanel, accessSections, type AccessSection } from './settingsAcces
 import { API_KEYS_SECTION, ApiKeysPanel } from './settingsApiKeys';
 import { KNOWLEDGE_SECTION, KnowledgePanel } from './settingsKnowledge';
 import { PLUGINS_SECTION, PluginsPanel } from './settingsPlugins';
+import { VAULT_SECTION, VaultPanel } from './settingsVault';
 import { parseNeural, type NeuralFacts } from '../neuralModel';
+import { parseServer, stopAsk, stopped, type ServerFacts } from '../serverModel';
 import '../styles/pages/settings.css';
 
 const STATUS = 'status';
@@ -37,12 +39,11 @@ type Load =
 
 /** Settings that stay on the machine itself, so nobody looks for them here. */
 const LOCAL_ONLY: readonly { icon: string; label: string; why: string }[] = [
-  { icon: 'device-desktop', label: 'IDE installers, trusting a plugin, and the vault mount', why: 'They install, run or mount things on that machine.' },
+  { icon: 'device-desktop', label: 'IDE installers and the vault drive', why: 'They install or mount things on that machine.' },
   { icon: 'broadcast', label: 'Sharing the Command Center on the local network', why: 'It belongs to the Command Center process, which this server does not run.' },
-  { icon: 'export', label: 'Publishing knowledge to a wiki, and moving the rules folder', why: 'They send data outward or move a folder on that machine.' },
   { icon: 'shield', label: 'Passkeys and member passwords', why: 'They protect the Command Center login.' },
   { icon: 'broadcast', label: 'Sharing, policy sharing and policy sync', why: 'They start and stop services on that machine.' },
-  { icon: 'remote', label: 'Starting and stopping this server', why: 'Stopping it from here would cut this connection.' },
+  { icon: 'remote', label: 'Starting this server', why: 'A stopped server cannot receive a call.' },
 ];
 
 function zones(): string[] {
@@ -159,7 +160,7 @@ function Row({ def, value, saved, problem, onChange }: {
   );
 }
 
-function StatusPanel({ data, connection, neural }: { data: SettingsData; connection: string; neural: NeuralFacts | null }) {
+function StatusPanel({ data, connection, neural, server, onStop }: { data: SettingsData; connection: string; neural: NeuralFacts | null; server: ServerFacts | null; onStop: () => void }) {
   return (
     <>
       <div className="stg-facts">
@@ -190,6 +191,15 @@ function StatusPanel({ data, connection, neural }: { data: SettingsData; connect
             <div><dt>Sign-in</dt><dd>{data.remote.signIn}</dd></div>
             <div><dt>Replication</dt><dd>{data.remote.replication ? 'Can run on this server' : 'Not available on this server'}</dd></div>
           </dl>
+          {server?.canStop && (
+            <div className="stg-danger-zone" data-testid="stop-server">
+              <div>
+                <strong>Stop this server</strong>
+                <p className="stg-panel-about">Ends the server for every project and agent. It cannot be started again from ax-admin.</p>
+              </div>
+              <button type="button" className="stg-btn stg-btn--danger" onClick={onStop}><Icon name="debug-stop" /> Stop the server…</button>
+            </div>
+          )}
         </>
       )}
       {neural && (
@@ -305,8 +315,14 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const hasReplication = tools.some((tool) => tool.name === 'ax_replication');
   const hasKnowledge = tools.some((tool) => tool.name === 'ax_knowledge_export');
   const hasPlugins = tools.some((tool) => tool.name === 'ax_plugins');
+  const hasVault = tools.some((tool) => tool.name === 'ax_vault_folders');
   const hasNeural = tools.some((tool) => tool.name === 'ax_neural_status');
   const [neural, setNeural] = useState<NeuralFacts | null>(null);
+  const hasServer = tools.some((tool) => tool.name === 'ax_server');
+  const [serverFacts, setServerFacts] = useState<ServerFacts | null>(null);
+  const [stopping, setStopping] = useState<'ask' | 'busy' | 'done' | null>(null);
+  const [stopProblem, setStopProblem] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
   const connection = useActiveConnection();
   const { id: connectionId, changed: connectionChanged } = connection;
   const [load, setLoad] = useState<Load>({ state: 'loading' });
@@ -386,6 +402,35 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
     return () => { current = false; };
   }, [hasNeural, connectionId]);
 
+  // Whether this server can be stopped from here; a failure simply offers no button.
+  useEffect(() => {
+    if (!hasServer) {
+      setServerFacts(null);
+      return undefined;
+    }
+    let current = true;
+    callTool(connectionId, 'ax_server', {})
+      .then((result) => { if (current) setServerFacts(result.isError ? null : parseServer(result.structuredContent)); })
+      .catch(() => { if (current) setServerFacts(null); });
+    return () => { current = false; };
+  }, [hasServer, connectionId]);
+
+  const stopServer = useCallback(async () => {
+    setStopping('busy');
+    setStopProblem(null);
+    try {
+      const result = await callTool(connectionId, 'ax_server', { action: 'stop', confirm: true });
+      if (!result.isError && stopped(result.structuredContent)) {
+        setStopping('done');
+        return;
+      }
+      setStopProblem(result.text || 'The server did not stop.');
+    } catch (e) {
+      setStopProblem(e instanceof Error ? e.message : 'The call failed.');
+    }
+    setStopping(null);
+  }, [connectionId]);
+
   useEffect(() => {
     void fetchSettings();
     return () => { ticket.current += 1; };
@@ -433,12 +478,17 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
     });
   }, [schema, sections]);
 
-  const save = useCallback(async () => {
+  const save = useCallback(async (moveConfirmed = false) => {
     if (!data || saving || !dirty) return;
     setShowProblems(true);
     const first = Object.keys(localProblems)[0];
     if (first) {
       reveal(first);
+      return;
+    }
+    // Renaming the rules folder moves it on the server: ask first.
+    if (!moveConfirmed && renameAsk(connection.name, server, draft)) {
+      setRenaming(true);
       return;
     }
     setSaving(true);
@@ -511,6 +561,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
     ...(hasKnowledge ? [{ id: KNOWLEDGE_SECTION, label: 'Knowledge export', icon: 'export', count: 0 }] : []),
     ...(hasPlugins ? [{ id: PLUGINS_SECTION, label: 'Plugins', icon: 'extensions', count: 0 }] : []),
+    ...(hasVault ? [{ id: VAULT_SECTION, label: 'Vault folders', icon: 'folder-library', count: 0 }] : []),
     ...(hasSettings ? [{ id: STATUS, label: 'Status', icon: 'pulse', count: 0 }] : []),
     ...accessItems.map((item, index) => ({ ...item, count: 0, ...(index === 0 ? { group: 'Access' } : {}) })),
     { id: CONNECT, label: 'Connect an IDE', icon: 'plug', count: 0, group: 'Interface' },
@@ -577,6 +628,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <KnowledgePanel />
           ) : shownSection === PLUGINS_SECTION ? (
             <PluginsPanel />
+          ) : shownSection === VAULT_SECTION ? (
+            <VaultPanel />
           ) : shownSection === API_KEYS_SECTION ? (
             <ApiKeysPanel />
           ) : accessSection && access ? (
@@ -597,7 +650,9 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <section aria-label="Status">
               <h2 className="stg-panel-title"><Icon name="pulse" /> Status</h2>
               <p className="stg-panel-about">What this environment reports. Nothing here can be changed.</p>
-              <StatusPanel data={data} connection={connection.name} neural={neural} />
+              <StatusPanel data={data} connection={connection.name} neural={neural} server={stopping === 'done' ? null : serverFacts} onStop={() => setStopping('ask')} />
+              {stopProblem && <div className="stg-banner stg-banner--error" role="alert"><Icon name="error" /><span>{stopProblem}</span></div>}
+              {stopping === 'done' && <div className="stg-banner stg-banner--warn" role="status" data-testid="server-stopped"><Icon name="debug-stop" /><span>The server of {connection.name} is stopping. Start it again on the machine itself, then reload this page.</span></div>}
             </section>
           ) : (
             <section aria-label={current.section.label}>
@@ -623,6 +678,30 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
         </div>
       )}
 
+      {renaming && (() => {
+        const question = renameAsk(connection.name, server, draft);
+        return question && (
+          <ConfirmDialog
+            title={question.title}
+            message={question.message}
+            confirmLabel={question.confirm}
+            onCancel={() => setRenaming(false)}
+            onConfirm={() => { setRenaming(false); void save(true); }}
+          />
+        );
+      })()}
+      {stopping === 'ask' && (() => {
+        const question = stopAsk(connection.name, serverFacts?.projects ?? 0);
+        return (
+          <ConfirmDialog
+            title={question.title}
+            message={question.message}
+            confirmLabel={question.confirm}
+            onCancel={() => setStopping(null)}
+            onConfirm={() => void stopServer()}
+          />
+        );
+      })()}
       {leaving !== null && (
         <ConfirmDialog
           title="Leave without saving?"

@@ -33,6 +33,7 @@ pub mod sync;
 pub mod sync_capture;
 pub mod turns;
 pub mod types;
+pub mod vault_folders;
 
 pub use access::{access_times, record_access, record_feedback};
 pub use act_r::base_level_activation;
