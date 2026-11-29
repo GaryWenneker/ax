@@ -3783,7 +3783,9 @@ async fn vault_folders_are_managed_by_the_admin_grant_and_every_change_is_record
         .iter()
         .find(|r| r.0 == "vault.added" && r.2.contains("key:adm"))
         .unwrap();
-    assert!(added.2.contains(real.to_str().unwrap()), "{}", added.2);
+    // Compare the parsed path: in the raw JSON, Windows backslashes are escaped.
+    let detail: Value = serde_json::from_str(&added.2).unwrap();
+    assert_eq!(detail["path"], json!(real.to_str().unwrap()), "{}", added.2);
     assert!(added.2.contains("\"via\":\"remote-mcp\""));
     for actor in ["key:ctx", "key:wr"] {
         assert!(
