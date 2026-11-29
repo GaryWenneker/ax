@@ -10,7 +10,7 @@ locals {
 
   # Cloud Run cannot pull from ghcr.io; the remote repository "ghcr" proxies it.
   # The ax release this file was published with (deploy/scripts/set-version.mjs).
-  image = "${var.region}-docker.pkg.dev/${var.project}/${google_artifact_registry_repository.ghcr.repository_id}/garywenneker/ax-slim:10.1.2-server"
+  image = "${var.region}-docker.pkg.dev/${var.project}/${google_artifact_registry_repository.ghcr.repository_id}/garywenneker/ax-slim:10.1.4-server"
 
   # Deterministic run.app URL of the service.
   run_app_url = "https://${var.name}-${data.google_project.this.number}.${var.region}.run.app"
