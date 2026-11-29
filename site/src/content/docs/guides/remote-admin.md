@@ -237,6 +237,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Review | Rules and skills received from a replication Primary or a policy pack: see both versions, approve or reject |
 | Policy pack | Export and import the policy pack of the project, and create or restore a zip package of rules and skills |
 | Policy sharing | Share rules, skills and memories through OneDrive or a git repository: settings, sync now, and the Microsoft sign-in of the server |
+| Sign-ins | Who is signed in to the Command Center of that machine and which passkeys exist there: end a session, sign a member out everywhere, remove a passkey |
 | Knowledge export | Write the Open Knowledge Format bundle of the project on the server, check it, and publish it to the project's wiki |
 | Plugins | The extractor plugins of the project, what each runs, and trusting or untrusting one |
 | Vault folders | Folders of the server machine that the project lists and can import into memory: add, sync, switch importing, remove |
@@ -331,6 +332,10 @@ At the top of **Replication**, the card **This node** sets the Ax behind the env
 - If the server was not started with `--config`, the keys are shown and cannot be changed.
 
 The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
+
+### Sign-ins
+
+**Settings → Sign-ins** lists the sessions of the Command Center on that machine and its passkeys. **End** stops one session, **Sign … out everywhere** stops all sessions of one member, and **Remove** deletes a passkey; each asks first. The last way an owner can sign in is never removed. A new passkey is added in the Command Center itself, because a passkey is bound to that address; a member's password is set there too.
 
 ### Stop the server
 

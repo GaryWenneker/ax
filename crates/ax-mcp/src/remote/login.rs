@@ -32,6 +32,11 @@ pub fn definition() -> Value {
     })
 }
 
+/// id, member id, member name, created, last seen, expires.
+type SessionRow = (String, String, Option<String>, i64, i64, i64);
+/// id, member id, member name, label, created, last used.
+type PasskeyRow = (String, String, Option<String>, String, String, Option<i64>);
+
 const UNAVAILABLE: &str = "The sign-in records of this machine could not be read";
 
 async fn status(pool: &SqlitePool) -> Result<Value, String> {
@@ -40,7 +45,7 @@ async fn status(pool: &SqlitePool) -> Result<Value, String> {
             .fetch_optional(pool)
             .await
             .map_err(|_| UNAVAILABLE.to_string())?;
-    let sessions: Vec<(String, String, Option<String>, i64, i64, i64)> = sqlx::query_as(
+    let sessions: Vec<SessionRow> = sqlx::query_as(
         "SELECT s.id, s.member_id, m.display_name, s.created_at, s.last_seen_at, s.expires_at
          FROM web_sessions s LEFT JOIN team_members m ON m.id = s.member_id
          WHERE s.revoked_at IS NULL AND s.expires_at > unixepoch()
@@ -49,7 +54,7 @@ async fn status(pool: &SqlitePool) -> Result<Value, String> {
     .fetch_all(pool)
     .await
     .map_err(|_| UNAVAILABLE.to_string())?;
-    let passkeys: Vec<(String, String, Option<String>, String, String, Option<i64>)> = sqlx::query_as(
+    let passkeys: Vec<PasskeyRow> = sqlx::query_as(
         "SELECT p.id, p.member_id, m.display_name, p.label, CAST(p.created_at AS TEXT), p.last_used_at
          FROM web_passkeys p LEFT JOIN team_members m ON m.id = p.member_id
          WHERE p.revoked_at IS NULL
