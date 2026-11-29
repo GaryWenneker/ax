@@ -26,7 +26,6 @@ import {
 import {
   classifyFieldValue,
   colorizeTraceMessage,
-  entryHasTextPayload,
   entryMeta,
   entryTextPayloads,
   extractFields,
@@ -48,7 +47,8 @@ import {
   rankMotionActive,
   rankStarActive,
   traceEntriesFromLines,
-  traceKindBadge,
+  traceKindLabel,
+  traceFilterOptions,
   appendTraceEntries,
   prependTraceEntries,
   MCP_TRACE_MAX_ENTRIES,
@@ -69,29 +69,7 @@ import { navigateRoute } from '../lib/routes';
 import { neighborId, neighborNav, type NeighborNav } from '../lib/rowNeighbors';
 import { subscribeSharedEventSource } from '../lib/sharedEventSource';
 import { fetchShipConfig } from '../shipApi';
-import SettingsSelect from './ui/SettingsSelect';
-
-const KIND_LABELS: Record<TraceKind, string> = {
-  inbound: 'Inbound',
-  outbound: 'Outbound',
-  preview: 'Preview',
-  error: 'Error',
-  internal: 'Internal',
-  enrich: 'Enrich',
-  plugin: 'Plugin',
-  lsp: 'LSP',
-  ship: 'Ship',
-  share: 'Share',
-  workspace: 'Workspace',
-  embed: 'Embed',
-  action: 'Action',
-  memory: 'Memory',
-  policy: 'Policy',
-  cli: 'CLI',
-  hook: 'Hook',
-  agent: 'Agent',
-  other: 'Other',
-};
+import McpTraceFilters from './McpTraceFilters';
 
 type Props = {
   variant?: 'page' | 'embedded';
@@ -483,52 +461,10 @@ export default function McpTraceLive({ variant = 'embedded', rowOpensBlade = tru
     query.trim().length > 0 ||
     hasTextFilter;
 
-  const textPayloadCount = useMemo(
-    () => entries.reduce((n, e) => n + (entryHasTextPayload(e) ? 1 : 0), 0),
+  const { kindCounts, dateOptions, toolOptions, textPayloadCount } = useMemo(
+    () => traceFilterOptions(entries),
     [entries],
   );
-
-  const dateOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const e of entries) {
-      if (e.day) set.add(e.day);
-    }
-    return [...set].sort((a, b) => b.localeCompare(a));
-  }, [entries]);
-
-  const toolOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const e of entries) {
-      if (e.tool) set.add(e.tool);
-    }
-    return [...set].sort((a, b) => a.localeCompare(b));
-  }, [entries]);
-
-  const kindCounts = useMemo(() => {
-    const counts: Record<TraceKind, number> = {
-      inbound: 0,
-      outbound: 0,
-      preview: 0,
-      error: 0,
-      internal: 0,
-      enrich: 0,
-      plugin: 0,
-      lsp: 0,
-      ship: 0,
-      share: 0,
-      workspace: 0,
-      embed: 0,
-      action: 0,
-      memory: 0,
-      policy: 0,
-      cli: 0,
-      hook: 0,
-      agent: 0,
-      other: 0,
-    };
-    for (const e of entries) counts[e.kind] += 1;
-    return counts;
-  }, [entries]);
 
   const selectedIndex = useMemo(
     () => (selectedId ? entries.findIndex((e) => e.id === selectedId) : -1),
@@ -1306,107 +1242,24 @@ export default function McpTraceLive({ variant = 'embedded', rowOpensBlade = tru
       </div>
       {filtersOpen && (
       <ResponsiveSheet title="Logging filters" onClose={() => setFiltersOpen(false)}>
-      <div className="mcp-trace-filters" role="search" aria-label="Filter MCP log">
-        <div className="mcp-trace-filter-kinds" role="group" aria-label="Filter by kind">
-          {TRACE_KIND_ORDER.map((kind) => {
-            const count = kindCounts[kind];
-            const active = kindFilter.has(kind);
-            if (count === 0 && !active) return null;
-            return (
-              <button
-                key={kind}
-                type="button"
-                className={`mcp-trace-filter-chip mcp-trace-filter-chip--${kind}${
-                  active ? ' mcp-trace-filter-chip--on' : ''
-                }`}
-                aria-pressed={active}
-                title={`${active ? 'Hide' : 'Show only'} ${KIND_LABELS[kind]} (toggle)`}
-                onClick={() => toggleKind(kind)}
-              >
-                <span className={`mcp-trace-badge mcp-trace-badge--${kind}`}>
-                  {traceKindBadge(kind)}
-                </span>
-                <span className="mcp-trace-filter-chip-label">{KIND_LABELS[kind]}</span>
-                <span className="mcp-trace-filter-chip-count">{count}</span>
-              </button>
-            );
-          })}
-          {(textPayloadCount > 0 || hasTextFilter) && (
-            <button
-              type="button"
-              className={`mcp-trace-filter-chip mcp-trace-filter-chip--query${
-                hasTextFilter ? ' mcp-trace-filter-chip--on' : ''
-              }`}
-              aria-pressed={hasTextFilter}
-              title={
-                hasTextFilter
-                  ? 'Show all events (clear text-payload filter)'
-                  : 'Show only events with prompt / query / text / message options'
-              }
-              onClick={() => setHasTextFilter((v) => !v)}
-            >
-              <span className="mcp-trace-badge mcp-trace-badge--query">TXT</span>
-              <span className="mcp-trace-filter-chip-label">Has text</span>
-              <span className="mcp-trace-filter-chip-count">{textPayloadCount}</span>
-            </button>
-          )}
-        </div>
-        <div className="mcp-trace-filter-controls">
-          <label className="mcp-trace-filter-field">
-            <span className="mcp-trace-filter-field-label">Date</span>
-            <SettingsSelect
-              className="mcp-trace-filter-select"
-              value={dateFilter}
-              onChange={(e) => setDateFilter(e.target.value)}
-              aria-label="Filter by date"
-            >
-              <option value="">All dates</option>
-              {dateOptions.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </SettingsSelect>
-          </label>
-          <label className="mcp-trace-filter-field">
-            <span className="mcp-trace-filter-field-label">Tool</span>
-            <SettingsSelect
-              className="mcp-trace-filter-select"
-              value={toolFilter}
-              onChange={(e) => setToolFilter(e.target.value)}
-              aria-label="Filter by tool"
-            >
-              <option value="">All tools</option>
-              {toolOptions.map((t) => (
-                <option key={t} value={t}>
-                  {loggingToolLabel(t)}
-                </option>
-              ))}
-            </SettingsSelect>
-          </label>
-          <label className="mcp-trace-filter-field mcp-trace-filter-field--grow">
-            <span className="mcp-trace-filter-field-label">Search</span>
-            <input
-              type="search"
-              className="mcp-trace-filter-input"
-              value={query}
-              placeholder="tool, args, message…"
-              onChange={(e) => setQuery(e.target.value)}
-              aria-label="Search log lines"
-            />
-          </label>
-          {filtersActive && (
-            <button
-              type="button"
-              className="btn btn-compact mcp-trace-filter-clear"
-              onClick={clearFilters}
-              title="Clear all filters"
-            >
-              Clear filters
-            </button>
-          )}
-        </div>
-      </div>
+      <McpTraceFilters
+        kindCounts={kindCounts}
+        kindFilter={kindFilter}
+        onToggleKind={toggleKind}
+        textPayloadCount={textPayloadCount}
+        hasTextFilter={hasTextFilter}
+        onToggleHasText={() => setHasTextFilter((v) => !v)}
+        dateFilter={dateFilter}
+        onDateFilter={setDateFilter}
+        dateOptions={dateOptions}
+        toolFilter={toolFilter}
+        onToolFilter={setToolFilter}
+        toolOptions={toolOptions}
+        query={query}
+        onQuery={setQuery}
+        filtersActive={filtersActive}
+        onClearFilters={clearFilters}
+      />
       </ResponsiveSheet>
       )}
 
@@ -1501,7 +1354,7 @@ export default function McpTraceLive({ variant = 'embedded', rowOpensBlade = tru
                       const view = loggingRowView(e);
                       const presentation = {
                         title: view.title,
-                        subtitle: traceRowSubtitle(traceDirectionLabel(dir) || undefined, KIND_LABELS[e.kind], meta),
+                        subtitle: traceRowSubtitle(traceDirectionLabel(dir) || undefined, traceKindLabel(e.kind), meta),
                       };
                       const duplicateTool = e.tool?.toLowerCase() === e.kind;
                       return (
@@ -1535,7 +1388,7 @@ export default function McpTraceLive({ variant = 'embedded', rowOpensBlade = tru
                           listValues={[
                             `${presentation.title} ${presentation.subtitle} ${e.raw}`,
                             e.raw.match(/^\S+/)?.[0] ?? e.time,
-                            [KIND_LABELS[e.kind], e.badge, e.tool, textPrimary?.leaf, e.origin ? `Node ${e.origin}` : '', group ? `${group.lane} ${group.position}/${group.count}` : ''].filter(Boolean).join(' '),
+                            [traceKindLabel(e.kind), e.badge, e.tool, textPrimary?.leaf, e.origin ? `Node ${e.origin}` : '', group ? `${group.lane} ${group.position}/${group.count}` : ''].filter(Boolean).join(' '),
                           ]}
                           meta={traceAge(e.instantMs, e.time, now)}
                           metaTitle={e.raw.match(/^\S+/)?.[0] ?? e.time}
@@ -1549,14 +1402,14 @@ export default function McpTraceLive({ variant = 'embedded', rowOpensBlade = tru
                                 className={`page-item-badge page-item-badge--btn mcp-kind-badge mcp-kind-badge--${e.kind}${
                                   e.kind === 'error' ? ' page-item-badge--danger' : ''
                                 }`}
-                                title={`Filter ${KIND_LABELS[e.kind]}`}
+                                title={`Filter ${traceKindLabel(e.kind)}`}
                                 onClick={(ev) => {
                                   ev.stopPropagation();
                                   toggleKind(e.kind);
                                 }}
                               >
                                 <Codicon name={KIND_ICONS[e.kind]} className="badge-icon" />
-                                {duplicateTool ? KIND_LABELS[e.kind] : e.badge}
+                                {duplicateTool ? traceKindLabel(e.kind) : e.badge}
                               </button>
                               {group && (
                                 <span
@@ -1705,7 +1558,7 @@ export default function McpTraceLive({ variant = 'embedded', rowOpensBlade = tru
                 </div>
                 <div className="detail-kv">
                   <span className="detail-key">Kind</span>
-                  <span className="detail-val">{KIND_LABELS[selected.kind]}</span>
+                  <span className="detail-val">{traceKindLabel(selected.kind)}</span>
                 </div>
                 <div className="detail-kv">
                   <span className="detail-key">Direction</span>
