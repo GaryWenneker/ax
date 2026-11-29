@@ -351,27 +351,6 @@ impl RunDir {
 mod run_dir_tests {
     use super::*;
 
-    /// A handle on a directory that may set its times. Windows opens a
-    /// directory only with backup semantics, and setting a time needs
-    /// attribute-write access; elsewhere a plain open is enough.
-    fn open_dir_for_times(dir: &Path) -> std::fs::File {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
-            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-            std::fs::OpenOptions::new()
-                .access_mode(FILE_WRITE_ATTRIBUTES)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                .open(dir)
-                .unwrap()
-        }
-        #[cfg(not(windows))]
-        {
-            std::fs::File::open(dir).unwrap()
-        }
-    }
-
     /// Two syncs (two projects, or two processes) running at once must not
     /// share, wipe or delete each other's scratch files.
     #[test]
@@ -401,9 +380,20 @@ mod run_dir_tests {
         std::fs::create_dir_all(old_run.join("push-git/clone")).unwrap();
         let two_days_ago =
             std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
-        open_dir_for_times(&old_run)
-            .set_modified(two_days_ago)
-            .unwrap();
+        // Windows opens a directory only with FILE_FLAG_BACKUP_SEMANTICS, and setting its
+        // time needs FILE_WRITE_ATTRIBUTES; a plain File::open is "Access is denied".
+        #[cfg(windows)]
+        let dir = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .access_mode(0x0100) // FILE_WRITE_ATTRIBUTES
+                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+                .open(&old_run)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let dir = std::fs::File::open(&old_run).unwrap();
+        dir.set_modified(two_days_ago).unwrap();
         let live = RunDir::new(cache.path()).unwrap();
         std::fs::write(live.path().join("pulled.txt"), "live").unwrap();
         for legacy in ["work", "push", "push-git"] {
