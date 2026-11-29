@@ -1,0 +1,49 @@
+# Plan: agent orchestration
+
+Spec: [SPEC.md](SPEC.md). Request: [REQUEST.md](REQUEST.md).
+
+Status: **draft.** The master spec was approved on 2026-11-29. Each slice starts when its detail spec is approved.
+
+## How each slice runs
+
+1. A detail spec `SPEC-<n>.md` in this folder: scenarios with concrete inputs and outputs, error cases, what must not change, new dependencies with a reason, files added by path.
+2. Owner approval of that detail spec.
+3. Red, green, refactor per behaviour; then the gauntlet (tests, clippy, changed-line coverage, mutants, a real run); then the review loop until a round has no findings.
+4. `EVIDENCE-<n>.md` from one fresh run; only then are the requirement boxes in `SPEC.md` ticked.
+5. Site and README updated in the same change when the slice adds a command, a tool or a page.
+
+Work is done on a branch per slice, not on `main`.
+
+## Slices, in dependency order
+
+| # | Slice | Output | Requirements | Depends on |
+|---|---|---|---|---|
+| 1 | Service crate and agent registry | `crates/ax-orchestrator`; migration with agent tables in `ax.db` and `global.db`; model, revisions, scopes, precedence, validation, clone, archive, dependency tracking; `orchestration.enabled` setting; contention measurement for D3 | AO-1-01 to AO-1-08, AO-14-03 | none |
+| 2 | Agent CLI and YAML | `ax agent list/create/show/update/delete/clone/validate/import/export/history` with `--json`; YAML round trip | AO-1-09, AO-9-01 (agents) | 1 |
+| 3 | Adapter trait, matrix and Claude Code adapter | Trait in `ax-orchestrator`; matrix data file and its schema check; target catalog extension in `ax-installer`; Claude Code export, import, validate; ownership table; `ax agent sync` with dry run and diff; `ax vendor list/detect/capabilities/validate` | AO-2-01 to AO-2-05 (configuration half), AO-2-07 to AO-2-10, AO-2-12 | 2 |
+| 4 | Run records, state machine and local execution | Run tables; sixteen-state machine; local worker; Claude Code headless execution behind the adapter; timeout and kill; log stream; worktree per run; mock runtime for tests; `ax agent run`, `ax run list/show/logs/cancel/retry` | AO-4-01 to AO-4-04, AO-4-08 to AO-4-11, AO-2-05 (runtime half), AO-2-11 | 3 |
+| 5 | Context snapshot and replay | Agent inputs into the existing preflight and builder; sealed manifest per run; redaction; `ax run replay`; snapshot export | AO-5-01 to AO-5-09 | 4 |
+| 6 | Time scheduler | Schedule entity; cron, interval, one-shot, startup, manual; timezone and daylight saving; overlap and missed-run policies; queue, claim, lease, fencing; recovery; scheduler loop in `ax server run`; `ax schedule ...` | AO-3-01, AO-3-02, AO-3-05 to AO-3-13, AO-3-17, AO-3-18 | 4 |
+| 7 | Budget scopes and reservations | Scoped budgets; reservation ledger; policies; billing kinds; reports | AO-7-01 to AO-7-09 | 4 |
+| 8 | Permissions, approvals, kill switch, audit | Scopes for the new operations; grants for deploy and push; approval state; kill switch; audit rows; leak tests | AO-8-01 to AO-8-09 | 4 |
+| 9 | Event table and event triggers | Envelope table; sources (Git, file, spec, plan, memory, run, webhook); deduplication; loop protection | AO-3-03, AO-3-04, AO-3-10, AO-3-16 | 6 |
+| 10 | Replication and remote workers | New datasets in protocol 3; received definitions pending review; Primary-only scheduling; worker registration and claim over HTTP; `ax worker list/status` | AO-1-10, AO-3-14, AO-3-15, AO-4-05 to AO-4-07 | 6, 8 |
+| 11 | Workflows | Entity, validation, engine, approval node, resume; `ax workflow ...`; the request's example with mock runtimes | AO-6-01 to AO-6-10 | 6, 7, 8 |
+| 12 | Remote MCP and local MCP tools | Tools over the service functions; parity test with CLI JSON | AO-9-02 to AO-9-05 | 2 to 11, as each lands |
+| 13 | Admin pages | Agents, Schedules, Workflows, Runs, Workers, Vendors in `ax-admin` | AO-10-01 to AO-10-07 | 12 |
+| 14 | Further vendor adapters | One slice per vendor, each starting with a verified format | AO-2-04, AO-2-06 | 3, 4 |
+| 15 | Templates and the Website Maintainer | Fifteen templates; reference agent with schedule and triggers | AO-12-01 to AO-12-04 | 9, 11 |
+| 16 | Retention and history | Stored items per run, links, retention | AO-11-01 to AO-11-03 | 4, 5 |
+| 17 | Failure and distributed tests, documentation pass | The failure list; remaining guides | AO-13-01 to AO-13-05, AO-14-01, AO-14-02 | all |
+| 18 | Independent audit | Fresh-context verification and the final report | AO-15-01, AO-15-02 | all |
+
+Slices 1 to 6 give the first complete path: define an agent, export it to Claude Code, run it headless with Ax context, see the result, replay it, and schedule it. Slices 7 and 8 must land before `orchestration.enabled` is documented as usable for unattended runs.
+
+## Checkpoint
+
+| Date | State |
+|---|---|
+| 2026-11-29 | Phase 0 done: architecture read, request stored, master spec and this plan written as drafts. Nothing implemented. Waiting for the owner's decisions listed in the spec. |
+| 2026-11-29 | Master spec approved by the owner (revision 2 in Ax). `SPEC-1.md` written as a draft for slice 1, with one proposed revision to D3 (R1). Nothing implemented. Waiting for approval of `SPEC-1.md`. |
+
+To resume in a new session: read `SPEC.md`, then this table, then the newest `EVIDENCE-<n>.md`.
