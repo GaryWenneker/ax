@@ -1,6 +1,6 @@
 # SPEC: Slice F of the remaining settings (plugins), and what becomes of slice G (sharing)
 
-Status: **draft, not approved.** Detail of slice F of `SPEC.md` in this folder. Reading the code changed the approved scope for both Plugins and Sharing; the changes are listed first and need the owner's word.
+Status: **approved by the owner on 2026-11-29 ("Yes"), with both changes as proposed:** plugins are a read-only list, and no Sharing section is built (slice G is dropped). Detail of slice F of `SPEC.md` in this folder.
 
 ## What exists today
 

@@ -131,7 +131,10 @@ pub async fn tool(
     audit: &mut Vec<Audit>,
 ) -> Result<Value, String> {
     let arguments = args.as_object().ok_or("Tool arguments must be an object")?;
-    if let Some(extra) = arguments.keys().find(|key| key.as_str() != "action") {
+    if let Some(extra) = arguments
+        .keys()
+        .find(|key| !matches!(key.as_str(), "action" | "session"))
+    {
         return Err(format!(
             "unknown argument {extra:?}: the export folder comes from the project's configuration"
         ));

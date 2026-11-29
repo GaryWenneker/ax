@@ -858,6 +858,7 @@ dependencies = [
  "ax-memory",
  "ax-neural",
  "ax-pi",
+ "ax-plugins",
  "ax-policy",
  "ax-reasoning",
  "ax-remote",

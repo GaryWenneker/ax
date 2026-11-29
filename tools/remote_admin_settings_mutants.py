@@ -164,7 +164,7 @@ MUTANTS = [
     ("E: any credential exports the knowledge", SERVER, "    client.is_none() && admin\n", "    client.is_none()\n", E_REMOTE, "."),
     ("E: a refused export is not recorded", SERVER, '                    "knowledge.denied",', '                    "knowledge.checked",', E_REMOTE, "."),
     ("E: an export is not recorded", EXPORT, 'event: "knowledge.exported",', 'event: "knowledge.checked",', E_REMOTE, "."),
-    ("E: a call may carry more than an action", EXPORT, 'arguments.keys().find(|key| key.as_str() != "action")', "arguments.keys().find(|_| false)", E_REMOTE, "."),
+    ("E: a call may carry more than an action", EXPORT, '        .find(|key| !matches!(key.as_str(), "action" | "session"))', "        .find(|_| false)", E_REMOTE, "."),
     ("E: an export goes ahead with a folder outside the project", EXPORT, "            checked_dir(&config, root)?;\n", "", E_REMOTE, "."),
     ("E: the neural status is offered to every credential", SERVER, 'const CONTEXT_TOOLS: &[&str] = &[', 'const CONTEXT_TOOLS: &[&str] = &[\n    "ax_neural_status",', E_REMOTE, "."),
     ("E: two exports of one project run at once", EXPORT, ".insert(project.to_string())\n", ".insert(project.to_string())\n            .max(true)\n", E_LIB, "."),

@@ -709,6 +709,34 @@ fn knowledge_export_allowed(
     client.is_none() && admin
 }
 
+/// Who may use `ax_plugins`: a credential with the project admin grant.
+fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {
+    client.is_none() && admin
+}
+
+/// Runs `ax_plugins`: reads the plugin folders of the project and the trust
+/// store of this machine. It changes nothing.
+async fn plugins_call(id: Option<Value>, project: &Project, args: Value) -> Response {
+    let root = project.root.clone();
+    let Ok(result) =
+        tokio::task::spawn_blocking(move || super::plugins::tool(&root, &args)).await
+    else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Plugins unavailable");
+    };
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
 /// One audit row for `ax_knowledge_export`. Best effort: the answer stands
 /// without its row.
 async fn knowledge_audit(
@@ -988,6 +1016,8 @@ fn client_tool_permitted(
         "ax_replication" => return true,
         // Decided by `knowledge_export_allowed`.
         "ax_knowledge_export" => return true,
+        // Decided by `plugins_allowed`.
+        "ax_plugins" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -1248,6 +1278,21 @@ async fn post(
             }
             return api_keys_call(&state, request.id, &principal, client.as_ref(), caller, args)
                 .await;
+        }
+        if name == "ax_plugins" {
+            if !plugins_allowed(client.as_ref(), admin) {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return plugins_call(request.id, &project, args).await;
         }
         if name == "ax_knowledge_export" {
             if !knowledge_export_allowed(client.as_ref(), admin) {
@@ -1620,12 +1665,19 @@ async fn post(
             if knowledge_export_allowed(client.as_ref(), admin) {
                 tools.push(super::knowledge_export::definition());
             }
+            if plugins_allowed(client.as_ref(), admin) {
+                tools.push(super::plugins::definition());
+            }
             for tool in tools {
                 let name = tool["name"].as_str().unwrap_or("").to_owned();
                 let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
                     || matches!(
                         name.as_str(),
-                        "ax_access" | "ax_api_keys" | "ax_replication" | "ax_knowledge_export"
+                        "ax_access"
+                            | "ax_api_keys"
+                            | "ax_replication"
+                            | "ax_knowledge_export"
+                            | "ax_plugins"
                     );
                 let requires_write = WRITE_TOOLS.contains(&name.as_str())
                     || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
