@@ -128,9 +128,9 @@ test('a phone toolbar sliding in or out does not rebuild the grid', () => {
   assert.equal(stableHeight(844, 390, prev), 390);
 });
 
-test('the waves move at the deck’s speed in small, even steps and never jump', () => {
-  assert.equal(SPEED, 1, 'as fast as the deck');
-  // One 60 Hz frame moves the clock a fraction of the deck's step.
+test('the waves move at the deck speed in small, even steps and never jump', () => {
+  assert.equal(SPEED, 1, 'as fast as the deck, on desktop and phones');
+  // One 60 Hz frame moves the clock one deck step.
   assert.ok(Math.abs(advance(8, 1000 / 60, false) - (8 + SPEED / 60)) < 1e-12);
   // Reduced motion: half of that again.
   assert.ok(Math.abs(advance(8, 1000 / 60, true) - (8 + (SPEED * REDUCED_SPEED) / 60)) < 1e-12);
