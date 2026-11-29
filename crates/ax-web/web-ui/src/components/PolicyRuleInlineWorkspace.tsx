@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { fetchPolicyRule, savePolicyRule } from '../policyApi';
 import PolicyBodyCard from './PolicyBodyCard';
 import ModalShell from './ModalShell';
@@ -13,6 +13,7 @@ import { POLICY_SCOPES, type RuleFrontmatter } from '../policyTypes';
 import { SKILL_GROUPS, resolveSkillGroup } from '../skillGroups';
 import SettingsSelect from './ui/SettingsSelect';
 import { cleanPolicyList } from '../lib/policyList';
+import { usePolicyDoc } from '../hooks/usePolicyDoc';
 
 interface Props {
   ruleId: string;
@@ -41,86 +42,39 @@ function normalizeRuleFm(fm: RuleFrontmatter): RuleFrontmatter {
   };
 }
 
-function editorSnapshot(fm: unknown, body: string, ...lists: string[][]): string {
-  return JSON.stringify([fm, body, ...lists]);
-}
+const ruleLists = (fm: RuleFrontmatter) => [fm.globs, fm.triggers, fm.tags];
 
 export default function PolicyRuleInlineWorkspace({ ruleId, origin, projectId, onClose, onSaved, openProperties = false, propertiesTick = 0, onDirtyChange }: Props) {
-  const [fm, setFm] = useState<RuleFrontmatter | null>(null);
-  const [body, setBody] = useState('');
-  /** Bumped after each save so the links, which come from the saved body, load again. */
-  const [savedTick, setSavedTick] = useState(0);
-  const links = useItemLinks('rule', ruleId, origin, body, savedTick);
-  const [globs, setGlobs] = useState<string[]>([]);
-  const [triggers, setTriggers] = useState<string[]>([]);
-  const [tags, setTags] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const doc = usePolicyDoc({
+    itemId: ruleId,
+    origin,
+    projectId,
+    load: () => fetchPolicyRule(ruleId, { origin, projectId }),
+    normalize: normalizeRuleFm,
+    listsOf: ruleLists,
+    onSaved,
+    onDirtyChange,
+  });
+  const { fm, setFm, body, setBody, loading, saving, error, reveal } = doc;
+  const [globs = [], triggers = [], tags = []] = doc.lists;
+  const setGlobs = (v: string[]) => doc.setList(0, v);
+  const setTriggers = (v: string[]) => doc.setList(1, v);
+  const setTags = (v: string[]) => doc.setList(2, v);
+  const links = useItemLinks('rule', ruleId, origin, body, doc.savedTick);
   const [propsOpen, setPropsOpen] = useState(openProperties);
-  /** Reveal content when switching rows; first open uses the blade slide-in only. */
-  const [reveal, setReveal] = useState(false);
-  const prevRuleIdRef = useRef<string | null>(null);
-  /** Snapshot of the editor right after load or save; differs once there are unsaved edits. */
-  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
-  const currentSnapshot = fm ? editorSnapshot(fm, body, globs, triggers, tags) : null;
-  const dirty = savedSnapshot !== null && currentSnapshot !== null && currentSnapshot !== savedSnapshot;
-  useEffect(() => {
-    onDirtyChange?.(dirty);
-  }, [dirty, onDirtyChange]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const switching = prevRuleIdRef.current !== null && prevRuleIdRef.current !== ruleId;
-    prevRuleIdRef.current = ruleId;
-    setReveal(switching);
-    setLoading(true);
-    setError('');
-    setFm(null);
-    setBody('');
-    setSavedSnapshot(null);
-    fetchPolicyRule(ruleId, { origin, projectId })
-      .then((doc) => {
-        if (cancelled) return;
-        const normalized = normalizeRuleFm(doc.frontmatter);
-        setFm(normalized);
-        setBody(doc.body);
-        setGlobs(normalized.globs);
-        setTriggers(normalized.triggers);
-        setTags(normalized.tags);
-        setSavedSnapshot(editorSnapshot(normalized, doc.body, normalized.globs, normalized.triggers, normalized.tags));
-      })
-      .catch((e: Error) => {
-        if (!cancelled) setError(e.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [ruleId, origin, projectId]);
 
   useEffect(() => {
     if (openProperties) setPropsOpen(true);
   }, [openProperties, ruleId, propertiesTick]);
 
-  async function save() {
-    if (!fm) return;
-    const snapshotAtSave = currentSnapshot;
-    setSaving(true);
-    setError('');
-    try {
+  function save() {
+    return doc.save(async (fm) => {
       const savedTags = cleanPolicyList(tags);
-      if (savedTags.length === 0) {
-        setError('At least one tag is required so rules can be filtered in the list.');
-        return;
-      }
+      if (savedTags.length === 0) return 'At least one tag is required so rules can be filtered in the list.';
       const savedGlobs = cleanPolicyList(globs);
       const savedTriggers = cleanPolicyList(triggers);
       if (!fm.alwaysApply && savedGlobs.length === 0 && savedTriggers.length === 0) {
-        setError('Turn on Always apply, or set at least one glob or trigger — otherwise the rule never matches.');
-        return;
+        return 'Turn on Always apply, or set at least one glob or trigger — otherwise the rule never matches.';
       }
       const frontmatter: RuleFrontmatter = {
         ...fm,
@@ -131,14 +85,7 @@ export default function PolicyRuleInlineWorkspace({ ruleId, origin, projectId, o
         tags: savedTags,
       };
       await savePolicyRule(ruleId, frontmatter, body, { origin, projectId });
-      setSavedSnapshot(snapshotAtSave);
-      setSavedTick((t) => t + 1);
-      onSaved?.();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Save failed');
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   return (
@@ -155,23 +102,7 @@ export default function PolicyRuleInlineWorkspace({ ruleId, origin, projectId, o
           <PolicyRevisionHistory
             kind="rule"
             itemId={ruleId}
-            onRestored={() => {
-              setLoading(true);
-              fetchPolicyRule(ruleId, { origin, projectId })
-                .then((doc) => {
-                  const normalized = normalizeRuleFm(doc.frontmatter);
-                  setFm(normalized);
-                  setBody(doc.body);
-                  setGlobs(normalized.globs);
-                  setTriggers(normalized.triggers);
-                  setTags(normalized.tags);
-                  setSavedSnapshot(editorSnapshot(normalized, doc.body, normalized.globs, normalized.triggers, normalized.tags));
-                  setSavedTick((t) => t + 1);
-                  onSaved?.();
-                })
-                .catch((e: Error) => setError(e.message))
-                .finally(() => setLoading(false));
-            }}
+            onRestored={doc.reload}
           />
           )}
           <button type="button" className="btn primary" disabled={saving || loading || !fm} onClick={() => void save()}>

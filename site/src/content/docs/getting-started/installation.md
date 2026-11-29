@@ -42,9 +42,9 @@ The installer picks the binary for the system and CPU and puts it in `/usr/local
 To run it in the cloud without installing anything locally, deploy it as a hosted remote MCP server for one repository:
 
 <div class="ax-deploy-row">
-<a class="ax-deploy" data-provider="azure" href="https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgetax.wenneker.io%2Fdeploy%2Fazure-slim-server.json" target="_blank" rel="noopener noreferrer">Deploy to Azure</a>
+<a class="ax-deploy" data-provider="azure" href="https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgetax.wenneker.io%2Fdeploy%2Fazure%2Fcontainer-apps%2Fazuredeploy.json" target="_blank" rel="noopener noreferrer">Deploy to Azure</a>
 <a class="ax-deploy" data-provider="render" href="https://render.com/deploy?repo=https://github.com/GaryWenneker/ax" target="_blank" rel="noopener noreferrer">Deploy to Render</a>
-<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3Alatest-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
+<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3A10.1.2-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
 </div>
 
 See [Deploy to the cloud](/guides/headless-ax/#deploy-to-the-cloud) for what each button creates and the API key it needs, and [Headless ax](/guides/headless-ax/) for options, container images, an Azure job that indexes once, and Vercel Sandbox.
@@ -288,6 +288,8 @@ From v10.1.1, releases ship two headless ax binaries for Linux (x64 and arm64) a
 | Full ax: macOS | x64 (Intel), arm64 (Apple Silicon) | shell installer (`install.sh`), Homebrew or GitHub Releases |
 | Full ax: Linux | x64, arm64 | shell installer (`install.sh`) or GitHub Releases |
 | Full ax: WSL2 | x64, arm64 | **Use the Linux installer** inside WSL — `curl -fsSL https://getax.wenneker.io/install.sh \| sh` |
+
+The headless ax binaries for Linux are static and run on any distribution. The full ax and `ax-admin` for Linux use the system C library and need glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and later, and the default WSL2 distributions. Releases up to v10.1.3 needed glibc 2.43 for the full ax, which only very new distributions have; install v10.1.4 or later.
 
 WSL2 notes:
 

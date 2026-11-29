@@ -1,0 +1,17 @@
+# Volume for the ax headless remote MCP server (ax-mcp): checkout, SQLite index and user
+# state. Use a block storage class (ReadWriteOnce). NFS/SMB-backed classes (Azure Files,
+# EFS, Filestore) are not safe for SQLite WAL. storageClassName is unset, so the cluster
+# default class is used. https://getax.wenneker.io/deploy/
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ax-mcp-data
+  labels:
+    app.kubernetes.io/name: ax-mcp
+    app.kubernetes.io/part-of: ax
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi

@@ -1,0 +1,219 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "17715366815666480124"
+    },
+    "description": "ax remote MCP server on Azure Container Apps: one replica, HTTPS ingress, no volume (state rebuilt at start). Generated from main.bicep; https://getax.wenneker.io/deploy/"
+  },
+  "parameters": {
+    "name": {
+      "type": "string",
+      "defaultValue": "ax-mcp",
+      "minLength": 2,
+      "maxLength": 26,
+      "metadata": {
+        "description": "Name of the Container App; also the prefix of the environment and the workspace."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Azure region. Defaults to the resource group's region."
+      }
+    },
+    "axVersion": {
+      "type": "string",
+      "defaultValue": "10.1.2",
+      "metadata": {
+        "description": "Published ax release; the image is ghcr.io/garywenneker/ax-slim:<axVersion>-server."
+      }
+    },
+    "repoUrl": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Git URL of the repository to serve. May carry a read token for a private repository."
+      }
+    },
+    "apiKey": {
+      "type": "securestring",
+      "minLength": 32,
+      "metadata": {
+        "description": "Bearer key clients send: at least 32 characters of letters, digits and ._~+/=- (openssl rand -hex 32)."
+      }
+    },
+    "apiKeyWrite": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Let the key write memories and policy. Off: read-only context."
+      }
+    },
+    "projectId": {
+      "type": "string",
+      "defaultValue": "project",
+      "metadata": {
+        "description": "Project ID in the MCP URL: <origin>/projects/<projectId>/mcp."
+      }
+    },
+    "repoRef": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Branch or tag to check out. Empty: the default branch."
+      }
+    },
+    "internalOnly": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep the environment inside a VNet: no public endpoint. Needs infrastructureSubnetId."
+      }
+    },
+    "infrastructureSubnetId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Subnet for a VNet-internal environment (only used when internalOnly is true): at least /27, delegated to Microsoft.App/environments."
+      }
+    }
+  },
+  "variables": {
+    "image": "[format('ghcr.io/garywenneker/ax-slim:{0}-server', parameters('axVersion'))]",
+    "optionalEnv": "[if(empty(parameters('repoRef')), createArray(), createArray(createObject('name', 'AX_REPO_REF', 'value', parameters('repoRef'))))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces",
+      "apiVersion": "2023-09-01",
+      "name": "[format('{0}-logs', parameters('name'))]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "name": "PerGB2018"
+        },
+        "retentionInDays": 30
+      }
+    },
+    {
+      "type": "Microsoft.App/managedEnvironments",
+      "apiVersion": "2024-03-01",
+      "name": "[format('{0}-env', parameters('name'))]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "appLogsConfiguration": {
+          "destination": "log-analytics",
+          "logAnalyticsConfiguration": {
+            "customerId": "[reference(resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', parameters('name'))), '2023-09-01').customerId]",
+            "sharedKey": "[listKeys(resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', parameters('name'))), '2023-09-01').primarySharedKey]"
+          }
+        },
+        "workloadProfiles": [
+          {
+            "name": "Consumption",
+            "workloadProfileType": "Consumption"
+          }
+        ],
+        "vnetConfiguration": "[if(parameters('internalOnly'), createObject('internal', true(), 'infrastructureSubnetId', parameters('infrastructureSubnetId')), null())]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', parameters('name')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2024-03-01",
+      "name": "[parameters('name')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "environmentId": "[resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name')))]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": true,
+            "targetPort": 8080,
+            "transport": "auto",
+            "allowInsecure": false
+          },
+          "secrets": [
+            {
+              "name": "ax-api-key",
+              "value": "[parameters('apiKey')]"
+            },
+            {
+              "name": "ax-repo-url",
+              "value": "[parameters('repoUrl')]"
+            }
+          ]
+        },
+        "template": {
+          "terminationGracePeriodSeconds": 30,
+          "containers": [
+            {
+              "name": "ax",
+              "image": "[variables('image')]",
+              "resources": {
+                "cpu": "[json('0.5')]",
+                "memory": "1Gi"
+              },
+              "env": "[concat(createArray(createObject('name', 'AX_API_KEY', 'secretRef', 'ax-api-key'), createObject('name', 'AX_REPO_URL', 'secretRef', 'ax-repo-url'), createObject('name', 'AX_API_KEY_WRITE', 'value', if(parameters('apiKeyWrite'), '1', '0')), createObject('name', 'AX_PROJECT_ID', 'value', parameters('projectId')), createObject('name', 'PORT', 'value', '8080')), variables('optionalEnv'))]",
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/health",
+                    "port": 8080
+                  },
+                  "periodSeconds": 90,
+                  "failureThreshold": 10,
+                  "timeoutSeconds": 5
+                },
+                {
+                  "type": "Liveness",
+                  "httpGet": {
+                    "path": "/health",
+                    "port": 8080
+                  },
+                  "periodSeconds": 30,
+                  "failureThreshold": 3,
+                  "timeoutSeconds": 5
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/health",
+                    "port": 8080
+                  },
+                  "periodSeconds": 10,
+                  "failureThreshold": 3,
+                  "timeoutSeconds": 5
+                }
+              ]
+            }
+          ],
+          "scale": {
+            "minReplicas": 1,
+            "maxReplicas": 1
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.App/managedEnvironments', format('{0}-env', parameters('name')))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "mcpUrl": {
+      "type": "string",
+      "metadata": {
+        "description": "MCP endpoint; send Authorization: Bearer <apiKey>."
+      },
+      "value": "[format('https://{0}/projects/{1}/mcp', reference(resourceId('Microsoft.App/containerApps', parameters('name')), '2024-03-01').configuration.ingress.fqdn, parameters('projectId'))]"
+    }
+  }
+}

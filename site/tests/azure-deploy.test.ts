@@ -16,6 +16,7 @@ const docs = join(site, 'src', 'content', 'docs');
 const guide = read(docs, 'guides', 'headless-ax.md');
 const installation = read(docs, 'getting-started', 'installation.md');
 const byId = Object.fromEntries(cloudDeploys.map((d) => [d.id, d]));
+const pinned = `ghcr.io/garywenneker/ax-slim:${JSON.parse(read(repo, 'deploy', 'registry', 'registry.json')).axVersion}-server`;
 
 function generate(latest: string) {
 	const dir = mkdtempSync(join(tmpdir(), 'ax-azure-'));
@@ -67,14 +68,14 @@ test('server template runs the server image behind HTTPS ingress with secrets fo
 	for (const cpu of server.parameters.cpu.allowedValues) assert.ok(server.variables.memoryForCpu[cpu], cpu);
 });
 
-test('Render blueprint and Koyeb link use the server image without a command override', () => {
+test('Render blueprint and Koyeb link use the pinned server image without a command override', () => {
 	const blueprint = read(repo, 'render.yaml');
-	assert.match(blueprint, /url: ghcr\.io\/garywenneker\/ax-slim:latest-server/);
+	assert.ok(blueprint.includes(`url: ${pinned}\n`), 'render.yaml pins the registry version');
 	assert.match(blueprint, /key: AX_API_KEY\n\s+generateValue: true/);
 	assert.match(blueprint, /key: AX_REPO_URL\n\s+sync: false/);
 	assert.doesNotMatch(blueprint, /dockerCommand/);
 	const koyeb = new URL(byId.koyeb.url);
-	assert.equal(koyeb.searchParams.get('image'), 'ghcr.io/garywenneker/ax-slim:latest-server');
+	assert.equal(koyeb.searchParams.get('image'), pinned);
 	assert.equal(koyeb.searchParams.get('command'), null);
 	assert.equal(koyeb.searchParams.get('ports'), '8080;http;/');
 	assert.ok((koyeb.searchParams.get('env[AX_API_KEY]') ?? '').length < 32, 'placeholder key must be rejected');
@@ -95,6 +96,7 @@ test('homepage shows the server deploy buttons', () => {
 	const home = read(site, 'src', 'components', 'MinimalHome.astro');
 	const component = read(site, 'src', 'components', 'CloudDeploy.astro');
 	assert.match(home, /<MinimalDownload \/>\s*<CloudDeploy \/>/);
-	assert.match(component, /cloudDeploys\.filter\(\(d\) => d\.kind === 'MCP server'\)/);
-	assert.match(component, /#deploy-to-the-cloud/);
+	assert.match(component, /cloudDeploys\.filter\(\(d\) => d\.kind === 'MCP server' && d\.featured\)/);
+	assert.match(component, /'\/deploy\/'/);
+	assert.deepEqual(cloudDeploys.filter((d) => d.featured).map((d) => d.id), ['azure-server', 'render', 'koyeb']);
 });

@@ -349,6 +349,81 @@ pub async fn pricing_status() -> Result<PricingStatus, String> {
     })
 }
 
+/// Cursor models OpenRouter does not list: id, display name, context length.
+/// Their rates come from the Savings price table, so the Prices page and the
+/// Savings page always quote the same numbers.
+const BUILTIN_CATALOG_MODELS: &[(&str, &str, i64)] = &[
+    ("cursor/composer-2.5", "Composer 2.5", 200_000),
+    ("cursor/composer-2.5-fast", "Composer 2.5 Fast", 200_000),
+];
+
+/// Catalog rows for the models in [`BUILTIN_CATALOG_MODELS`], priced the way
+/// Savings prices them: a pricing.toml override (source `user`), else the
+/// built-in table (source `builtin`). The date is empty: built-in rates ship
+/// with ax and have no snapshot date.
+pub fn builtin_catalog_rows() -> Vec<PricingCatalogRow> {
+    builtin_catalog_rows_with(crate::pricing::price_for_model_with_source)
+}
+
+fn builtin_catalog_rows_with(
+    price: impl Fn(&str) -> (crate::pricing::ModelPricing, String),
+) -> Vec<PricingCatalogRow> {
+    BUILTIN_CATALOG_MODELS
+        .iter()
+        .map(|(model_id, display_name, context_length)| {
+            let (rate, source) = price(model_id);
+            PricingCatalogRow {
+                date: String::new(),
+                source: if source == "default" {
+                    "builtin".to_string()
+                } else {
+                    source
+                },
+                model_id: (*model_id).to_string(),
+                display_name: Some((*display_name).to_string()),
+                provider: Some("cursor".to_string()),
+                input_per_mtok: rate.input_per_mtok,
+                output_per_mtok: rate.output_per_mtok,
+                cache_read_per_mtok: rate.cache_read_per_mtok,
+                blended_3_to_1: None,
+                context_length: Some(*context_length),
+                intelligence: None,
+                coding: None,
+                agentic: None,
+            }
+        })
+        .collect()
+}
+
+/// The catalog the Prices page lists for `source`: the OpenRouter catalog (the
+/// default) also lists the built-in Cursor rows it lacks; other sources are
+/// returned as they are.
+pub fn catalog_with_builtin_rows(
+    source: Option<&str>,
+    rows: Vec<PricingCatalogRow>,
+) -> Vec<PricingCatalogRow> {
+    if source.unwrap_or(SOURCE_OPENROUTER) == SOURCE_OPENROUTER {
+        merge_builtin_catalog_rows(rows, builtin_catalog_rows())
+    } else {
+        rows
+    }
+}
+
+/// Appends `builtin` rows whose model id (case-insensitive) is not in `rows`.
+pub fn merge_builtin_catalog_rows(
+    mut rows: Vec<PricingCatalogRow>,
+    builtin: Vec<PricingCatalogRow>,
+) -> Vec<PricingCatalogRow> {
+    let ids: std::collections::HashSet<String> =
+        rows.iter().map(|r| r.model_id.to_lowercase()).collect();
+    rows.extend(
+        builtin
+            .into_iter()
+            .filter(|r| !ids.contains(&r.model_id.to_lowercase())),
+    );
+    rows
+}
+
 pub async fn list_latest_prices(source: Option<&str>) -> Result<Vec<PricingCatalogRow>, String> {
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     let source = source.unwrap_or(SOURCE_OPENROUTER);
@@ -654,6 +729,99 @@ pub async fn lookup_price_as_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn catalog_row(model_id: &str) -> PricingCatalogRow {
+        PricingCatalogRow {
+            date: "2026-11-01".into(),
+            source: SOURCE_OPENROUTER.into(),
+            model_id: model_id.into(),
+            display_name: None,
+            provider: None,
+            input_per_mtok: 1.0,
+            output_per_mtok: 2.0,
+            cache_read_per_mtok: None,
+            blended_3_to_1: None,
+            context_length: None,
+            intelligence: None,
+            coding: None,
+            agentic: None,
+        }
+    }
+
+    #[test]
+    fn builtin_catalog_rows_use_the_savings_default_rates() {
+        let rows = builtin_catalog_rows_with(|m| {
+            (
+                crate::pricing::builtin_rate(m).expect("a default rate"),
+                "default".to_string(),
+            )
+        });
+        let ids: Vec<&str> = rows.iter().map(|r| r.model_id.as_str()).collect();
+        assert_eq!(ids, ["cursor/composer-2.5", "cursor/composer-2.5-fast"]);
+        let composer = crate::pricing::builtin_rate("composer").expect("composer default");
+        for row in &rows {
+            assert_eq!(row.source, "builtin");
+            assert_eq!(row.provider.as_deref(), Some("cursor"));
+            assert_eq!(row.input_per_mtok, composer.input_per_mtok);
+            assert_eq!(row.output_per_mtok, composer.output_per_mtok);
+            assert_eq!(row.context_length, Some(200_000));
+        }
+    }
+
+    #[test]
+    fn builtin_catalog_rows_follow_a_user_override() {
+        let rows = builtin_catalog_rows_with(|_| {
+            (
+                crate::pricing::ModelPricing::rates(0.5, 4.0),
+                "user".to_string(),
+            )
+        });
+        assert!(rows.iter().all(|r| r.source == "user"));
+        assert!(rows
+            .iter()
+            .all(|r| r.input_per_mtok == 0.5 && r.output_per_mtok == 4.0));
+    }
+
+    #[test]
+    fn only_the_openrouter_catalog_gets_the_builtin_rows() {
+        let with = catalog_with_builtin_rows(None, vec![catalog_row("openai/gpt-4o")]);
+        assert!(with.iter().any(|r| r.model_id == "cursor/composer-2.5"));
+        let with = catalog_with_builtin_rows(Some(SOURCE_OPENROUTER), Vec::new());
+        assert_eq!(with.len(), 2);
+        let other = catalog_with_builtin_rows(Some("artificial_analysis"), Vec::new());
+        assert!(other.is_empty());
+    }
+
+    #[test]
+    fn merging_builtin_rows_keeps_a_catalog_row_with_the_same_id() {
+        let builtin = vec![
+            PricingCatalogRow {
+                source: "builtin".into(),
+                ..catalog_row("cursor/composer-2.5")
+            },
+            PricingCatalogRow {
+                source: "builtin".into(),
+                ..catalog_row("cursor/composer-2.5-fast")
+            },
+        ];
+        let merged = merge_builtin_catalog_rows(
+            vec![
+                catalog_row("Cursor/Composer-2.5"),
+                catalog_row("openai/gpt-4o"),
+            ],
+            builtin,
+        );
+        let ids: Vec<&str> = merged.iter().map(|r| r.model_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "Cursor/Composer-2.5",
+                "openai/gpt-4o",
+                "cursor/composer-2.5-fast"
+            ]
+        );
+        assert_eq!(merged[0].source, SOURCE_OPENROUTER);
+    }
     use crate::pricing_fetch::{parse_openrouter_models, SOURCE_ARTIFICIAL_ANALYSIS};
     use serde_json::json;
 

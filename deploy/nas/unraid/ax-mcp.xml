@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Unraid Docker template for the ax headless remote MCP server (one git repository, plain HTTP
+  on port 8080; put a reverse proxy with HTTPS in front). Copy to
+  /boot/config/plugins/dockerMan/templates-user/my-ax-mcp.xml, then Docker > Add Container >
+  Template: ax-mcp. Before the first start create the appdata folder for uid 10001:
+    mkdir -p /mnt/user/appdata/ax-mcp && chown 10001:10001 /mnt/user/appdata/ax-mcp
+  Deployment Center: https://getax.wenneker.io/deploy/
+-->
+<Container version="2">
+  <Name>ax-mcp</Name>
+  <!-- The ax release this file was published with (deploy/scripts/set-version.mjs). -->
+  <Repository>ghcr.io/garywenneker/ax-slim:10.1.2-server</Repository>
+  <Registry>https://github.com/GaryWenneker/ax/pkgs/container/ax-slim</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/GaryWenneker/ax/issues</Support>
+  <Project>https://getax.wenneker.io/</Project>
+  <Overview>ax headless remote MCP server: clones one git repository, indexes it and serves code context to coding agents at AX_PUBLIC_URL/projects/project/mcp with "Authorization: Bearer AX_API_KEY". Plain HTTP on port 8080: publish it through a reverse proxy with HTTPS (for example Nginx Proxy Manager, SWAG or Tailscale Serve) and set AX_PUBLIC_URL to that https:// address. Keep appdata on a pool disk, not on an SMB or NFS mount. Run one container per repository. Deployment Center: https://getax.wenneker.io/deploy/</Overview>
+  <Category>Productivity: Tools: Network:Web</Category>
+  <WebUI/>
+  <TemplateURL>https://raw.githubusercontent.com/GaryWenneker/ax/main/deploy/nas/unraid/ax-mcp.xml</TemplateURL>
+  <Icon>https://getax.wenneker.io/logo.png</Icon>
+  <ExtraParams>--cap-drop ALL --security-opt no-new-privileges --stop-timeout 30</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>A reverse proxy with HTTPS in front of port 8080, and an appdata folder owned by uid 10001 (chown 10001:10001 /mnt/user/appdata/ax-mcp).</Requires>
+  <Config Name="HTTP port" Target="8080" Default="8080" Mode="tcp" Description="Port of the MCP server (plain HTTP). Point the reverse proxy here; do not forward it to the internet without HTTPS." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Data" Target="/home/ax" Default="/mnt/user/appdata/ax-mcp" Mode="rw" Description="Checkout, index and user state. Must be owned by uid 10001 and live on a pool disk (a cache-only share or /mnt/cache/appdata/ax-mcp): SQLite's WAL is not safe on a network filesystem." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ax-mcp</Config>
+  <Config Name="AX_WORKDIR" Target="AX_WORKDIR" Default="/home/ax/project" Mode="" Description="Where the checkout and the index live; keep it under /home/ax so they survive restarts." Type="Variable" Display="advanced" Required="true" Mask="false">/home/ax/project</Config>
+  <Config Name="AX_REPO_URL" Target="AX_REPO_URL" Default="" Mode="" Description="Git URL of the repository to serve. A private repository needs a read-only token in the URL." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="AX_API_KEY" Target="AX_API_KEY" Default="" Mode="" Description="Bearer key clients send: at least 32 characters of letters, digits and ._~+/=- (openssl rand -hex 32). The server refuses to start without it." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="AX_PUBLIC_URL" Target="AX_PUBLIC_URL" Default="" Mode="" Description="The https:// address of the reverse proxy in front of this container, without a path, for example https://ax.example.com." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="AX_API_KEY_WRITE" Target="AX_API_KEY_WRITE" Default="0" Mode="" Description="1 lets the key write memories and policy; 0 is read-only context." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+  <Config Name="AX_PROJECT_ID" Target="AX_PROJECT_ID" Default="project" Mode="" Description="Project ID in the MCP URL." Type="Variable" Display="advanced" Required="false" Mask="false">project</Config>
+</Container>

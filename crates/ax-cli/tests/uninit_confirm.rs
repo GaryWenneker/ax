@@ -68,7 +68,8 @@ fn a_hook_that_cannot_be_cleaned_keeps_the_ax_directory() {
     let home = tempfile::tempdir().unwrap();
     let hook = dir.path().join(".git/hooks/post-commit");
     std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(&hook, "#!/bin/sh\nax capture-git # ax\n").unwrap();
+    // A line ax manages, so uninit must rewrite this read-only hook.
+    std::fs::write(&hook, "#!/bin/sh\nax capture-git --limit 1 --quiet\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o444)).unwrap();
     let out = ax(dir.path(), home.path(), &["uninit", "--yes"]);
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o644)).unwrap();

@@ -1,4 +1,4 @@
-import type { PricingCatalogRow } from '../api';
+import type { PricingCatalogRow, PricingHistoryPoint } from '../api';
 
 /** Chart series colors — independent of theme accent (Mono would otherwise hide both lines). */
 export const CHART_INPUT = '#5eb8ff';
@@ -31,40 +31,6 @@ export const PROVIDER_LABELS: Record<string, string> = {
   '~z-ai': 'Z.AI (auto)',
 };
 
-/** Built-in Cursor rates from Savings defaults — OpenRouter does not list Cursor. */
-export const CURATED_CURSOR_MODELS: PricingCatalogRow[] = [
-  {
-    date: '',
-    source: 'builtin',
-    model_id: 'cursor/composer-2.5',
-    display_name: 'Composer 2.5',
-    provider: 'cursor',
-    input_per_mtok: 1.25,
-    output_per_mtok: 10,
-    cache_read_per_mtok: null,
-    blended_3_to_1: null,
-    context_length: 200000,
-    intelligence: null,
-    coding: null,
-    agentic: null,
-  },
-  {
-    date: '',
-    source: 'builtin',
-    model_id: 'cursor/composer-2.5-fast',
-    display_name: 'Composer 2.5 Fast',
-    provider: 'cursor',
-    input_per_mtok: 1.25,
-    output_per_mtok: 10,
-    cache_read_per_mtok: null,
-    blended_3_to_1: null,
-    context_length: 200000,
-    intelligence: null,
-    coding: null,
-    agentic: null,
-  },
-];
-
 export function providerLabel(slug: string): string {
   const key = slug.trim().toLowerCase();
   if (PROVIDER_LABELS[key]) return PROVIDER_LABELS[key];
@@ -85,10 +51,25 @@ export function formatContextLength(n: number | null | undefined): string {
   return Math.round(n).toLocaleString('en-US');
 }
 
-export function mergeCatalog(openrouter: PricingCatalogRow[]): PricingCatalogRow[] {
-  const ids = new Set(openrouter.map((r) => r.model_id.toLowerCase()));
-  const extra = CURATED_CURSOR_MODELS.filter((r) => !ids.has(r.model_id.toLowerCase()));
-  return extra.length ? [...openrouter, ...extra] : openrouter;
+/**
+ * Rows the server adds to the catalog from the Savings price table (source
+ * `builtin`, or `user` when pricing.toml overrides them) have no daily
+ * history. They chart as one point at `today` from the catalog row itself.
+ */
+export function builtinHistoryPoint(
+  models: PricingCatalogRow[],
+  modelId: string,
+  today: string,
+): PricingHistoryPoint | null {
+  const hit = models.find((m) => m.model_id === modelId && (m.source === 'builtin' || m.source === 'user'));
+  if (!hit) return null;
+  return {
+    date: today,
+    source: hit.source,
+    input_per_mtok: hit.input_per_mtok,
+    output_per_mtok: hit.output_per_mtok,
+    blended_3_to_1: null,
+  };
 }
 
 export function chartX(i: number, count: number, padL: number, innerW: number): number {

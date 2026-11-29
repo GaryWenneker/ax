@@ -155,21 +155,97 @@ pub fn store_chunk(root: &Path, hash: &str, bytes: &[u8]) -> Result<()> {
     if path.exists() && read_chunk(root, hash).is_ok() {
         return Ok(());
     }
+    // Check and write under one lock: two writers in this process can no
+    // longer both pass the cap check, and the folder is scanned once per
+    // BLOB_RESCAN instead of once per chunk.
+    let mut totals = BLOB_BYTES.lock().unwrap_or_else(|e| e.into_inner());
+    let size = match totals.get(&dir) {
+        Some((bytes, at)) if at.elapsed() < BLOB_RESCAN => *bytes,
+        _ => scan_blob_bytes(&dir)?,
+    };
+    let replaced = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let after = size
+        .saturating_sub(replaced)
+        .saturating_add(bytes.len() as u64);
+    ensure!(
+        after <= MAX_DATA_BYTES,
+        "replication cache capacity reached"
+    );
+    let written = atomic(&path, bytes);
+    match &written {
+        Ok(()) => {
+            totals.insert(dir, (after, std::time::Instant::now()));
+        }
+        Err(_) => {
+            totals.remove(&dir);
+        }
+    }
+    written
+}
+
+/// Bytes in each blob folder as last scanned plus what this process wrote
+/// since, with the time of that scan. Pruning drops an entry, and an entry
+/// older than [`BLOB_RESCAN`] is scanned again, so files removed by hand are
+/// noticed.
+type BlobTotals = std::collections::HashMap<PathBuf, (u64, std::time::Instant)>;
+static BLOB_BYTES: std::sync::LazyLock<std::sync::Mutex<BlobTotals>> =
+    std::sync::LazyLock::new(Default::default);
+const BLOB_RESCAN: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn scan_blob_bytes(dir: &Path) -> Result<u64> {
+    #[cfg(test)]
+    scan_counter::bump(dir);
     let mut size = 0u64;
-    for item in std::fs::read_dir(&dir)? {
+    for item in std::fs::read_dir(dir)? {
         let item = item?;
-        let m = item.file_type()?;
-        if m.is_file() {
+        if item.file_type()?.is_file() {
             size = size
                 .checked_add(item.metadata()?.len())
                 .context("cache size overflow")?;
         }
     }
-    ensure!(
-        size.saturating_add(bytes.len() as u64) <= MAX_DATA_BYTES,
-        "replication cache capacity reached"
-    );
-    atomic(&path, bytes)
+    Ok(size)
+}
+
+fn forget_blob_total(dir: &Path) {
+    BLOB_BYTES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(dir);
+}
+
+#[cfg(test)]
+mod scan_counter {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    static SCANS: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
+    pub(super) fn bump(dir: &Path) {
+        *SCANS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .entry(dir.to_path_buf())
+            .or_default() += 1;
+    }
+    pub(super) fn get(dir: &Path) -> usize {
+        SCANS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|m| m.get(dir).copied())
+            .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+fn blob_scans(dir: &Path) -> usize {
+    scan_counter::get(dir)
+}
+
+#[cfg(test)]
+fn cached_blob_bytes(dir: &Path) -> Option<u64> {
+    BLOB_BYTES.lock().unwrap().get(dir).map(|(bytes, _)| *bytes)
 }
 pub fn file_manifest(root: &Path, path: &Path) -> Result<FileManifest> {
     regular(path, MAX_DATA_BYTES)?;
@@ -343,7 +419,9 @@ pub fn prune_chunks(root: &Path) -> Result<()> {
         validate(std::slice::from_ref(&item))?;
         referenced.extend(hashes(&[item]));
     }
-    for entry in std::fs::read_dir(directory(root, "blobs")?)? {
+    let blobs = directory(root, "blobs")?;
+    forget_blob_total(&blobs);
+    for entry in std::fs::read_dir(&blobs)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
         if !valid_hash(&name) || referenced.contains(&name) || !entry.file_type()?.is_file() {
@@ -360,16 +438,20 @@ pub fn prune_chunks(root: &Path) -> Result<()> {
             std::fs::remove_file(entry.path())?;
         }
     }
+    forget_blob_total(&blobs);
     Ok(())
 }
 async fn columns(pool: &SqlitePool, table: &str) -> Result<Vec<String>> {
     ensure!(TABLES.contains(&table), "unregistered table");
-    Ok(sqlx::query(&format!("PRAGMA table_info(\"{table}\")"))
-        .fetch_all(pool)
-        .await?
-        .into_iter()
-        .map(|r| r.get("name"))
-        .collect())
+    // Safe: `table` is checked against `TABLES` above.
+    Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA table_info(\"{table}\")"
+    )))
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|r| r.get("name"))
+    .collect())
 }
 fn native_filter(table: &str) -> &'static str {
     match table {
@@ -425,9 +507,16 @@ pub async fn export(root: &Path, origin: &str, _pool: &SqlitePool) -> Result<Dat
             .map(|n| format!("\"{n}\""))
             .collect::<Vec<_>>()
             .join(",");
-        sqlx::query(&format!("INSERT OR REPLACE INTO main.\"{table}\" ({cols}) SELECT {cols} FROM native.\"{table}\" WHERE {} ORDER BY rowid", native_filter(table))).execute(&mut *tx).await?;
+        // Safe: `table` comes from `TABLES`, columns from the local schema, and the
+        // filter is a literal from `native_filter`.
+        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT OR REPLACE INTO main.\"{table}\" ({cols}) SELECT {cols} FROM native.\"{table}\" WHERE {} ORDER BY rowid", native_filter(table)))).execute(&mut *tx).await?;
     }
     sqlx::query("UPDATE schema_versions SET applied_at=0")
+        .execute(&mut *tx)
+        .await?;
+    // The snapshot is a new database with a random epoch; zero it so the
+    // same graph always exports to the same bytes.
+    sqlx::query("UPDATE index_state SET epoch='', generation=0")
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -765,10 +854,11 @@ async fn fill_attached(
             "agent_sessions",
             "agent_context_cache",
         ] {
-            sqlx::query(&format!(
+            // Safe: literal table list and a static identity column.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DELETE FROM \"{table}\" WHERE \"{}\" GLOB ?",
                 identity(table)
-            ))
+            )))
             .bind(format!("{prefix}*"))
             .execute(&mut **tx)
             .await?;
@@ -792,7 +882,9 @@ async fn fill_attached(
                 .map(|c| mapped(table, c, &prefix, community_offset))
                 .collect::<Vec<_>>()
                 .join(",");
-            sqlx::query(&format!("INSERT INTO main.\"{table}\" ({into}) SELECT {select} FROM replicated.\"{table}\" ORDER BY rowid")).execute(&mut **tx).await?;
+            // Safe: `table` comes from `TABLES`, columns from the local schema, and
+            // `prefix` embeds an origin that `validate` limits to [A-Za-z0-9_-].
+            sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO main.\"{table}\" ({into}) SELECT {select} FROM replicated.\"{table}\" ORDER BY rowid"))).execute(&mut **tx).await?;
         }
         // Candidate IDs are JSON arrays and need the same namespace as resolved edges.
         let rows: Vec<(i64, Option<String>)> =
@@ -836,7 +928,9 @@ pub async fn counts(pool: &SqlitePool) -> Result<Vec<Counts>> {
                 log_files: r.get("log_files"),
                 log_bytes: r.get("log_bytes"),
                 agent_sessions: r.get("agent_sessions"),
-                history_rows: r.get("history_rows"),
+                // A ledger created before the column existed has none yet;
+                // `project` adds it on its next run.
+                history_rows: r.try_get("history_rows").unwrap_or(0),
                 updated_at: r.get("updated_at"),
             })
             .collect(),
@@ -1199,6 +1293,47 @@ mod tests {
                 .unwrap();
         }
     }
+
+    #[tokio::test]
+    async fn counts_reads_a_ledger_made_before_history_rows_existed() {
+        let a = tempfile::tempdir().unwrap();
+        let da = db(a.path()).await;
+        sqlx::query("CREATE TABLE ax_replica_datasets (origin TEXT PRIMARY KEY,graph_digest TEXT NOT NULL,manifest_digest TEXT NOT NULL,nodes INTEGER NOT NULL,edges INTEGER NOT NULL,files INTEGER NOT NULL,source_bytes INTEGER NOT NULL,log_files INTEGER NOT NULL,log_bytes INTEGER NOT NULL,agent_sessions INTEGER NOT NULL,updated_at INTEGER NOT NULL)")
+            .execute(da.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO ax_replica_datasets VALUES ('b_1','g','m',3,2,1,10,0,0,0,5)")
+            .execute(da.pool())
+            .await
+            .unwrap();
+        let rows = counts(da.pool()).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].nodes, 3);
+        assert_eq!(rows[0].history_rows, 0);
+    }
+
+    #[test]
+    fn storing_many_chunks_scans_the_blob_folder_once() {
+        let a = tempfile::tempdir().unwrap();
+        let big = a.path().join("big.bin");
+        let bytes: Vec<u8> = (0..(CHUNK_BYTES * 4 + 10))
+            .map(|i| (i * 7 % 251) as u8)
+            .collect();
+        std::fs::write(&big, &bytes).unwrap();
+        let blobs = directory(a.path(), "blobs").unwrap();
+        let manifest = file_manifest(a.path(), &big).unwrap();
+        assert_eq!(manifest.chunks.len(), 5);
+        assert_eq!(
+            blob_scans(&blobs),
+            1,
+            "one scan per folder, then a running total"
+        );
+        let stored: u64 = std::fs::read_dir(&blobs)
+            .unwrap()
+            .map(|e| e.unwrap().metadata().unwrap().len())
+            .sum();
+        assert_eq!(cached_blob_bytes(&blobs), Some(stored));
+    }
 }
 
 /// Compare schema meaning rather than column order: upgraded databases may have
@@ -1255,41 +1390,48 @@ pub async fn table_contract(pool: &SqlitePool, table: &str) -> Result<TableContr
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
         "Invalid contract table name"
     );
-    let mut columns: Vec<_> = sqlx::query(&format!("PRAGMA table_xinfo(\"{table}\")"))
-        .fetch_all(pool)
-        .await?
-        .iter()
-        .map(|r| {
-            (
-                r.get::<String, _>("name"),
-                r.get::<String, _>("type").to_uppercase(),
-                r.get::<i64, _>("notnull"),
-                r.get::<i64, _>("pk"),
-                r.get::<i64, _>("hidden"),
-            )
-        })
-        .collect();
+    // Safe: `table` passed the [A-Za-z0-9_] check above.
+    let mut columns: Vec<_> = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA table_xinfo(\"{table}\")"
+    )))
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| {
+        (
+            r.get::<String, _>("name"),
+            r.get::<String, _>("type").to_uppercase(),
+            r.get::<i64, _>("notnull"),
+            r.get::<i64, _>("pk"),
+            r.get::<i64, _>("hidden"),
+        )
+    })
+    .collect();
     columns.sort();
-    let mut foreign_keys: Vec<_> = sqlx::query(&format!("PRAGMA foreign_key_list(\"{table}\")"))
-        .fetch_all(pool)
-        .await?
-        .iter()
-        .map(|r| {
-            (
-                r.get::<String, _>("table"),
-                r.get::<String, _>("from"),
-                r.get::<String, _>("to"),
-                r.get::<String, _>("on_update"),
-                r.get::<String, _>("on_delete"),
-                r.get::<String, _>("match"),
-            )
-        })
-        .collect();
+    let mut foreign_keys: Vec<_> = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA foreign_key_list(\"{table}\")"
+    )))
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| {
+        (
+            r.get::<String, _>("table"),
+            r.get::<String, _>("from"),
+            r.get::<String, _>("to"),
+            r.get::<String, _>("on_update"),
+            r.get::<String, _>("on_delete"),
+            r.get::<String, _>("match"),
+        )
+    })
+    .collect();
     foreign_keys.sort();
     let mut unique_indexes = Vec::new();
-    for row in sqlx::query(&format!("PRAGMA index_list(\"{table}\")"))
-        .fetch_all(pool)
-        .await?
+    for row in sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA index_list(\"{table}\")"
+    )))
+    .fetch_all(pool)
+    .await?
     {
         if row.get::<i64, _>("unique") == 0 {
             continue;
@@ -1340,7 +1482,9 @@ pub async fn validate_table_values(
         } else {
             String::new()
         };
-        let invalid:bool=sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE {null}(\"{column}\" IS NOT NULL AND typeof(\"{column}\") NOT IN ({types})))")).fetch_one(pool).await?;
+        // Safe: `table` is a registered table and `contract` is the local schema
+        // (the incoming contract must equal it); `types` is a literal.
+        let invalid:bool=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE {null}(\"{column}\" IS NOT NULL AND typeof(\"{column}\") NOT IN ({types})))"))).fetch_one(pool).await?;
         ensure!(
             !invalid,
             "Invalid replicated value type in {table}.{column}"

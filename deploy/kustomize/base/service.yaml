@@ -1,0 +1,19 @@
+# ClusterIP Service for the ax headless remote MCP server (ax-mcp): port 80 to the
+# container's 8080. Expose it through an ingress with TLS, never directly.
+# https://getax.wenneker.io/deploy/
+apiVersion: v1
+kind: Service
+metadata:
+  name: ax-mcp
+  labels:
+    app.kubernetes.io/name: ax-mcp
+    app.kubernetes.io/part-of: ax
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: ax-mcp
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

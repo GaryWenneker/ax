@@ -4,7 +4,7 @@ use sqlx::{Connection, SqlitePool};
 
 use ax_utils::errors::{AxError, DatabaseError};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 46;
+pub const CURRENT_SCHEMA_VERSION: i32 = 47;
 
 struct Migration {
     version: i32,
@@ -686,6 +686,11 @@ const MIGRATIONS: &[Migration] = &[
         description: "Neural rank totals per project: preflights, duplicate tokens, ranking time",
         sql: include_str!("../../ax-neural/schema_rank.sql"),
     },
+    Migration {
+        version: 47,
+        description: "Index generation: one counter bumped by every write to files",
+        sql: include_str!("index_state.sql"),
+    },
 ];
 
 pub async fn get_current_version(pool: &SqlitePool) -> Result<i32, AxError> {
@@ -745,7 +750,10 @@ async fn apply_migration(
         return Ok(());
     }
     for trimmed in crate::schema::split_statements(migration.sql) {
-        let result = sqlx::query(&trimmed).execute(&mut *conn).await;
+        // Safe: statements come from the compiled-in migration list.
+        let result = sqlx::query(sqlx::AssertSqlSafe(trimmed.as_str()))
+            .execute(&mut *conn)
+            .await;
         if let Err(e) = result {
             let msg = e.to_string();
             if msg.contains("duplicate column") || msg.contains("already exists") {

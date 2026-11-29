@@ -116,9 +116,10 @@ pub use pricing_fetch::{
     aa_api_key, SOURCE_ARTIFICIAL_ANALYSIS, SOURCE_CODING_AGENTS, SOURCE_OPENROUTER,
 };
 pub use pricing_sync::{
-    ensure_daily_pricing_sync, list_coding_agents, list_latest_prices, price_history,
-    pricing_status, spawn_ensure_daily_pricing_sync, sync_pricing, CodingAgentRow,
-    PricingCatalogRow, PricingHistoryPoint, PricingStatus, PricingSyncReport, SourceSyncStatus,
+    builtin_catalog_rows, catalog_with_builtin_rows, ensure_daily_pricing_sync, list_coding_agents,
+    list_latest_prices, merge_builtin_catalog_rows, price_history, pricing_status,
+    spawn_ensure_daily_pricing_sync, sync_pricing, CodingAgentRow, PricingCatalogRow,
+    PricingHistoryPoint, PricingStatus, PricingSyncReport, SourceSyncStatus,
 };
 pub use retention::{
     parse_retention_settings, prune_verbose_logs, read_retention_settings, RetentionLimit,
@@ -127,7 +128,7 @@ pub use retention::{
 pub use reuse_cache::{
     conversation_key, format_session_context, index_fingerprint, index_matches, render_hit,
     reuse_cacheable, reuse_enabled, reuse_lookup, reuse_record_hit, reuse_session_entries,
-    reuse_store, session_from_args, ContextEntry, IndexHashes, ReuseCandidate, ReuseHit,
+    reuse_store, session_from_args, ContextEntry, IndexHashes, IndexView, ReuseCandidate, ReuseHit,
     HOOK_SESSION_MAX_AGE, SESSION_CONTEXT_TOKENS,
 };
 pub use savings::{

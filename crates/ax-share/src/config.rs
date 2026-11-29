@@ -295,7 +295,9 @@ fn load_git_token(
     let key = crate::secret::token_key(project_root, repo_url);
     match secrets.get(&key) {
         Ok(Some(token)) => Some(token),
-        Ok(None) => Some(read_git_token(token_store, repo_url).unwrap_or_default()),
+        Ok(None) => {
+            Some(old_file_token(project_root, repo_url, secrets, token_store).unwrap_or_default())
+        }
         Err(e) if e.is_absent() => {
             crate::secret::warn_unavailable_once(&e);
             Some(read_git_token(token_store, repo_url).unwrap_or_default())
@@ -316,14 +318,16 @@ fn load_git_token(
 /// a different token, because loading prefers the `ax.json` one, so that is
 /// the token sync has been using. A token in the old token file is copied but
 /// the file entry stays, because that file is keyed by repo URL only and
-/// other projects on the same URL may still read it; an explicit
-/// `clearToken` removes it. It is not copied when the store refuses the read,
-/// since the store may already hold a token that replaced it.
+/// other projects on the same URL may still read it (see
+/// [`stop_using_old_file_token`]). It is not copied when the store refuses
+/// the read, since the store may already hold a token that replaced it, nor
+/// after this project cleared its token.
 ///
 /// A token in `ax.json` belongs to the repo URL saved next to it there. When
 /// this save changes that URL, the token is dropped, never stored for the new
 /// URL, so it is not sent to another host.
 fn migrate_old_token(
+    project_root: &Path,
     config_path: &Path,
     key: &str,
     repo_url: &str,
@@ -349,7 +353,7 @@ fn migrate_old_token(
         Err(e) if !e.is_absent() => return Ok(()),
         _ => {}
     }
-    if let Some(token) = read_git_token(token_store, repo_url) {
+    if let Some(token) = old_file_token(project_root, repo_url, secrets, token_store) {
         if let Err(e) = secrets.set(key, &token) {
             crate::secret::warn_unavailable_once(&e);
         }
@@ -383,7 +387,9 @@ fn read_git_token(store: &Path, repo_url: &str) -> Option<String> {
 }
 
 /// Sets (`Some`, tests only: ax no longer writes tokens to this file) or
-/// removes (`None`) the token for `repo_url` in the old token file.
+/// removes (`None`) the token for `repo_url` in the old token file. ax only
+/// removes one when a project clears its token on a machine without a
+/// credential store (see [`stop_using_old_file_token`]).
 fn write_git_token(store: &Path, repo_url: &str, token: Option<&str>) -> Result<(), String> {
     if token.is_none() && !store.exists() {
         return Ok(());
@@ -458,21 +464,29 @@ pub fn write_project_share_config_with(
         .map(|github| github.repo_url.trim().to_string())
         .filter(|url| !url.is_empty() && url != github.repo_url.trim());
     let remove_previous = || match &previous_url {
-        Some(url) => remove_stored_token(secrets, &crate::secret::token_key(project_root, url)),
+        Some(url) => {
+            // This project's marker for the old URL goes too (see
+            // [`stop_using_old_file_token`]); the shared old token file stays.
+            let _ = secrets.delete(&old_file_skip_key(project_root, url));
+            remove_stored_token(secrets, &crate::secret::token_key(project_root, url))
+        }
         None => Ok(()),
     };
     if github.clear_token {
-        // The plain-text locations are always cleared. A store that may hold
-        // the token and cannot delete it fails the save, since that token
-        // would come back on the next load (also a store that is only locked
-        // or busy right now). Only when this machine has no credential store
-        // at all is there nothing to delete, and the clear succeeds.
+        // `ax.json` is always cleared. A store that may hold the token and
+        // cannot delete it fails the save, since that token would come back
+        // on the next load (also a store that is only locked or busy right
+        // now). Only when this machine has no credential store at all is
+        // there nothing to delete, and the clear succeeds. The shared old
+        // token file is left to the other projects that use it.
         let deleted = remove_stored_token(secrets, &key);
         let previous = remove_previous();
-        write_git_token(token_store, &github.repo_url, None)?;
+        let old_file =
+            stop_using_old_file_token(project_root, &github.repo_url, secrets, token_store);
         write_share_at(&path, config)?;
         deleted?;
         previous?;
+        old_file?;
         return Ok(path);
     }
     if !github.token.trim().is_empty() {
@@ -480,7 +494,14 @@ pub fn write_project_share_config_with(
         // store is refused.
         secrets.set(&key, github.token.trim())?;
     } else {
-        migrate_old_token(&path, &key, &github.repo_url, secrets, token_store)?;
+        migrate_old_token(
+            project_root,
+            &path,
+            &key,
+            &github.repo_url,
+            secrets,
+            token_store,
+        )?;
     }
     write_share_at(&path, config)?;
     // The old URL's token goes only after the new configuration is saved, so
@@ -493,6 +514,62 @@ pub fn write_project_share_config_with(
         tracing::warn!("ax share: the token for the previous repo URL was not removed: {e}");
     }
     Ok(path)
+}
+
+/// The credential-store key of a marker that this project no longer reads the
+/// old token file's token for `repo_url`. That file is shared by every
+/// project on the machine, so clearing the token marks this project instead
+/// of removing the shared entry.
+fn old_file_skip_key(project_root: &Path, repo_url: &str) -> String {
+    format!(
+        "{}|no-older-token",
+        crate::secret::token_key(project_root, repo_url)
+    )
+}
+
+/// The old token file's token for `repo_url`, unless this project cleared it.
+fn old_file_token(
+    project_root: &Path,
+    repo_url: &str,
+    secrets: &dyn ShareTokenStore,
+    token_store: &Path,
+) -> Option<String> {
+    let token = read_git_token(token_store, repo_url)?;
+    let skipped = matches!(
+        secrets.get(&old_file_skip_key(project_root, repo_url)),
+        Ok(Some(_))
+    );
+    (!skipped).then_some(token)
+}
+
+/// On a clear, stops this project from using the old token file's token for
+/// `repo_url`. The file is left alone where possible: other projects that
+/// use the same URL may still need their copy, so a marker goes into the
+/// credential store instead. Only a machine without any credential store has
+/// nowhere to keep that marker; there the file entry is removed, so the clear
+/// holds.
+fn stop_using_old_file_token(
+    project_root: &Path,
+    repo_url: &str,
+    secrets: &dyn ShareTokenStore,
+    token_store: &Path,
+) -> Result<(), String> {
+    if read_git_token(token_store, repo_url).is_none() {
+        return Ok(());
+    }
+    match secrets.set(&old_file_skip_key(project_root, repo_url), "1") {
+        Ok(()) => Ok(()),
+        Err(e) if e.is_absent() => {
+            crate::secret::warn_unavailable_once(&e);
+            write_git_token(token_store, repo_url, None)
+        }
+        Err(e) => Err(format!(
+            "{e}; {} still holds a token for {} that this project would read again; clear \
+             the token again once the credential store is unlocked",
+            token_store.display(),
+            repo_url.trim()
+        )),
+    }
 }
 
 /// Deletes the credential-store entry `key` when the store may hold it: a
@@ -1522,5 +1599,207 @@ mod tests {
         );
         assert!(!files_under(project.path()).contains("glpat-new"));
         assert!(!files_under(home.path()).contains("glpat-new"));
+    }
+
+    // Tests carried over from the platform branch (fix/review2-platform),
+    // adapted to the credential-store API above.
+
+    const REPO: &str = "https://gitlab.example.com/team/policy.git";
+
+    fn old_file_with(path: &Path, token: &str) {
+        write_git_token(path, REPO, Some(token)).unwrap();
+    }
+
+    #[test]
+    fn tokens_are_kept_per_project_and_repo() {
+        let one = TempDir::new().unwrap();
+        let two = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("git-share.json");
+        let secrets = MemoryStore::default();
+        write_project_share_config_with(
+            one.path(),
+            &github_with_token("glpat-one"),
+            &secrets,
+            &store,
+        )
+        .unwrap();
+        write_project_share_config_with(two.path(), &github_with_token(""), &secrets, &store)
+            .unwrap();
+        let cfg = load_share_config_with(two.path(), &secrets, &store);
+        assert_eq!(cfg.github.token, "");
+        assert!(!cfg.github.token_set);
+        assert_eq!(
+            load_share_config_with(one.path(), &secrets, &store)
+                .github
+                .token,
+            "glpat-one"
+        );
+    }
+
+    /// Clearing the token in the same save that clears or changes the
+    /// repository URL must still remove the token stored for the old URL;
+    /// otherwise it stays in the credential store where nobody can see it.
+    #[test]
+    fn clear_token_with_a_new_or_empty_url_removes_the_old_urls_token() {
+        for new_url in ["", "https://gitlab.example.com/team/other.git"] {
+            let project = TempDir::new().unwrap();
+            let home = TempDir::new().unwrap();
+            let store = home.path().join("git-share.json");
+            let secrets = MemoryStore::default();
+            write_project_share_config_with(
+                project.path(),
+                &github_with_token("glpat-v"),
+                &secrets,
+                &store,
+            )
+            .unwrap();
+            let mut clear = github_with_token("");
+            clear.github.repo_url = new_url.into();
+            clear.github.clear_token = true;
+            write_project_share_config_with(project.path(), &clear, &secrets, &store).unwrap();
+            for url in [REPO, new_url] {
+                assert_eq!(
+                    secrets
+                        .get(&crate::secret::token_key(project.path(), url))
+                        .unwrap(),
+                    None,
+                    "a token for {url:?} stayed after clearing with url {new_url:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clear_token_removes_it_everywhere() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("git-share.json");
+        old_file_with(&store, "glpat-file");
+        let secrets = MemoryStore::default();
+        write_project_share_config_with(
+            project.path(),
+            &github_with_token("glpat-v"),
+            &secrets,
+            &store,
+        )
+        .unwrap();
+        let mut clear = github_with_token("");
+        clear.github.clear_token = true;
+        write_project_share_config_with(project.path(), &clear, &secrets, &store).unwrap();
+        let cfg = load_share_config_with(project.path(), &secrets, &store);
+        assert_eq!(cfg.github.token, "");
+        assert!(!cfg.github.token_set);
+        // A later save without a token (which moves older tokens into the
+        // store) does not bring the old file's token back either.
+        write_project_share_config_with(project.path(), &github_with_token(""), &secrets, &store)
+            .unwrap();
+        let cfg = load_share_config_with(project.path(), &secrets, &store);
+        assert_eq!(cfg.github.token, "", "the older token came back");
+        assert_eq!(
+            secrets
+                .get(&crate::secret::token_key(project.path(), REPO))
+                .unwrap(),
+            None
+        );
+    }
+
+    /// The older token file is shared by every project on the machine. A
+    /// project that clears its token must not take the token away from
+    /// another project that has not saved its settings since the upgrade.
+    #[test]
+    fn clearing_the_token_leaves_the_shared_older_token_file_alone() {
+        let one = TempDir::new().unwrap();
+        let two = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("git-share.json");
+        old_file_with(&store, "glpat-file");
+        write_share_json(
+            &two.path().join(CONFIG_FILENAME),
+            serde_json::json!({"provider": "github", "github": {"repoUrl": REPO}}),
+        );
+        let secrets = MemoryStore::default();
+        let mut clear = github_with_token("");
+        clear.github.clear_token = true;
+        write_project_share_config_with(one.path(), &clear, &secrets, &store).unwrap();
+        assert_eq!(
+            load_share_config_with(one.path(), &secrets, &store)
+                .github
+                .token,
+            ""
+        );
+        assert_eq!(
+            load_share_config_with(two.path(), &secrets, &store)
+                .github
+                .token,
+            "glpat-file",
+            "another project lost its older token"
+        );
+        assert_eq!(read_git_token(&store, REPO).as_deref(), Some("glpat-file"));
+    }
+
+    /// The same when a project moves to another repository URL.
+    #[test]
+    fn changing_the_repo_url_leaves_the_shared_older_token_file_alone() {
+        let one = TempDir::new().unwrap();
+        let two = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("git-share.json");
+        old_file_with(&store, "glpat-file");
+        write_share_json(
+            &two.path().join(CONFIG_FILENAME),
+            serde_json::json!({"provider": "github", "github": {"repoUrl": REPO}}),
+        );
+        let secrets = MemoryStore::default();
+        write_project_share_config_with(one.path(), &github_with_token(""), &secrets, &store)
+            .unwrap();
+        let mut moved = github_with_token("");
+        moved.github.repo_url = "https://gitlab.example.com/team/other.git".into();
+        write_project_share_config_with(one.path(), &moved, &secrets, &store).unwrap();
+        assert_eq!(
+            load_share_config_with(two.path(), &secrets, &store)
+                .github
+                .token,
+            "glpat-file",
+            "another project lost its older token"
+        );
+        // The moved project's own copy of the old URL's token is gone.
+        assert_eq!(
+            secrets
+                .get(&crate::secret::token_key(one.path(), REPO))
+                .unwrap(),
+            None
+        );
+    }
+
+    /// A clear while the store refuses the marker write (locked) reports an
+    /// error and leaves the shared old token file as it is.
+    #[test]
+    fn clearing_while_the_store_is_locked_keeps_the_old_file_and_fails() {
+        let project = TempDir::new().unwrap();
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("git-share.json");
+        old_file_with(&store, "glpat-file");
+        let secrets = Lockable::default();
+        secrets.set_locked(true);
+        let mut clear = github_with_token("");
+        clear.github.clear_token = true;
+        let err = write_project_share_config_with(project.path(), &clear, &secrets, &store)
+            .expect_err("a clear the locked store did not record must fail");
+        assert!(
+            err.contains("credential store"),
+            "the error does not name the credential store"
+        );
+        assert_eq!(read_git_token(&store, REPO).as_deref(), Some("glpat-file"));
+
+        secrets.set_locked(false);
+        write_project_share_config_with(project.path(), &clear, &secrets, &store).unwrap();
+        assert_eq!(
+            load_share_config_with(project.path(), &secrets, &store)
+                .github
+                .token,
+            ""
+        );
+        assert_eq!(read_git_token(&store, REPO).as_deref(), Some("glpat-file"));
     }
 }

@@ -239,7 +239,7 @@ impl ShipPipeline {
 
         self.step_start("tests");
         logger.step_start("tests");
-        let tests_ok = run_impacted_tests(&self.config, &tia);
+        let tests_ok = run_impacted_tests(&self.config, &tia).await;
         let tests_detail = if tia.tests.is_empty() {
             Some("Skipped — no impacted tests".to_string())
         } else if tests_ok {
@@ -571,8 +571,8 @@ impl ShipPipeline {
     }
 }
 
-fn run_impacted_tests(config: &ShipConfig, tia: &ax_tia::TiaResult) -> bool {
-    crate::runners::run_impacted_tests(config, tia)
+async fn run_impacted_tests(config: &ShipConfig, tia: &ax_tia::TiaResult) -> bool {
+    crate::runners::run_impacted_tests(config, tia).await
 }
 
 fn dispatch_sonar_progress(

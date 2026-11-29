@@ -1,0 +1,55 @@
+# ax remote MCP server on Fly.io: one always-on Machine running the published server image,
+# HTTPS on <app>.fly.dev. Replace ax-mcp-change-me (twice) with your app name, then:
+#
+#   fly apps create ax-mcp-change-me
+#   fly secrets set --app ax-mcp-change-me --stage \
+#     AX_REPO_URL=https://github.com/OWNER/REPO AX_API_KEY="$(openssl rand -hex 32)"
+#   fly deploy --config deploy/fly/fly.toml --ha=false
+#
+# Secrets come from "fly secrets set", never from this file. --ha=false keeps it to one
+# Machine: ax allows one writer per project.
+#
+# No volume: a Fly volume is mounted owned by root, and the image runs as uid 10001, which
+# cannot write to it without changing the image. The checkout and the index live on the
+# Machine's root file system and are rebuilt at every start; memories written by clients are
+# lost on restart. Deployment Center: https://getax.wenneker.io/deploy/
+app = "ax-mcp-change-me"
+primary_region = "ams"
+kill_signal = "SIGTERM"
+kill_timeout = "30s"
+
+[build]
+  # The ax release this file was published with (deploy/scripts/set-version.mjs).
+  image = "ghcr.io/garywenneker/ax-slim:10.1.2-server"
+
+[env]
+  AX_PUBLIC_URL = "https://ax-mcp-change-me.fly.dev"
+  AX_PROJECT_ID = "project"
+  AX_API_KEY_WRITE = "0"
+  PORT = "8080"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Keep the Machine and its index running between requests.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 100
+    hard_limit = 200
+
+  # The first start clones and indexes the repository before /health answers.
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "15m"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "1gb"

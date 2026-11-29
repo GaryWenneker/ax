@@ -8,7 +8,7 @@ use ax_types::{Language, Node, NodeKind, ReferenceKind};
 
 use crate::types::UnresolvedRef;
 
-use super::extract::{is_js_family, now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{is_js_family, now_ms, stable_node_id, static_regex, FrameworkExtractResult};
 
 const SVELTE_RUNES: &[&str] = &[
     "$state",
@@ -189,13 +189,13 @@ fn is_rune_reference(name: &str) -> bool {
 
 fn file_path_to_sveltekit_route(file_path: &str) -> Option<String> {
     let normalized = file_path.replace('\\', "/");
-    let routes_re = regex::Regex::new(r"(?:^|/)routes/").expect("routes segment");
+    let routes_re = static_regex!(r"(?:^|/)routes/");
     let m = routes_re.find(&normalized)?;
     let after_routes = &normalized[m.end()..];
     let dir_path = after_routes.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-    let catch_all = regex::Regex::new(r"\[\.\.\.([^\]]+)\]").expect("catch-all");
-    let optional = regex::Regex::new(r"\[\[([^\]]+)\]\]").expect("optional");
-    let dynamic = regex::Regex::new(r"\[([^\]]+)\]").expect("dynamic");
+    let catch_all = static_regex!(r"\[\.\.\.([^\]]+)\]");
+    let optional = static_regex!(r"\[\[([^\]]+)\]\]");
+    let dynamic = static_regex!(r"\[([^\]]+)\]");
     let mut route = format!("/{}", dir_path);
     route = catch_all.replace_all(&route, "*$1").to_string();
     route = optional.replace_all(&route, ":$1?").to_string();

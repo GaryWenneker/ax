@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 // Docker/Podman downloads for the headless remote MCP server (guides/headless-ax).
 const site = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dir = path.join(site, 'public/deploy/containers');
-const FILES = ['compose.yaml', 'Caddyfile', 'ax.env', 'ax-mcp.network', 'ax-mcp.container', 'ax-caddy.container'];
+const FILES = ['compose.yaml', 'Caddyfile', 'ax.env', 'ax-mcp.network', 'ax-mcp.container', 'ax-caddy.container', 'ax-data.volume'];
 const read = (name: string) => readFileSync(path.join(dir, name), 'utf8');
 /** Escapes every regular-expression metacharacter, so a value matches literally. */
 const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&');
@@ -42,7 +42,7 @@ test('Caddy reaches the ax container on the port the server listens on', () => {
   assert.match(read('compose.yaml'), /^ {2}ax:\n/m);
   assert.match(read('ax-mcp.container'), /^ContainerName=ax$/m);
   assert.match(read('compose.yaml'), /- \.\/Caddyfile:\/etc\/caddy\/Caddyfile:ro,z/);
-  assert.match(read('ax-caddy.container'), /^Volume=%h\/\.config\/ax-mcp\/Caddyfile:\/etc\/caddy\/Caddyfile:ro,Z$/m);
+  assert.match(read('ax-caddy.container'), /^Volume=%E\/ax-mcp\/Caddyfile:\/etc\/caddy\/Caddyfile:ro,Z$/m);
   for (const port of ['80:80', '443:443', '443:443/udp']) {
     assert.match(read('compose.yaml'), new RegExp(`- "${port}"`));
     assert.match(read('ax-caddy.container'), new RegExp(`^PublishPort=${port}$`, 'm'));
@@ -52,7 +52,7 @@ test('Caddy reaches the ax container on the port the server listens on', () => {
 test('both containers read ax.env, and Podman starts them on one network in order', () => {
   assert.equal(read('compose.yaml').match(/env_file: ax\.env/g)?.length, 2);
   for (const name of ['ax-mcp.container', 'ax-caddy.container']) {
-    assert.match(read(name), /^EnvironmentFile=%h\/\.config\/ax-mcp\/ax\.env$/m, name);
+    assert.match(read(name), /^EnvironmentFile=%E\/ax-mcp\/ax\.env$/m, name);
     assert.match(read(name), /^Network=ax-mcp\.network$/m, name);
     assert.match(read(name), /^WantedBy=default\.target$/m, name);
   }
