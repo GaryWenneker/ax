@@ -53,6 +53,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_vault_folders",
     "ax_server",
     "ax_policy_review",
+    "ax_policy_pack",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -4488,4 +4489,248 @@ async fn received_rules_are_reviewed_by_the_admin_grant_on_the_text_that_was_sho
             >= 4,
         "{rows:?}"
     );
+}
+
+// Slice J: the admin grant exports and imports the policy pack, and builds,
+// previews and restores a zip package of chosen rules.
+#[tokio::test]
+async fn the_policy_pack_and_zip_packages_are_handled_by_the_admin_grant() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    let here = dir.path().to_str().unwrap().to_owned();
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_policy_pack".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [json!({}), json!({"action":"import","force":true})] {
+            let (status, _) =
+                call(&app, "alpha", secret, &session, "ax_policy_pack", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+    }
+
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let rule = |body: &str| {
+        json!({"action":"save","kind":"rule","item":{
+            "frontmatter": {"id": "pack-rule", "level": "INFO", "triggers": ["packword"], "scope": "project", "tags": ["shared"]},
+            "body": body,
+        }})
+    };
+    let (_, saved) = manage(&app, &session, rule("# Pack rule\n\nFirst version.")).await;
+    assert!(!is_error(&saved), "{saved}");
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let pack_session = open(&app, "alpha", &admin).await;
+    let mut answers = Vec::new();
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = pack_session.clone();
+        let admin = admin.clone();
+        async move {
+            call(&app, "alpha", &admin, &session, "ax_policy_pack", arguments)
+                .await
+                .1
+        }
+    };
+
+    // The pack: status, export, import.
+    let body = ask(json!({})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let status = body["result"]["structuredContent"].clone();
+    assert!(
+        status["packPath"]
+            .as_str()
+            .is_some_and(|p| !p.starts_with('/') && !p.contains(&here)),
+        "{body}"
+    );
+    assert_eq!(status["rulesInPack"], json!(0), "{body}");
+    answers.push(body.to_string());
+    let body = ask(json!({"action":"export"})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert!(
+        body["result"]["structuredContent"]["rulesExported"]
+            .as_u64()
+            .is_some(),
+        "{body}"
+    );
+    answers.push(body.to_string());
+    let after = ask(json!({})).await;
+    assert_eq!(
+        after["result"]["structuredContent"]["hasManifest"],
+        json!(true),
+        "{after}"
+    );
+    let body = ask(json!({"action":"import"})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert!(
+        body["result"]["structuredContent"]["conflicts"]
+            .as_u64()
+            .is_some(),
+        "{body}"
+    );
+    answers.push(body.to_string());
+    let body = ask(json!({"action":"import","force":"yes"})).await;
+    assert_eq!(text(&body), "force must be true or false");
+
+    // A zip package of one rule.
+    for (arguments, message) in [
+        (
+            json!({"action":"package_create","rule_ids":["pack-rule"]}),
+            "name is required",
+        ),
+        (json!({"action":"package_create","name":"Team pack"}), ""),
+        (
+            json!({"action":"package_create","name":"Team pack","rule_ids":"pack-rule"}),
+            "rule_ids must be a list of text",
+        ),
+        (
+            json!({"action":"package_preview"}),
+            "zip_base64 is required",
+        ),
+        (
+            json!({"action":"package_preview","zip_base64":"@@@"}),
+            "zip_base64 is not valid base64",
+        ),
+        (
+            json!({"action":"package_preview","zip_base64":"aGVsbG8="}),
+            "",
+        ),
+        (
+            json!({"action":"package_restore","zip_base64":"aGVsbG8=","decisions":["x"]}),
+            "decisions must be an object",
+        ),
+        (json!({"action":"anything"}), "unknown action"),
+        (
+            json!({"action":"export","out":"/tmp/elsewhere"}),
+            "unknown argument",
+        ),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
+        answers.push(body.to_string());
+    }
+    let body = ask(json!({"action":"package_create","name":"Team pack","description":"For the team","rule_ids":["pack-rule"]})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let created = body["result"]["structuredContent"].clone();
+    let zip = created["zip_base64"].as_str().unwrap().to_owned();
+    assert!(
+        created["filename"].as_str().unwrap().ends_with(".zip"),
+        "{body}"
+    );
+    assert!(created["bytes"].as_u64().is_some_and(|n| n > 0));
+
+    // The same content is identical; after a local change it differs, and the diff shows it.
+    let body = ask(json!({"action":"package_preview","zip_base64":zip})).await;
+    let items = body["result"]["structuredContent"]["items"].clone();
+    assert_eq!(
+        (
+            items[0]["kind"].clone(),
+            items[0]["id"].clone(),
+            items[0]["compare"].clone()
+        ),
+        (json!("rule"), json!("pack-rule"), json!("identical")),
+        "{body}"
+    );
+    answers.push(body.to_string());
+    let (_, saved) = manage(&app, &session, rule("# Pack rule\n\nSecond version.")).await;
+    assert!(!is_error(&saved), "{saved}");
+    let body = ask(json!({"action":"package_preview","zip_base64":zip})).await;
+    assert_ne!(
+        body["result"]["structuredContent"]["items"][0]["compare"],
+        json!("identical"),
+        "{body}"
+    );
+    let body =
+        ask(json!({"action":"package_diff","zip_base64":zip,"kind":"rule","id":"pack-rule"})).await;
+    let unified = body["result"]["structuredContent"]["unified"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    assert!(
+        unified.contains("First version.") && unified.contains("Second version."),
+        "{body}"
+    );
+    answers.push(body.to_string());
+    let body =
+        ask(json!({"action":"package_diff","zip_base64":zip,"kind":"other","id":"pack-rule"}))
+            .await;
+    assert_eq!(text(&body), "kind must be rule or skill");
+
+    // Skip leaves the local version; overwrite brings the packaged one back.
+    let file = root.join(".agents/rules/pack-rule.mdc");
+    let body = ask(
+        json!({"action":"package_restore","zip_base64":zip,"decisions":{"rule:pack-rule":"skip"}}),
+    )
+    .await;
+    assert_eq!(
+        body["result"]["structuredContent"]["written"],
+        json!([]),
+        "{body}"
+    );
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("Second version."));
+    let body = ask(json!({"action":"package_restore","zip_base64":zip,"decisions":{"rule:pack-rule":"overwrite"}})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["written"],
+        json!(["rule:pack-rule"]),
+        "{body}"
+    );
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("First version."));
+    answers.push(body.to_string());
+    let body = ask(json!({"action":"package_preview","zip_base64":zip})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["items"][0]["compare"],
+        json!("identical"),
+        "{body}"
+    );
+
+    for answer in &answers {
+        assert!(!answer.contains(&here), "{answer}");
+    }
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT event_type, details FROM security_audit_log WHERE subject_type = 'policy_pack' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let mine: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.0 != "policy_pack.denied")
+        .map(|r| r.0.as_str())
+        .collect();
+    assert_eq!(
+        mine,
+        [
+            "policy_pack.exported",
+            "policy_pack.imported",
+            "policy_package.created",
+            "policy_package.restored",
+            "policy_package.restored"
+        ],
+        "{rows:?}"
+    );
+    for (_, details) in &rows {
+        assert!(
+            details.contains("\"via\":\"remote-mcp\"") && !details.contains(&here),
+            "{details}"
+        );
+        assert!(
+            !details.contains("First version") && !details.contains("Second version"),
+            "{details}"
+        );
+    }
+    assert!(rows.iter().filter(|r| r.0 == "policy_pack.denied").count() >= 4);
 }
