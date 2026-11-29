@@ -2237,3 +2237,7 @@ ax server run --config ./ax-replica.json --auto-apply-memories
 ```
 
 `sync` stages received state; `apply` and `run --auto-apply-memories` project the full graph, source, logs, conversation history and memory under separate node identities. Settings pairing enables complete application automatically. Locally edited imports stay intact and are contributed as variants; received policy is not activated automatically. See [Standalone Ax](/guides/standalone-ax/#empty-primary-existing-replica-and-conflicts) for enrollment, limits and retained source history.
+
+### `ax server enroll`
+
+Full ax only. Pairs a Replica with its Primary; only a replica configuration can enroll. Each project's shared key, read from its `token_env` variable, is presented once to the Primary's enrollment route. The first answer carries a credential for this node alone, stored in a file only the current user can read under `~/.ax/server/node-credentials/`. Later projects are added with that credential, and every replication request sends only it, never the shared key. When the stored credential is lost or damaged, run `ax server enroll` again to pair anew.
