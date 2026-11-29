@@ -204,6 +204,8 @@ mod with_replication {
     /// `ax-mcp/replication` this does not compile.
     #[test]
     fn the_remote_server_of_this_build_has_the_replication_tool() {
+        // In-process MCP code reads the home of this process: keep it temporary.
+        common::isolated_home();
         let tool = ax_mcp::remote::replication::definition();
         assert_eq!(tool["name"], "ax_replication");
     }
@@ -353,6 +355,9 @@ mod with_replication {
             .current_dir(&node.root)
             .args(["serve", "--mcp", "--path"])
             .arg(&node.root)
+            // A closed input: without this the child inherits the runner's stdin,
+            // which stays open on Windows.
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
