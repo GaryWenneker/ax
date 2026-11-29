@@ -17,6 +17,7 @@ struct Home {
     paths: Paths,
     root: PathBuf,
     store: MemoryStore,
+    scopes: Vec<String>,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -37,6 +38,7 @@ impl Home {
             paths,
             root,
             store: MemoryStore::default(),
+            scopes: vec!["ax:context".into(), "ax:write".into(), "ax:admin".into()],
         }
     }
 
@@ -48,6 +50,8 @@ impl Home {
             store: &self.store,
             env: &env,
             now_ms: NOW,
+            principal: "gary",
+            scopes: &self.scopes,
         }
     }
 

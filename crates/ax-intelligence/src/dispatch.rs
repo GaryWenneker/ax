@@ -86,6 +86,9 @@ pub struct Context<'a> {
     pub store: &'a dyn SecretStore,
     pub env: &'a (dyn Fn(&str) -> Option<String> + Send + Sync),
     pub now_ms: i64,
+    /// Who acts. A local command acts as the machine's owner.
+    pub principal: &'a str,
+    pub scopes: &'a [String],
 }
 
 fn failure(error: &IntelligenceError) -> Value {
@@ -690,7 +693,10 @@ pub async fn handle(
         "schema_status" | "schema_migrate" | "schema_rollback" => schema(context, action, args).await,
         "enable" | "disable" | "set_level" | "set_offline" | "provider_add" | "provider_remove" | "provider_enable"
         | "provider_disable" | "capability_enable" | "capability_disable" => config_write(context, action, args),
-        _ => Err(bad("action", "is not an action of ax_intelligence")),
+        _ => match crate::actions::handle(context, action, args).await {
+            Some(result) => result,
+            None => Err(bad("action", "is not an action of ax_intelligence")),
+        },
     }
 }
 
@@ -715,6 +721,12 @@ pub async fn handle_for_root(
         Paths::from_env().ok_or_else(|| failure(&bad("home", "no home directory")).to_string())?;
     let store = default_store();
     let env = |name: &str| std::env::var(name).ok();
+    // A command typed on this machine is the owner acting.
+    let scopes = [
+        "ax:context".to_string(),
+        "ax:write".to_string(),
+        "ax:admin".to_string(),
+    ];
     let context = Context {
         root,
         paths: &paths,
@@ -722,6 +734,8 @@ pub async fn handle_for_root(
         store: store.as_ref(),
         env: &env,
         now_ms: storage::now_ms(),
+        principal: "local",
+        scopes: &scopes,
     };
     handle(&context, action, args)
         .await

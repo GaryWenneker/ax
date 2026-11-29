@@ -10,7 +10,7 @@ Updated 2026-11-29, the latest commit on `feat/ax-intelligence` (worktree `/User
 - Leave the deleted `.agents/skills/old-coder*` folders of the main tree alone.
 - Old ax (`crates/ax-web`, `crates/ax-desktop-client`, `web`/`desktop`-gated code) is never written.
 
-## Built and tested (crate `crates/ax-intelligence`, 194 tests, clippy clean)
+## Built and tested (crate `crates/ax-intelligence`, 200 tests, clippy clean)
 
 | Module | Plan | What it does |
 |---|---|---|
@@ -47,11 +47,22 @@ Mutants: `python3 docs/specs/ax-intelligence/mutants.py` (87 mutants for plans 0
 2. Plan 09 leftovers: the preflight hook in `crates/ax-mcp/src/tools.rs` (with plan 22), a context dataset under `crates/ax-intelligence/fixtures/eval/` and the measured token reduction. Plan 10 neural: reranker behind `ax_neural::recovery::select_context`, benchmark arms. Dispatch actions `context_analyse`, `evaluate`.
 3. Done in-crate: 11, 12, 13, 17. Open from them: the optional model passes (memory contradiction check, spec ambiguity check, replay summary) that go through the engine; built-in jobs (cache cleanup, memory quality, spec drift, cost report) and the runner loop in `ax mcp remote serve`; datasets with labels for memory, specs and replay.
 4. Done in-crate: 14 (reduced), 15, 16, 18, 19, 23. Open from them: prefetch into the cache from predictions (needs the preflight hook), mixed-version and reconnection behaviour on real nodes (plan 23 acceptance), datasets with labels.
-5a. Dispatch actions for every capability: `context_analyse`, `memory_analyse`, `spec_validate`, `plan_validate`, `replay_validate`, `evaluate`, `benchmark`, `proposal_*`, `job_*`, `schedule_*`. The surfaces read the data (memories, specs, sessions) with the existing ax crates and hand it to the crate.
+5a. Done: `actions.rs` holds the capability actions (context, memory, spec, plan, replay, code, predict, agent match, evaluate, benchmark, proposals, jobs, schedules, strategies, signals, feedback, shared). Not yet an action: the model-assisted passes through the engine (`context::plan_assisted` exists and is tested; dispatch runs the deterministic part only).
 6. Plan 22 wiring: cargo feature `intelligence` in `ax-cli` and `ax-mcp`, `ax intelligence` command group, `ax_intelligence` tool, REST routes with OpenAPI, tool classes in `remote/server.rs`. Scenarios A1, A3, K1 to K3.
 7. Plan 21 admin section.
 8. Plan 24 gauntlet (`gauntlet.sh`, canary scan, full mutants, existing suites, latency against the plan 01 baseline, which still has to be measured), plan 25 docs and the final report.
 9. Rebuild the headless ax and ax-admin for the owner's test.
+
+## Measured so far
+
+| What | Result | How |
+|---|---|---|
+| Context plan, built-in dataset, development part (6 scenarios) | 41.0 percent fewer tokens than delivering every block; completeness 1.0; every mandatory block kept; ranking verdict "no measured difference" | `evaluate` action; `tests/actions.rs` prints it |
+| Same, holdout part (6 scenarios) | 37.4 percent fewer tokens; completeness 1.0; every mandatory block kept; "no measured difference" | `benchmark` action |
+| Replay, 200 generated sessions at three budgets | every identifier, version, hash, mandatory text and must-keep entry preserved exactly | `tests/replay.rs` `j3_...` |
+| Budget, 50 concurrent requests with room for 10, 100 rounds | exactly 10 reserved each round | `AX_INTELLIGENCE_STRESS_ROUNDS=100` |
+
+The context dataset was written by the same agent as the capability, in the same session. It shows that the measurement runs; it is not independent evidence. No measurement with a real model exists.
 
 ## Open points for the owner to read (none blocks the work)
 
