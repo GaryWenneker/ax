@@ -43,12 +43,17 @@ const ACTIONS: &[&str] = &[
     "vendors",
     "workers",
     "overview",
+    "schedulePreview",
+    "workflowValidate",
+    "limitsSet",
+    "templates",
+    "templateInstall",
 ];
 
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: overview, agents, agent, agentHistory, schedules, scheduleNext, runs, run, workflows, workflowRuns, workflowRun, events, vendors, workers, limits. Change actions: agentSave, agentEnable, agentDisable, scheduleSave, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowStart, workflowApprove, workflowCancel. The server records runs; a scheduler on the machine executes them.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: overview, agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run, workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowStart, workflowApprove, workflowCancel. The server records runs; a scheduler on the machine executes them.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -361,6 +366,56 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             (
                 format!("The kill switch is {}", if on { "on" } else { "off" }),
                 json!({ "on": on, "stopped": stopped }),
+            )
+        }
+        "schedulePreview" => {
+            // Checks a schedule that is not stored yet and says when it would fire.
+            let parsed: schedule::Schedule = serde_json::from_value(body()?).map_err(err)?;
+            schedule::validate(&parsed).map_err(err)?;
+            let times = schedule::next_times(&parsed, runs::now_ms(), 60).map_err(err)?;
+            (
+                format!("valid; {} fire times ahead", times.len()),
+                json!({ "valid": true, "times": times }),
+            )
+        }
+        "workflowValidate" => {
+            let flow: workflow::Workflow = serde_json::from_value(body()?).map_err(err)?;
+            let order = workflow::validate(&flow).map_err(err)?;
+            (
+                "valid".to_string(),
+                json!({ "valid": true, "order": order }),
+            )
+        }
+        "limitsSet" => {
+            let limits: runs::PeriodLimits = serde_json::from_value(body()?).map_err(err)?;
+            runs::set_period_limits(&pool, limits, actor)
+                .await
+                .map_err(err)?;
+            ("Period limits stored".to_string(), value(&limits)?)
+        }
+        "templates" => {
+            let all = ax_orchestrator::templates::templates();
+            (
+                format!("{} templates", all.len()),
+                json!({ "templates": value(&all)? }),
+            )
+        }
+        "templateInstall" => {
+            let installed = ax_orchestrator::templates::install(
+                &registry,
+                text(args, "id")?,
+                None,
+                ax_orchestrator::Scope::Project,
+                actor,
+            )
+            .await
+            .map_err(err)?;
+            (
+                format!(
+                    "Installed {}: disabled, no permissions",
+                    installed.definition.id
+                ),
+                value(&installed)?,
             )
         }
         "limits" => {

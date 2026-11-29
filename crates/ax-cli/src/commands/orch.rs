@@ -225,6 +225,11 @@ pub enum ScheduleCommand {
         every: u64,
         #[arg(long, help = "Do one tick, run what is queued, and exit")]
         once: bool,
+        #[arg(
+            long,
+            help = "Run the scheduler on a Replica too (the Primary must not run one)"
+        )]
+        allow_replica: bool,
     },
 }
 
@@ -280,7 +285,12 @@ pub enum RunCommand {
     /// Remove logs, snapshots and output of runs that ended more than --days ago
     Prune {
         #[arg(long)]
-        days: i64,
+        days: Option<i64>,
+        #[arg(
+            long,
+            help = "Let the scheduler prune by itself after this many days (0 turns it off)"
+        )]
+        auto_days: Option<i64>,
     },
     /// Stop everything: on, off or status
     KillSwitch { state: String },
@@ -1016,9 +1026,22 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             }
             Ok(())
         }
-        ScheduleCommand::Serve { every, once } => {
+        ScheduleCommand::Serve {
+            every,
+            once,
+            allow_replica,
+        } => {
             if !enabled(&session.root) {
                 return Err(OFF.into());
+            }
+            // One scheduler per project: in a replicated setup that is the Primary.
+            let node = ax_global_db::access::local_replication_status(registry.global())
+                .await
+                .ok()
+                .flatten();
+            if node.is_some_and(|node| node.role.eq_ignore_ascii_case("replica")) && !allow_replica
+            {
+                return Err("this node is a Replica. The scheduler runs on the Primary, so that a fire time starts one run. Pass --allow-replica only when the Primary runs none.".into());
             }
             let options = local_options(&session.root);
             for run in schedule::fire_startup(registry).await.map_err(err)? {
@@ -1033,6 +1056,18 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                     .map_err(err)?
                 {
                     println!("scheduled: run {} is {}", run.id, run.state.as_str());
+                }
+                for event in ax_orchestrator::sources::poll(pool, &session.root)
+                    .await
+                    .map_err(err)?
+                {
+                    println!("source: event {} ({})", event.id, event.r#type);
+                }
+                if let Some(pruned) = runs::prune_if_due(pool).await.map_err(err)? {
+                    println!(
+                        "pruned: {} log lines, {} snapshots, {} events",
+                        pruned.log_lines, pruned.snapshots, pruned.events
+                    );
                 }
                 for run in events::process(registry).await.map_err(err)? {
                     println!("event: run {} is {}", run.id, run.state.as_str());
@@ -1239,14 +1274,26 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             lines.iter().for_each(|line| println!("{line}"));
             Ok(())
         }
-        RunCommand::Prune { days } => {
-            if days < 1 {
-                return Err("--days is at least 1".into());
+        RunCommand::Prune { days, auto_days } => {
+            if let Some(auto) = auto_days {
+                let setting = (auto > 0).then_some(auto);
+                runs::set_retention_days(pool, setting, &who)
+                    .await
+                    .map_err(err)?;
             }
-            let pruned = runs::prune(pool, runs::now_ms() - days * 86_400_000)
-                .await
-                .map_err(err)?;
-            print_json(&pruned)
+            let mut report = serde_json::json!({
+                "automaticAfterDays": runs::retention_days(pool).await.map_err(err)?,
+            });
+            if let Some(days) = days {
+                if days < 1 {
+                    return Err("--days is at least 1".into());
+                }
+                let pruned = runs::prune(pool, runs::now_ms() - days * 86_400_000)
+                    .await
+                    .map_err(err)?;
+                report["pruned"] = serde_json::to_value(pruned).map_err(err)?;
+            }
+            print_json(&report)
         }
         RunCommand::KillSwitch { state } => {
             match state.as_str() {

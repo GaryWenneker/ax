@@ -276,6 +276,65 @@ pub async fn audit(
     Ok(())
 }
 
+/// Read a stored flag.
+pub async fn flag(pool: &SqlitePool, key: &str) -> Result<Option<String>> {
+    ensure_schema(pool).await?;
+    Ok(
+        sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = ?1")
+            .bind(key)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+/// Store a flag.
+pub async fn set_flag(pool: &SqlitePool, key: &str, value: &str) -> Result<()> {
+    ensure_schema(pool).await?;
+    sqlx::query("INSERT OR REPLACE INTO orch_flags (key, value, updated_at) VALUES (?1, ?2, ?3)")
+        .bind(key)
+        .bind(value)
+        .bind(now_ms())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The number of days after which the scheduler prunes finished runs by
+/// itself, or `None` when it never does.
+pub async fn retention_days(pool: &SqlitePool) -> Result<Option<i64>> {
+    Ok(flag(pool, "retention_days")
+        .await?
+        .and_then(|days| days.parse().ok())
+        .filter(|days| *days >= 1))
+}
+
+/// Set or clear automatic pruning.
+pub async fn set_retention_days(pool: &SqlitePool, days: Option<i64>, actor: &str) -> Result<()> {
+    if days.is_some_and(|days| days < 1) {
+        return Err(Error::Invalid("retention is at least 1 day".into()));
+    }
+    let value = days.map(|days| days.to_string()).unwrap_or_default();
+    set_flag(pool, "retention_days", &value).await?;
+    audit(pool, actor, "retention.set", "project", &value).await
+}
+
+/// Prune when automatic pruning is set and the last prune was over an hour ago.
+pub async fn prune_if_due(pool: &SqlitePool) -> Result<Option<Pruned>> {
+    let Some(days) = retention_days(pool).await? else {
+        return Ok(None);
+    };
+    let now = now_ms();
+    let last: i64 = flag(pool, "retention_last")
+        .await?
+        .and_then(|at| at.parse().ok())
+        .unwrap_or(0);
+    if now - last < 3_600_000 {
+        return Ok(None);
+    }
+    set_flag(pool, "retention_last", &now.to_string()).await?;
+    prune(pool, now - days * DAY_MS).await.map(Some)
+}
+
 /// True when the kill switch is on: nothing is queued, claimed or started.
 pub async fn kill_switch(pool: &SqlitePool) -> Result<bool> {
     ensure_schema(pool).await?;

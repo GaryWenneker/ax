@@ -2188,6 +2188,7 @@ ax schedule history nightly-review
 ax schedule delete nightly-review
 ax schedule serve
 ax schedule serve --once
+ax schedule serve --allow-replica
 ```
 
 ### `ax workflow`
@@ -2218,6 +2219,7 @@ ax run kill-switch on
 ax run replay <run-id> --mode original
 ax run diff <run-id> <replay-id>
 ax run prune --days 30
+ax run prune --auto-days 30
 ```
 
 ### `ax event`

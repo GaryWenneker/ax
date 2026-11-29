@@ -155,7 +155,7 @@ ax schedule serve
 
 A schedule is its own record; an agent can have several. A new schedule is paused. Triggers are `cron` (five fields), `interval` (`everySecs`), `once` (`at`, milliseconds since the epoch), `startup` and `manual`.
 
-`ax schedule serve` is the scheduler and a local worker in the foreground. Run one per project. Each fire time creates at most one run, also when two ticks see it.
+`ax schedule serve` is the scheduler and a local worker in the foreground. Run one per project. On a node that replicates as a Replica it refuses to start, because the Primary is where schedules fire; `--allow-replica` is for a setup whose Primary runs none. Each fire time creates at most one run, also when two ticks see it.
 
 - **Daylight saving.** A local time that does not exist fires once, right after the gap. A local time that happens twice fires once.
 - **Overlap.** `skip` records a skipped run while the previous one is going; `queue` waits; `replace` cancels the previous one; `parallel` allows up to `maxConcurrent`.
@@ -225,7 +225,19 @@ ax event emit git.push --payload '{"branch":"main"}' --source git --key "$(git r
 ax event list
 ```
 
-`ax event emit` records an event; the scheduler matches it on its next tick. Call it from a Git hook, a CI job or a webhook receiver. `--key` makes a repeated delivery count once. ax itself records `run.completed` and `run.failed` for every run.
+`ax event emit` records an event; the scheduler matches it on its next tick. Call it from a CI job or a webhook receiver. `--key` makes a repeated delivery count once.
+
+The scheduler also records events by itself, each change once:
+
+| Event | When |
+|---|---|
+| `run.completed`, `run.failed` | a run ended |
+| `spec.updated`, `plan.updated` | a new revision of a spec or plan was stored |
+| `spec.approved`, `plan.approved` | a revision was approved |
+| `memory.changed` | a memory was stored or changed |
+| `git.commit` | the head of the project's repository moved |
+
+History from before the scheduler first looked starts nothing.
 
 Each event carries an id, a type, a source, a time, a correlation id, the run that caused it and how many hops it is from its first cause. The payload reaches the agent as labelled data, not as instructions, and cannot change what the agent may do.
 
@@ -251,20 +263,26 @@ ax run diff <run-id> <replay-id>
 ax run prune --days 30
 ```
 
+```bash
+ax run prune --auto-days 30
+```
+
+`--auto-days` lets the scheduler prune by itself, at most once an hour; `--auto-days 0` turns that off.
+
 `replay` runs a finished run again: `original` uses the agent exactly as that run was given it, `latest` the agent as it is now. A replay never has push or deployment permission, and a runtime that cannot enforce that may not replay. The context is reproduced; a model may still answer differently. `prune` removes logs, snapshots and output of runs that ended long ago and keeps the run rows and their state changes.
 
 ## ax-admin and remote MCP
 
-A remote ax offers the tool `ax_orchestration` to a credential with the admin grant. ax-admin uses it for six pages under **Agents**: Agents, Schedules, Workflows, Runs, Workers and Vendors. The pages list and sort, show a run's state changes and output, and offer the switches: enable, run, pause, resume, approve, cancel, retry and the kill switch. Definitions are still written as files and stored with the CLI.
+A remote ax offers the tool `ax_orchestration` to a credential with the admin grant. ax-admin uses it for six pages under **Agents**: Agents, Schedules, Workflows, Runs, Workers and Vendors. The pages list and sort, show a run's state changes and output, and offer the switches: enable, run, pause, resume, approve, cancel, retry and the kill switch. An agent opens in ten tabs that show what it resolves to. Agents are edited as their JSON definition or installed from a template; a schedule is made in a form that describes the cron expression in words and previews the next fire times and a calendar; a workflow is edited as its source with the graph drawn beside it.
 
 The server records runs. `ax schedule serve` on the machine executes them.
 
 ## What is not there yet
 
-- Remote workers, and scheduling tied to the Primary of a replicated setup. Run `ax schedule serve` on one machine only.
+- Remote workers. Run `ax schedule serve` on one machine only.
 - Replication of agents, schedules and workflows.
 - Isolation stronger than a worktree: network, filesystem and Git restrictions are checked, not sandboxed, so a runtime that cannot enforce them is refused.
-- Editors in ax-admin for definitions: no cron builder, calendar or visual workflow editor.
+- Drag-and-drop editing of a workflow graph: the graph is drawn from the source, not edited directly.
 - A local (stdio) MCP tool for these commands.
 - Adapters for vendors other than Claude Code.
-- File, spec, plan and memory changes do not emit events by themselves yet; use `ax event emit`.
+- File changes outside Git and pushes to a remote do not emit events by themselves; use `ax event emit`.

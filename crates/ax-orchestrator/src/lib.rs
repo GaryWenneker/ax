@@ -26,6 +26,8 @@ pub mod runs;
 pub mod schedule;
 mod schema;
 mod settings;
+/// Event sources ax watches itself: specs, plans, memory, Git.
+pub mod sources;
 mod store;
 /// Vendor file generation with ownership tracking.
 pub mod sync;

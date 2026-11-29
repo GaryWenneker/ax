@@ -4,6 +4,7 @@ use ax_orchestrator::events::{self, NewEvent};
 use ax_orchestrator::exec::{self, ContextProvider, Enforced, ExecOptions, ShellRuntime};
 use ax_orchestrator::runs::{self, NewRun, RunState};
 use ax_orchestrator::schedule::{self, Schedule};
+use ax_orchestrator::sources;
 use ax_orchestrator::{AgentDefinition, Registry, ResolvedAgent, Scope};
 use serde_json::json;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
@@ -459,4 +460,140 @@ async fn prune_removes_old_logs_and_snapshots_and_keeps_the_run() {
     assert_eq!(kept.state, RunState::Completed);
     assert!(kept.output.is_none() && kept.snapshot_hash.is_some());
     assert_eq!(runs::events(&f.pool, &run.id).await.unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn new_spec_revisions_approvals_memories_and_commits_become_events_once() {
+    let f = fixture(&["site"]).await;
+    for statement in [
+        "CREATE TABLE spec_revisions (spec_id TEXT, version INTEGER, status TEXT, source TEXT)",
+        "CREATE TABLE plan_revisions (plan_id TEXT, version INTEGER, status TEXT)",
+        "CREATE TABLE approval_events (artifact_kind TEXT, artifact_id TEXT, version INTEGER, action TEXT)",
+        "CREATE TABLE memories (id TEXT, kind TEXT, title TEXT, updated_at INTEGER)",
+        "INSERT INTO spec_revisions VALUES ('old', 1, 'approved', 'create')",
+        "INSERT INTO memories VALUES ('m0', 'note', 'before', 100)",
+    ] {
+        sqlx::query(statement).execute(&f.pool).await.unwrap();
+    }
+    // The first look sets the positions: history starts nothing.
+    assert!(sources::poll(&f.pool, f.dir.path())
+        .await
+        .unwrap()
+        .is_empty());
+    for statement in [
+        "INSERT INTO spec_revisions VALUES ('billing', 2, 'draft', 'edit')",
+        "INSERT INTO plan_revisions VALUES ('ledger', 1, 'draft')",
+        "INSERT INTO approval_events VALUES ('spec', 'billing', 2, 'approve')",
+        "INSERT INTO memories VALUES ('m1', 'decision', 'after', 200)",
+    ] {
+        sqlx::query(statement).execute(&f.pool).await.unwrap();
+    }
+    let mut types: Vec<String> = sources::poll(&f.pool, f.dir.path())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|event| event.r#type)
+        .collect();
+    types.sort();
+    assert_eq!(
+        types,
+        [
+            "memory.changed",
+            "plan.updated",
+            "spec.approved",
+            "spec.updated"
+        ]
+    );
+    assert!(
+        sources::poll(&f.pool, f.dir.path())
+            .await
+            .unwrap()
+            .is_empty(),
+        "each change once"
+    );
+    let spec = events::list(&f.pool, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|event| event.r#type == "spec.updated")
+        .unwrap();
+    assert_eq!(spec.payload["id"], "billing");
+    assert_eq!(spec.payload["version"], 2);
+}
+
+#[tokio::test]
+async fn a_moved_git_head_is_one_commit_event() {
+    let f = fixture(&["site"]).await;
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(f.dir.path())
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    let commit = |name: &str| {
+        std::fs::write(f.dir.path().join(name), name).unwrap();
+        git(&["add", name]);
+        git(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            name,
+        ]);
+    };
+    git(&["init", "-q"]);
+    std::fs::write(f.dir.path().join(".gitignore"), "*.db*\n").unwrap();
+    commit("one.txt");
+    assert!(
+        sources::poll(&f.pool, f.dir.path())
+            .await
+            .unwrap()
+            .is_empty(),
+        "the first head is the start"
+    );
+    assert!(sources::poll(&f.pool, f.dir.path())
+        .await
+        .unwrap()
+        .is_empty());
+    commit("two.txt");
+    let found = sources::poll(&f.pool, f.dir.path()).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].r#type, "git.commit");
+    assert_eq!(found[0].payload["revision"].as_str().unwrap().len(), 40);
+    assert!(sources::poll(&f.pool, f.dir.path())
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn automatic_pruning_runs_only_when_set_and_at_most_once_an_hour() {
+    let f = fixture(&["site"]).await;
+    assert_eq!(runs::retention_days(&f.pool).await.unwrap(), None);
+    assert_eq!(runs::prune_if_due(&f.pool).await.unwrap(), None);
+    assert!(runs::set_retention_days(&f.pool, Some(0), "gary")
+        .await
+        .is_err());
+    runs::set_retention_days(&f.pool, Some(30), "gary")
+        .await
+        .unwrap();
+    assert_eq!(runs::retention_days(&f.pool).await.unwrap(), Some(30));
+    assert!(runs::prune_if_due(&f.pool).await.unwrap().is_some());
+    assert_eq!(
+        runs::prune_if_due(&f.pool).await.unwrap(),
+        None,
+        "not again within the hour"
+    );
+    runs::set_retention_days(&f.pool, None, "gary")
+        .await
+        .unwrap();
+    assert_eq!(runs::retention_days(&f.pool).await.unwrap(), None);
 }

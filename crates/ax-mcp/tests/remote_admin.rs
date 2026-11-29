@@ -3465,3 +3465,41 @@ async fn orchestration_is_listed_and_callable_with_the_admin_grant_only() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// The editor actions: a schedule and a workflow are checked before they are
+/// stored, and a template installs disabled.
+#[tokio::test]
+async fn orchestration_previews_validates_and_installs_templates() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let ask = |args: Value| {
+        let (app, session) = (&app, &session);
+        async move {
+            let (_, body) = call(app, "alpha", ADMIN_KEY, session, "ax_orchestration", args).await;
+            body["result"].clone()
+        }
+    };
+    let installed = ask(json!({"action":"templateInstall","id":"code-reviewer"})).await;
+    assert_eq!(installed["isError"], json!(false), "{installed}");
+    assert_eq!(installed["structuredContent"]["enabled"], json!(false));
+    let templates = ask(json!({"action":"templates"})).await;
+    assert_eq!(templates["structuredContent"]["templates"].as_array().map(Vec::len), Some(15));
+    let preview = ask(json!({"action":"schedulePreview","body":{
+        "id":"nightly","agent":"code-reviewer","trigger":{"kind":"cron","expression":"30 2 * * *"}}}))
+    .await;
+    assert_eq!(preview["structuredContent"]["times"].as_array().map(Vec::len), Some(60), "{preview}");
+    let bad = ask(json!({"action":"schedulePreview","body":{
+        "id":"nightly","agent":"code-reviewer","trigger":{"kind":"cron","expression":"61 * * * *"}}}))
+    .await;
+    assert_eq!(bad["isError"], json!(true), "{bad}");
+    let cycle = ask(json!({"action":"workflowValidate","body":{"id":"f","nodes":[
+        {"id":"a","kind":"approval","needs":["b"]},{"id":"b","kind":"approval","needs":["a"]}]}}))
+    .await;
+    assert_eq!(cycle["isError"], json!(true), "{cycle}");
+    let valid = ask(json!({"action":"workflowValidate","body":{"id":"f","nodes":[
+        {"id":"a","kind":"agent","agent":"code-reviewer"},{"id":"b","kind":"approval","needs":["a"]}]}}))
+    .await;
+    assert_eq!(valid["structuredContent"]["order"], json!(["a", "b"]), "{valid}");
+    let limits = ask(json!({"action":"limitsSet","body":{"maxRunsPerDay":5}})).await;
+    assert_eq!(limits["structuredContent"]["maxRunsPerDay"], json!(5), "{limits}");
+}
