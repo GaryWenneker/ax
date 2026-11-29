@@ -594,6 +594,9 @@ jobs:
           echo "$RELEASE_TAG" > site/public/releases/latest.txt
           cp install.sh install.ps1 install-slim.sh install-slim.ps1 install-admin.sh install-admin.ps1 site/public/
           sed -i "s|^Current Command Center release: \*\*v[0-9.]*\*\*\.|Current Command Center release: **$RELEASE_TAG**.|" .cursor/rules/ax-release-install.mdc
+          # The docs write the Koyeb button with the pinned server image, like the registry.
+          sed -i -E "s/ax-slim%3A[0-9]+\.[0-9]+\.[0-9]+-server/ax-slim%3A${RELEASE_TAG#v}-server/g" \
+            $(grep -rlE "ax-slim%3A[0-9]+\.[0-9]+\.[0-9]+-server" site/src)
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -639,7 +642,7 @@ jobs:
           git checkout -b "$branch"
           # Only the pointer: the deployment-templates job proposes the template move.
           git add site/public/releases/latest.txt site/public/install*.sh site/public/install*.ps1 \
-            .cursor/rules/ax-release-install.mdc
+            .cursor/rules/ax-release-install.mdc site/src
           if git diff --cached --quiet; then echo "nothing to point"; exit 0; fi
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "Point the release pointer at $RELEASE_TAG after all assets published."
