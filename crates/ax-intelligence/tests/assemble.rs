@@ -248,6 +248,7 @@ async fn an_assembled_engine_runs_a_request_and_resolves_the_key_at_call_time() 
                     source_revision_hash: id,
                     cache_ttl_ms: 1_000,
                     max_task_micros: None,
+                    cache_only: false,
                     cancel: &cancel,
                 })
                 .await

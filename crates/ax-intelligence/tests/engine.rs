@@ -179,6 +179,7 @@ impl World {
                 source_revision_hash: "rev1",
                 cache_ttl_ms: 60_000,
                 max_task_micros: None,
+                cache_only: false,
                 cancel: &cancel,
             })
             .await
@@ -326,6 +327,7 @@ async fn a_request_is_paid_for_validated_cached_and_audited() {
             source_revision_hash: "rev2",
             cache_ttl_ms: 60_000,
             max_task_micros: None,
+            cache_only: false,
             cancel: &cancel,
         })
         .await
@@ -679,6 +681,7 @@ async fn b3_b4_a_timeout_or_cancel_releases_the_reservation_and_caches_nothing()
             source_revision_hash: "rev1",
             cache_ttl_ms: 60_000,
             max_task_micros: None,
+            cache_only: false,
             cancel: &cancel,
         })
         .await

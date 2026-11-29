@@ -59,6 +59,9 @@ pub struct Call<'a> {
     pub source_revision_hash: &'a str,
     pub cache_ttl_ms: i64,
     pub max_task_micros: Option<i64>,
+    /// Answer from the cache or not at all: on a miss the local answer comes
+    /// back at once and no provider is called. For callers that may not wait.
+    pub cache_only: bool,
     pub cancel: &'a CancelToken,
 }
 
@@ -257,6 +260,15 @@ impl Engine<'_> {
                     }
                     None => {}
                 }
+            }
+            if call.cache_only {
+                routing.push(format!(
+                    "skipped {}/{}: cache miss, not waiting",
+                    target.provider_id, target.model_id
+                ));
+                last_error = IntelligenceError::NoProvider;
+                last_step = Step::Execution;
+                continue;
             }
             // Budget. A model on this machine costs nothing and needs no ledger.
             let price = entry.and_then(|entry| entry.price.as_ref());
