@@ -120,7 +120,9 @@ pub fn push_internal(tool: &str, value: &Value) {
     ));
 }
 
-pub fn push_outbound(tool: &str, wrapped: &Value, full_structured: bool, duration_ms: i64) {
+/// The outbound summary line. `structured_chars` is the serialized size of
+/// `structuredContent` (0 when absent), so Logging can show what a call returned.
+fn outbound_line(tool: &str, wrapped: &Value, full_structured: bool, duration_ms: i64) -> String {
     let text_chars = wrapped
         .get("content")
         .and_then(|c| c.as_array())
@@ -129,7 +131,17 @@ pub fn push_outbound(tool: &str, wrapped: &Value, full_structured: bool, duratio
         .and_then(|t| t.as_str())
         .map(|s| s.len())
         .unwrap_or(0);
-    let has_structured = wrapped.get("structuredContent").is_some();
+    let structured = wrapped.get("structuredContent");
+    let has_structured = structured.is_some();
+    let structured_chars = structured.map(|v| v.to_string().len()).unwrap_or(0);
+    let mode = if full_structured { "full" } else { "lean" };
+    format!(
+        "outbound tool={tool} mode={mode} text_chars={text_chars} structured={has_structured} structured_chars={structured_chars} duration_ms={duration_ms}"
+    )
+}
+
+pub fn push_outbound(tool: &str, wrapped: &Value, full_structured: bool, duration_ms: i64) {
+    push_line(outbound_line(tool, wrapped, full_structured, duration_ms));
     let preview = wrapped
         .get("content")
         .and_then(|c| c.as_array())
@@ -138,10 +150,6 @@ pub fn push_outbound(tool: &str, wrapped: &Value, full_structured: bool, duratio
         .and_then(|t| t.as_str())
         .map(|s| truncate_utf8(s, PREVIEW_LOG_MAX))
         .unwrap_or_default();
-    let mode = if full_structured { "full" } else { "lean" };
-    push_line(format!(
-        "outbound tool={tool} mode={mode} text_chars={text_chars} structured={has_structured} duration_ms={duration_ms}"
-    ));
     if !preview.is_empty() {
         push_line(format!("outbound preview tool={tool} text={preview}"));
     }
@@ -312,6 +320,23 @@ mod tests {
         assert!(line.contains("notifications/message"));
         assert!(line.contains("ax-mcp"));
         assert!(line.contains("[ax-mcp] hello"));
+    }
+
+    #[test]
+    fn outbound_line_reports_the_structured_size() {
+        let wrapped = json!({
+            "content": [{"type": "text", "text": "hello"}],
+            "structuredContent": {"a": 1}
+        });
+        assert_eq!(
+            outbound_line("ax_guard", &wrapped, false, 7),
+            "outbound tool=ax_guard mode=lean text_chars=5 structured=true structured_chars=7 duration_ms=7"
+        );
+        let plain = json!({"content": [{"type": "text", "text": "hello"}]});
+        assert_eq!(
+            outbound_line("ax_guard", &plain, true, 7),
+            "outbound tool=ax_guard mode=full text_chars=5 structured=false structured_chars=0 duration_ms=7"
+        );
     }
 
     #[test]

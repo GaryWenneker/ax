@@ -51,6 +51,25 @@ Domain lines (`cli`, `policy`, `memory`) still appear for the same runs. A CLI-o
 
 If the log holds no inbound or outbound lines and only domain lines while you use the CLI, the build is older than **ax 8.4.4**. Older builds wrote domain/activity lines only. Install a current build: headless ax is upgraded by running its installer again (see [Headless ax](/guides/headless-ax/#install)).
 
+## Context per call
+
+Open a row on the Command Center **Logging** page to see what that call put into the model's context. The **Context** block shows a total, one stacked bar, and a row per part with its tokens and its share:
+
+| Part | Read from |
+|------|-----------|
+| **Arguments** | the size of `args=…` on the inbound line, including bytes the logger cut off |
+| **Policy inject** | `inject_chars` on the internal line, never more than the returned text |
+| **Result text** | `text_chars` on the outbound line, minus the policy inject |
+| **Structured content** | `structured_chars` on the outbound line |
+
+Tokens are an estimate of 4 characters per token. The block covers one call: it does not show how full the agent's context window is, because ax only sees what its own calls received and returned.
+
+The outbound row of each call also shows the call total, for example `≈ 3.1K tokens`, so heavy calls stand out in the list.
+
+An outbound line written before `structured_chars` existed shows **Structured content** as unknown when it had structured content, and the total then counts the known parts only.
+
+New rows that arrive while the page is open are tinted in the color of their record type and fade back in a few seconds. With reduced motion enabled in the operating system, the tint stays still and does not animate. Rows loaded from history are not tinted.
+
 ## Domain events
 
 The same daily log also receives domain lines for:
