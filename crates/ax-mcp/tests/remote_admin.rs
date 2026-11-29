@@ -50,6 +50,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_knowledge_export",
     "ax_neural_status",
     "ax_plugins",
+    "ax_vault_folders",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -3416,4 +3417,294 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
     )
     .await;
     assert_ne!(body["result"]["isError"], json!(true), "{body}");
+}
+
+/// What a write credential finds in the archive, where folder documents live.
+async fn archive_text(app: &Router, query: &str) -> String {
+    let session = open(app, "alpha", WRITE_KEY).await;
+    let (status, body) = call(
+        app,
+        "alpha",
+        WRITE_KEY,
+        &session,
+        "ax_recall",
+        json!({"query":query,"depth":"archive"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    text(&body)
+}
+
+// Slice H: an admin adds, imports, switches and removes vault folders; nobody else does.
+#[tokio::test]
+async fn vault_folders_are_managed_by_the_admin_grant_and_every_change_is_recorded() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    let notes = dir.path().join("team notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(
+        notes.join("launch.md"),
+        "# Launch\n\nThe launch code word is tangerine-harbor.\n",
+    )
+    .unwrap();
+    let real = notes.canonicalize().unwrap();
+    let list_file = root.join(".ax/vault-folders.json");
+
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_vault_folders".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"add","name":"notes","path":real,"index":true}),
+        ] {
+            let (status, body) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_vault_folders",
+                arguments,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+    assert!(!list_file.exists(), "a refused call saved nothing");
+    assert!(!archive_text(&app, "launch code word")
+        .await
+        .contains("tangerine-harbor"));
+
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            call(
+                &app,
+                "alpha",
+                ADMIN_KEY,
+                &session,
+                "ax_vault_folders",
+                arguments,
+            )
+            .await
+            .1
+        }
+    };
+    let folders = |body: &Value| body["result"]["structuredContent"]["folders"].clone();
+
+    let body = ask(json!({})).await;
+    assert_eq!(folders(&body), json!([]), "{body}");
+
+    // What the Command Center refuses is refused here, and nothing is saved.
+    std::fs::write(dir.path().join("a-file.txt"), "x").unwrap();
+    for (arguments, message) in [
+        (
+            json!({"action":"add","name":"notes","path":"relative/notes"}),
+            "the path must be absolute",
+        ),
+        (
+            json!({"action":"add","name":"notes","path":dir.path().join("missing")}),
+            "the folder does not exist",
+        ),
+        (
+            json!({"action":"add","name":"notes","path":dir.path().join("a-file.txt")}),
+            "not a folder",
+        ),
+        (
+            json!({"action":"add","name":"bad/name","path":real}),
+            "a name is 1-32 letters",
+        ),
+        (
+            json!({"action":"add","name":"","path":real}),
+            "a name is 1-32 letters",
+        ),
+        (json!({"action":"add","name":"notes"}), "path is required"),
+        (json!({"action":"add","path":real}), "name is required"),
+        (
+            json!({"action":"add","name":"notes","path":real,"index":"yes"}),
+            "index must be true or false",
+        ),
+        (json!({"action":"sync","name":"notes"}), "no such folder"),
+        (json!({"action":"remove","name":"notes"}), "no such folder"),
+        (json!({"action":"anything"}), "unknown action"),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
+    }
+    assert!(!list_file.exists());
+
+    // Added without indexing: listed, nothing imported.
+    let body = ask(json!({"action":"add","name":"notes","path":notes})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        folders(&body),
+        json!([{"name":"notes","path":real,"index":false,"exists":true}]),
+        "{body}"
+    );
+    assert_eq!(
+        ax_memory::vault_folders::load(&root),
+        vec![ax_memory::vault_folders::VaultFolder {
+            name: "notes".into(),
+            path: real.clone(),
+            index: false
+        }],
+        "the Command Center reads the same list"
+    );
+    assert!(!archive_text(&app, "launch code word")
+        .await
+        .contains("tangerine-harbor"));
+    let body = ask(json!({"action":"sync","name":"notes"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert_eq!(
+        text(&body),
+        "indexing is off for this folder; turn it on to sync it"
+    );
+    // The same name again, in another case, is refused.
+    let body = ask(json!({"action":"add","name":"Notes","path":notes})).await;
+    assert!(text(&body).contains("is used twice"), "{body}");
+
+    // Indexing on imports the folder: recall finds its text.
+    let body = ask(json!({"action":"set_index","name":"notes","index":true})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["report"]["added"],
+        json!(1),
+        "{body}"
+    );
+    assert_eq!(folders(&body)[0]["index"], json!(true));
+    let found = archive_text(&app, "launch code word").await;
+    assert!(found.contains("tangerine-harbor"), "{found}");
+
+    // A changed file is picked up by a sync.
+    std::fs::write(
+        notes.join("launch.md"),
+        "# Launch\n\nThe launch code word is now walnut-meridian.\n",
+    )
+    .unwrap();
+    let body = ask(json!({"action":"sync","name":"notes"})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["report"]["updated"],
+        json!(1),
+        "{body}"
+    );
+    assert!(archive_text(&app, "launch code word")
+        .await
+        .contains("walnut-meridian"));
+
+    // Indexing off deletes what came from the folder; the folder stays listed.
+    let body = ask(json!({"action":"set_index","name":"notes","index":false})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["removedMemories"],
+        json!(1),
+        "{body}"
+    );
+    assert_eq!(folders(&body)[0]["index"], json!(false));
+    assert!(!archive_text(&app, "launch code word")
+        .await
+        .contains("walnut-meridian"));
+
+    // Added with indexing in one call, then removed: the memories go, the files stay.
+    let body = ask(json!({"action":"remove","name":"notes"})).await;
+    assert_eq!(folders(&body), json!([]), "{body}");
+    let body = ask(json!({"action":"add","name":"notes","path":notes,"index":true})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["report"]["added"],
+        json!(1),
+        "{body}"
+    );
+    assert!(archive_text(&app, "launch code word")
+        .await
+        .contains("walnut-meridian"));
+    let body = ask(json!({"action":"remove","name":"notes"})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["removedMemories"],
+        json!(1),
+        "{body}"
+    );
+    assert_eq!(folders(&body), json!([]));
+    assert!(!archive_text(&app, "launch code word")
+        .await
+        .contains("walnut-meridian"));
+    assert!(
+        notes.join("launch.md").is_file(),
+        "the folder on disk is not touched"
+    );
+    assert_eq!(ax_memory::vault_folders::load(&root), vec![]);
+
+    // A folder that is gone from disk is still listed, and says so.
+    let gone = dir.path().join("short lived");
+    std::fs::create_dir_all(&gone).unwrap();
+    ask(json!({"action":"add","name":"temp","path":gone})).await;
+    std::fs::remove_dir(&gone).unwrap();
+    let body = ask(json!({})).await;
+    assert_eq!(folders(&body)[0]["exists"], json!(false), "{body}");
+    ask(json!({"action":"remove","name":"temp"})).await;
+
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_vault_folders",
+        json!({"projectPath":"/tmp"}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    assert!(!dir.path().join("beta/.ax/vault-folders.json").exists());
+
+    // The audit trail says which folder was added, by whom.
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT event_type, subject_id, details FROM security_audit_log WHERE subject_type = 'vault_folder' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let mine: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| r.2.contains("key:adm"))
+        .map(|r| (r.0.as_str(), r.1.as_str()))
+        .collect();
+    assert_eq!(
+        mine,
+        [
+            ("vault.added", "notes"),
+            ("vault.index_changed", "notes"),
+            ("vault.synced", "notes"),
+            ("vault.index_changed", "notes"),
+            ("vault.removed", "notes"),
+            ("vault.added", "notes"),
+            ("vault.removed", "notes"),
+            ("vault.added", "temp"),
+            ("vault.removed", "temp"),
+        ],
+        "{rows:?}"
+    );
+    let added = rows
+        .iter()
+        .find(|r| r.0 == "vault.added" && r.2.contains("key:adm"))
+        .unwrap();
+    assert!(added.2.contains(real.to_str().unwrap()), "{}", added.2);
+    assert!(added.2.contains("\"via\":\"remote-mcp\""));
+    for actor in ["key:ctx", "key:wr"] {
+        assert!(
+            rows.iter().any(|r| r.0 == "vault.denied"
+                && r.2.contains(&format!("\"actor\":\"{actor}\""))
+                && r.2.contains("\"action\":\"add\"")),
+            "no refusal recorded for {actor}: {rows:?}"
+        );
+    }
 }

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -1427,6 +1428,84 @@ test('slice F: the plugins of the project are listed and cannot be changed', asy
     await expect(panel).toContainText('ax plugins trust');
   } finally {
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('slice H: an admin adds a vault folder, imports it, stops importing and removes it', async ({ page }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-H.md, option C.
+  const notes = realpathSync(mkdtempSync(join(tmpdir(), 'ax-e2e-vault-')));
+  writeFileSync(join(notes, 'launch.md'), '# Launch\n\nThe launch code word is tangerine-harbor.\n');
+  const listFile = join(ALPHA_DIR, '.ax', 'vault-folders.json');
+  const saved = () => (existsSync(listFile) ? JSON.parse(readFileSync(listFile, 'utf8')) : []);
+  try {
+    await page.goto('/#/system/settings');
+    const sections = page.getByRole('navigation', { name: 'Settings sections' });
+    await sections.getByRole('button', { name: 'Vault folders' }).click();
+    const panel = page.getByRole('region', { name: 'Vault folders' });
+    await expect(panel.getByTestId('vault-empty')).toBeVisible();
+
+    // The form refuses what the server would refuse, before any call.
+    const name = panel.getByRole('textbox', { name: 'Name' });
+    const path = panel.getByRole('textbox', { name: 'Path on the server machine' });
+    const add = panel.getByRole('button', { name: 'Add folder' });
+    await name.fill('bad/name');
+    await path.fill(notes);
+    await add.click();
+    await expect(panel.getByRole('alert')).toContainText('Use letters, digits, spaces, - and _ only.');
+    await name.fill('Team notes');
+    await path.fill('relative/notes');
+    await add.click();
+    await expect(panel.getByRole('alert')).toContainText('Enter an absolute path');
+    // A folder that does not exist is refused by the server, and nothing is saved.
+    await path.fill(join(notes, 'missing'));
+    await add.click();
+    await expect(panel.getByRole('alert')).toContainText('the folder does not exist');
+    expect(saved()).toEqual([]);
+
+    // Adding with import asks first and says what importing means; Cancel adds nothing.
+    await path.fill(notes);
+    await panel.getByRole('checkbox', { name: 'Import its text files as memories' }).check();
+    await add.click();
+    const ask = page.getByRole('dialog');
+    await expect(ask).toContainText(`Import ${notes} into Alpha admin?`);
+    await expect(ask).toContainText('Every text file in that folder on the server machine becomes a memory');
+    await ask.getByRole('button', { name: 'Cancel' }).click();
+    expect(saved()).toEqual([]);
+    await add.click();
+    await ask.getByRole('button', { name: 'Add and import' }).click();
+    const row = panel.getByRole('row', { name: /Team notes/ });
+    await expect(row).toContainText(notes);
+    await expect(row.getByRole('switch', { name: 'Import Team notes' })).toHaveAttribute('aria-checked', 'true');
+    await expect(panel.getByTestId('vault-result')).toHaveText('1 added.');
+    expect(saved()).toEqual([{ name: 'Team notes', path: notes, index: true }]);
+    await expect(name).toHaveValue('');
+
+    // A sync with nothing new says so; a changed file is picked up.
+    await row.getByRole('button', { name: 'Sync' }).click();
+    await expect(panel.getByTestId('vault-result')).toHaveText('Nothing changed.');
+    writeFileSync(join(notes, 'launch.md'), '# Launch\n\nThe launch code word is now walnut-meridian.\n');
+    await row.getByRole('button', { name: 'Sync' }).click();
+    await expect(panel.getByTestId('vault-result')).toHaveText('1 updated.');
+
+    // Switching import off asks first and says the memories go.
+    await row.getByRole('switch', { name: 'Import Team notes' }).click();
+    await expect(ask).toContainText('Stop importing Team notes?');
+    await expect(ask).toContainText('The memories that came from this folder are deleted from Alpha admin.');
+    await ask.getByRole('button', { name: 'Stop importing' }).click();
+    await expect(row.getByRole('switch', { name: 'Import Team notes' })).toHaveAttribute('aria-checked', 'false');
+    await expect(row.getByRole('button', { name: 'Sync' })).toBeDisabled();
+    expect(saved()).toEqual([{ name: 'Team notes', path: notes, index: false }]);
+
+    // Removing asks first; the folder on disk stays.
+    await row.getByRole('button', { name: 'Remove' }).click();
+    await expect(ask).toContainText('Remove Team notes from Alpha admin?');
+    await expect(ask).toContainText('It leaves the list. The folder on the server machine is not touched.');
+    await ask.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(panel.getByTestId('vault-empty')).toBeVisible();
+    expect(saved()).toEqual([]);
+    expect(existsSync(join(notes, 'launch.md'))).toBe(true);
+  } finally {
+    rmSync(notes, { recursive: true, force: true });
   }
 });
 

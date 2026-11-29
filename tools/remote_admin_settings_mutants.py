@@ -38,6 +38,9 @@ KNOWLEDGE_MODEL = f"{UI}/src/knowledgeModel.ts"
 NEURAL_MODEL = f"{UI}/src/neuralModel.ts"
 PLUGINS = "crates/ax-mcp/src/remote/plugins.rs"
 PLUGINS_MODEL = f"{UI}/src/pluginsModel.ts"
+VAULT = "crates/ax-mcp/src/remote/vault_folders.rs"
+VAULT_LIST = "crates/ax-memory/src/vault_folders.rs"
+VAULT_MODEL = f"{UI}/src/vaultModel.ts"
 
 LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "settings_tool"]
 REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin"]
@@ -54,6 +57,9 @@ E_NODE = ["node", "--experimental-strip-types", "--test", "src/knowledgeModel.te
 F_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "plugins_are_listed"]
 F_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::plugins"]
 F_NODE = ["node", "--experimental-strip-types", "--test", "src/pluginsModel.test.ts"]
+H_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "vault_folders"]
+H_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::vault_folders"]
+H_NODE = ["node", "--experimental-strip-types", "--test", "src/vaultModel.test.ts"]
 REPL_LIB = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--lib", "remote::replication"]
 
 # (name, file, original text, mutated text, command, working directory)
@@ -66,7 +72,7 @@ MUTANTS = [
     ("a branch name may contain spaces", TOOL, "c.is_whitespace() || ", "", LIB, "."),
     ("null does not clear the budget", TOOL, 'context.remove("budgetTokens");', "", LIB, "."),
     ("settings are offered without the admin grant", SERVER, 'const CONTEXT_TOOLS: &[&str] = &[', 'const CONTEXT_TOOLS: &[&str] = &[\n    "ax_settings",', REMOTE, "."),
-    ("settings are described as read-only", SERVER, '| "ax_policy_capture"\n                            | "ax_settings"', '| "ax_policy_capture"', REMOTE, "."),
+    ("settings are described as read-only", SERVER, '| "ax_policy_capture"\n                        | "ax_settings"', '| "ax_policy_capture"', REMOTE, "."),
     # Access (docs/specs/remote-admin-access/SPEC.md, slice A)
     ("anyone may give or change ownership", ACCESS, "if touches_owner && !actor.is_owner() {", "if false && touches_owner && !actor.is_owner() {", ACCESS_LIB, "."),
     ("a credential that is no member counts as an owner", ACCESS, "self.role == Some(MemberRole::Owner)", "self.role != Some(MemberRole::Admin)", ACCESS_LIB, "."),
@@ -139,7 +145,7 @@ MUTANTS = [
     ("D: port 0 is accepted", TOOL, ".filter(|port| *port >= 1)", ".filter(|_| true)", LIB, "."),
     ("D: the port changes under a running Command Center", TOOL, ".is_some_and(port_in_use);", ".is_some_and(|_| false);", LIB, "."),
     ("D: a running Command Center blocks every save", TOOL, "    if before.get(WEB_PORT) != after.get(WEB_PORT) {", "    if true {", LIB, "."),
-    ("D: the found repositories can be overwritten", TOOL, 'GIT_ROOTS => return Err(format!("{key} is read-only")),', "GIT_ROOTS => {}", LIB, "."),
+    ("D: the found repositories can be overwritten", TOOL, 'GIT_ROOTS | POLICY_DIR => return Err(format!("{key} is read-only")),', 'POLICY_DIR => return Err(format!("{key} is read-only")),\n        GIT_ROOTS => {}', LIB, "."),
     ("D: the repositories are shown on one line", TOOL, 'ship.ship.git_roots.join("\\n")', 'ship.ship.git_roots.join(", ")', LIB, "."),
     ("D: the repositories row is not marked read-only", TOOL, '                entry["readOnly"] = json!(true);\n', "", LIB, "."),
     ("D: the server says nothing about itself", SERVER, 'settings_call = name == "ax_settings";', "settings_call = false;", D_REMOTE, "."),
@@ -166,7 +172,7 @@ MUTANTS = [
     ("E: policy settings are written to ship.toml", TOOL, ' && !key.starts_with("policy.")', "", LIB, "."),
     ("E: the global config beats the project", TOOL, "let layers = [ax_json.get(\"policy\"), global_policy.as_ref()];", "let layers = [global_policy.as_ref(), ax_json.get(\"policy\")];", LIB, "."),
     ("E: a refused folder name is shown as stored", TOOL, ".and_then(|name| ax_policy::validate_agents_dir_name(name).ok())", ".map(str::to_string)", LIB, "."),
-    ("E: any credential exports the knowledge", SERVER, "    client.is_none() && admin\n", "    client.is_none()\n", E_REMOTE, "."),
+    ("E: any credential exports the knowledge", SERVER, "fn knowledge_export_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() && admin\n", "fn knowledge_export_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none()\n", E_REMOTE, "."),
     ("E: a refused export is not recorded", SERVER, '                    "knowledge.denied",', '                    "knowledge.checked",', E_REMOTE, "."),
     ("E: an export is not recorded", EXPORT, 'event: "knowledge.exported",', 'event: "knowledge.checked",', E_REMOTE, "."),
     ("E: a call may carry more than an action", EXPORT, '        .find(|key| !matches!(key.as_str(), "action" | "session"))', "        .find(|_| false)", E_REMOTE, "."),
@@ -186,7 +192,7 @@ MUTANTS = [
     ("E: a capability is active whatever its status", NEURAL_MODEL, "active: value.status === 'active',", "active: Boolean(value.status),", E_NODE, UI),
     # The remaining settings, slice F (docs/specs/remote-admin-settings-rest/SPEC-F.md)
     ("F: any credential reads the plugins", SERVER, "fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {\n    client.is_none() && admin\n", "fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {\n    client.is_none() || admin\n", F_REMOTE, "."),
-    ("F: the plugins tool is described as one that changes things", SERVER, '                            | "ax_knowledge_export"\n                    );\n                // ax_remember', '                            | "ax_knowledge_export"\n                            | "ax_plugins"\n                    );\n                // ax_remember', F_REMOTE, "."),
+    ("F: the plugins tool is described as one that changes things", SERVER, '                        | "ax_vault_folders"\n                );\n            // ax_remember', '                        | "ax_vault_folders"\n                        | "ax_plugins"\n                );\n            // ax_remember', F_REMOTE, "."),
     ("F: the answer carries the command a plugin runs", PLUGINS, '                "trusted": trusted,\n', '                "trusted": trusted,\n                "command": plugin.manifest.command,\n', F_REMOTE, "."),
     ("F: the plugins tool accepts arguments", PLUGINS, 'if arguments.keys().any(|key| key != "session") {', "if false {", F_REMOTE, "."),
     ("F: every plugin is shown as trusted", PLUGINS, "store.is_some_and(|store| ax_plugins::trust::is_trusted_in(store, plugin));", "store.is_some();", F_LIB, "."),
@@ -196,6 +202,26 @@ MUTANTS = [
     ("F: the list keeps the order of the answer", PLUGINS_MODEL, "    .sort((a, b) => a.name.localeCompare(b.name));", "    .slice();", F_NODE, UI),
     ("F: an unknown kind is shown as a program", PLUGINS_MODEL, "KINDS[text(p.mode)] ?? 'Unknown kind'", "KINDS[text(p.mode)] ?? 'Program'", F_NODE, UI),
     ("F: one untrusted plugin is summed up as trusted", PLUGINS_MODEL, "${trusted === 1 ? 'trusted' : 'not trusted'} to run.", "${trusted !== 1 ? 'trusted' : 'not trusted'} to run.", F_NODE, UI),
+    # The remaining settings, slice H (docs/specs/remote-admin-settings-rest/SPEC-H.md)
+    ("H: any credential manages the vault folders", SERVER, "fn vault_folders_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() && admin\n", "fn vault_folders_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() || admin\n", H_REMOTE, "."),
+    ("H: a refused call is not recorded", SERVER, '                    "vault.denied",', '                    "vault.checked",', H_REMOTE, "."),
+    ("H: adding a folder leaves no trace", VAULT, '                event: "vault.added",', '                event: "vault.listed",', H_REMOTE, "."),
+    ("H: the audit row of an added folder has no path", VAULT, 'details: json!({ "path": added.path, "index": added.index }),', 'details: json!({ "index": added.index }),', H_REMOTE, "."),
+    ("H: a folder is saved without the Command Center's checks", VAULT, "            let list = validate(list)?;\n", "", H_REMOTE, "."),
+    ("H: a relative path is accepted", VAULT_LIST, "        if !folder.path.is_absolute() {", "        if false {", H_REMOTE, "."),
+    ("H: a name is used twice in another case", VAULT_LIST, "        if !seen.insert(folder.name.to_lowercase()) {", "        if !seen.insert(folder.name.clone()) {", H_REMOTE, "."),
+    ("H: a folder is added but never imported", VAULT, "            if added.index {\n", "            if false {\n", H_REMOTE, "."),
+    ("H: a folder with indexing off is synced", VAULT, "            if !folder.index {\n                return Err", "            if false {\n                return Err", H_REMOTE, "."),
+    ("H: indexing off keeps the memories", VAULT, 'out["removedMemories"] = json!(forget(pool, &folder.name).await?);', 'out["removedMemories"] = json!(0);', H_REMOTE, "."),
+    ("H: a removed folder keeps its memories", VAULT, "            let removed = if folder.index {\n                forget(pool, &folder.name).await?", "            let removed = if false {\n                forget(pool, &folder.name).await?", H_REMOTE, "."),
+    ("H: a removed folder stays on the list", VAULT, "            let folder = list.remove(at.ok_or(\"no such folder\")?);\n            save(root, &list).map_err(|e| e.to_string())?;", "            let folder = list.remove(at.ok_or(\"no such folder\")?);", H_REMOTE, "."),
+    ("H: a missing folder is listed as present", VAULT, '"exists": folder.path.is_dir(),', '"exists": true,', H_LIB, "."),
+    ("H: any text counts as index on", VAULT, "        _ => Err(\"index must be true or false\".into()),", "        _ => Ok(true),", H_LIB, "."),
+    ("H: anything truthy shows a folder as imported", VAULT_MODEL, "index: f.index === true,", "index: Boolean(f.index),", H_NODE, UI),
+    ("H: a relative path passes the form", VAULT_MODEL, "return absolute ? null : 'Enter an absolute path, such as /srv/notes or C:\\\\notes.';", "return null;", H_NODE, UI),
+    ("H: the same name in another case passes the form", VAULT_MODEL, "existing.some((f) => f.name.toLowerCase() === trimmed.toLowerCase())", "existing.some((f) => f.name === trimmed)", H_NODE, UI),
+    ("H: removing an imported folder does not mention its memories", VAULT_MODEL, "    message: folder.index\n", "    message: !folder.index\n", H_NODE, UI),
+    ("H: skipped files are left out of the summary", VAULT_MODEL, "    report.skipped > 0 ? `${report.skipped} skipped (too large or unreadable)` : '',\n", "", H_NODE, UI),
 ]
 
 RAN_AND_FAILED = re.compile(r"test result: FAILED|^ℹ fail [1-9]", re.M)

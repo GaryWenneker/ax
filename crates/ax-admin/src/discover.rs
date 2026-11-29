@@ -864,7 +864,13 @@ mod tests {
         else {
             panic!("a pid of another process must not be stopped");
         };
-        assert!(message.contains("nothing was stopped"), "{message}");
+        // Windows cannot read the process command line here, so it refuses with its own message.
+        let expected = if cfg!(windows) {
+            "restart the server where it runs"
+        } else {
+            "nothing was stopped"
+        };
+        assert!(message.contains(expected), "{message}");
     }
 
     #[cfg(unix)]
