@@ -3273,16 +3273,26 @@ async fn neural_status_is_read_by_the_admin_grant_only() {
     assert_eq!(tool["annotations"]["readOnlyHint"], json!(true), "{tool}");
 }
 
-// Slice F: the plugins of the project are listed for the admin grant, read-only,
-// without a command line or a path of the server machine.
+// Slices F and L: the plugins of the project are listed for the admin grant, with
+// what each runs, and that grant trusts and untrusts them. Nobody else does.
 #[tokio::test]
-async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
-    let (dir, app) = fixture().await;
+async fn plugins_are_listed_and_trusted_by_the_admin_grant_only() {
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = store_dir.path().join("plugin-trust.json");
+    let real_store = ax_plugins::trust_store_path();
+    let real_before = real_store
+        .as_ref()
+        .and_then(|path| std::fs::read(path).ok());
+    let (dir, app) = fixture_with({
+        let store = store.clone();
+        move |state| state.with_plugin_trust_store(store)
+    })
+    .await;
     let plugins = dir.path().join("alpha/.ax/plugins");
     std::fs::create_dir_all(plugins.join("proto")).unwrap();
     std::fs::write(
         plugins.join("proto/plugin.toml"),
-        "name = \"proto\"\nextensions = [\".proto\", \".pb\"]\ncommand = \"/opt/secret-tools/extract\"\nargs = [\"--token\", \"hunter2\"]\ncwd = \"work\"\n",
+        "name = \"proto\"\nextensions = [\".proto\", \".pb\"]\ncommand = \"/opt/tools/extract\"\nargs = [\"--mode\", \"fast\"]\n",
     )
     .unwrap();
     std::fs::create_dir_all(plugins.join("shader")).unwrap();
@@ -3301,60 +3311,105 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
             .await
             .contains(&"ax_plugins".to_string()));
         let session = open(&app, "alpha", secret).await;
-        let (status, body) = call(&app, "alpha", secret, &session, "ax_plugins", json!({})).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert_eq!(body["error"], "Tool is unavailable remotely");
+        for arguments in [json!({}), json!({"action":"trust","name":"proto"})] {
+            let (status, body) =
+                call(&app, "alpha", secret, &session, "ax_plugins", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
     }
+    assert!(!store.exists(), "a refused call trusted nothing");
 
     let session = open(&app, "alpha", ADMIN_KEY).await;
-    let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_plugins", json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        async move {
+            call(&app, "alpha", ADMIN_KEY, &session, "ax_plugins", arguments)
+                .await
+                .1
+        }
+    };
+    let listed = |trusted: [bool; 2]| {
+        json!([
+            {"name": "proto", "extensions": [".proto", ".pb"], "mode": "process", "runs": "/opt/tools/extract --mode fast", "trusted": trusted[0]},
+            {"name": "shader", "extensions": [".glsl"], "mode": "wasm", "runs": "build/shader.wasm", "trusted": trusted[1]},
+        ])
+    };
+    let body = ask(json!({})).await;
     assert_eq!(body["result"]["isError"], json!(false), "{body}");
     assert_eq!(
         body["result"]["structuredContent"],
-        json!({
-            "count": 2,
-            "trustedCount": 0,
-            "plugins": [
-                {"name": "proto", "extensions": [".proto", ".pb"], "mode": "process", "trusted": false},
-                {"name": "shader", "extensions": [".glsl"], "mode": "wasm", "trusted": false},
-            ],
-        }),
+        json!({"count": 2, "trustedCount": 0, "plugins": listed([false, false])}),
         "{body}"
     );
-    let whole = body.to_string();
-    for hidden in [
-        "secret-tools",
-        "hunter2",
-        "--token",
-        "shader.wasm",
-        "work",
-        dir.path().to_str().unwrap(),
-    ] {
-        assert!(!whole.contains(hidden), "{hidden} in {whole}");
-    }
+    assert!(
+        !body.to_string().contains(dir.path().to_str().unwrap()),
+        "{body}"
+    );
 
-    // It takes no argument: nothing can be asked of it but the list.
-    for arguments in [
-        json!({"action":"trust","name":"proto"}),
-        json!({"trust":"proto"}),
-        json!({"name":"proto"}),
+    // Trusting one plugin lets that one run, and says so in the list.
+    let body = ask(json!({"action":"trust","name":"proto"})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["plugins"],
+        listed([true, false]),
+        "{body}"
+    );
+    assert_eq!(
+        body["result"]["structuredContent"]["trustedCount"],
+        json!(1)
+    );
+    let host = ax_plugins::PluginHost::load_with_store(&dir.path().join("alpha"), &store);
+    assert_eq!(
+        host.manifests()
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>(),
+        ["proto"]
+    );
+    // Trust is bound to the files: a changed plugin must be trusted again.
+    std::fs::write(plugins.join("proto/extra.sh"), "echo changed").unwrap();
+    let body = ask(json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["plugins"],
+        listed([false, false]),
+        "{body}"
+    );
+    ask(json!({"action":"trust","name":"proto"})).await;
+    ask(json!({"action":"trust","name":"shader"})).await;
+    let body = ask(json!({"action":"untrust","name":"proto"})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["plugins"],
+        listed([false, true]),
+        "{body}"
+    );
+
+    for (arguments, message) in [
+        (json!({"action":"trust"}), "name is required"),
+        (json!({"action":"trust","name":"nobody"}), "no such plugin"),
+        (json!({"action":"trust","name":"broken"}), "no such plugin"),
+        (
+            json!({"action":"untrust","name":"nobody"}),
+            "no such plugin",
+        ),
+        (json!({"action":"install","name":"proto"}), "unknown action"),
+        (
+            json!({"action":"trust","name":"proto","path":"/tmp/x"}),
+            "unknown argument",
+        ),
     ] {
-        let (_, body) = call(
-            &app,
-            "alpha",
-            ADMIN_KEY,
-            &session,
-            "ax_plugins",
-            arguments.clone(),
-        )
-        .await;
+        let body = ask(arguments.clone()).await;
         assert_eq!(
             body["result"]["isError"],
             json!(true),
             "{arguments}: {body}"
         );
-        assert_eq!(text(&body), "ax_plugins takes no arguments: it only lists");
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
     }
     let (_, body) = call(
         &app,
@@ -3366,11 +3421,20 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
     )
     .await;
     assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+    let body = ask(json!({"session": session})).await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_knowledge_export",
+        json!({"session": session}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
 
-    // Another project has none, and it is described as changing nothing.
-    let beta = open(&app, "beta", BETA_KEY).await;
-    let (status, _) = call(&app, "beta", BETA_KEY, &beta, "ax_plugins", json!({})).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    // It is described as a tool that changes things, with its own arguments.
     let (_, _, list) = send(
         &app,
         "alpha",
@@ -3386,37 +3450,58 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
         .find(|t| t["name"] == "ax_plugins")
         .unwrap()
         .clone();
-    assert_eq!(tool["annotations"]["readOnlyHint"], json!(true), "{tool}");
-    // Only the chat id the server adds to every tool: nothing of its own.
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(false), "{tool}");
     assert_eq!(
-        tool["inputSchema"]["properties"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .collect::<Vec<_>>(),
-        ["session"],
-        "{tool}"
+        tool["inputSchema"]["properties"]["action"]["enum"],
+        json!(["list", "trust", "untrust"])
     );
-    let (_, body) = call(
-        &app,
-        "alpha",
-        ADMIN_KEY,
-        &session,
-        "ax_plugins",
-        json!({"session": session}),
-    )
-    .await;
-    assert_ne!(body["result"]["isError"], json!(true), "{body}");
-    let (_, body) = call(
-        &app,
-        "alpha",
-        ADMIN_KEY,
-        &session,
-        "ax_knowledge_export",
-        json!({"session": session}),
-    )
-    .await;
-    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+
+    // This computer's own trust store was never touched.
+    assert_eq!(
+        real_store
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok()),
+        real_before
+    );
+
+    // The audit trail names the plugin, what it runs and who trusted it.
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT event_type, subject_id, details FROM security_audit_log WHERE subject_type = 'plugin' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let mine: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| r.2.contains("key:adm"))
+        .map(|r| (r.0.as_str(), r.1.as_str()))
+        .collect();
+    assert_eq!(
+        mine,
+        [
+            ("plugin.trusted", "proto"),
+            ("plugin.trusted", "proto"),
+            ("plugin.trusted", "shader"),
+            ("plugin.untrusted", "proto")
+        ],
+        "{rows:?}"
+    );
+    let trusted = rows.iter().find(|r| r.0 == "plugin.trusted").unwrap();
+    assert!(
+        trusted.2.contains("/opt/tools/extract --mode fast"),
+        "{}",
+        trusted.2
+    );
+    assert!(rows.iter().all(|r| r.2.contains("\"via\":\"remote-mcp\"")));
+    for actor in ["key:ctx", "key:wr"] {
+        assert!(
+            rows.iter().any(|r| r.0 == "plugin.denied"
+                && r.2.contains(&format!("\"actor\":\"{actor}\""))
+                && r.2.contains("\"action\":\"trust\"")),
+            "no refusal recorded for {actor}: {rows:?}"
+        );
+    }
 }
 
 /// What a write credential finds in the archive, where folder documents live.
