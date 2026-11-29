@@ -38,6 +38,9 @@ KNOWLEDGE_MODEL = f"{UI}/src/knowledgeModel.ts"
 NEURAL_MODEL = f"{UI}/src/neuralModel.ts"
 PLUGINS = "crates/ax-mcp/src/remote/plugins.rs"
 PLUGINS_MODEL = f"{UI}/src/pluginsModel.ts"
+VAULT = "crates/ax-mcp/src/remote/vault_folders.rs"
+VAULT_LIST = "crates/ax-memory/src/vault_folders.rs"
+VAULT_MODEL = f"{UI}/src/vaultModel.ts"
 
 LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "settings_tool"]
 REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin"]
@@ -54,6 +57,9 @@ E_NODE = ["node", "--experimental-strip-types", "--test", "src/knowledgeModel.te
 F_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "plugins_are_listed"]
 F_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::plugins"]
 F_NODE = ["node", "--experimental-strip-types", "--test", "src/pluginsModel.test.ts"]
+H_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "vault_folders"]
+H_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::vault_folders"]
+H_NODE = ["node", "--experimental-strip-types", "--test", "src/vaultModel.test.ts"]
 REPL_LIB = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--lib", "remote::replication"]
 
 # (name, file, original text, mutated text, command, working directory)
@@ -196,6 +202,26 @@ MUTANTS = [
     ("F: the list keeps the order of the answer", PLUGINS_MODEL, "    .sort((a, b) => a.name.localeCompare(b.name));", "    .slice();", F_NODE, UI),
     ("F: an unknown kind is shown as a program", PLUGINS_MODEL, "KINDS[text(p.mode)] ?? 'Unknown kind'", "KINDS[text(p.mode)] ?? 'Program'", F_NODE, UI),
     ("F: one untrusted plugin is summed up as trusted", PLUGINS_MODEL, "${trusted === 1 ? 'trusted' : 'not trusted'} to run.", "${trusted !== 1 ? 'trusted' : 'not trusted'} to run.", F_NODE, UI),
+    # The remaining settings, slice H (docs/specs/remote-admin-settings-rest/SPEC-H.md)
+    ("H: any credential manages the vault folders", SERVER, "fn vault_folders_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() && admin\n", "fn vault_folders_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() || admin\n", H_REMOTE, "."),
+    ("H: a refused call is not recorded", SERVER, '                    "vault.denied",', '                    "vault.checked",', H_REMOTE, "."),
+    ("H: adding a folder leaves no trace", VAULT, '                event: "vault.added",', '                event: "vault.listed",', H_REMOTE, "."),
+    ("H: the audit row of an added folder has no path", VAULT, 'details: json!({ "path": added.path, "index": added.index }),', 'details: json!({ "index": added.index }),', H_REMOTE, "."),
+    ("H: a folder is saved without the Command Center's checks", VAULT, "            let list = validate(list)?;\n", "", H_REMOTE, "."),
+    ("H: a relative path is accepted", VAULT_LIST, "        if !folder.path.is_absolute() {", "        if false {", H_REMOTE, "."),
+    ("H: a name is used twice in another case", VAULT_LIST, "        if !seen.insert(folder.name.to_lowercase()) {", "        if !seen.insert(folder.name.clone()) {", H_REMOTE, "."),
+    ("H: a folder is added but never imported", VAULT, "            if added.index {\n", "            if false {\n", H_REMOTE, "."),
+    ("H: a folder with indexing off is synced", VAULT, "            if !folder.index {\n                return Err", "            if false {\n                return Err", H_REMOTE, "."),
+    ("H: indexing off keeps the memories", VAULT, 'out["removedMemories"] = json!(forget(pool, &folder.name).await?);', 'out["removedMemories"] = json!(0);', H_REMOTE, "."),
+    ("H: a removed folder keeps its memories", VAULT, "            let removed = if folder.index {\n                forget(pool, &folder.name).await?", "            let removed = if false {\n                forget(pool, &folder.name).await?", H_REMOTE, "."),
+    ("H: a removed folder stays on the list", VAULT, "            let folder = list.remove(at.ok_or(\"no such folder\")?);\n            save(root, &list).map_err(|e| e.to_string())?;", "            let folder = list.remove(at.ok_or(\"no such folder\")?);", H_REMOTE, "."),
+    ("H: a missing folder is listed as present", VAULT, '"exists": folder.path.is_dir(),', '"exists": true,', H_LIB, "."),
+    ("H: any text counts as index on", VAULT, "        _ => Err(\"index must be true or false\".into()),", "        _ => Ok(true),", H_LIB, "."),
+    ("H: anything truthy shows a folder as imported", VAULT_MODEL, "index: f.index === true,", "index: Boolean(f.index),", H_NODE, UI),
+    ("H: a relative path passes the form", VAULT_MODEL, "return absolute ? null : 'Enter an absolute path, such as /srv/notes or C:\\\\notes.';", "return null;", H_NODE, UI),
+    ("H: the same name in another case passes the form", VAULT_MODEL, "existing.some((f) => f.name.toLowerCase() === trimmed.toLowerCase())", "existing.some((f) => f.name === trimmed)", H_NODE, UI),
+    ("H: removing an imported folder does not mention its memories", VAULT_MODEL, "    message: folder.index\n", "    message: !folder.index\n", H_NODE, UI),
+    ("H: skipped files are left out of the summary", VAULT_MODEL, "    report.skipped > 0 ? `${report.skipped} skipped (too large or unreadable)` : '',\n", "", H_NODE, UI),
 ]
 
 RAN_AND_FAILED = re.compile(r"test result: FAILED|^ℹ fail [1-9]", re.M)

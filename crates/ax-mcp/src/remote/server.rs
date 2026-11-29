@@ -791,7 +791,10 @@ async fn vault_folders_call(
         (result, audit)
     };
     let Ok((result, audit)) = tokio::spawn(work).await else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "Vault folders unavailable");
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Vault folders unavailable",
+        );
     };
     for row in audit {
         let mut details = row.details;

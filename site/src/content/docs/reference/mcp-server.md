@@ -81,6 +81,7 @@ Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror hig
 | `ax_api_keys` | Remote MCP only. The API keys of the server for the project of the connection: list, create, change grants, remove (see [API keys](#api-keys-ax_api_keys)) |
 | `ax_replication` | Remote MCP only, full build only. Set this Ax up as a replication Primary or Replica for the project of the connection (see [Replication setup](#replication-setup-ax_replication)) |
 | `ax_knowledge_export` | Remote MCP only. The Open Knowledge Format bundle of the project of the connection: status, export, validate (see [Knowledge export](#knowledge-export-ax_knowledge_export)) |
+| `ax_vault_folders` | Remote MCP only. The vault folders of the project of the connection: list, add, sync, switch importing, remove (see [Vault folders](#vault-folders-ax_vault_folders)) |
 | `ax_plugins` | Remote MCP only, read-only. The extractor plugins of the project of the connection: `name`, `extensions`, `mode` (`process` or `wasm`) and `trusted` per plugin, with `count` and `trustedCount`. It takes no argument and never returns a command line, a module file or a path. A plugin is trusted on the machine itself with `ax plugins trust` |
 
 `ax_sync` is **not** in this list — it is advertised by default, because `prefer-mcp-ops` requires agents to call it after edits rather than running `ax sync` in a shell.
@@ -101,7 +102,7 @@ ax_settings({ "action": "set", "values": { "ship.target_branch": "main", "review
 
 ### Management tools over remote MCP
 
-The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export` and `ax_plugins`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
+The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins` and `ax_vault_folders`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
 
 ## Policy tools
 
@@ -194,6 +195,31 @@ Remote MCP only, for a credential with the admin grant. It writes and checks the
 ax_knowledge_export({})
 ax_knowledge_export({ "action": "export" })
 ax_knowledge_export({ "action": "validate" })
+```
+
+### Vault folders: `ax_vault_folders`
+
+Remote MCP only, for a credential with the admin grant. A vault folder is a folder of the server machine that the project lists, and optionally imports into memory. The list is the one the Command Center keeps in `.ax/vault-folders.json`.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `list` (default) | | `folders`: per folder `name`, `path`, `index` and `exists` |
+| `add` | `name`, `path`, optional `index` | Adds the folder. With `index: true` it is imported at once and `report` holds the counts |
+| `sync` | `name` | Imports the folder again: `report` with `added`, `updated`, `removed`, `skipped`. Refused while importing is off |
+| `set_index` | `name`, `index` | Switches importing. On imports the folder; off deletes the memories that came from it (`removedMemories`) |
+| `remove` | `name` | Takes the folder off the list and deletes its memories. The folder on disk is not touched |
+
+- **What importing means.** Every text file in an imported folder becomes a memory of the project, in the archive: agents find it with `ax_recall` and `depth: "archive"`; it is never injected by preflight.
+- **Any folder the server can read.** `path` is any absolute path of an existing folder on the server machine. A credential with the admin grant can therefore make Ax read a folder outside the project and read its text files back through recall. Give the admin grant only to people who may read that machine. A client token never holds the grant.
+- A name is 1 to 32 letters, digits, spaces, `-` or `_`, used once; at most 64 folders.
+- One change runs at a time per project; a second one is refused. A change runs to its end when the request is cancelled.
+- Every `add`, `sync`, `set_index` and `remove` is written to the audit table with who asked and `via: remote-mcp`; an `add` and a `remove` also record the path. A call refused for a missing grant is recorded as well.
+
+```json
+ax_vault_folders({})
+ax_vault_folders({ "action": "add", "name": "Team notes", "path": "/srv/notes", "index": true })
+ax_vault_folders({ "action": "sync", "name": "Team notes" })
+ax_vault_folders({ "action": "remove", "name": "Team notes" })
 ```
 
 ### Replication setup: `ax_replication`
