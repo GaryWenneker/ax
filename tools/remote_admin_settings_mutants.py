@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Hand-written mutants for the remote admin settings (docs/specs/remote-admin-settings/SPEC.md).
+
+    python3 tools/remote_admin_settings_mutants.py
+
+Each mutant is one plausible bug. It is applied, the named test command runs,
+and the mutant counts as killed only when tests ran and failed: a build error
+or a command that did not report a failing test is a survivor. The file is
+restored and compared byte for byte afterwards. The run starts with a control:
+every command must pass on the unmodified source.
+"""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+UI = "crates/ax-admin/web-ui"
+TOOL = "crates/ax-mcp/src/settings_tool.rs"
+SERVER = "crates/ax-mcp/src/remote/server.rs"
+MODEL = f"{UI}/src/settingsModel.ts"
+GUARD = f"{UI}/src/leaveGuard.ts"
+ACCESS = "crates/ax-mcp/src/access_tool.rs"
+ACCESS_MODEL = f"{UI}/src/accessModel.ts"
+KEYS = "crates/ax-mcp/src/remote/api_keys.rs"
+AUTH = "crates/ax-mcp/src/remote/auth.rs"
+KEYS_MODEL = f"{UI}/src/apiKeysModel.ts"
+REPL_TOOL = "crates/ax-replication-setup/src/tool.rs"
+REPL_SETUP = "crates/ax-replication-setup/src/setup.rs"
+REPL_MCP = "crates/ax-mcp/src/remote/replication.rs"
+REPL_MODEL = f"{UI}/src/replicationModel.ts"
+
+LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "settings_tool"]
+REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin"]
+NODE = ["node", "--experimental-strip-types", "--test", "src/settingsModel.test.ts", "src/leaveGuard.test.ts", "src/pages.test.ts", "src/accessModel.test.ts", "src/apiKeysModel.test.ts", "src/replicationModel.test.ts"]
+ACCESS_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "access_tool"]
+KEYS_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::api_keys"]
+REPL = ["cargo", "test", "-p", "ax-replication-setup", "--features", "test-fake-node"]
+REPL_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--test", "remote_admin", "replication"]
+REPL_LIB = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--lib", "remote::replication"]
+
+# (name, file, original text, mutated text, command, working directory)
+MUTANTS = [
+    ("budget accepts one token above the maximum", TOOL, "(MIN_BUDGET..=MAX_BUDGET).contains(tokens)", "(MIN_BUDGET..=MAX_BUDGET + 1).contains(tokens)", LIB, "."),
+    ("review language is filed under ship.toml", TOOL, "key != BUDGET && key != LANGUAGE", "key != BUDGET", LIB, "."),
+    ("an unknown key is ignored", TOOL, 'other => return Err(format!("unknown setting {other:?}")),', "_ => {}", LIB, "."),
+    ("a broken ship.toml is replaced by defaults", TOOL, '.map_err(|_| ".ax/ship.toml is not valid; fix it before changing settings".to_string()),', ".or_else(|_| Ok(ShipConfig::default())),", LIB, "."),
+    ("any text is taken as a variable name", TOOL, "if first && name.len() <= 64", "if !name.is_empty() || first && name.len() <= 64", LIB, "."),
+    ("a branch name may contain spaces", TOOL, "c.is_whitespace() || ", "", LIB, "."),
+    ("null does not clear the budget", TOOL, 'context.remove("budgetTokens");', "", LIB, "."),
+    ("settings are offered without the admin grant", SERVER, 'const CONTEXT_TOOLS: &[&str] = &[', 'const CONTEXT_TOOLS: &[&str] = &[\n    "ax_settings",', REMOTE, "."),
+    ("settings are described as read-only", SERVER, '| "ax_policy_capture"\n                            | "ax_settings"', '| "ax_policy_capture"', REMOTE, "."),
+    # Access (docs/specs/remote-admin-access/SPEC.md, slice A)
+    ("anyone may give or change ownership", ACCESS, "if touches_owner && !actor.is_owner() {", "if false && touches_owner && !actor.is_owner() {", ACCESS_LIB, "."),
+    ("a credential that is no member counts as an owner", ACCESS, "self.role == Some(MemberRole::Owner)", "self.role != Some(MemberRole::Admin)", ACCESS_LIB, "."),
+    ("a caller may disable its own member", ACCESS, 'if status == "disabled" && actor.member_id.as_deref() == Some(id) {', 'if false && status == "disabled" && actor.member_id.as_deref() == Some(id) {', ACCESS_LIB, "."),
+    ("a caller may revoke the client it is connected with", ACCESS, "if actor.client_id.as_deref() == Some(client_id) {", "if false && actor.client_id.as_deref() == Some(client_id) {", ACCESS_LIB, "."),
+    ("members are managed without admin:team", ACCESS, 'a if a.starts_with("members.") => Some((TEAM, actor.team)),', 'a if a.starts_with("members.") => Some((TEAM, true)),', ACCESS_LIB, "."),
+    ("tokens are managed without admin:clients", ACCESS, "Some((CLIENTS, actor.clients))", "Some((CLIENTS, true))", ACCESS_LIB, "."),
+    ("a denial is not recorded as a denial", ACCESS, '"authorization.denied",\n            "scope",', '"authorization.checked",\n            "scope",', ACCESS_LIB, "."),
+    ("a status change resets the roles", ACCESS, "access::update_member_roles(pool, id, &current.roles, status)", "access::update_member_roles(pool, id, &[MemberRole::Member], status)", ACCESS_LIB, "."),
+    ("the tool is offered to every client token", ACCESS, "        self.team || self.clients || self.nodes\n", "        true\n", REMOTE, "."),
+    ("the tool is offered without the admin grant", SERVER, "None => admin.then(|| crate::access_tool::Actor::project_admin(principal.id.clone())),", "None => Some(crate::access_tool::Actor::project_admin(principal.id.clone())),", REMOTE, "."),
+    ("an owner's row is open to everyone", ACCESS_MODEL, "return !isOwner(member) || info.caller.role === 'owner';", "return true;", NODE, UI),
+    ("a client may carry any scope", ACCESS_MODEL, "return info.roles.find((r) => r.id === member?.role)?.scopes ?? [];", "return info.scopes;", NODE, UI),
+    ("the last owner can be removed", ACCESS_MODEL, "return isOwner(member) && member.active && !members.some(", "return false && isOwner(member) && member.active && !members.some(", NODE, UI),
+    ("a member can be left without a role", ACCESS_MODEL, "if (next.length === 0) return [...current];", "", NODE, UI),
+    # API keys (docs/specs/remote-admin-access/SPEC.md, slice B)
+    ("a key of any project can be changed from here", KEYS, "if key.projects.len() != 1 || key.projects[0] != caller.project {", "if false {", KEYS_LIB, "."),
+    ("a key that also covers another project can be changed", KEYS, "if key.projects.len() != 1 || key.projects[0] != caller.project {", "if key.projects[0] != caller.project {", KEYS_LIB, "."),
+    ("a caller hands out the admin grant it does not hold", KEYS, "if admin && !caller.admin {", "if false {", KEYS_LIB, "."),
+    ("a caller hands out write access it does not hold", KEYS, "if write && !caller.write {", "if false {", KEYS_LIB, "."),
+    ("a caller changes a key that holds more than it does", KEYS, "if (key.admin && !caller.admin) || (key.write && !caller.write) {", "if false {", KEYS_LIB, "."),
+    ("the caller removes the key it is connected with", KEYS, "if caller.key_id.as_deref() == Some(id.as_str()) {", "if false {", KEYS_LIB, "."),
+    ("the caller takes the admin grant from its own key", KEYS, "Some(id.as_str()) && key.admin && !admin {", "Some(id.as_str()) && key.admin && !admin && false {", KEYS_LIB, "."),
+    ("admin without write is accepted", KEYS, "if admin && !write {", "if false {", KEYS_LIB, "."),
+    ("the running server changes although saving failed", KEYS, "self.save(path, &text)?;", "let _ = self.save(path, &text);", KEYS_LIB, "."),
+    ("the running server keeps the old keys after a change", KEYS, "= Arc::new(after.api_keys);", "= Arc::new(before.api_keys);", KEYS_LIB, "."),
+    ("the hash of a key is listed", KEYS, '"id": k.id,\n                    "projects": k.projects,', '"id": k.id,\n                    "sha256": k.sha256,\n                    "projects": k.projects,', KEYS_LIB, "."),
+    ("keys of other projects are listed", KEYS, ".filter(|k| k.projects.contains(&caller.project))", ".filter(|_| true)", KEYS_LIB, "."),
+    ("the number of keys is unbounded", KEYS, "if keys.len() >= MAX_KEYS {", "if false {", KEYS_LIB, "."),
+    ("a new key gets no write access when asked for it", KEYS, '"projects": [project], "write": write});', '"projects": [project], "write": false});', KEYS_LIB, "."),
+    ("the temporary file is left behind when saving fails", KEYS, "let _ = std::fs::remove_file(&temporary);", "", KEYS_LIB, "."),
+    ("a refusal is not audited", KEYS, "        if let Some(reason) = denied {", "        if let Some(reason) = denied.filter(|_| false) {", KEYS_LIB, "."),
+    ("API keys are offered without the admin grant", SERVER, "        None => admin,\n    };\n    allowed.then(||", "        None => true,\n    };\n    allowed.then(||", REMOTE, "."),
+    ("every client token may manage API keys", SERVER, "Some(client) => crate::access_tool::Actor::client(client).clients,", "Some(_) => true,", REMOTE, "."),
+    ("a removed key keeps working until a restart", AUTH, "for key in self.api_keys.current().iter() {", "for key in self.config.api_keys.iter() {", REMOTE, "."),
+    ("a client token counts as holding the admin grant", SERVER, "        write: principal.can_write(project),\n        admin,", "        write: principal.can_write(project),\n        admin: true,", REMOTE, "."),
+    ("the connected key can be lowered in the page", KEYS_MODEL, "  if (key?.current && key.admin && !admin) return false;\n", "", NODE, UI),
+    ("a level above the caller's own can be chosen", KEYS_MODEL, "  if ((admin && !data.can.admin) || (write && !data.can.write)) return false;\n", "", NODE, UI),
+    ("the connected key can be removed in the page", KEYS_MODEL, "return !key.current && lockReason(data, key) === null;", "return lockReason(data, key) === null;", NODE, UI),
+    ("a key of other projects is open in the page", KEYS_MODEL, "if (key.projects.length !== 1 || key.projects[0] !== data.project) {", "if (key.projects[0] !== data.project) {", NODE, UI),
+    ("anything truthy counts as write access", KEYS_MODEL, "write: k.write === true,", "write: Boolean(k.write),", NODE, UI),
+    ("an existing name passes the check", KEYS_MODEL, "if (existing.some((k) => k.id === id)) return 'A key with this name already exists.';", "", NODE, UI),
+    # Replication setup (docs/specs/remote-admin-access/SPEC-C.md)
+    ("a token with only admin:nodes connects a replica", REPL_TOOL, 'if role == "replica" && !caller.admin {', "if false {", REPL, "."),
+    ("a token with only admin:nodes reads the credential", REPL_TOOL, "            if !caller.admin {", "            if false {", REPL, "."),
+    ("a new credential is handed to any caller", REPL_TOOL, "Some(credential) if caller.admin => {", "Some(credential) if caller.admin || true => {", REPL, "."),
+    ("an answer carries the paths of the server machine", REPL_TOOL, 'status["settings"] = json!(setup::saved_summary(root)?);', "", REPL, "."),
+    ("a refusal is not recorded as a refusal", REPL_TOOL, 'event: "replication.denied",', 'event: "replication.checked",', REPL, "."),
+    ("automatic start ignores a deliberate stop", REPL_SETUP, "    if !saved.enabled {", "    if false {", REPL, "."),
+    ("a port below 1024 is accepted", REPL_SETUP, "if request.port != 0 && request.port < 1024 {", "if false {", REPL, "."),
+    ("a change does not take the lock", REPL_SETUP, "    file.try_lock_exclusive()\n", "    Ok::<(), std::io::Error>(())\n", REPL, "."),
+    ("stop leaves the service to be started again automatically", REPL_SETUP, "saved.enabled = false;", "saved.enabled = true;", REPL, "."),
+    ("replication is offered by a server that cannot run it", SERVER, "    state.replication.as_ref()?;\n", "", REPL_REMOTE, "."),
+    ("every client token gets replication", SERVER, "Some(client) => crate::access_tool::Actor::client(client).nodes,", "Some(_) => true,", REPL_REMOTE, "."),
+    ("replication is offered without the admin grant", SERVER, "        None => admin,\n    };\n    allowed.then_some", "        None => true,\n    };\n    allowed.then_some", REPL_REMOTE, "."),
+    ("a client token counts as the admin grant for replication", SERVER, "allowed.then_some(super::replication::Caller { admin })", "allowed.then_some(super::replication::Caller { admin: true })", REPL_REMOTE, "."),
+    ("a change is cancelled together with its request", REPL_MCP, "tokio::spawn(work).await.ok()", "Some(work.await)", REPL_LIB, "."),
+    ("a port below 1024 passes the form", REPL_MODEL, "return value >= 1024 && value <= 65535 ? null", "return value >= 1 && value <= 65535 ? null", NODE, UI),
+    ("a cut-off credential passes the form", REPL_MODEL, "  if (token.length < 32) return 'The credential is at least 32 characters. Copy it in full from the Primary.';\n", "", NODE, UI),
+    ("an address for other nodes is sent without a port", REPL_MODEL, "  if (form.address && !form.port.trim()) return 'Enter a port: other nodes connect to this address.';\n", "", NODE, UI),
+    ("replicas are offered as Primaries", REPL_MODEL, "c.role === 'primary' && text(c.advertised_url)", "text(c.advertised_url)", NODE, UI),
+    ("anything truthy unlocks the credential", REPL_MODEL, "credential: can.credential === true", "credential: Boolean(can.credential)", NODE, UI),
+    ("a stopped node is shown as a failed sync", REPL_MODEL, "if (!status.running) return { label: 'stopped'", "if (!status.running && !status.syncFailed) return { label: 'stopped'", NODE, UI),
+    ("every setting is sent, changed or not", MODEL, ".filter((key) => draft[key] !== server[key])", ".filter(() => true)", NODE, UI),
+    ("a dependent row is always shown", MODEL, "return !def.when || draft[def.when.key] === def.when.equals;", "return true;", NODE, UI),
+    ("a number outside the range passes the check", MODEL, "value < min || value > max", "value < min && value > max", NODE, UI),
+    ("a clean page holds the navigation", GUARD, "if (!guard || guard.page !== from || !guard.dirty()) return false;", "if (!guard || guard.page !== from) return false;", NODE, UI),
+    ("a page in the background holds navigation between other pages", GUARD, "if (!guard || guard.page !== from || !guard.dirty()) return false;", "if (!guard || !guard.dirty()) return false;", NODE, UI),
+]
+
+RAN_AND_FAILED = re.compile(r"test result: FAILED|^ℹ fail [1-9]", re.M)
+RAN_AND_PASSED = re.compile(r"test result: ok\. [1-9]|^ℹ fail 0", re.M)
+
+
+def run(command, cwd):
+    done = subprocess.run(command, cwd=ROOT / cwd, capture_output=True, text=True)
+    return done.returncode, done.stdout + done.stderr
+
+
+def main():
+    for command, cwd in {(tuple(m[4]), m[5]) for m in MUTANTS}:
+        code, out = run(list(command), cwd)
+        if code != 0 or not RAN_AND_PASSED.search(out):
+            print(f"FAIL control: {' '.join(command)} does not pass on the unmodified source")
+            print(out[-2000:])
+            return 1
+    print(f"control: {len({tuple(m[4]) for m in MUTANTS})} test commands pass unmodified")
+
+    survivors = 0
+    for name, file, old, new, command, cwd in MUTANTS:
+        path = ROOT / file
+        original = path.read_text(encoding="utf-8")
+        if original.count(old) != 1:
+            print(f"FAIL {name}: the text to mutate occurs {original.count(old)} times in {file}")
+            return 1
+        try:
+            path.write_text(original.replace(old, new), encoding="utf-8")
+            code, out = run(command, cwd)
+        finally:
+            path.write_text(original, encoding="utf-8")
+        if path.read_text(encoding="utf-8") != original:
+            print(f"FAIL {name}: {file} was not restored")
+            return 1
+        if code != 0 and RAN_AND_FAILED.search(out):
+            print(f"killed    {name}")
+        else:
+            survivors += 1
+            why = "the build failed, no test ran" if code != 0 else "every test passed"
+            print(f"SURVIVED  {name} ({why})")
+    print(f"{len(MUTANTS) - survivors}/{len(MUTANTS)} mutants killed")
+    return 1 if survivors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

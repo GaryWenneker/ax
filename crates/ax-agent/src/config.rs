@@ -379,13 +379,44 @@ fn merge_scanned_projects(recent: Vec<RecentProject>, scanned: &[PathBuf]) -> Ve
     out
 }
 
+/// [`scan_initialized_projects`] for `root`, reusing a scan younger than `ttl`.
+///
+/// The home walk is slow on a large home folder and the switcher asks for it
+/// on every open, so one result is kept per root and depth.
+fn cached_scan(root: &Path, max_depth: usize, ttl: std::time::Duration) -> Vec<PathBuf> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+    type Entry = (PathBuf, usize, Instant, Vec<PathBuf>);
+    static CACHE: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    {
+        let entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, at, found)) = entries
+            .iter()
+            .find(|(r, d, _, _)| r == root && *d == max_depth)
+        {
+            if at.elapsed() < ttl {
+                return found.clone();
+            }
+        }
+    }
+    let found = scan_initialized_projects(root, max_depth);
+    let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+    entries.retain(|(r, d, _, _)| !(r == root && *d == max_depth));
+    entries.push((root.to_path_buf(), max_depth, Instant::now(), found.clone()));
+    found
+}
+
+/// How long a home scan for the project switcher is reused.
+const PROJECT_SCAN_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Recent projects, plus every initialized ax project the home scan finds.
 pub fn projects_for_switcher() -> Vec<RecentProject> {
     let recent = load_workspace_config().recent;
     let Some(home) = ax_utils::paths::home_dir() else {
         return recent;
     };
-    let scanned = scan_initialized_projects(&home, PROJECT_SCAN_DEPTH);
+    let scanned = cached_scan(&home, PROJECT_SCAN_DEPTH, PROJECT_SCAN_TTL);
     merge_scanned_projects(recent, &scanned)
 }
 
@@ -599,5 +630,22 @@ mod tests {
         );
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn the_project_scan_is_reused_within_its_ttl() {
+        let root = scratch("ttl");
+        ax_project(&root.join("first"));
+        let ttl = std::time::Duration::from_secs(60);
+        let one = cached_scan(&root, 2, ttl);
+        ax_project(&root.join("second"));
+        let two = cached_scan(&root, 2, ttl);
+        assert_eq!(labels(&one), labels(&two), "the home walk ran again");
+        let fresh = cached_scan(&root, 2, std::time::Duration::ZERO);
+        assert_eq!(
+            labels(&fresh),
+            vec!["first".to_string(), "second".to_string()]
+        );
+        let _ = fs::remove_dir_all(root);
     }
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { saveQuietly, shareFieldDisabled, startSerialPoll } from './shareSettings.ts';
+import { saveQuietly, shareFieldDisabled, shareTokenMode, startSerialPoll, withShareToken, withShareTokenCleared } from './shareSettings.ts';
 
 function fakeTimers() {
   const timers = new Map<number, () => void>();
@@ -82,5 +82,30 @@ describe('shareFieldDisabled', () => {
     assert.equal(shareFieldDisabled({ loaded: true, busy: 'sync', kind: 'text' }), true);
     assert.equal(shareFieldDisabled({ loaded: false, busy: null, kind: 'text' }), true);
     assert.equal(shareFieldDisabled({ loaded: true, busy: null, kind: 'control' }), false);
+  });
+});
+
+describe('share API token (write-only)', () => {
+  const github = { repoUrl: 'https://gitlab.example.com/t/p.git', branch: 'main', subpath: '.ax', token: '' };
+
+  it('shows the stored state when the server reports a token or a locked store', () => {
+    assert.equal(shareTokenMode({ ...github, tokenSet: true }, false), 'stored');
+    assert.equal(shareTokenMode({ ...github, tokenUnreadable: true }, false), 'stored');
+    assert.equal(shareTokenMode({ ...github, tokenSet: true }, true), 'entry');
+    assert.equal(shareTokenMode(github, false), 'entry');
+  });
+
+  it('sends a typed token only in the save request, trimmed, never with clearToken', () => {
+    const config = { github: { ...github, tokenSet: true, clearToken: true }, provider: 'github' as const };
+    const next = withShareToken(config, '  glpat-x \n');
+    assert.equal(next.github.token, 'glpat-x');
+    assert.equal(next.github.clearToken, false);
+    assert.equal(config.github.token, '', 'the input config is not changed');
+  });
+
+  it('a clear request carries clearToken and an empty token', () => {
+    const next = withShareTokenCleared({ github: { ...github, token: 'stale' } });
+    assert.equal(next.github.token, '');
+    assert.equal(next.github.clearToken, true);
   });
 });

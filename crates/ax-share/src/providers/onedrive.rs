@@ -34,7 +34,7 @@ pub(crate) async fn pull_onedrive_with_token(
     if share_url.is_empty() {
         return Err("onedrive.shareUrl is not set in ax.json".into());
     }
-    let client = Client::new();
+    let client = crate::providers::http_client();
     let share_id = encode_share_id(share_url);
     let graph_base = graph_base.trim_end_matches('/');
 
@@ -253,7 +253,7 @@ pub(crate) async fn push_onedrive_with_token(
 ) -> Result<usize, String> {
     let token = token.to_string();
     let graph_base = graph_base.trim_end_matches('/');
-    let client = Client::new();
+    let client = crate::providers::http_client();
     let share_id = encode_share_id(config.share_url.trim());
     let root: DriveItem = client
         .get(format!("{graph_base}/shares/{share_id}/driveItem"))

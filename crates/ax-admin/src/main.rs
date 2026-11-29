@@ -62,6 +62,9 @@ fn list_connections() -> Result<(), String> {
     Ok(())
 }
 
+/// How long open requests may finish after Ctrl+C.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 async fn serve(port: u16, open: bool) -> Result<(), String> {
     let listener = bind(port).await?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -78,6 +81,16 @@ async fn serve(port: u16, open: bool) -> Result<(), String> {
                 // Without a signal handler, keep serving until the process is killed.
                 std::future::pending::<()>().await;
             }
+            // Open requests (a long tool call, a server restart) get a short grace
+            // period; a second Ctrl+C, or the end of that period, stops at once.
+            println!("Stopping…");
+            tokio::spawn(async {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = tokio::time::sleep(SHUTDOWN_GRACE) => {}
+                }
+                std::process::exit(0);
+            });
         })
         .await
         .map_err(|e| e.to_string())

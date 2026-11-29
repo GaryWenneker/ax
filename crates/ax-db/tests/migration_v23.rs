@@ -34,7 +34,8 @@ async fn rewind_to_v22(db: &Database) {
         "agent_optimizations",
         "agent_context_cache",
     ] {
-        sqlx::query(&format!("DROP TABLE {table}"))
+        // Safe: `table` is one of the literal table names above.
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
             .execute(db.pool())
             .await
             .expect("drop agent table");

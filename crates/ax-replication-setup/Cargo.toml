@@ -1,0 +1,41 @@
+[package]
+name = "ax-replication-setup"
+version = "10.1.2"
+edition = "2021"
+description = "Set up this Ax as a replication Primary or Replica: settings, credentials and the managed service. Shared by the Command Center and the remote MCP server."
+
+[dependencies]
+ax-db = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+sqlx = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+fs2 = { workspace = true }
+tempfile = "3"
+if-addrs = "0.15"
+sha2 = "0.10"
+hex = "0.4"
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+
+[features]
+## Builds the stand-in service the tests of this crate start. Never enabled in a release.
+test-fake-node = []
+
+[[bin]]
+name = "ax-replication-fake-node"
+path = "src/bin/fake_node.rs"
+required-features = ["test-fake-node"]
+test = false
+
+[dev-dependencies]
+tempfile = "3"
+ax-global-db = { workspace = true }
+fs2 = { workspace = true }
+
+[[test]]
+name = "tool"
+required-features = ["test-fake-node"]

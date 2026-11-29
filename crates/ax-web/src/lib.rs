@@ -2,9 +2,7 @@
 
 mod remote_host;
 pub mod replication_setup;
-pub mod server_config;
-pub mod server_discovery;
-mod server_network;
+pub use ax_replication_setup::{server_config, server_discovery};
 
 mod access_api;
 mod actions;

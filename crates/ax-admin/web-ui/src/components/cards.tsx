@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { FilterBar, PageCard, PageHero, PageShell, PageStack } from '@cc/components/ui/PageLayout';
-import Codicon from '@cc/components/Codicon';
+import { useContext, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { PAGES, SECTIONS } from '../pages';
+import { NavigationContext } from '../store/hooks';
+import { FilterBar, PageCard, PageHero, PageShell, PageStack } from '../ui/Layout';
+import Codicon from '../ui/Icon';
 import type { Tool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import { argumentsFromValues, fieldsFromSchema, type FormValues } from '../schemaForm';
@@ -9,26 +11,41 @@ import ConfirmDialog from './ConfirmDialog';
 import Tabs from './Tabs';
 import ToolResultView from './ToolResult';
 
+/** "Code Intelligence" for the page being shown. */
+function useEyebrow(): string | undefined {
+  const nav = useContext(NavigationContext);
+  const page = PAGES.find((p) => p.id === nav?.page);
+  const section = SECTIONS.find((s) => s.id === page?.section);
+  if (!section || section.id === 'home') return undefined;
+  return section.label;
+}
+
 export function Frame({ title, about, children }: { title: string; about: string; children: ReactNode }) {
+  const eyebrow = useEyebrow();
   return (
     <PageShell>
-      <PageHero title={title} subtitle={about} />
+      <PageHero title={title} subtitle={about} {...(eyebrow ? { eyebrow } : {})} />
       <PageStack>{children}</PageStack>
     </PageShell>
   );
 }
 
 /** One text box, one tool. */
-export function QueryCard({ title, description, tool, argument, placeholder, idle }: {
+export function QueryCard({ title, description, tool, argument, placeholder, idle, initial }: {
   title: string;
   description: string;
   tool: string;
   argument: string;
   placeholder: string;
   idle: string;
+  /** Runs once with this value when the card appears. */
+  initial?: string | undefined;
 }) {
   const { state, run } = useTool();
-  const [value, setValue] = useState('');
+  const [value, setValue] = useState(initial ?? '');
+  useEffect(() => {
+    if (initial?.trim()) void run(tool, { [argument]: initial.trim() });
+  }, [initial, tool, argument, run]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (value.trim()) void run(tool, { [argument]: value.trim() });

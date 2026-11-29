@@ -93,11 +93,10 @@ pub(crate) fn capture_tool() -> Value {
 pub(crate) fn skill_tool() -> Value {
     json!({
         "name": "ax_skill",
-        "description": "Load a named skill workflow by name",
+        "description": "Load a named skill workflow by name. Without name: list every skill (metadata, no bodies).",
         "inputSchema": {
             "type": "object",
-            "properties": { "name": { "type": "string" } },
-            "required": ["name"]
+            "properties": { "name": { "type": "string", "description": "Skill to load; omit to list all skills" } }
         }
     })
 }
@@ -189,8 +188,29 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         json!({ "name": "ax_status", "description": "Index stats and staleness", "inputSchema": { "type": "object", "properties": {} } }),
         json!({
             "name": "ax_budget",
-            "description": "Local budget decision (allow, warn, or deny). Does not block a provider API call. deny is advice for an integration that asked.",
-            "inputSchema": { "type": "object", "properties": {} }
+            "description": "Local budget decision (allow, warn, or deny) with the stored settings and month-to-date spend. Does not block a provider API call. deny is advice for an integration that asked. action=set stores the monthly budget in the project's ax.json.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["check", "set"], "description": "check (default) reads the decision; set changes the project's budget" },
+                    "monthly": { "type": "number", "description": "set: monthly budget, a positive amount in the budget currency" },
+                    "currency": { "type": "string", "enum": ["USD", "EUR"], "description": "set: budget currency" },
+                    "usdPerEur": { "type": "number", "description": "set: USD per 1 EUR; needed before a EUR budget is compared with spend" },
+                    "workingDays": { "type": "number", "description": "set: working days per month (1 to 23)" },
+                    "enabled": { "type": "boolean", "description": "set: false switches the budget check off; saving switches it on otherwise" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_settings",
+            "description": "Read or change the project settings an admin manages: MCP output, context budget, timezone, review comment language, and the ship target branch, test runner, index scope and PR provider. get returns every value with its schema. set changes only the keys in values and writes nothing when one value is invalid.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "set"], "description": "Default get" },
+                    "values": { "type": "object", "description": "For set: setting key to new value, for example {\"ship.target_branch\": \"main\"}" }
+                }
+            }
         }),
         json!({
             "name": "ax_logs",
@@ -201,6 +221,77 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "limit": { "type": "number", "description": "Rows per page (default 100, maximum 500)" },
                     "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore" },
                     "tool": { "type": "string", "description": "Only calls of this tool, for example ax_explore" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_policy_manage",
+            "description": "Manage this project's own rules and skills: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill and ax_preflight.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "save", "set_enabled", "delete"] },
+                    "kind": { "type": "string", "enum": ["rule", "skill"] },
+                    "id": { "type": "string", "description": "Rule id or skill name (get, set_enabled, delete)" },
+                    "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
+                    "item": {
+                        "type": "object",
+                        "description": "save: frontmatter (rule: id, level, ...; skill: name, description, ...) and body. scope must be project or absent.",
+                        "properties": {
+                            "frontmatter": { "type": "object" },
+                            "body": { "type": "string" }
+                        },
+                        "required": ["frontmatter", "body"]
+                    }
+                },
+                "required": ["action", "kind"]
+            }
+        }),
+        json!({
+            "name": "ax_memory_manage",
+            "description": "Browse and maintain this project's memories. list: newest first with a one-line summary (no bodies), filtered by kind, text (title, body or tags), fromSession and enabled. get: one memory with its body. update (title, body, tags, kind), set_enabled and forget change it; forget removes it for good. The change shows in the next ax_recall.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "get", "update", "set_enabled", "forget"] },
+                    "id": { "type": "string", "description": "Memory id (get, update, set_enabled, forget)" },
+                    "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
+                    "offset": { "type": "number", "description": "list: rows to skip" },
+                    "kind": { "type": "string", "description": "list: only this kind; update: the new kind" },
+                    "text": { "type": "string", "description": "list: case-insensitive text in the title, body or tags" },
+                    "fromSession": { "type": "string", "description": "list: only memories stored in this session" },
+                    "enabled": { "type": "boolean", "description": "list: only on (true) or off (false) memories; set_enabled: the new state" },
+                    "title": { "type": "string", "description": "update: new title" },
+                    "body": { "type": "string", "description": "update: new body" },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "update: new tags (replace the old ones)" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "ax_sessions",
+            "description": "The agents' sessions in this project: list (newest first: objective, last update, note counts, memories, agent and activity when known) or get one session's working context with its memories and recent activity. Only sessions of this project are shown.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "get"], "description": "Default list" },
+                    "id": { "type": "string", "description": "get: the session id" },
+                    "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
+                    "offset": { "type": "number", "description": "list: rows to skip" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_specs",
+            "description": "The specs and plans registered in this project: list them, read one spec's revisions (get) or a plan's revisions (plan), save an edited body as a new draft revision (save, needs basedOn), approve a revision as a person (approve), or register the finished plans in this project's own agent plan folders (import). Approval is the human agreement agents build against.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "get", "plan", "save", "approve", "import"], "description": "Default list" },
+                    "id": { "type": "string", "description": "get, save, approve: the spec id; plan: the plan id" },
+                    "basedOn": { "type": "integer", "description": "save: the version the edit starts from" },
+                    "body": { "type": "string", "description": "save: the full new Markdown body" },
+                    "version": { "type": "integer", "description": "approve: the revision to approve" }
                 }
             }
         }),
@@ -252,7 +343,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 }
             }
         }),
-        json!({ "name": "ax_files", "description": "Project file listing", "inputSchema": { "type": "object", "properties": {} } }),
+        json!({ "name": "ax_files", "description": "Project file listing; action=exclusions lists what the index scan leaves out (built-in folders, ax.json exclude, git ignore files)", "inputSchema": { "type": "object", "properties": { "action": { "type": "string", "enum": ["list", "exclusions"], "description": "list (default): indexed files; exclusions: folders and patterns excluded from the index" } } } }),
         json!({ "name": "ax_context", "description": "Build task context", "inputSchema": { "type": "object", "properties": { "task": { "type": "string" } }, "required": ["task"] } }),
         json!({
             "name": "ax_durable",
@@ -339,7 +430,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "properties": {
                     "resolution": { "type": "number", "description": "Cluster granularity; higher = more, smaller communities (default 1.0)" },
                     "godLimit": { "type": "number", "description": "Max god nodes to return (default 20)" },
-                    "surprisingLimit": { "type": "number", "description": "Max surprising connections to return (default 20)" }
+                    "surprisingLimit": { "type": "number", "description": "Max surprising connections to return (default 20)" },
+                    "communityLimit": { "type": "number", "description": "Return only this many of the largest communities (default all); numCommunities still counts all" }
                 }
             }
         }),

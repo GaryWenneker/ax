@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS mcp_session_index (
   summary TEXT NOT NULL,
   original_tokens INTEGER NOT NULL,
   cache_id TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  project TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_session_index_created ON mcp_session_index(created_at);
 CREATE INDEX IF NOT EXISTS idx_mcp_session_index_session ON mcp_session_index(session_id, created_at);
@@ -220,6 +221,11 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     "ALTER TABLE mcp_call_log ADD COLUMN replica_origin TEXT",
     "ALTER TABLE agent_usage_event ADD COLUMN replica_origin TEXT",
     "ALTER TABLE mcp_call_log ADD COLUMN transport TEXT NOT NULL DEFAULT 'mcp'",
+    // Which project a session event belongs to, so a project lists its sessions by activity.
+    "ALTER TABLE mcp_session_index ADD COLUMN project TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_mcp_session_index_project ON mcp_session_index(project, session_id)",
+    // Linking older session events to a project looks up calls by tool and time.
+    "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_tool_time ON mcp_call_log(tool, created_at)",
 ];
 
 const PRICING_SCHEMA: &str = "
@@ -395,9 +401,13 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
         .acquire_timeout(wait)
         .after_connect(move |conn, _meta| {
             Box::pin(async move {
-                sqlx::query(&format!("PRAGMA busy_timeout = {}", wait.as_millis()))
-                    .execute(&mut *conn)
-                    .await?;
+                // Safe: integer milliseconds.
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "PRAGMA busy_timeout = {}",
+                    wait.as_millis()
+                )))
+                .execute(&mut *conn)
+                .await?;
                 Ok(())
             })
         })
@@ -443,7 +453,7 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
         // "duplicate column name" is expected on already-migrated databases. Any
         // other failure (busy, read-only, disk full) leaves the column missing, so
         // it is returned and the schema version stays unstamped for a retry.
-        if let Err(error) = sqlx::query(stmt).execute(&pool).await {
+        if let Err(error) = sqlx::query(*stmt).execute(&pool).await {
             if !error.to_string().contains("duplicate column name") {
                 return Err(AxError::Database(DatabaseError::new(format!(
                     "usage migration `{stmt}`: {error}"
@@ -452,10 +462,13 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
         }
     }
 
-    sqlx::query(&format!("PRAGMA user_version = {fingerprint}"))
-        .execute(&pool)
-        .await
-        .map_err(|e| AxError::Database(DatabaseError::new(format!("usage schema: {e}"))))?;
+    // Safe: `fingerprint` is an `i32` hash.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {fingerprint}"
+    )))
+    .execute(&pool)
+    .await
+    .map_err(|e| AxError::Database(DatabaseError::new(format!("usage schema: {e}"))))?;
 
     Ok(pool)
 }

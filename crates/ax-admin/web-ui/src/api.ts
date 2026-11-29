@@ -1,6 +1,7 @@
 // Calls to ax-admin's own loopback API. Keys go in; they never come back.
 // Every answer is checked before it is used: nothing here is cast on trust.
-import { toolsFrom, type Tool } from './remoteData';
+import { createLimiter, retryWhenBusy } from './callQueue.ts';
+import { toolsFrom, type Tool } from './remoteData.ts';
 import type { SignInStatus } from './signIn';
 
 export type { Tool } from './remoteData';
@@ -122,6 +123,46 @@ export async function listConnections(): Promise<ConnectionList> {
   };
 }
 
+/** A project on an Ax remote MCP server running on this computer. */
+export interface LocalServer {
+  serverId: string;
+  name: string;
+  url: string;
+  publicUrl: string;
+  /** Answers now. A stopped one can be started from here. */
+  running: boolean;
+  /** A connection with this address is already saved. */
+  saved: boolean;
+}
+
+function localServersFrom(value: unknown): LocalServer[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item): LocalServer[] => {
+    const s = fields(item);
+    if (typeof s.url !== 'string' || typeof s.name !== 'string' || typeof s.serverId !== 'string') return [];
+    return [{ serverId: s.serverId, name: s.name, url: s.url, publicUrl: text(s.publicUrl), running: s.running === true, saved: s.saved === true }];
+  });
+}
+
+/** Starts a stopped local server as it last ran; answers with the refreshed list. */
+export async function startLocal(serverId: string): Promise<LocalServer[]> {
+  return localServersFrom((await request('POST', `/discover/${encodeURIComponent(serverId)}/start`, {})).servers);
+}
+
+/** Restarts a running local server on the `ax` program now on disk; answers with the refreshed list. */
+export async function restartLocal(serverId: string): Promise<LocalServer[]> {
+  return localServersFrom((await request('POST', `/discover/${encodeURIComponent(serverId)}/restart`, {})).servers);
+}
+
+/** Remote MCP servers running on this computer. Never fails: none found is an empty list. */
+export async function discoverLocal(): Promise<LocalServer[]> {
+  try {
+    return localServersFrom((await request('GET', '/discover')).servers);
+  } catch {
+    return [];
+  }
+}
+
 type KeyAuth = { type: 'api_key'; key: string };
 
 /** Tests a saved connection as it is saved, or a new address and key. */
@@ -143,6 +184,11 @@ export async function removeConnection(id: string): Promise<void> {
 
 export async function activateConnection(id: string): Promise<void> {
   await request('POST', `/connections/${encodeURIComponent(id)}/activate`, {});
+}
+
+/** Stops using the active connection. Nothing is removed; the connect screen comes back. */
+export async function disconnectConnection(): Promise<void> {
+  await request('POST', '/connections/disconnect', {});
 }
 
 export interface StartedSignIn {
@@ -181,8 +227,106 @@ export async function remoteInfo(): Promise<{ info: RemoteInfo; connection: Conn
   return { info: infoFrom(data), connection: connectionFrom(data.connection) };
 }
 
+/** Calls in flight per connection; the server runs one connection's calls one by one anyway. */
+const CALLS_PER_CONNECTION = 2;
+const queues = new Map<string, ReturnType<typeof createLimiter>>();
+const isBusy = (error: unknown) => error instanceof ApiError && error.status === 429;
+
 /** Runs a tool for `connectionId`. Refused when another connection is active by now. */
-export async function callTool(connectionId: string, name: string, args: Record<string, unknown>): Promise<ToolResult> {
-  const data = await request('POST', `/remote/tools/${encodeURIComponent(name)}`, { connection: connectionId, arguments: args });
+async function callToolOnce(connectionId: string, name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  let queue = queues.get(connectionId);
+  if (!queue) {
+    queue = createLimiter(CALLS_PER_CONNECTION);
+    queues.set(connectionId, queue);
+  }
+  const data = await queue(() => retryWhenBusy(
+    () => request('POST', `/remote/tools/${encodeURIComponent(name)}`, { connection: connectionId, arguments: args }),
+    isBusy,
+  ));
   return { text: text(data.text), structuredContent: data.structuredContent ?? null, isError: data.isError === true };
+}
+
+/** The cache id when the server replaced a large answer with a short stub. */
+export function stubId(result: ToolResult): string | null {
+  const id = fields(result.structuredContent).contextCacheId;
+  return typeof id === 'string' && /^cc_[0-9a-f]{8,64}$/.test(id) ? id : null;
+}
+
+const EXPAND_CHUNK = 12_000;
+const EXPAND_MAX_CHARS = 8_000_000;
+
+/**
+ * Servers keep agents' context small by replacing a large answer with a stub
+ * that holds a cache id. A page needs the real data, so the full body is read
+ * back with ax_expand; a JSON body becomes the structured content again.
+ */
+/**
+ * The cached reply inside one ax_expand page. The server adds footers after it
+ * ("more remains", a token-budget note); newer servers say how many characters
+ * are the reply (`chars`, in Unicode code points), older ones are cut at their footers.
+ */
+export function expandedPart(part: ToolResult): string {
+  const f = fields(part.structuredContent);
+  if (typeof f.chars === 'number' && f.chars >= 0) return Array.from(part.text).slice(0, f.chars).join('');
+  let text = part.text;
+  const more = text.lastIndexOf('\n\n[ax context cache] more remains;');
+  if (more >= 0) text = text.slice(0, more);
+  const budget = text.lastIndexOf('\n\n[ax] ');
+  if (budget >= 0 && !text.slice(budget + 2).includes('\n\n')) text = text.slice(0, budget);
+  return text;
+}
+
+async function expandStub(connectionId: string, id: string, stub: ToolResult): Promise<ToolResult> {
+  let body = '';
+  let offset: number | null = 0;
+  while (offset !== null && body.length < EXPAND_MAX_CHARS) {
+    const part = await callToolOnce(connectionId, 'ax_expand', { id, offset, limit: EXPAND_CHUNK });
+    if (part.isError) return stub;
+    body += expandedPart(part);
+    const next: unknown = fields(part.structuredContent).nextOffset;
+    offset = typeof next === 'number' && next > offset ? next : null;
+  }
+  // A Markdown answer has no JSON object: the text is the content.
+  return { text: body, structuredContent: jsonObjectIn(body), isError: false };
+}
+
+/**
+ * Some tools answer with their JSON as text only (the server's lean mode drops
+ * the structured copy). That text is the data, so it becomes the structured content.
+ */
+export function withJsonText(result: ToolResult): ToolResult {
+  if (result.structuredContent !== null || result.isError) return result;
+  const parsed = jsonObjectIn(result.text);
+  return parsed ? { ...result, structuredContent: parsed } : result;
+}
+
+/**
+ * The JSON object in a tool answer. Older servers put notes around it (a
+ * warning about files waiting to be indexed, a token-budget line); the object
+ * itself starts on its own line with "{" and ends with the last "}".
+ */
+export function jsonObjectIn(text: string): Record<string, unknown> | null {
+  const tryParse = (body: string): Record<string, unknown> | null => {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  };
+  const body = text.trim();
+  if (body.startsWith('{')) {
+    const whole = tryParse(body);
+    if (whole) return whole;
+  }
+  const start = body.startsWith('{') ? 0 : body.indexOf('\n{') + 1;
+  const end = body.lastIndexOf('}');
+  if (start <= 0 && !body.startsWith('{')) return null;
+  return end > start ? tryParse(body.slice(start, end + 1)) : null;
+}
+
+export async function callTool(connectionId: string, name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  const result = withJsonText(await callToolOnce(connectionId, name, args));
+  const id = name === 'ax_expand' ? null : stubId(result);
+  return id ? expandStub(connectionId, id, result) : result;
 }

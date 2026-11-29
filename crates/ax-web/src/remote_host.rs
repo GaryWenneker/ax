@@ -6,8 +6,8 @@ use ax_mcp::{
         oauth::OAuthStore,
         publications, RemoteConfig,
     },
-    replication_credentials::{self, Credentials},
 };
+use ax_replication_setup::credentials::{self as replication_credentials, Credentials};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{

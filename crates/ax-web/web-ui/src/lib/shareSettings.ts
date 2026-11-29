@@ -65,3 +65,27 @@ export function shareFieldDisabled(state: { loaded: boolean; busy: string | null
   if (!state.busy) return false;
   return !(state.kind === 'text' && state.busy === 'save');
 }
+
+type ShareTokenFlags = { tokenSet?: boolean; tokenUnreadable?: boolean };
+type WithGithubToken = { github: { token: string; clearToken?: boolean } };
+
+/**
+ * The share API token is write-only: the server reports only whether one is
+ * stored. `stored` shows "Token set" with Replace and Clear; `entry` shows an
+ * empty field for a new token. A locked credential store counts as stored, so
+ * the user can still replace or clear the token it may hold.
+ */
+export function shareTokenMode(github: ShareTokenFlags, replacing: boolean): 'stored' | 'entry' {
+  if (replacing) return 'entry';
+  return github.tokenSet || github.tokenUnreadable ? 'stored' : 'entry';
+}
+
+/** The save request for a newly typed token. The typed value never enters the config held in state. */
+export function withShareToken<T extends WithGithubToken>(config: T, typed: string): T {
+  return { ...config, github: { ...config.github, token: typed.trim(), clearToken: false } };
+}
+
+/** The save request that removes the stored token. */
+export function withShareTokenCleared<T extends WithGithubToken>(config: T): T {
+  return { ...config, github: { ...config.github, token: '', clearToken: true } };
+}

@@ -1,6 +1,7 @@
 import {test,expect} from '@playwright/test';
 import {emptyQualitySnapshot} from '../src/lib/mcpQuality';
 import {routeTraceStream} from './fixtures';
+import {chooseSelect} from './chooseSelect';
 const streamFixture=process.env.AX_SSE_FIXTURE_URL;
 
 const lines=[
@@ -46,6 +47,30 @@ test('logging kind filters still show matching events',async({page})=>{
  await page.locator('.mcp-trace-row--inbound button.mcp-kind-badge').click();
  await expect(page.locator('.mcp-trace-row')).toHaveCount(1);
  await expect(page.locator('.mcp-trace-row').first()).toHaveClass(/mcp-trace-row--inbound/);
+});
+
+test('the filter sheet lists kinds with counts and filters by kind, tool and search',async({page},info)=>{
+ test.skip(info.project.name==='mobile-chrome','desktop sheet');
+ await page.setViewportSize({width:1600,height:900});await page.goto('/logging');await expect(page.locator('.mcp-trace-row')).toHaveCount(3);
+ await page.getByRole('button',{name:'Show filters'}).click();
+ const sheet=page.getByRole('search',{name:'Filter MCP log'});
+ const kinds=sheet.getByRole('group',{name:'Filter by kind'});
+ await expect(kinds.getByRole('button',{name:/Inbound\s*1/})).toBeVisible();
+ await expect(kinds.getByRole('button',{name:/Outbound\s*1/})).toBeVisible();
+ await expect(kinds.getByRole('button',{name:/Internal\s*1/})).toBeVisible();
+ await expect(kinds.getByRole('button',{name:/Hook/})).toHaveCount(0);
+ await kinds.getByRole('button',{name:/Outbound/}).click();
+ await expect(kinds.getByRole('button',{name:/Outbound/})).toHaveAttribute('aria-pressed','true');
+ await expect(page.locator('.mcp-trace-row')).toHaveCount(1);
+ await sheet.getByRole('button',{name:'Clear filters'}).click();
+ await expect(page.locator('.mcp-trace-row')).toHaveCount(3);
+ await chooseSelect(sheet.getByLabel('Filter by tool'),'ax_status');
+ await expect(page.locator('.mcp-trace-row')).toHaveCount(1);
+ await expect(page.locator('.mcp-trace-row').first()).toHaveClass(/mcp-trace-row--internal/);
+ await sheet.getByRole('button',{name:'Clear filters'}).click();
+ await expect(page.locator('.mcp-trace-row')).toHaveCount(3);
+ await sheet.getByLabel('Search log lines').fill('index refreshed');
+ await expect(page.locator('.mcp-trace-row')).toHaveCount(1);
 });
 
 test('logging keyboard navigation follows the sorted visible rows',async({page})=>{

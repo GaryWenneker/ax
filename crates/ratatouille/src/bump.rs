@@ -268,13 +268,15 @@ fn normalize(path: &str) -> String {
     path.replace('\\', "/").trim_start_matches("./").to_string()
 }
 
+/// A commit is breaking when its subject has the `!` marker or a body line is
+/// a `BREAKING CHANGE:` / `BREAKING-CHANGE:` footer (Conventional Commits:
+/// upper case, at the start of the line). Prose that merely mentions a
+/// breaking change does not count.
 fn is_breaking(subject: &str, body: &str) -> bool {
-    let subject_lower = subject.to_lowercase();
-    let body_lower = body.to_lowercase();
-    if subject_lower.contains("breaking change") || body_lower.contains("breaking change") {
-        return true;
-    }
-    conventional_breaking(subject)
+    let footer = body
+        .lines()
+        .any(|line| line.starts_with("BREAKING CHANGE:") || line.starts_with("BREAKING-CHANGE:"));
+    footer || conventional_breaking(subject)
 }
 
 fn conventional_breaking(subject: &str) -> bool {
@@ -874,5 +876,30 @@ mod tests {
     fn release_json_yields_the_tag() {
         let json = "{\n  \"tagName\": \"v8.0.0\"\n}\n";
         assert_eq!(tag_from_release_json(json).as_deref(), Some("v8.0.0"));
+    }
+
+    #[test]
+    fn a_body_that_only_mentions_a_breaking_change_is_not_major() {
+        let decision = decide(
+            versions(false),
+            &[commit(
+                "fix(cli): keep the old flag",
+                "This is not a breaking change.",
+                vec![file(DeltaStatus::Modified, "crates/ax-cli/src/lib.rs")],
+            )],
+        );
+        assert_ne!(decision.level, Level::Major);
+    }
+
+    #[test]
+    fn breaking_footer_forms() {
+        assert!(is_breaking("feat: x", "Body\n\nBREAKING CHANGE: gone"));
+        assert!(is_breaking("feat: x", "BREAKING-CHANGE: gone"));
+        assert!(is_breaking("feat!: x", ""));
+        assert!(!is_breaking(
+            "feat: x",
+            "breaking change: lower case is not a footer"
+        ));
+        assert!(!is_breaking("docs: explain what a breaking change is", ""));
     }
 }

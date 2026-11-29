@@ -64,6 +64,10 @@ impl ToolHandler {
             "ax_rules" => rules(ax, params).await,
             "ax_skill" => skill(ax, params).await,
             "ax_policy_capture" => policy_capture(ax, params).await,
+            "ax_policy_manage" => policy_manage(ax, params).await,
+            "ax_memory_manage" => memory_manage(ax, params).await,
+            "ax_sessions" => sessions_tool(ax, params).await,
+            "ax_specs" => specs_tool(ax, params).await,
             "ax_guard" => guard(ax, params).await,
             "ax_diagnostics" => diagnostics(ax, params).await,
             "ax_search" => {
@@ -82,8 +86,9 @@ impl ToolHandler {
                 Ok(json!({ "text": text, "results": results }))
             }
             "ax_status" => status(ax).await,
-            "ax_budget" => budget_tool(ax).await,
+            "ax_budget" => budget_tool(ax, params).await,
             "ax_logs" => logs_tool(ax, params).await,
+            "ax_settings" => crate::settings_tool::settings_tool(ax.project_root(), &params),
             "ax_index" => index_tool(ax, params).await,
             "ax_sync" => sync_tool(ax).await,
             "ax_lsp" => lsp_tool(ax, params).await,
@@ -348,6 +353,12 @@ impl ToolHandler {
                 };
                 Ok(json!({ "text": text, "module": module, "symbols": nodes }))
             }
+            "ax_files" if params.get("action").and_then(|v| v.as_str()) == Some("exclusions") => {
+                Ok(exclusions_report(
+                    ax.project_root(),
+                    ax_utils::paths::home_dir().as_deref(),
+                ))
+            }
             "ax_files" => {
                 let files = ax
                     .queries()
@@ -484,14 +495,187 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
     }))
 }
 
-async fn budget_tool(ax: &Ax) -> Result<Value, String> {
-    let (decision, text) = ax_usage::budget_check(Some(ax.project_root())).await?;
+/// `ax_budget` actions that change the stored budget.
+pub const BUDGET_WRITE_ACTIONS: &[&str] = &["set"];
+
+async fn budget_tool(ax: &Ax, params: Value) -> Result<Value, String> {
+    match params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("check")
+    {
+        "check" => {}
+        "set" => return budget_set(ax.project_root(), &params),
+        other => return Err(format!("unknown action {other:?}: use check or set")),
+    }
+    let root = ax.project_root();
+    let (decision, text, snapshot, settings) = ax_usage::budget_status(Some(root)).await?;
     Ok(json!({
         "text": text,
         "decision": decision,
         "enforced": false,
-        "note": "Ax did not block a provider API call. deny is advice for an integration that asked."
+        "note": "Ax did not block a provider API call. deny is advice for an integration that asked.",
+        "settings": budget_settings_json(&settings, root),
+        "month": {
+            "spentUsd": snapshot.current_spend_usd,
+            "projectedUsd": snapshot.projected_spend_usd,
+            "budgetUsd": snapshot.monthly_budget_usd,
+            "remainingUsd": snapshot.remaining_budget_usd,
+            "recommendedDailyUsd": snapshot.recommended_daily_usd,
+            "usagePercent": snapshot.usage_percent,
+            "workingDays": snapshot.working_days,
+            "elapsedWorkingDays": snapshot.elapsed_working_days,
+            "fxKnown": snapshot.fx_known,
+        },
     }))
+}
+
+fn budget_settings_json(settings: &ax_usage::BudgetSettings, root: &std::path::Path) -> Value {
+    let currency = match settings.currency {
+        ax_usage::Currency::Usd => "USD",
+        ax_usage::Currency::Eur => "EUR",
+    };
+    json!({
+        "enabled": settings.enabled,
+        "monthly": settings.monthly,
+        "currency": currency,
+        "usdPerEur": settings.usd_per_eur,
+        "workingDays": settings.working_days,
+        "warningPercent": settings.warning_percent,
+        "criticalPercent": settings.critical_percent,
+        "hardLimitPercent": settings.hard_limit_percent,
+        "projectFile": root.join("ax.json").is_file(),
+    })
+}
+
+/// Store the budget in the project's `ax.json`. Remote admins manage one
+/// project, so the host-wide `~/.ax/config.json` stays untouched.
+fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
+    let number = |key: &str| -> Result<Option<f64>, String> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_f64()
+                .map(Some)
+                .ok_or_else(|| format!("{key} must be a number")),
+        }
+    };
+    let enabled = match params.get("enabled") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err("enabled must be true or false".into()),
+    };
+    let currency = match params.get("currency") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.trim().to_ascii_uppercase()),
+        Some(_) => return Err("currency must be USD or EUR".into()),
+    };
+    let working_days = match number("workingDays")? {
+        None => None,
+        Some(d) if d.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&d) => Some(d as u32),
+        Some(_) => return Err("workingDays must be a whole number".into()),
+    };
+    let patch = ax_usage::BudgetSectionPatch {
+        enabled,
+        monthly: number("monthly")?,
+        currency,
+        usd_per_eur: number("usdPerEur")?,
+        working_days,
+        ..Default::default()
+    };
+    if patch.enabled.is_none()
+        && patch.monthly.is_none()
+        && patch.currency.is_none()
+        && patch.usd_per_eur.is_none()
+        && patch.working_days.is_none()
+    {
+        return Err(
+            "set needs at least one of monthly, currency, usdPerEur, workingDays, enabled".into(),
+        );
+    }
+    ax_usage::validate_budget_patch(&patch)?;
+    let path = ax_usage::save_project_budget(root, &patch)?;
+    let settings = ax_usage::load_settings(Some(root));
+    let mut note = String::new();
+    if settings.enabled
+        && settings.currency == ax_usage::Currency::Eur
+        && !ax_usage::fx_known(&settings)
+    {
+        note = "The budget is in EUR without usdPerEur, so spend (in USD) is not compared with it."
+            .into();
+    }
+    let amount = match settings.currency {
+        ax_usage::Currency::Usd => format!("${:.2}", settings.monthly),
+        ax_usage::Currency::Eur => format!("€{:.2}", settings.monthly),
+    };
+    let text = if settings.enabled {
+        format!("Budget saved in {}: {amount} per month.", path.display())
+    } else {
+        format!("Budget switched off in {}.", path.display())
+    };
+    Ok(json!({
+        "text": if note.is_empty() { text } else { format!("{text}\n{note}") },
+        "saved": true,
+        "path": path.display().to_string(),
+        "settings": budget_settings_json(&settings, root),
+    }))
+}
+
+/// `exclude` patterns of one JSON config file, at `pointer` (`/exclude`, `/index/exclude`).
+fn config_exclude_patterns(path: &Path, pointer: &str) -> Vec<String> {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&content) else {
+        return Vec::new();
+    };
+    root.pointer(pointer)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `ax_files action=exclusions`: what the index scan leaves out and why. Read-only;
+/// returns folder names and patterns, never other file contents.
+fn exclusions_report(project_root: &Path, home: Option<&Path>) -> Value {
+    let mut configured = Vec::new();
+    if let Some(home) = home {
+        for pattern in config_exclude_patterns(&home.join(".ax/config.json"), "/index/exclude") {
+            configured.push(json!({ "pattern": pattern, "source": "~/.ax/config.json", "key": "index.exclude" }));
+        }
+    }
+    let local = ax_context::directory::CONFIG_FILENAME;
+    for pattern in config_exclude_patterns(&project_root.join(local), "/exclude") {
+        configured.push(json!({ "pattern": pattern, "source": local, "key": "exclude" }));
+    }
+    let ignore = ax_extraction::ignore_report(project_root);
+    json!({
+        "text": format!(
+            "{} built-in folders skipped, {} configured exclude pattern(s), git ignore {}",
+            ax_extraction::builtin_skip_dirs().len(),
+            configured.len(),
+            if ignore.in_git_repo { "on" } else { "off (not a git repository)" },
+        ),
+        "builtin": ax_extraction::builtin_skip_dirs(),
+        "dotDirsIndexed": ax_extraction::indexed_dot_dirs(),
+        "configured": configured,
+        "gitignore": {
+            "enabled": ignore.in_git_repo,
+            "gitRoot": ignore.git_root,
+            "files": ignore.files,
+        },
+        "note": format!(
+            "Built-in folders are skipped at any depth, as is every other name starting with a dot. \
+             Add patterns (gitignore syntax) to \"exclude\" in {local} for this project or \"index.exclude\" \
+             in ~/.ax/config.json for every project; both lists are combined. .gitignore, .ignore, \
+             .git/info/exclude and the global git ignore file also apply, including nested .gitignore files. \
+             Sync or rebuild afterwards."
+        ),
+    })
 }
 
 async fn status(ax: &mut Ax) -> Result<Value, String> {
@@ -1658,6 +1842,158 @@ fn session_policy_inject(
     (out.text, out.delivered)
 }
 
+/// Actions of `ax_specs` that change a spec.
+pub const SPECS_WRITE_ACTIONS: &[&str] = &["save", "approve", "import"];
+
+fn spec_history_json(rows: &[ax_usage::SpecHistoryRow]) -> Vec<Value> {
+    rows.iter()
+        .map(|row| {
+            json!({
+                "version": row.version,
+                "status": row.status,
+                "source": row.source,
+                "body": row.body,
+                "hash": row.content_hash,
+                "basedOn": row.based_on,
+                "createdAt": row.created_at,
+            })
+        })
+        .collect()
+}
+
+fn spec_id_arg(params: &Value) -> Result<&str, String> {
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or("id is required")?;
+    if id.len() > 200 || id.contains(['/', '\\']) || id.contains("..") {
+        return Err(format!("not a spec id: {id}"));
+    }
+    Ok(id)
+}
+
+/// The specs and plans this project has registered, their revisions, and a
+/// human's edit or approval. Lists only what the project database holds: it
+/// never scans plan folders outside the project.
+async fn specs_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list");
+    let root = ax.project_root().to_path_buf();
+    let pool = ax.db_pool();
+    match action {
+        "list" => {
+            let items = ax_usage::list_specs(pool).await?;
+            let mut text = if items.is_empty() {
+                "No specs registered in this project.".to_string()
+            } else {
+                format!("{} specs, newest first.\n", items.len())
+            };
+            let specs: Vec<Value> = items
+                .iter()
+                .map(|item| {
+                    text.push_str(&format!(
+                        "- {} {} (v{}, {}{})\n",
+                        item.id,
+                        item.title,
+                        item.latest_version,
+                        item.latest_status,
+                        item.approved_version
+                            .map(|v| format!(", approved v{v}"))
+                            .unwrap_or_default()
+                    ));
+                    json!({
+                        "id": item.id,
+                        "title": item.title,
+                        "path": item.markdown_path,
+                        "kind": item.kind,
+                        "detectedKind": item.detected_kind,
+                        "approvedVersion": item.approved_version,
+                        "latestVersion": item.latest_version,
+                        "latestStatus": item.latest_status,
+                        "latestSource": item.latest_source,
+                        "latestBasedOn": item.latest_based_on,
+                        "revisionCount": item.revision_count,
+                        "pointerVersion": item.pointer_version,
+                        "updatedAt": item.updated_at,
+                        "plans": item.plans.iter().map(|plan| json!({
+                            "id": plan.id,
+                            "title": plan.title,
+                            "latestVersion": plan.latest_version,
+                            "latestStatus": plan.latest_status,
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            Ok(json!({ "text": text, "specs": specs }))
+        }
+        "get" => {
+            let id = spec_id_arg(&params)?;
+            let rows = ax_usage::list_revisions(pool, id).await?;
+            if rows.is_empty() {
+                return Err(format!("spec not found: {id}"));
+            }
+            let text = format!("Spec {id}: {} revisions.", rows.len());
+            Ok(json!({ "text": text, "id": id, "revisions": spec_history_json(&rows) }))
+        }
+        "plan" => {
+            let id = spec_id_arg(&params)?;
+            let rows = ax_usage::list_plan_revisions(pool, id).await?;
+            let text = format!("Plan {id}: {} revisions.", rows.len());
+            Ok(json!({ "text": text, "id": id, "revisions": spec_history_json(&rows) }))
+        }
+        "save" => {
+            let id = spec_id_arg(&params)?;
+            let based_on = params
+                .get("basedOn")
+                .and_then(Value::as_i64)
+                .ok_or("basedOn is required: the version this edit starts from")?;
+            let body = params
+                .get("body")
+                .and_then(Value::as_str)
+                .ok_or("body is required")?;
+            let revision = ax_usage::save_revision(pool, id, based_on, body).await?;
+            Ok(json!({
+                "text": format!("Saved {id} as draft v{}.", revision.version),
+                "ok": true,
+                "version": revision.version,
+                "status": revision.status,
+                "hash": revision.content_hash,
+            }))
+        }
+        "approve" => {
+            let id = spec_id_arg(&params)?;
+            let version = params
+                .get("version")
+                .and_then(Value::as_i64)
+                .ok_or("version is required")?;
+            let revision = ax_usage::approve_revision(pool, &root, id, version, &[]).await?;
+            Ok(json!({
+                "text": format!("Approved {id} v{}.", revision.version),
+                "ok": true,
+                "version": revision.version,
+                "status": revision.status,
+            }))
+        }
+        "import" => {
+            // The project's own agent plan folders only (.claude/plans, .cursor/plans, …);
+            // never the home folder or other projects. The project id matches the Command Center.
+            let stored = ax_usage::import_plan_mode_files(pool, &root, "local").await?;
+            Ok(json!({
+                "text": format!("Imported {stored} plan files from this project."),
+                "ok": true,
+                "imported": stored,
+            }))
+        }
+        other => Err(format!(
+            "unknown action: {other} (list, get, plan, save, approve, import)"
+        )),
+    }
+}
+
 async fn spec_create(ax: &mut Ax, params: Value) -> Result<Value, String> {
     Ok(ax_usage::create_hierarchy_from_json(ax.db_pool(), params).await)
 }
@@ -1972,6 +2308,8 @@ async fn expand_tool(ax: &Ax, params: Value) -> Result<Value, String> {
             "id": id,
             "offset": offset,
             "nextOffset": page.next_offset,
+            "chars": page.chars,
+            "total": page.total,
         })),
         Err(msg) => Ok(json!({ "text": msg, "isError": true })),
     }
@@ -2055,14 +2393,35 @@ async fn insights(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .insights(resolution, god_limit, surprising_limit)
         .await
         .map_err(|e| e.to_string())?;
+    let community_limit = params
+        .get("communityLimit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n.clamp(1, 100_000) as usize);
     let mut value = serde_json::to_value(&insights).map_err(|e| e.to_string())?;
     if let Some(obj) = value.as_object_mut() {
         obj.insert(
             "suggestedQuestions".to_string(),
             json!(ax_core::report::suggested_questions(&insights)),
         );
+        if let Some(limit) = community_limit {
+            limit_communities(obj, limit);
+        }
     }
     Ok(value)
+}
+
+/// Keeps the `limit` largest communities; `numCommunities` still counts all of them.
+fn limit_communities(obj: &mut serde_json::Map<String, Value>, limit: usize) {
+    let Some(Value::Array(list)) = obj.get_mut("communities") else {
+        return;
+    };
+    if list.len() <= limit {
+        return;
+    }
+    let size = |c: &Value| c.get("size").and_then(Value::as_u64).unwrap_or(0);
+    list.sort_by_key(|c| std::cmp::Reverse(size(c)));
+    list.truncate(limit);
+    obj.insert("communitiesTruncated".to_string(), json!(true));
 }
 
 async fn report(ax: &mut Ax, params: Value) -> Result<Value, String> {
@@ -2095,11 +2454,20 @@ async fn rules(ax: &mut Ax, params: Value) -> Result<Value, String> {
         let ids: Vec<String> = result.rules.iter().map(|rule| rule.id.clone()).collect();
         Ok(json!({ "rules": result.rules, "audits": rule_audit_briefs(ax, &ids) }))
     } else {
-        let all = ax_policy::list_rules(ax.db_pool())
+        let mut all = ax_policy::list_rules(ax.db_pool())
             .await
             .map_err(|e| e.to_string())?;
+        // Resolve each rule's catalog group, as the Command Center does.
+        let storage = ax_policy::load_policy_config(ax.project_root()).storage;
+        for row in &mut all {
+            ax_policy::enrich_rule_row(row, storage);
+        }
         let ids: Vec<String> = all.iter().map(|rule| rule.id.clone()).collect();
-        Ok(json!({ "rules": all, "audits": rule_audit_briefs(ax, &ids) }))
+        Ok(json!({
+            "rules": all,
+            "groups": ax_policy::skill_groups_json(),
+            "audits": rule_audit_briefs(ax, &ids),
+        }))
     }
 }
 
@@ -2140,19 +2508,19 @@ async fn policy_capture(ax: &mut Ax, params: Value) -> Result<Value, String> {
 
     if action == "save" {
         let rule = params.get("rule").ok_or("rule required for save action")?;
-        let fm: RuleFrontmatter = serde_json::from_value(
-            rule.get("frontmatter")
-                .cloned()
-                .ok_or("rule.frontmatter required")?,
-        )
-        .map_err(|e| e.to_string())?;
+        let frontmatter = rule
+            .get("frontmatter")
+            .cloned()
+            .ok_or("rule.frontmatter required")?;
+        let store = PolicyStore::new(ax.db_pool().clone(), ax.project_root().to_path_buf());
+        checked_caller_paths(&store, PolicyKind::Rule, &frontmatter).await?;
+        let fm: RuleFrontmatter = serde_json::from_value(frontmatter).map_err(|e| e.to_string())?;
         let body = rule
             .get("body")
             .and_then(|v| v.as_str())
             .ok_or("rule.body required")?
             .to_string();
 
-        let store = PolicyStore::new(ax.db_pool().clone(), ax.project_root().to_path_buf());
         let storage = store.storage();
         let doc = store
             .save_rule(fm.clone(), body)
@@ -2204,6 +2572,9 @@ async fn policy_capture(ax: &mut Ax, params: Value) -> Result<Value, String> {
 }
 
 async fn skill(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    if params.get("name").is_none_or(Value::is_null) {
+        return skill_list(ax).await;
+    }
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
@@ -2250,6 +2621,1013 @@ fn attach_skill_audit(value: &mut Value, ax: &Ax, name: &str, source_path: &str)
         source_path.to_string()
     };
     value["audit"] = json!(ax_skill_catalog::agent_brief(&report, &file));
+}
+
+/// `ax_skill` without `name`: every skill `ax_skill` can load (project and
+/// global), metadata only. Bodies stay behind `ax_skill(name)`.
+async fn skill_list(ax: &Ax) -> Result<Value, String> {
+    let storage = ax_policy::load_policy_config(ax.project_root()).storage;
+    let mut rows = ax.list_policy_skills().await.map_err(|e| e.to_string())?;
+    let mut text = format!("{} skills. Load one with ax_skill(name).\n", rows.len());
+    let skills: Vec<Value> = rows
+        .iter_mut()
+        .map(|row| {
+            ax_policy::enrich_skill_row(row, storage);
+            let mut item = json!({
+                "name": row.name,
+                "description": row.description,
+                "scope": row.scope,
+                "enabled": row.enabled,
+                "alwaysApply": row.always_apply,
+                "priority": row.priority,
+                "tags": row.tags,
+                "status": row.status,
+                "group": row.group,
+            });
+            if let Some(level) = row.properties.get("level").and_then(Value::as_str) {
+                item["level"] = json!(level);
+            }
+            let state = if row.enabled { "" } else { ", disabled" };
+            text.push_str(&format!(
+                "- {} ({}{state}): {}\n",
+                row.name,
+                row.scope,
+                row.description.lines().next().unwrap_or("")
+            ));
+            item
+        })
+        .collect();
+    Ok(json!({ "text": text, "skills": skills, "groups": ax_policy::skill_groups_json() }))
+}
+
+const POLICY_ID_MAX_CHARS: usize = 128;
+
+/// A rule id or skill name that is safe to use as a file name.
+fn policy_item_id(id: &str) -> Result<&str, String> {
+    if id.is_empty()
+        || id.chars().count() > POLICY_ID_MAX_CHARS
+        || id.contains(['/', '\\'])
+        || id.contains("..")
+        || id.trim() != id
+        || id.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "invalid id: use 1-{POLICY_ID_MAX_CHARS} characters without path separators or '..'"
+        ));
+    }
+    Ok(id)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PolicyKind {
+    Rule,
+    Skill,
+}
+
+impl PolicyKind {
+    fn label(self) -> &'static str {
+        match self {
+            PolicyKind::Rule => "rule",
+            PolicyKind::Skill => "skill",
+        }
+    }
+}
+
+/// The item as `ax_policy_manage` returns it: frontmatter, body and raw text,
+/// without server file paths.
+struct ManagedItem {
+    scope: String,
+    root_id: Option<String>,
+    source: Option<String>,
+    value: Value,
+}
+
+/// Checks the parts of caller-supplied frontmatter that name a place on disk:
+/// the id (it becomes a file name) and `source` (an external file the item is
+/// written to). A caller may keep the source an item already has, but never set
+/// or change it: otherwise any caller with write access could make the server
+/// write a file anywhere it can write. Returns the checked id.
+async fn checked_caller_paths(
+    store: &PolicyStore,
+    kind: PolicyKind,
+    frontmatter: &Value,
+) -> Result<String, String> {
+    let id_field = if kind == PolicyKind::Rule {
+        "id"
+    } else {
+        "name"
+    };
+    let id = frontmatter
+        .get(id_field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("frontmatter.{id_field} is required"))?;
+    let id = policy_item_id(id)?.to_string();
+    let source = frontmatter
+        .get("source")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if let Some(source) = source {
+        let existing = managed_item(store, kind, &id).await?;
+        if Some(source) != existing.as_ref().and_then(|e| e.source.as_deref()) {
+            return Err("source cannot be set here".into());
+        }
+    }
+    Ok(id)
+}
+
+async fn managed_item(
+    store: &PolicyStore,
+    kind: PolicyKind,
+    id: &str,
+) -> Result<Option<ManagedItem>, String> {
+    let item = match kind {
+        PolicyKind::Rule => store
+            .get_rule_doc(id)
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|doc| ManagedItem {
+                scope: doc.frontmatter.scope.clone(),
+                root_id: doc.frontmatter.root_id.clone(),
+                source: doc.frontmatter.source.clone(),
+                value: json!({ "frontmatter": doc.frontmatter, "body": doc.body, "raw": doc.raw }),
+            }),
+        PolicyKind::Skill => store
+            .get_skill_doc(id)
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|doc| ManagedItem {
+                scope: doc.frontmatter.scope.clone(),
+                root_id: doc.frontmatter.root_id.clone(),
+                source: doc.frontmatter.source.clone(),
+                value: json!({ "frontmatter": doc.frontmatter, "body": doc.body, "raw": doc.raw }),
+            }),
+    };
+    Ok(item)
+}
+
+/// A write may only touch a project item that lives in the project itself.
+fn writable_project_item(kind: PolicyKind, id: &str, item: &ManagedItem) -> Result<(), String> {
+    if item.scope != "project" {
+        return Err(format!(
+            "{} '{id}' has scope {}; only project scope can be changed here",
+            kind.label(),
+            item.scope
+        ));
+    }
+    if item.root_id.as_deref().is_some_and(|r| !r.is_empty()) {
+        return Err(format!(
+            "{} '{id}' lives in a configured policy root; it cannot be changed here",
+            kind.label()
+        ));
+    }
+    Ok(())
+}
+
+/// Create, read, enable/disable and delete project rules and skills, the same
+/// way the Command Center does through `PolicyStore`. Each store write updates
+/// the policy index row itself, so the next `ax_rules`, `ax_skill` and
+/// `ax_preflight` see the change.
+async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or("action is required: get, save, set_enabled or delete")?;
+    let kind = match params.get("kind").and_then(Value::as_str) {
+        Some("rule") => PolicyKind::Rule,
+        Some("skill") => PolicyKind::Skill,
+        _ => return Err("kind must be rule or skill".into()),
+    };
+    if params.get("rootId").is_some_and(|v| !v.is_null())
+        || params.get("root_id").is_some_and(|v| !v.is_null())
+    {
+        return Err("rootId is not accepted; only project scope can be managed".into());
+    }
+    let store = PolicyStore::new(ax.db_pool().clone(), ax.project_root().to_path_buf());
+    let label = kind.label();
+    let id_param = || -> Result<String, String> {
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("id is required")?;
+        policy_item_id(id).map(str::to_owned)
+    };
+    match action {
+        "get" => {
+            let id = id_param()?;
+            let item = managed_item(&store, kind, &id)
+                .await?
+                .ok_or_else(|| format!("{label} not found: {id}"))?;
+            Ok(json!({
+                "text": format!("{label} {id} ({})", item.scope),
+                "ok": true,
+                "kind": label,
+                "id": id,
+                "item": item.value,
+            }))
+        }
+        "save" => {
+            let item = params.get("item").ok_or("item is required")?;
+            let fm = item
+                .get("frontmatter")
+                .filter(|fm| fm.is_object())
+                .ok_or("item.frontmatter is required")?;
+            let body = item
+                .get("body")
+                .and_then(Value::as_str)
+                .ok_or("item.body is required")?
+                .to_string();
+            if fm
+                .get("scope")
+                .is_some_and(|s| !s.is_null() && s.as_str() != Some("project"))
+            {
+                return Err("only project scope can be saved here".into());
+            }
+            if fm.get("rootId").is_some_and(|v| !v.is_null())
+                || fm.get("root_id").is_some_and(|v| !v.is_null())
+            {
+                return Err("rootId is not accepted; only project scope can be saved".into());
+            }
+            // The id and any external source file are checked like every caller's.
+            let id = checked_caller_paths(&store, kind, fm).await?;
+            let existing = managed_item(&store, kind, &id).await?;
+            if let Some(existing) = &existing {
+                writable_project_item(kind, &id, existing)?;
+            }
+            let mut fm = fm.clone();
+            fm["scope"] = json!("project");
+            let saved = match kind {
+                PolicyKind::Rule => {
+                    let fm: RuleFrontmatter = serde_json::from_value(fm)
+                        .map_err(|e| format!("invalid frontmatter: {e}"))?;
+                    let doc = store.save_rule(fm, body).await.map_err(|e| e.error)?;
+                    json!({ "frontmatter": doc.frontmatter, "body": doc.body, "raw": doc.raw })
+                }
+                PolicyKind::Skill => {
+                    let fm: ax_policy::SkillFrontmatter = serde_json::from_value(fm)
+                        .map_err(|e| format!("invalid frontmatter: {e}"))?;
+                    let doc = store.save_skill(fm, body).await.map_err(|e| e.error)?;
+                    json!({ "frontmatter": doc.frontmatter, "body": doc.body, "raw": doc.raw })
+                }
+            };
+            let verb = if existing.is_some() {
+                "updated"
+            } else {
+                "created"
+            };
+            Ok(json!({
+                "text": format!("{label} {id} {verb}"),
+                "ok": true,
+                "kind": label,
+                "id": id,
+                "item": saved,
+            }))
+        }
+        "set_enabled" => {
+            let id = id_param()?;
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or("enabled (true or false) is required")?;
+            let existing = managed_item(&store, kind, &id)
+                .await?
+                .ok_or_else(|| format!("{label} not found: {id}"))?;
+            writable_project_item(kind, &id, &existing)?;
+            // Same steps as PolicyStore::set_enabled, but for this kind only:
+            // a rule and a skill may share an id.
+            let saved = match kind {
+                PolicyKind::Rule => {
+                    let mut doc = store
+                        .get_rule_doc(&id)
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| format!("{label} not found: {id}"))?;
+                    doc.frontmatter.enabled = enabled;
+                    let doc = store
+                        .save_rule(doc.frontmatter, doc.body)
+                        .await
+                        .map_err(|e| e.error)?;
+                    json!({ "frontmatter": doc.frontmatter, "body": doc.body, "raw": doc.raw })
+                }
+                PolicyKind::Skill => {
+                    let mut doc = store
+                        .get_skill_doc(&id)
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| format!("{label} not found: {id}"))?;
+                    doc.frontmatter.enabled = enabled;
+                    let doc = store
+                        .save_skill(doc.frontmatter, doc.body)
+                        .await
+                        .map_err(|e| e.error)?;
+                    json!({ "frontmatter": doc.frontmatter, "body": doc.body, "raw": doc.raw })
+                }
+            };
+            let state = if enabled { "enabled" } else { "disabled" };
+            Ok(json!({
+                "text": format!("{label} {id} {state}"),
+                "ok": true,
+                "kind": label,
+                "id": id,
+                "item": saved,
+            }))
+        }
+        "delete" => {
+            let id = id_param()?;
+            let existing = managed_item(&store, kind, &id)
+                .await?
+                .ok_or_else(|| format!("{label} not found: {id}"))?;
+            writable_project_item(kind, &id, &existing)?;
+            let removed = match kind {
+                PolicyKind::Rule => store.delete_rule(&id).await,
+                PolicyKind::Skill => store.delete_skill(&id).await,
+            }
+            .map_err(|e| e.to_string())?;
+            if !removed {
+                return Err(format!("{label} not found: {id}"));
+            }
+            Ok(json!({
+                "text": format!("{label} {id} deleted"),
+                "ok": true,
+                "kind": label,
+                "id": id,
+            }))
+        }
+        other => Err(format!(
+            "unknown action {other}: use get, save, set_enabled or delete"
+        )),
+    }
+}
+
+/// Rows per page of `ax_memory_manage list` and `ax_sessions list`.
+const MANAGE_DEFAULT_LIMIT: u64 = 50;
+const MANAGE_MAX_LIMIT: u64 = 100;
+const MEMORY_SUMMARY_CHARS: usize = 200;
+const MEMORY_TITLE_MAX_CHARS: usize = 300;
+const MEMORY_BODY_MAX_CHARS: usize = 100_000;
+const MEMORY_TAG_MAX_CHARS: usize = 100;
+const MEMORY_MAX_TAGS: usize = 50;
+const MEMORY_FILTER_MAX_CHARS: usize = 200;
+
+/// `ax_memory_manage` actions that change a memory. The rest only read.
+pub const MEMORY_MANAGE_WRITE_ACTIONS: &[&str] = &["update", "set_enabled", "forget"];
+
+fn page_params(params: &Value) -> Result<(usize, usize), String> {
+    let number = |key: &str, default: u64| -> Result<u64, String> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(v) => v
+                .as_u64()
+                .ok_or_else(|| format!("{key} must be a whole number of 0 or more")),
+        }
+    };
+    let limit = number("limit", MANAGE_DEFAULT_LIMIT)?.clamp(1, MANAGE_MAX_LIMIT);
+    let offset = number("offset", 0)?;
+    Ok((
+        limit as usize,
+        usize::try_from(offset).unwrap_or(usize::MAX),
+    ))
+}
+
+/// A memory id is used as a key only, but ids that look like paths are refused
+/// everywhere, as for rules and skills.
+fn memory_id_param(params: &Value) -> Result<String, String> {
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("id is required")?;
+    policy_item_id(id).map(str::to_owned)
+}
+
+/// A session id as chats and hooks write it: letters, digits, `-`, `_`, `.`, `:`.
+fn session_id_checked(id: &str) -> Result<&str, String> {
+    let usable = ax_usage::session_from_args(&json!({ "session": id }));
+    if usable.as_deref() != Some(id) || id.contains("..") {
+        return Err(
+            "invalid session id: use letters, digits, '-', '_', '.' or ':' (no '..', no spaces)"
+                .into(),
+        );
+    }
+    Ok(id)
+}
+
+/// The body as one line of at most `MEMORY_SUMMARY_CHARS` characters.
+fn memory_summary(body: &str) -> String {
+    let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= MEMORY_SUMMARY_CHARS {
+        return line;
+    }
+    let mut short: String = line.chars().take(MEMORY_SUMMARY_CHARS - 1).collect();
+    short.push('…');
+    short
+}
+
+/// A stored session id that names a real session (not empty, not the backfill marker).
+fn known_session(session: Option<&String>) -> Option<&str> {
+    session
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty() && *s != "Unlinked")
+}
+
+fn memory_list_row(row: &ax_memory::MemoryRow, session: Option<&String>) -> Value {
+    let mut item = json!({
+        "id": row.id,
+        "kind": row.kind,
+        "title": row.title,
+        "summary": memory_summary(&row.body),
+        "tags": row.tags,
+        "files": row.files,
+        "confidence": row.confidence,
+        "source": row.source,
+        "enabled": row.enabled,
+        "tier": row.tier,
+        "createdAt": row.created_at,
+        "updatedAt": row.updated_at,
+    });
+    if let Some(session) = known_session(session) {
+        item["sessionId"] = json!(session);
+    }
+    item
+}
+
+async fn memory_rows_with_sessions(
+    pool: &sqlx::SqlitePool,
+    rows: &[ax_memory::MemoryRow],
+) -> Result<Vec<Value>, String> {
+    let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+    let sessions = ax_memory::session_ids(pool, &ids)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|row| memory_list_row(row, sessions.get(&row.id)))
+        .collect())
+}
+
+fn optional_filter_text(params: &Value, key: &str) -> Result<Option<String>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let s = s.trim();
+            if s.chars().count() > MEMORY_FILTER_MAX_CHARS {
+                return Err(format!(
+                    "{key} is longer than {MEMORY_FILTER_MAX_CHARS} characters"
+                ));
+            }
+            Ok((!s.is_empty()).then(|| s.to_string()))
+        }
+        Some(_) => Err(format!("{key} must be a string")),
+    }
+}
+
+fn memory_list_filter(params: &Value) -> Result<ax_memory::MemoryListFilter, String> {
+    let kind = optional_filter_text(params, "kind")?;
+    let text = optional_filter_text(params, "text")?;
+    let session = optional_filter_text(params, "fromSession")?
+        .map(|s| session_id_checked(&s).map(str::to_owned))
+        .transpose()?;
+    let enabled = match params.get("enabled") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err("enabled must be true or false".into()),
+    };
+    Ok(ax_memory::MemoryListFilter {
+        kind,
+        text,
+        session,
+        enabled,
+    })
+}
+
+fn memory_tags_param(value: &Value) -> Result<Vec<String>, String> {
+    let items = value.as_array().ok_or("tags must be an array of strings")?;
+    if items.len() > MEMORY_MAX_TAGS {
+        return Err(format!("at most {MEMORY_MAX_TAGS} tags"));
+    }
+    let mut tags = Vec::with_capacity(items.len());
+    for item in items {
+        let tag = item
+            .as_str()
+            .ok_or("tags must be an array of strings")?
+            .trim();
+        if tag.is_empty() || tag.chars().count() > MEMORY_TAG_MAX_CHARS {
+            return Err(format!(
+                "each tag needs 1-{MEMORY_TAG_MAX_CHARS} characters"
+            ));
+        }
+        if !tags.iter().any(|t| t == tag) {
+            tags.push(tag.to_string());
+        }
+    }
+    Ok(tags)
+}
+
+/// List, read, edit, switch off and forget memories of this project.
+async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or("action is required: list, get, update, set_enabled or forget")?;
+    let pool = ax.db_pool();
+    match action {
+        "list" => {
+            let (limit, offset) = page_params(&params)?;
+            let filter = memory_list_filter(&params)?;
+            let (rows, total) = ax_memory::list_filtered(pool, &filter, limit, offset)
+                .await
+                .map_err(|e| e.to_string())?;
+            let memories = memory_rows_with_sessions(pool, &rows).await?;
+            let mut text = if rows.is_empty() {
+                format!("No memories on this page ({total} match).")
+            } else {
+                format!(
+                    "Memories {}-{} of {total}, newest first. Open one with action get.\n",
+                    offset + 1,
+                    offset + rows.len()
+                )
+            };
+            for row in &rows {
+                let state = if row.enabled { "" } else { ", off" };
+                text.push_str(&format!(
+                    "- [{}] {} ({}{state})\n",
+                    row.kind, row.title, row.id
+                ));
+            }
+            Ok(json!({ "text": text, "total": total, "memories": memories }))
+        }
+        "get" => {
+            let id = memory_id_param(&params)?;
+            let row = ax_memory::get(pool, &id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("memory not found: {id}"))?;
+            let session = ax_memory::session_ids(pool, std::slice::from_ref(&row.id))
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut memory = memory_list_row(&row, session.get(&row.id));
+            memory["body"] = json!(row.body);
+            let tags = if row.tags.is_empty() {
+                String::new()
+            } else {
+                format!(" · tags: {}", row.tags.join(", "))
+            };
+            let text = format!(
+                "{} ({}, {}{tags})\n\n{}",
+                row.title,
+                row.kind,
+                if row.enabled { "on" } else { "off" },
+                row.body
+            );
+            Ok(json!({ "text": text, "memory": memory }))
+        }
+        "update" => {
+            let id = memory_id_param(&params)?;
+            let row = ax_memory::get(pool, &id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("memory not found: {id}"))?;
+            let mut changed = false;
+            let title = match params.get("title") {
+                None | Some(Value::Null) => row.title.clone(),
+                Some(Value::String(t)) => {
+                    let t = t.trim();
+                    if t.is_empty() || t.chars().count() > MEMORY_TITLE_MAX_CHARS {
+                        return Err(format!("title needs 1-{MEMORY_TITLE_MAX_CHARS} characters"));
+                    }
+                    changed = true;
+                    t.to_string()
+                }
+                Some(_) => return Err("title must be a string".into()),
+            };
+            let body = match params.get("body") {
+                None | Some(Value::Null) => row.body.clone(),
+                Some(Value::String(b)) => {
+                    if b.trim().is_empty() || b.chars().count() > MEMORY_BODY_MAX_CHARS {
+                        return Err(format!("body needs 1-{MEMORY_BODY_MAX_CHARS} characters"));
+                    }
+                    changed = true;
+                    b.clone()
+                }
+                Some(_) => return Err("body must be a string".into()),
+            };
+            let kind = match params.get("kind") {
+                None | Some(Value::Null) => row.kind.clone(),
+                Some(Value::String(k)) => {
+                    if !ax_memory::MEMORY_KINDS.contains(&k.as_str()) {
+                        return Err(format!(
+                            "kind must be one of: {}",
+                            ax_memory::MEMORY_KINDS.join(", ")
+                        ));
+                    }
+                    changed = true;
+                    k.clone()
+                }
+                Some(_) => return Err("kind must be a string".into()),
+            };
+            let tags = match params.get("tags") {
+                None | Some(Value::Null) => row.tags.clone(),
+                Some(v) => {
+                    changed = true;
+                    memory_tags_param(v)?
+                }
+            };
+            if !changed {
+                return Err("nothing to update: pass title, body, tags or kind".into());
+            }
+            let updated = ax_memory::update(
+                pool,
+                &id,
+                ax_memory::RememberInput {
+                    title,
+                    body,
+                    kind: Some(kind),
+                    tags,
+                    files: row.files.clone(),
+                    source: None,
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            if !updated {
+                return Err(format!("memory not found: {id}"));
+            }
+            let row = ax_memory::get(pool, &id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("memory not found: {id}"))?;
+            let session = ax_memory::session_ids(pool, std::slice::from_ref(&row.id))
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut memory = memory_list_row(&row, session.get(&row.id));
+            memory["body"] = json!(row.body);
+            Ok(json!({
+                "text": format!("Memory {id} updated."),
+                "ok": true,
+                "memory": memory,
+            }))
+        }
+        "set_enabled" => {
+            let id = memory_id_param(&params)?;
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or("enabled (true or false) is required")?;
+            let found = ax_memory::set_enabled(pool, &id, enabled)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !found {
+                return Err(format!("memory not found: {id}"));
+            }
+            let state = if enabled { "on" } else { "off" };
+            Ok(json!({
+                "text": format!("Memory {id} switched {state}."),
+                "ok": true,
+                "memoryId": id,
+                "enabled": enabled,
+            }))
+        }
+        "forget" => {
+            let id = memory_id_param(&params)?;
+            // Purge, not a plain delete: the memory's cues, links and vectors go too,
+            // and a tombstone keeps a sync or restore from bringing it back.
+            let purged = ax_memory::purge_memory(pool, &id)
+                .await
+                .map_err(|e| e.to_string())?;
+            if !purged {
+                return Err(format!("memory not found: {id}"));
+            }
+            Ok(json!({
+                "text": format!("Memory {id} forgotten."),
+                "ok": true,
+                "memoryId": id,
+                "forgotten": true,
+            }))
+        }
+        other => Err(format!(
+            "unknown action {other}: use list, get, update, set_enabled or forget"
+        )),
+    }
+}
+
+/// Unix seconds (working-context rows) as Unix milliseconds, like every other time here.
+fn seconds_to_ms(seconds: i64) -> i64 {
+    seconds.saturating_mul(1000)
+}
+
+/// Turns returned by `ax_sessions get`, newest first.
+const SESSION_TURNS_MAX: usize = 50;
+/// A newest turn with a call in this window still counts as active.
+const SESSION_TURN_ACTIVE_MS: i64 = 10 * 60 * 1000;
+
+/// Turns (newest first) as JSON, each with the memories created while it ran.
+fn session_turns_json(
+    turns: &[ax_usage::SessionTurn],
+    memories: &[ax_memory::MemoryRow],
+    now_ms: i64,
+) -> Vec<Value> {
+    turns
+        .iter()
+        .take(SESSION_TURNS_MAX)
+        .enumerate()
+        .map(|(index, turn)| {
+            // turns[index - 1] is the next newer turn; its start ends this one.
+            let next_start = index.checked_sub(1).map(|i| turns[i].started_at_ms);
+            let active = next_start.is_none() && now_ms - turn.last_at_ms < SESSION_TURN_ACTIVE_MS;
+            let made: Vec<Value> = memories
+                .iter()
+                .filter(|m| {
+                    m.created_at >= turn.started_at_ms
+                        && next_start.is_none_or(|next| m.created_at < next)
+                })
+                .map(|m| json!({ "id": m.id, "kind": m.kind, "title": m.title }))
+                .collect();
+            let tools: Vec<Value> = turn
+                .tools
+                .iter()
+                .map(|(tool, count)| json!({ "tool": tool, "count": count }))
+                .collect();
+            let mut item = json!({
+                "id": format!("turn-{}", turn.number),
+                "number": turn.number,
+                "startedAt": turn.started_at_ms,
+                "status": if active { "active" } else { "finished" },
+                "calls": turn.calls,
+                "tools": tools,
+                "memories": made,
+            });
+            if !active {
+                item["endedAt"] = json!(turn.last_at_ms);
+            }
+            if let Some(title) = &turn.title {
+                item["summary"] = json!(title);
+            }
+            item
+        })
+        .collect()
+}
+
+/// The working-context sessions of this project, with their memories and activity.
+/// How many sessions of a project the list considers (notes and activity each).
+const SESSIONS_SCAN_MAX: usize = 1000;
+
+/// One session of the list: its notes when it has any, and when it was last active.
+struct MergedSession<'a> {
+    id: String,
+    stored: Option<&'a ax_usage::StoredWorkingContext>,
+    last_ms: i64,
+    events: i64,
+}
+
+/// Sessions with notes and sessions with activity, once each, most recently active first.
+fn merge_sessions<'a>(
+    stored: &'a [ax_usage::StoredWorkingContext],
+    active: &[ax_usage::ProjectSessionActivity],
+) -> Vec<MergedSession<'a>> {
+    let mut merged: Vec<MergedSession<'a>> = stored
+        .iter()
+        .map(|row| MergedSession {
+            id: row.chat.clone(),
+            stored: Some(row),
+            last_ms: seconds_to_ms(row.updated_at),
+            events: 0,
+        })
+        .collect();
+    for a in active {
+        if let Some(found) = merged.iter_mut().find(|m| m.id == a.session_id) {
+            found.last_ms = found.last_ms.max(a.last_at_ms);
+            found.events = a.events;
+        } else {
+            merged.push(MergedSession {
+                id: a.session_id.clone(),
+                stored: None,
+                last_ms: a.last_at_ms,
+                events: a.events,
+            });
+        }
+    }
+    merged.sort_by(|a, b| b.last_ms.cmp(&a.last_ms).then_with(|| a.id.cmp(&b.id)));
+    merged
+}
+
+async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list");
+    let root = ax.project_root().to_path_buf();
+    let pool = ax.db_pool();
+    match action {
+        "list" => {
+            let (limit, offset) = page_params(&params)?;
+            // A session shows up when it wrote notes (working context) or when it
+            // was active in this project at all; newest activity first.
+            let (stored, _) =
+                ax_usage::list_project_working_contexts(&root, SESSIONS_SCAN_MAX, 0).await?;
+            let active = ax_usage::project_session_activity(&root, SESSIONS_SCAN_MAX).await?;
+            // The asking connection itself (ax-admin, say) is not an agent session,
+            // unless it wrote notes; it would always be the most recent one.
+            let own = params.get(CHAT_ARG).and_then(Value::as_str);
+            let merged: Vec<MergedSession> = merge_sessions(&stored, &active)
+                .into_iter()
+                .filter(|m| m.stored.is_some() || Some(m.id.as_str()) != own)
+                .collect();
+            let total = merged.len();
+            let day_ago = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0)
+                - 86_400_000;
+            let active_today = merged.iter().filter(|m| m.last_ms > day_ago).count();
+            let page: Vec<&MergedSession> = merged.iter().skip(offset).take(limit).collect();
+            let mut sessions = Vec::with_capacity(page.len());
+            let mut text = if page.is_empty() {
+                format!("No sessions on this page ({total} in this project).")
+            } else {
+                format!(
+                    "Sessions {}-{} of {total}, most recently active first. Open one with action get.\n",
+                    offset + 1,
+                    offset + page.len()
+                )
+            };
+            let empty = ax_usage::WorkingContext::default();
+            // Memories per session in one pass: counting per row scans the vault once per session.
+            let memory_counts: std::collections::HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
+                "SELECT session_id, COUNT(*) FROM memories WHERE session_id <> '' GROUP BY session_id",
+            )
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .collect();
+            // One store connection for the whole page: opening it per row runs the schema each time.
+            let page_ids: Vec<String> = page.iter().map(|entry| entry.id.clone()).collect();
+            let mut activities = ax_usage::session_activity_many(&root, &page_ids).await?;
+            let turn_lists = ax_usage::session_turns_many(&page_ids).await?;
+            for entry in page {
+                let ctx = entry.stored.map(|row| &row.context).unwrap_or(&empty);
+                let memories = memory_counts.get(&entry.id).copied().unwrap_or(0);
+                let mut item = json!({
+                    "id": entry.id,
+                    "objective": ctx.objective,
+                    "updatedAt": entry.last_ms,
+                    "notes": entry.stored.is_some(),
+                    "counts": {
+                        "facts": ctx.facts.len(),
+                        "decisions": ctx.decisions.len(),
+                        "openQuestions": ctx.open_questions.len(),
+                        "files": ctx.files.len(),
+                        "symbols": ctx.symbols.len(),
+                    },
+                    "memories": memories,
+                });
+                let activity = activities.remove(&entry.id).unwrap_or_default();
+                if let Some(agent) = &activity.agent {
+                    item["agent"] = json!(agent);
+                }
+                if let Some(model) = &activity.model {
+                    item["model"] = json!(model);
+                }
+                let calls = activity.events.max(entry.events);
+                if calls > 0 {
+                    item["calls"] = json!(calls);
+                }
+                let last = activity.last_event_ms.unwrap_or(0).max(entry.last_ms);
+                if last > 0 {
+                    item["lastActivityAt"] = json!(last);
+                }
+                let turn_count = turn_lists.get(&entry.id).map_or(0, Vec::len);
+                if turn_count > 0 {
+                    item["turns"] = json!(turn_count);
+                }
+                let objective = if ctx.objective.is_empty() {
+                    "(no objective)"
+                } else {
+                    ctx.objective.as_str()
+                };
+                text.push_str(&format!(
+                    "- {} {objective} ({} decisions, {} open questions, {memories} memories)\n",
+                    entry.id,
+                    ctx.decisions.len(),
+                    ctx.open_questions.len()
+                ));
+                sessions.push(item);
+            }
+            Ok(json!({ "text": text, "total": total, "activeToday": active_today, "sessions": sessions }))
+        }
+        "get" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("id is required")?;
+            let id = session_id_checked(id)?.to_string();
+            let row = ax_usage::project_working_context(&root, &id).await?;
+            // A session without notes still belongs here when it was active in this project.
+            let last_active = ax_usage::project_session_activity(&root, SESSIONS_SCAN_MAX)
+                .await?
+                .into_iter()
+                .find(|a| a.session_id == id)
+                .map(|a| a.last_at_ms);
+            if row.is_none() && last_active.is_none() {
+                return Err(format!("session not found in this project: {id}"));
+            }
+            let empty = ax_usage::WorkingContext::default();
+            let ctx = row.as_ref().map(|r| &r.context).unwrap_or(&empty);
+            let updated = row
+                .as_ref()
+                .map(|r| seconds_to_ms(r.updated_at))
+                .unwrap_or(0)
+                .max(last_active.unwrap_or(0));
+            let mut session = json!({
+                "id": id,
+                "objective": ctx.objective,
+                "facts": ctx.facts,
+                "files": ctx.files,
+                "symbols": ctx.symbols,
+                "decisions": ctx.decisions,
+                "openQuestions": ctx.open_questions,
+                "updatedAt": updated,
+                "notes": row.is_some(),
+            });
+            let activity = ax_usage::session_activity(&root, &id).await?;
+            if let Some(agent) = &activity.agent {
+                session["agent"] = json!(agent);
+            }
+            if let Some(model) = &activity.model {
+                session["model"] = json!(model);
+            }
+            let (rows, _) = ax_memory::list_filtered(
+                pool,
+                &ax_memory::MemoryListFilter {
+                    session: Some(id.clone()),
+                    ..Default::default()
+                },
+                MANAGE_MAX_LIMIT as usize,
+                0,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let memories = memory_rows_with_sessions(pool, &rows).await?;
+            let events = ax_usage::list_activity(&root, None, Some(&id), 50).await?;
+            let calls: Vec<Value> = events
+                .iter()
+                .map(|event| {
+                    let mut call = json!({
+                        "tool": event.operation,
+                        "at": event.timestamp_ms,
+                        "ok": event.status == ax_usage::ActivityStatus::Success,
+                    });
+                    if let Some(ms) = event.duration_ms {
+                        call["durationMs"] = json!(ms);
+                    }
+                    call
+                })
+                .collect();
+            let mut text = format!(
+                "Session {id}\nObjective: {}\n",
+                if ctx.objective.is_empty() {
+                    "(none)"
+                } else {
+                    ctx.objective.as_str()
+                }
+            );
+            for (label, items) in [
+                ("Decisions", &ctx.decisions),
+                ("Open questions", &ctx.open_questions),
+                ("Facts", &ctx.facts),
+                ("Files", &ctx.files),
+                ("Symbols", &ctx.symbols),
+            ] {
+                if !items.is_empty() {
+                    text.push_str(&format!("{label}:\n"));
+                    for item in items {
+                        text.push_str(&format!("- {item}\n"));
+                    }
+                }
+            }
+            let all_turns = ax_usage::session_turns(&id).await?;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let turns = session_turns_json(&all_turns, &rows, now_ms);
+            if !all_turns.is_empty() {
+                session["turnCount"] = json!(all_turns.len());
+            }
+            text.push_str(&format!(
+                "{} memories, {} recent activity events, {} turns.\n",
+                rows.len(),
+                calls.len(),
+                all_turns.len()
+            ));
+            Ok(json!({
+                "text": text,
+                "session": session,
+                "memories": memories,
+                "calls": calls,
+                "turns": turns,
+            }))
+        }
+        other => Err(format!("unknown action {other}: use list or get")),
+    }
 }
 
 /// Largest file ax_guard and ax_diagnostics read to check content rules.
@@ -2630,7 +4008,10 @@ fn memory_filter_from_params(params: &Value) -> ax_memory::MemoryFilter {
             .map(str::to_string)
     };
     ax_memory::MemoryFilter {
-        session: text("session"),
+        // `session` is the caller's own chat id on every ax call (remotely the server
+        // sets it), never a filter: reading it here limited recall to memories stored
+        // in the current chat. The session filter has its own name.
+        session: text("fromSession"),
         turn: text("turn"),
         keyword: text("keyword"),
         trigger: text("trigger"),
@@ -3176,6 +4557,54 @@ mod tests {
     /// A typo in `CORE_TOOLS` would silently advertise nothing. Pin every core
     /// name to a tool that actually exists in the catalog.
     #[test]
+    fn exclusions_report_lists_sources_with_their_file() {
+        let dir = std::env::temp_dir().join(format!("ax-exclusions-{}", std::process::id()));
+        let home = dir.join("home");
+        let project = dir.join("project");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(home.join(".ax")).unwrap();
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::write(
+            home.join(".ax/config.json"),
+            r#"{"index":{"exclude":["**/fixtures/**"]},"secret":"x"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("ax.json"),
+            r#"{"exclude":["docs/generated/"]}"#,
+        )
+        .unwrap();
+        std::fs::write(project.join(".gitignore"), "out/\n").unwrap();
+        let v = exclusions_report(&project, Some(&home));
+        assert!(v["builtin"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d == "node_modules"));
+        assert_eq!(v["dotDirsIndexed"][0], ".scripts");
+        assert_eq!(v["configured"][0]["pattern"], "**/fixtures/**");
+        assert_eq!(v["configured"][0]["source"], "~/.ax/config.json");
+        assert_eq!(v["configured"][1]["pattern"], "docs/generated/");
+        assert_eq!(v["configured"][1]["source"], "ax.json");
+        assert_eq!(v["gitignore"]["enabled"], true);
+        assert_eq!(v["gitignore"]["files"][0]["patterns"][0], "out/");
+        assert!(!v.to_string().contains("secret"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exclusions_report_without_git_or_config() {
+        let dir = std::env::temp_dir().join(format!("ax-exclusions-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = exclusions_report(&dir, None);
+        assert_eq!(v["configured"].as_array().unwrap().len(), 0);
+        assert_eq!(v["gitignore"]["enabled"], false);
+        assert!(v["note"].as_str().unwrap().contains("ax.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn every_core_tool_exists_in_the_catalog() {
         let catalog: Vec<String> = full_catalog()
             .iter()
@@ -3260,6 +4689,450 @@ mod tests {
         assert_eq!(entries[0].line, Some(42));
         assert_eq!(entries[1].path, "src/main.rs");
         assert_eq!(entries[1].severity, "error"); // default
+    }
+
+    #[test]
+    fn memory_and_session_ids_are_checked_before_any_lookup() {
+        for good in [
+            "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff",
+            "git:abc123",
+            "note_1",
+        ] {
+            assert_eq!(memory_id_param(&json!({ "id": good })).unwrap(), good);
+        }
+        let too_long = "m".repeat(POLICY_ID_MAX_CHARS + 1);
+        for bad in [
+            "",
+            "a/b",
+            "a\\b",
+            "..",
+            "x/../y",
+            " padded",
+            "line\nbreak",
+            &too_long,
+        ] {
+            assert!(memory_id_param(&json!({ "id": bad })).is_err(), "{bad:?}");
+        }
+        assert!(memory_id_param(&json!({})).is_err());
+        assert!(memory_id_param(&json!({ "id": 7 })).is_err());
+
+        for good in ["axs_0123456789abcdef", "c0ffee-1234", "agent:chat.1"] {
+            assert_eq!(session_id_checked(good).unwrap(), good);
+        }
+        for bad in [
+            "",
+            "../x",
+            "a/b",
+            "has space",
+            " padded",
+            "a..b",
+            "semi;colon",
+        ] {
+            assert!(session_id_checked(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn memory_list_arguments_are_bounded_and_typed() {
+        assert_eq!(page_params(&json!({})).unwrap(), (50, 0));
+        assert_eq!(
+            page_params(&json!({"limit": 500, "offset": 7})).unwrap(),
+            (100, 7)
+        );
+        assert_eq!(page_params(&json!({"limit": 0})).unwrap(), (1, 0));
+        assert!(page_params(&json!({"limit": -1})).is_err());
+        assert!(page_params(&json!({"offset": "2"})).is_err());
+        let filter =
+            memory_list_filter(&json!({"kind": " decision ", "text": "", "enabled": false}))
+                .unwrap();
+        assert_eq!(filter.kind.as_deref(), Some("decision"));
+        assert_eq!(filter.text, None);
+        assert_eq!(filter.enabled, Some(false));
+        assert!(memory_list_filter(&json!({"text": "x".repeat(201)})).is_err());
+        assert!(memory_list_filter(&json!({"fromSession": "a/b"})).is_err());
+        assert!(memory_tags_param(&json!(["a", "a", "b"])).unwrap() == vec!["a", "b"]);
+        assert!(memory_tags_param(&json!("a")).is_err());
+        assert!(memory_tags_param(&json!([""])).is_err());
+    }
+
+    #[test]
+    fn memory_summaries_are_one_short_line() {
+        assert_eq!(memory_summary("one\n\ntwo   three"), "one two three");
+        let long = memory_summary(&"word ".repeat(100));
+        assert_eq!(long.chars().count(), MEMORY_SUMMARY_CHARS);
+        assert!(long.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn memory_manage_and_sessions_reject_bad_ids_and_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        for (tool, args) in [
+            (
+                "ax_memory_manage",
+                json!({"action": "get", "id": "../ax.db"}),
+            ),
+            ("ax_memory_manage", json!({"action": "forget", "id": "a/b"})),
+            ("ax_memory_manage", json!({"action": "drop"})),
+            ("ax_memory_manage", json!({})),
+            ("ax_sessions", json!({"action": "get", "id": "../other"})),
+            ("ax_sessions", json!({"action": "get"})),
+            ("ax_sessions", json!({"action": "delete"})),
+        ] {
+            assert!(
+                ToolHandler::call_tool(&mut ax, tool, args.clone())
+                    .await
+                    .is_err(),
+                "{tool} {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_turns_carry_tools_memories_and_status() {
+        let event = |tool: &str, at_s: i64, summary: Option<&str>| ax_usage::SessionIndexEvent {
+            tool: tool.into(),
+            summary: summary.map(str::to_owned),
+            at_ms: at_s * 1000,
+        };
+        let turns = ax_usage::group_session_turns(&[
+            event("ax_preflight", 100, None),
+            event("ax_remember", 110, None),
+            event("user_prompt", 200, Some("Show the turns")),
+            event("ax_preflight", 201, None),
+            event("ax_node", 205, None),
+            event("ax_node", 206, None),
+        ]);
+        let memory = |id: &str, at_ms: i64| ax_memory::MemoryRow {
+            id: id.into(),
+            kind: "decision".into(),
+            title: format!("memory {id}"),
+            body: "body".into(),
+            tags: vec![],
+            files: vec![],
+            confidence: 1.0,
+            source: "mcp".into(),
+            enabled: true,
+            created_at: at_ms,
+            updated_at: at_ms,
+            tier: "t0".into(),
+        };
+        let memories = [memory("old", 110_000), memory("new", 205_500)];
+        let json = session_turns_json(&turns, &memories, 206_000 + 60_000);
+        assert_eq!(json.len(), 2);
+        let newest = &json[0];
+        assert_eq!(newest["id"], json!("turn-2"));
+        assert_eq!(newest["status"], json!("active"));
+        assert!(newest.get("endedAt").is_none());
+        assert_eq!(newest["summary"], json!("Show the turns"));
+        assert_eq!(newest["tools"][0], json!({"tool": "ax_node", "count": 2}));
+        assert_eq!(newest["calls"], json!(3));
+        assert_eq!(newest["memories"][0]["id"], json!("new"));
+        let oldest = &json[1];
+        assert_eq!(oldest["status"], json!("finished"));
+        assert_eq!(oldest["endedAt"], json!(110_000));
+        assert!(oldest.get("summary").is_none());
+        assert_eq!(oldest["memories"].as_array().map(Vec::len), Some(1));
+        assert_eq!(oldest["memories"][0]["id"], json!("old"));
+        let later = session_turns_json(&turns, &memories, 206_000 + SESSION_TURN_ACTIVE_MS);
+        assert_eq!(later[0]["status"], json!("finished"));
+        assert_eq!(later[0]["endedAt"], json!(206_000));
+    }
+
+    #[tokio::test]
+    async fn budget_set_writes_the_project_file_and_rejects_bad_input() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        for bad in [
+            json!({"action": "set"}),
+            json!({"action": "set", "monthly": 0}),
+            json!({"action": "set", "monthly": -5}),
+            json!({"action": "set", "monthly": "ten"}),
+            json!({"action": "set", "monthly": 10, "currency": "GBP"}),
+            json!({"action": "set", "workingDays": 40}),
+            json!({"action": "set", "enabled": "yes"}),
+            json!({"action": "drop"}),
+        ] {
+            assert!(
+                ToolHandler::call_tool(&mut ax, "ax_budget", bad.clone())
+                    .await
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        assert!(!dir.path().join("ax.json").exists());
+        std::fs::write(dir.path().join("ax.json"), r#"{"name":"keep"}"#).unwrap();
+        let saved = ToolHandler::call_tool(
+            &mut ax,
+            "ax_budget",
+            json!({"action": "set", "monthly": 75.5, "currency": "eur", "usdPerEur": 1.08}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["saved"], json!(true));
+        assert_eq!(saved["settings"]["monthly"], json!(75.5));
+        assert_eq!(saved["settings"]["currency"], json!("EUR"));
+        assert_eq!(saved["settings"]["enabled"], json!(true));
+        let text = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        assert!(text.contains("\"keep\""), "{text}");
+        let off = ToolHandler::call_tool(
+            &mut ax,
+            "ax_budget",
+            json!({"action": "set", "enabled": false}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(off["settings"]["enabled"], json!(false));
+        assert_eq!(off["settings"]["monthly"], json!(75.5));
+    }
+
+    #[tokio::test]
+    async fn specs_start_empty_and_reject_bad_ids_and_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let empty = ToolHandler::call_tool(&mut ax, "ax_specs", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(empty["specs"].as_array().map(Vec::len), Some(0));
+        for bad in [
+            json!({"action": "get", "id": "../x"}),
+            json!({"action": "get"}),
+            json!({"action": "get", "id": "missing"}),
+            json!({"action": "save", "id": "missing"}),
+            json!({"action": "approve", "id": "missing"}),
+            json!({"action": "drop"}),
+        ] {
+            assert!(
+                ToolHandler::call_tool(&mut ax, "ax_specs", bad.clone())
+                    .await
+                    .is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn specs_import_read_save_and_approve_a_project_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let plans = dir.path().join(".claude").join("plans");
+        std::fs::create_dir_all(&plans).unwrap();
+        std::fs::write(
+            plans.join("demo-plan.md"),
+            "# Demo plan\n\nShip the admin.\n",
+        )
+        .unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let imported = ToolHandler::call_tool(&mut ax, "ax_specs", json!({"action": "import"}))
+            .await
+            .unwrap();
+        assert_eq!(imported["imported"], json!(1));
+        let listed = ToolHandler::call_tool(&mut ax, "ax_specs", json!({}))
+            .await
+            .unwrap();
+        let spec = &listed["specs"][0];
+        let id = spec["id"].as_str().unwrap().to_string();
+        let latest = spec["latestVersion"].as_i64().unwrap();
+        let got = ToolHandler::call_tool(&mut ax, "ax_specs", json!({"action": "get", "id": id}))
+            .await
+            .unwrap();
+        assert!(got["revisions"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Ship the admin."));
+        let saved = ToolHandler::call_tool(
+            &mut ax,
+            "ax_specs",
+            json!({"action": "save", "id": id, "basedOn": latest, "body": "# Demo plan\n\nShip the admin with specs.\n"}),
+        )
+        .await
+        .unwrap();
+        let version = saved["version"].as_i64().unwrap();
+        assert!(version > latest);
+        let approved = ToolHandler::call_tool(
+            &mut ax,
+            "ax_specs",
+            json!({"action": "approve", "id": id, "version": version}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(approved["version"], json!(version));
+        let after = ToolHandler::call_tool(&mut ax, "ax_specs", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(after["specs"][0]["approvedVersion"], json!(version));
+    }
+
+    #[test]
+    fn sessions_without_notes_are_listed_by_their_latest_activity() {
+        let stored = vec![ax_usage::StoredWorkingContext {
+            chat: "axs_notes".into(),
+            context: ax_usage::WorkingContext::default(),
+            updated_at: 100,
+        }];
+        let active = vec![
+            ax_usage::ProjectSessionActivity { session_id: "axs_busy".into(), last_at_ms: 500_000, events: 29 },
+            ax_usage::ProjectSessionActivity { session_id: "axs_notes".into(), last_at_ms: 200_000, events: 3 },
+        ];
+        let merged = merge_sessions(&stored, &active);
+        let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["axs_busy", "axs_notes"]);
+        assert!(merged[0].stored.is_none());
+        assert_eq!((merged[1].last_ms, merged[1].events), (200_000, 3));
+        assert!(merged[1].stored.is_some());
+    }
+
+    #[test]
+    fn insights_keep_only_the_largest_communities_when_asked() {
+        let mut obj = json!({"numCommunities": 3, "communities": [
+            {"communityId": 1, "size": 5}, {"communityId": 2, "size": 50}, {"communityId": 3, "size": 9}
+        ]});
+        limit_communities(obj.as_object_mut().unwrap(), 2);
+        let ids: Vec<u64> = obj["communities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["communityId"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![2, 3]);
+        assert_eq!(obj["numCommunities"], json!(3));
+        assert_eq!(obj["communitiesTruncated"], json!(true));
+        let mut small = json!({"communities": [{"size": 1}]});
+        limit_communities(small.as_object_mut().unwrap(), 5);
+        assert!(small.get("communitiesTruncated").is_none());
+    }
+
+    #[test]
+    fn policy_item_ids_stay_inside_the_policy_folder() {
+        for good in ["english-only", "a", "Rule_1.v2", &"x".repeat(128)] {
+            assert!(policy_item_id(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "..",
+            "../x",
+            "a/b",
+            "a\\b",
+            " lead",
+            "trail ",
+            "a\nb",
+            &"x".repeat(129),
+        ] {
+            assert!(policy_item_id(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_plain_project_items_are_writable() {
+        let item = |scope: &str, root: Option<&str>| ManagedItem {
+            scope: scope.into(),
+            root_id: root.map(str::to_owned),
+            source: None,
+            value: Value::Null,
+        };
+        assert!(writable_project_item(PolicyKind::Rule, "r", &item("project", None)).is_ok());
+        assert!(writable_project_item(PolicyKind::Rule, "r", &item("project", Some(""))).is_ok());
+        for scope in ["company", "private", "workspace"] {
+            let err =
+                writable_project_item(PolicyKind::Skill, "s", &item(scope, None)).unwrap_err();
+            assert!(err.contains("only project scope"), "{err}");
+        }
+        assert!(
+            writable_project_item(PolicyKind::Rule, "r", &item("project", Some("team"))).is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn policy_manage_runs_on_stdio_and_refuses_bad_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let save = json!({
+            "action": "save",
+            "kind": "skill",
+            "item": {"frontmatter": {"name": "local-managed", "description": "d"}, "body": "Local body."}
+        });
+        let saved = ToolHandler::call_tool(&mut ax, "ax_policy_manage", save)
+            .await
+            .unwrap();
+        assert_eq!(saved["ok"], true);
+        assert_eq!(saved["item"]["frontmatter"]["scope"], "project");
+        let listed = ToolHandler::call_tool(&mut ax, "ax_skill", json!({}))
+            .await
+            .unwrap();
+        assert!(listed["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "local-managed" && s.get("body").is_none()));
+        for bad in [
+            json!({"action":"save","kind":"skill","item":{"frontmatter":{"name":"g","description":"d","scope":"company"},"body":"x"}}),
+            json!({"action":"save","kind":"rule","item":{"frontmatter":{"id":"g","level":"INFO","rootId":"team"},"body":"x"}}),
+            json!({"action":"get","kind":"rule","id":"x","rootId":"team"}),
+            json!({"action":"get","kind":"rule","id":"../x"}),
+            json!({"action":"get","kind":"other","id":"x"}),
+        ] {
+            assert!(
+                ToolHandler::call_tool(&mut ax, "ax_policy_manage", bad.clone())
+                    .await
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        let deleted = ToolHandler::call_tool(
+            &mut ax,
+            "ax_policy_manage",
+            json!({"action":"delete","kind":"skill","id":"local-managed"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(deleted["ok"], true);
+        assert!(
+            ToolHandler::call_tool(&mut ax, "ax_skill", json!({"name":"local-managed"}))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn policy_lists_carry_resolved_groups_and_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        for save in [
+            json!({"action":"save","kind":"rule","item":{"frontmatter":{"id":"english-only","level":"WARNING","alwaysApply":true},"body":"English."}}),
+            json!({"action":"save","kind":"skill","item":{"frontmatter":{"name":"startup","description":"d"},"body":"Start."}}),
+        ] {
+            ToolHandler::call_tool(&mut ax, "ax_policy_manage", save)
+                .await
+                .unwrap();
+        }
+        let rules = ToolHandler::call_tool(&mut ax, "ax_rules", json!({}))
+            .await
+            .unwrap();
+        let rule = rules["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "english-only")
+            .cloned()
+            .unwrap();
+        assert_eq!(rule["group"], "conventions");
+        assert!(rules["groups"].as_array().is_some_and(|g| g.len() > 1));
+        let skills = ToolHandler::call_tool(&mut ax, "ax_skill", json!({}))
+            .await
+            .unwrap();
+        assert!(skills["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "startup" && s["group"] == "session-protocol"));
+        assert!(skills["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["id"] == "ungrouped" && g["label"] == "Ungrouped"));
     }
 
     #[test]
