@@ -644,3 +644,40 @@ async fn h1_h2_an_installation_at_version_1_moves_to_2_and_back_without_losing_v
         .get("n");
     assert_eq!(kept, 1);
 }
+
+/// Two first uses at the same moment, from separate connection pools as two
+/// processes would have: both succeed and the schema is created once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn h1_concurrent_first_use_migrates_once() {
+    for round in 0..10 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("intelligence.db");
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let path = path.clone();
+            tasks.push(tokio::spawn(async move {
+                let pool = storage::open_user(&path).await.unwrap();
+                storage::migrate(&pool, Scope::User).await
+            }));
+        }
+        for task in tasks {
+            assert_eq!(
+                task.await
+                    .unwrap()
+                    .unwrap_or_else(|e| panic!("round {round}: {e}")),
+                storage::current(Scope::User)
+            );
+        }
+        let pool = storage::open_user(&path).await.unwrap();
+        let rows: i64 = sqlx::query("SELECT COUNT(*) AS n FROM intelligence_schema_versions")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get("n");
+        assert_eq!(
+            rows,
+            i64::from(storage::current(Scope::User)),
+            "round {round}: each version recorded once"
+        );
+    }
+}

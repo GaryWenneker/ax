@@ -143,6 +143,8 @@ MUTANTS = [
     ('a stale worker finishes a job', 'src/jobs.rs', "WHERE job_id = ? AND state = 'running' AND owner = ? AND fencing = ?", "WHERE job_id = ? AND state = 'running' AND owner = ? AND ? IS NOT NULL"),
     ('sharing without admin', 'src/shared.rs', '        || !actor.scopes.iter().any(|scope| scope == REQUIRES)\n', '        || actor.scopes.is_empty()\n'),
     ('a non-member reads a collection', 'src/shared.rs', 'if !cross_project_access || !is_member(pool, collection, reader_project).await? {', 'if !cross_project_access {'),
+    ('concurrent migration not serialised', 'src/storage.rs', 'pool.begin_with("BEGIN IMMEDIATE")', 'pool.begin()'),
+    ('opening a new file is not retried', 'src/storage.rs', '    ax_db::with_busy_retry(|| {\n        SqlitePoolOptions::new()', '    ax_db::with_busy_retry_for(std::time::Duration::ZERO, || {\n        SqlitePoolOptions::new()'),
 ]
 
 

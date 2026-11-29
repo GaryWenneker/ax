@@ -316,11 +316,28 @@ async fn migrate_inner(
         if step.version <= at {
             continue;
         }
-        let mut tx = pool.begin().await.map_err(storage)?;
+        // Immediate: a second process migrating at the same moment waits
+        // here, then finds the version applied and skips it.
+        let mut tx = ax_db::with_busy_retry(|| pool.begin_with("BEGIN IMMEDIATE"))
+            .await
+            .map_err(storage)?;
         sqlx::query(VERSION_TABLE)
             .execute(&mut *tx)
             .await
             .map_err(storage)?;
+        let applied = sqlx::query(
+            "SELECT COUNT(*) AS n FROM intelligence_schema_versions WHERE scope = ? AND version = ?",
+        )
+        .bind(scope.name())
+        .bind(i64::from(step.version))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?;
+        if applied.get::<i64, _>("n") > 0 {
+            tx.commit().await.map_err(storage)?;
+            at = step.version;
+            continue;
+        }
         for (index, statement) in step.up.iter().enumerate() {
             if fail_at == Some(index) {
                 return Err(IntelligenceError::Storage("injected failure".into()));
@@ -391,9 +408,13 @@ pub async fn open_user(path: &Path) -> Result<SqlitePool, IntelligenceError> {
         std::fs::create_dir_all(parent)
             .map_err(|error| IntelligenceError::Storage(error.to_string()))?;
     }
-    SqlitePoolOptions::new()
-        .max_connections(3)
-        .connect_with(ax_db::connect_options(path, true))
-        .await
-        .map_err(storage)
+    // Creating the file and switching it to WAL takes a lock; another
+    // process opening the same new file at that moment is told to wait.
+    ax_db::with_busy_retry(|| {
+        SqlitePoolOptions::new()
+            .max_connections(3)
+            .connect_with(ax_db::connect_options(path, true))
+    })
+    .await
+    .map_err(storage)
 }
