@@ -1,6 +1,9 @@
 ---
 title: Command Center
 description: Local web UI for policy, memory, the code graph, MCP logging, and savings.
+banner:
+  content: |
+    This page describes part of the full ax, which is being phased out. <a href="/guides/phase-out/">ax-admin becomes the only visual interface</a>.
 ---
 
 ax ships a **Command Center** (`ax web`) — a local web UI for policy (rules, skills, memory), the code graph, MCP logging and savings, with CLI quality gates and optional draft PRs (Azure DevOps or GitHub). The API answers the browser that loaded it. Another website cannot read it.
@@ -128,6 +131,7 @@ steps = ["index", "tia", "tests", "sonar", "policy"]
 
 [quality_gate.tests]
 runner = "cargo test"
+timeout_secs = 1800
 
 [remote]
 provider = "azure_devops"   # or "github"
@@ -154,6 +158,16 @@ verbose_mcp = true
 # Empty / "local" = browser local timezone in Command Center.
 timezone = ""
 
+[retention]
+# Opt-in cleanup of history ax otherwise keeps forever. Every key is off by
+# default; a missing or 0 value keeps everything. See "History retention" below.
+# activity_days = 180
+# activity_max_bytes = 50000000
+# durable_days = 365
+# durable_max_bytes = 0
+# verbose_log_days = 30
+# verbose_log_max_bytes = 0
+
 [auto_commit]
 # Opt-in Aider-style checkpointing — disabled by default. When enabled,
 # uncommitted working-tree changes are committed before the gate runs (so
@@ -174,6 +188,32 @@ When the workspace is not itself a git repository, the gate works on the reposit
 git_roots = ["services/api", "services/web"]
 ```
 
+### SonarQube scanner token
+
+Sonar setup saves the generated scanner token in `.ax/sonar.token`. On Unix the file is readable and writable by its owner only (mode 0600). The scanner reads the token from that file and gets it passed explicitly; ax does not export it into its own process environment. ax passes it to the scanner in the `SONAR_TOKEN` environment variable of the scanner process only, never on its command line. A native `sonar-scanner` on PATH must be SonarScanner CLI 5.0 or newer, because older versions do not read `SONAR_TOKEN`: ax checks `sonar-scanner --version` and refuses an older one with a message, instead of scanning without the token. Without a native scanner, ax runs the scanner container, which is always new enough. On Windows ax also stores the token in the user environment variable named by `token_env`. That name must be a plain variable name (letters, digits and `_`, not starting with a digit); any other name is skipped with a warning.
+
+### SonarQube network exposure
+
+When `host` is a loopback address (`localhost`, `127.0.0.1` or `[::1]`), ax publishes the SonarQube container on `127.0.0.1` only, so other machines on the network cannot reach it or try the default `admin` login. A container scanner joins the `ax-sonar-net` network and talks to the SonarQube container directly: the container named by `podman_container` (`sonarqube` when it is unset), found on whichever installed runtime holds it when `container_runtime` is `auto`. To reach SonarQube from other machines, set `host` to a name or address other than loopback (for example `http://sonarqube.vsc:9000`); the port is then published on all interfaces. A container created before this change keeps its old port binding until you reset the stack.
+
+### SonarQube containers ax manages
+
+ax labels the SonarQube and PostgreSQL containers it creates with `ax.managed=true`. Install replaces an existing SonarQube container that still uses the embedded H2 database only when it carries that label. A container with the configured name that ax did not create (for example your own `sonarqube` container) is never removed: Install stops with a message instead. To let ax set up its own stack, back up what you need, remove the container yourself (`podman rm -f sonarqube`, or `docker rm -f sonarqube`) and run Install again, or set `podman_container` in `.ax/ship.toml` to another name.
+
+Every `podman`/`docker` command ax runs has a time limit (30 seconds for status queries, 2 minutes for start, stop and remove, 5 minutes for creating a container, 30 minutes for an image pull), and its output is captured in the install log rather than printed to the terminal.
+
+### SonarQube project keys
+
+ax records the SonarQube projects it creates in `.ax/sonar-projects.json`. When `project_key` changes, a project that ax created under the old workspace key (`<folder>-<repo>`) is renamed to the new key (`<project_key>-<repo>`) before a scan. Projects that ax did not create are never renamed, and ax never deletes a project: when both the old and the new key exist, the old project stays and the log says so, so you can delete it in SonarQube yourself.
+
+Older ax versions created `<folder>-<repo>` projects without keeping that record, so those projects are not renamed by default and a scan creates a new project under the current key next to them. To move their analysis history to the current key, set `migrate_legacy_keys = true` under `[sonar]` in `.ax/ship.toml`. The next scan or project setup then records every existing `<folder>-<repo>` project of this workspace's repos in `.ax/sonar-projects.json` as created by ax and renames it the same way (the log lists each adopted project). It still deletes nothing, and you can set the option back to `false` afterwards.
+
+A scan of one repo in a workspace with several git repos writes to `<project_key>-<repo>`, and its quality gate is read from that same key.
+
+### Reading the SonarQube quality gate
+
+After a scan, ax waits until SonarQube has processed the uploaded report (it polls `/api/ce/component` every 3 seconds, for at most 10 minutes) and then reads the gate of that analysis, not the previous one. The gate passes on `OK` or `WARN`. It fails on `ERROR`, on `NONE` (no gate was computed), when the analysis task failed (`ANALYSIS_FAILED`), and when the report is still queued at the deadline (`PENDING`). If the token may not read the Compute Engine status, ax polls the gate for about 30 seconds while it reports `NONE`.
+
 ### Auto-commit / rollback (`[auto_commit]`)
 
 Off by default — a deliberate automation feature, not a silent behavior change. With `enabled = true`, every `ax ship --evaluate` commits the current uncommitted diff as a checkpoint before running index/diff/TIA/tests/Sonar/policy, across every git root under this workspace. If the gate passes, the checkpoint stays. If it fails, or a step stops the run with an error after the checkpoint, and `revert_on_fail = true`, ax undoes *that exact commit* with `git reset --mixed HEAD~1` — never `--hard` — so the edits remain on disk, uncommitted, for the agent or user to fix and re-run. Rollback refuses if `HEAD` has moved since the checkpoint (e.g. something else was committed in between), rather than resetting the wrong commit.
@@ -186,6 +226,23 @@ ax ship --evaluate --auto-commit --revert-on-fail # + rollback on failure
 ```
 
 The report's `auto_commit` field (`ax ship --evaluate` JSON output) reports `status`: `clean` (nothing to commit), `committed`, `kept-failing` (failed but `revert_on_fail` is off), `reverted`, or `revert-failed`.
+
+### History retention (`[retention]`)
+
+By default ax deletes none of this project's history: the activity events behind **Logging**, durable conversation transcripts (`ax_durable`), and the dated MCP verbose log files (`.ax/mcp-verbose-YYYY-MM-DD.log`, which contain tool arguments and reply previews) all stay until you remove them. To limit them, set one or both limits per kind:
+
+| Key | What it limits |
+|---|---|
+| `activity_days` | Activity events of this project older than this many days are deleted. |
+| `activity_max_bytes` | The newest activity events are kept up to this much stored text (summary, operation, files, symbols, commits, error); older ones are deleted. |
+| `durable_days` | Durable transcript entries of this project's conversations older than this many days are deleted. |
+| `durable_max_bytes` | The newest durable entries are kept up to this many body bytes; older ones are deleted. |
+| `verbose_log_days` | A dated log file for day D is deleted when D is before today minus this many days (in the `[ui].timezone` rotation day). |
+| `verbose_log_max_bytes` | The newest log files are kept up to this total size; older files are deleted. |
+
+- A missing key, `0`, or a value that does not parse (for example a negative number or a string) means no limit for that key only; the other keys still apply, and ax logs a warning naming the ignored key. If `ship.toml` cannot be parsed at all, nothing is deleted.
+- Cleanup runs at the same points as the cache TTL cleanup: activity and durable limits when this project writes an activity event or a durable entry (an `ax_durable` call that only reads, such as `read`, `search`, `doc_get` or `task_resume`, does not start it; at most once every five minutes per process), and log limits when the log rotates to a new day. Today's log file is never deleted, and an unmigrated legacy `mcp-verbose.log` is left alone. In the same way, neither the age limit nor the byte cap deletes the activity event or durable entries that were just written, even when one alone is over the cap: the write succeeds and its id stays valid, and the older rows are deleted. For a durable write this covers every entry the write stored, so an entry a hook adds after an `append`, a `compact` or a tool note never pushes the written entry out. Dated files received from other nodes under `.ax/server/replicated-logs/` count toward the same limits.
+- Only this project's rows are deleted. Durable transcripts written before project scoping existed are never touched. Deleted rows and files cannot be recovered.
 
 Set the PAT in your environment before draft PR or review commands:
 
@@ -222,7 +279,7 @@ The Agent terminal and Quality Gates pages have been removed. Old `/agent` and `
 | **Files** | Indexed file tree — folders expand lazily; root-level files (`README.md`, `Cargo.toml`, …) show as files, not folders |
 | **Memory** | Browse, search, compose memories (modal composer); capture from git |
 | **Savings** | Token and dollar savings from graph queries; activity heatmap, trends, tool audit |
-| **Prices** | OpenRouter rates grouped by provider (jump legend), plus curated Cursor Composer rates OpenRouter does not list; chart legend uses distinct input/output colors |
+| **Prices** | OpenRouter rates grouped by provider (jump legend), plus the Cursor Composer rates OpenRouter does not list. The server adds those rows from the same price table Savings uses, so a `~/.ax/pricing.toml` override shows here too (source `user`; otherwise `builtin`). Chart legend uses distinct input/output colors |
 | **Unresolved** | Unresolved graph references with kind filters and a scrolling list |
 | **Logging** | Live verbose log for the active project in the app chrome, newest first by default. Event keeps the headline and direction details together (**Inbound** / **Outbound** / **Internal**); Time and Context show timestamps, kinds and tools. MCP and CLI both write here — CLI uses the same `inbound tool=` / `outbound tool=` bodies with an `[ax]` brand (from 8.4.4). Resize individual columns, sort headings and filter loaded rows. Incoming events honor those settings and keyboard navigation follows the visible order. Kind/tool/date/text filters and Scroll to new remain available. Narrow screens show cards with a Columns menu. Open an event for its full payload and call steps; Full expands the view. On connect it loads the last 4 MiB of today's log (whole lines only) and then follows new lines; earlier days load as you scroll. |
 | **Policy** | View-first rule/skill editors with **Scope** (company → private); master-detail blade (slide-in on open, content reveal when switching rows); resizable list / metadata / source / preview columns (drag grips; double-click resets); Rules/Skills list **label autocomplete** (tag chips, multi-label AND filter, click table tags to toggle); **Rules and Skills grouped** by a shared catalog (collapsible folders with **Collapse all** / **Expand all**; **Groups** multiselect filter; empty groups hidden on the list but still assignable in the editor); Markdown **source** overlay and textarea share font-size / line-height so caret and selection match visible glyphs; tags required on save; layer filters; **Database** column plus teal (this project `ax.db`) vs gold (`~/.ax/global.db`) row bars and badges; right-click **context menu** (move between project and global.db); **History** (hash-on-change revisions, Restore); **Package** / **Restore package** (compose stays large; restore starts compact with drag-and-drop zip, then a near-full-width preview: select all, skill descriptions, one-line compare (red Local newer, orange Package newer, green Identical) plus Reject/Accept or **per-change** hunks labeled **Old** / **New** above the code, blake3 content hashes; re-index skips Cursor-native files in `.agents`); **Sync** (pack export/import + `policySync` hooks); **Review** queue for staged imports |
@@ -314,8 +371,8 @@ When you run `ax ship --evaluate` (or when git hooks trigger evaluation), ax run
 1. **index** — incremental sync
 2. **diff** — changed files and dirty symbols vs `target_branch`
 3. **tia** — test-impact analysis via `Covers` edges in the graph
-4. **tests** — runs impacted tests (when any are found)
-5. **sonar** — optional SonarQube scan + quality gate (when enabled). If SonarQube is offline but a Podman container already exists, the gate **always tries to start it** (up to **3** `podman start` retries, then waits for the API) before failing.
+4. **tests** — runs impacted tests (when any are found). Rust tests run as `cargo test -- --exact <name> <name>…`; pytest, jest, vitest and go get their own filter flags. A test no built-in runner claims goes to `quality_gate.tests.runner`: a `{filter}` argument in that command is replaced by the test names joined with `|` (for example `runner = "npx mocha --grep {filter}"`); without `{filter}` the names are appended as separate arguments. Each runner gets its own process group and is stopped, children included, after `quality_gate.tests.timeout_secs` seconds (default `1800`; `0` means no limit). A runner that times out counts as failed. Pressing Ctrl+C during `ax ship --evaluate` or `--ci` also stops the runner and its children before ax exits, as does any other cancelled evaluate. Tests run without blocking the Command Center, so other requests keep being served while they run.
+5. **sonar** — optional SonarQube scan + quality gate (when enabled). If SonarQube is offline but a Podman container already exists, the gate **always tries to start it** (up to **3** `podman start` retries, then waits until `/api/system/status` reports `UP`; `STARTING` and `DB_MIGRATION_NEEDED` count as not ready, and each status request is cut off after 5 seconds) before failing.
 6. **policy** — business-rule and breaking-change warnings
 
 CLI quality-gate output remains available through `ax ship`; the shared event API is retained.
@@ -422,6 +479,20 @@ See also [Share Command Center](/guides/share/) for LAN/PWA collaboration.
 
 Draft PRs call the AzDO REST API; the local git remote can be GitHub or AzDO — the remote provider only affects where PRs are created.
 
+
+## Run the browser tests
+
+The Command Center has Playwright tests in `crates/ax-web/web-ui/e2e`. `e2e/backends.ts` lists each spec as `mocked` (it answers every API call itself) or `live` (it needs a running `ax web` with project data). A unit test fails when a spec is missing from that list.
+
+```bash
+cd crates/ax-web/web-ui
+npm ci
+npm run test:e2e -- --project=desktop-chrome
+```
+
+By default this runs the `mocked` specs. Playwright starts its own Vite server on `127.0.0.1:5190` and sends API calls that a spec does not mock to a closed port, so the run never reads from or writes to a real `ax web`. CI runs the same set.
+
+To run the `live` specs, start `ax web` on a scratch project and set `AX_E2E_BACKEND=live` (or `all`). They use `AX_WEB_URL` (default `http://127.0.0.1:7070`). `memory-files` and `vault-folders` add a memory and a vault folder to that project and remove them when they finish. Setting `AX_WEB_URL` for a mocked run uses that server instead of starting one.
 
 ## Recreate documentation screenshots
 

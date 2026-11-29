@@ -382,6 +382,16 @@ enum Commands {
         #[command(subcommand)]
         action: commands::session_cmd::SessionCliAction,
     },
+    /// All agent sessions of this project (same engine as ax_sessions MCP)
+    Sessions {
+        #[command(subcommand)]
+        action: SessionsCommands,
+    },
+    /// Specs and plans of this project: list, read, save a draft, approve (same engine as ax_specs MCP)
+    Specs {
+        #[command(subcommand)]
+        action: SpecsCommands,
+    },
     /// Durable transcript and tasks (same engine as ax_durable MCP)
     Durable {
         #[command(subcommand)]
@@ -1021,8 +1031,12 @@ enum BudgetAction {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Store budget fields in ~/.ax/config.json
+    /// Store budget fields in ~/.ax/config.json (or the project's ax.json with --project)
     Set {
+        #[arg(long, help = "Write to this project's ax.json instead of ~/.ax/config.json")]
+        project: bool,
+        #[arg(long, help = "true | false: check spend against the budget (saving switches it on)")]
+        enabled: Option<bool>,
         #[arg(long)]
         monthly: Option<f64>,
         #[arg(long)]
@@ -1159,6 +1173,35 @@ enum RemoteMcpAction {
         #[arg(long, help = "Optional stable Unix socket upstream for Cloudflare")]
         socket: Option<std::path::PathBuf>,
     },
+    /// Create an API key: print the token once and its SHA-256, and add the hash to a configuration
+    Key {
+        #[arg(
+            long,
+            help = "Remote MCP configuration to add the key to; without it the key is only printed"
+        )]
+        config: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            default_value = "admin",
+            help = "Name of the key in the configuration"
+        )]
+        id: String,
+        #[arg(
+            long,
+            default_value = "admin",
+            value_parser = ["read", "write", "admin"],
+            help = "read: context; write: also memory and policy; admin: also the admin tools ax-admin uses"
+        )]
+        grant: String,
+        #[arg(
+            long = "project",
+            value_name = "ID",
+            help = "Project the key may use; repeat for more (default: every project in the configuration)"
+        )]
+        projects: Vec<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
     /// Connect using the system browser (Authorization Code + PKCE)
     Login {
         #[arg(long)]
@@ -1265,6 +1308,134 @@ enum MemoryCommands {
             help = "Delete the matched memories. Without it, only report what would go."
         )]
         apply: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List memories, newest first (same as ax_memory_manage list)
+    List {
+        #[arg(long, help = "Only this kind, e.g. decision, fix, convention, note")]
+        kind: Option<String>,
+        #[arg(long, help = "Only memories whose title, text or tags contain this")]
+        text: Option<String>,
+        #[arg(long = "from-session", help = "Only memories stored by this session")]
+        from_session: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "off",
+            help = "Only memories that are switched on"
+        )]
+        on: bool,
+        #[arg(long, help = "Only memories that are switched off")]
+        off: bool,
+        #[arg(long, help = "At most this many (default 50, at most 100)")]
+        limit: Option<u32>,
+        #[arg(long, help = "Skip this many (paging)")]
+        offset: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one memory with its full text (same as ax_memory_manage get)
+    Get {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change a memory's title, text, kind or tags (same as ax_memory_manage update)
+    Edit {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, conflicts_with = "body_stdin")]
+        body: Option<String>,
+        #[arg(long = "body-stdin", help = "Read the new text from standard input")]
+        body_stdin: bool,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long, help = "Comma-separated; replaces the tags")]
+        tags: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Switch a memory on again, so agents recall it
+    Enable {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Switch a memory off: kept, but agents no longer recall it
+    Disable {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a memory for every agent; cannot be undone (needs --yes)
+    Forget {
+        id: String,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionsCommands {
+    /// Agent sessions of this project, newest first (same as ax_sessions list)
+    List {
+        #[arg(long, help = "At most this many (default 50, at most 100)")]
+        limit: Option<u32>,
+        #[arg(long, help = "Skip this many (paging)")]
+        offset: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// One session: its working context, memories and activity (same as ax_sessions get)
+    Get {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SpecsCommands {
+    /// Registered specs, newest first (same as ax_specs list)
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Every revision of one spec (same as ax_specs get)
+    Get {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Every revision of one plan (same as ax_specs plan)
+    Plan {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save a Markdown file as a new draft revision (same as ax_specs save)
+    Save {
+        id: String,
+        #[arg(long, help = "The version the edit starts from")]
+        based_on: i64,
+        #[arg(long, help = "Markdown file with the full new text")]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Register the finished plans in this project's agent plan folders (same as ax_specs import)
+    Import {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Approve one revision as a person (same as ax_specs approve)
+    Approve {
+        id: String,
+        #[arg(long)]
+        version: i64,
         #[arg(long)]
         json: bool,
     },
@@ -1474,8 +1645,9 @@ enum NeuralCommands {
         #[arg(long, help = "File to write")]
         out: std::path::PathBuf,
     },
-    /// Promote a registered model. Requires --explicit and bake-off evidence
-    /// registered with the version (metrics.bakeoff.families) that beats hash-v1.
+    /// Promote a registered model. Requires --explicit. Only the installed ONNX
+    /// model (onnx-minilm-l6-v2) can be promoted: ax runs it through the bake-off
+    /// and its file must have the registered checksum. Any other model is refused.
     Promote {
         model_id: String,
         version: String,
@@ -1832,7 +2004,8 @@ enum PolicyCommands {
     /// Write one removed bundled rule or skill back
     #[command(name = "restore-item")]
     RestoreItem {
-        /// Rule id, skill name, or template path such as `rules/explore-before-grep.mdc`
+        /// Rule id, skill name, or template path such as `rules/explore-before-grep.mdc`;
+        /// use `rule:<id>` or `skill:<name>` when a rule and a skill share the name
         id: String,
         path: Option<String>,
         #[arg(long)]
@@ -2318,6 +2491,83 @@ async fn async_main() {
             MemoryCommands::Reindex { json } => commands::memory::run_reindex(json).await,
             MemoryCommands::PruneFileChanges { apply, json } => {
                 commands::memory::run_prune_file_changes(apply, json).await
+            }
+            MemoryCommands::List {
+                kind,
+                text,
+                from_session,
+                on,
+                off,
+                limit,
+                offset,
+                json,
+            } => {
+                let enabled = if on { Some(true) } else if off { Some(false) } else { None };
+                commands::memory_manage::run_list(
+                    commands::memory_manage::ListArgs {
+                        kind,
+                        text,
+                        from_session,
+                        enabled,
+                        limit,
+                        offset,
+                    },
+                    json,
+                )
+                .await
+            }
+            MemoryCommands::Get { id, json } => commands::memory_manage::run_get(id, json).await,
+            MemoryCommands::Edit {
+                id,
+                title,
+                body,
+                body_stdin,
+                kind,
+                tags,
+                json,
+            } => {
+                commands::memory_manage::run_edit(
+                    commands::memory_manage::EditArgs {
+                        id,
+                        title,
+                        body,
+                        body_stdin,
+                        kind,
+                        tags,
+                    },
+                    json,
+                )
+                .await
+            }
+            MemoryCommands::Enable { id, json } => {
+                commands::memory_manage::run_set_enabled(id, true, json).await
+            }
+            MemoryCommands::Disable { id, json } => {
+                commands::memory_manage::run_set_enabled(id, false, json).await
+            }
+            MemoryCommands::Forget { id, yes, json } => {
+                commands::memory_manage::run_forget(id, yes, json).await
+            }
+        },
+        Some(Commands::Specs { action }) => match action {
+            SpecsCommands::List { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "list"}), json).await,
+            SpecsCommands::Get { id, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "get", "id": id}), json).await,
+            SpecsCommands::Plan { id, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "plan", "id": id}), json).await,
+            SpecsCommands::Save { id, based_on, file, json } => match std::fs::read_to_string(&file) {
+                Ok(body) => commands::memory_manage::run_specs(serde_json::json!({"action": "save", "id": id, "basedOn": based_on, "body": body}), json).await,
+                Err(error) => Err(format!("cannot read {}: {error}", file.display())),
+            },
+            SpecsCommands::Import { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "import"}), json).await,
+            SpecsCommands::Approve { id, version, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "approve", "id": id, "version": version}), json).await,
+        },
+        Some(Commands::Sessions { action }) => match action {
+            SessionsCommands::List {
+                limit,
+                offset,
+                json,
+            } => commands::memory_manage::run_sessions_list(limit, offset, json).await,
+            SessionsCommands::Get { id, json } => {
+                commands::memory_manage::run_sessions_get(id, json).await
             }
         },
         Some(Commands::Node { name }) => commands::node::run(name).await,
@@ -2902,6 +3152,8 @@ async fn async_main() {
                 .await
             }
             Some(BudgetAction::Set {
+                project,
+                enabled,
                 monthly,
                 currency,
                 usd_per_eur,
@@ -2912,18 +3164,22 @@ async fn async_main() {
                 hard,
                 mode,
                 context_tokens,
-            }) => commands::budget_cmd::run_set(ax_usage::BudgetSectionPatch {
-                monthly,
-                currency,
-                usd_per_eur,
-                working_days,
-                hours_per_day: hours,
-                warning_percent: warning,
-                critical_percent: critical,
-                hard_limit_percent: hard,
-                mode,
-                context_budget_tokens: context_tokens,
-            }),
+            }) => commands::budget_cmd::run_set(
+                project,
+                ax_usage::BudgetSectionPatch {
+                    enabled,
+                    monthly,
+                    currency,
+                    usd_per_eur,
+                    working_days,
+                    hours_per_day: hours,
+                    warning_percent: warning,
+                    critical_percent: critical,
+                    hard_limit_percent: hard,
+                    mode,
+                    context_budget_tokens: context_tokens,
+                },
+            ),
         },
         Some(Commands::DocsCatalog { action }) => match action {
             DocsCatalogAction::Sync {
@@ -2995,17 +3251,18 @@ async fn async_main() {
                         Err(error) => Err(error),
                     }
                 }
-                RemoteMcpAction::Serve { config, port, bind, socket } => {
-                    match ax_mcp::remote::RemoteConfig::load(&config) {
+                RemoteMcpAction::Serve { config: config_path, port, bind, socket } => {
+                    match ax_mcp::remote::RemoteConfig::load(&config_path) {
                         Ok(config) => {
                             for project in &config.projects {
                                 start_replication(&project.root).await;
                             }
-                            ax_mcp::remote::serve_on(config, bind, port, socket).await
+                            ax_mcp::remote::serve_from_file(config, &config_path, bind, port, socket).await
                         }
                         Err(error) => Err(error),
                     }
                 }
+                RemoteMcpAction::Key { config, id, grant, projects, json } => commands::mcp::run_remote_key(config, id, grant, projects, json),
                 RemoteMcpAction::Login { url, client_id, write } => ax_mcp::remote::client::login(url, client_id, write).await,
                 RemoteMcpAction::Status => ax_mcp::remote::credentials::connections().map(|connections| {
                     let rows: Vec<_> = connections.into_iter().map(|c| serde_json::json!({"url":c.url,"issuer":c.issuer,"expires_at":c.expires_at,"state":if c.expires_at > ax_mcp::remote::credentials::now() { "stored" } else { "expired" }})).collect();
@@ -3201,6 +3458,8 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Context { .. }) => Some("context".into()),
         Some(Commands::Preflight { .. }) => Some("preflight".into()),
         Some(Commands::Session { .. }) => Some("session".into()),
+        Some(Commands::Sessions { .. }) => Some("sessions".into()),
+        Some(Commands::Specs { .. }) => Some("specs".into()),
         Some(Commands::Durable { .. }) => Some("durable".into()),
         Some(Commands::Turn { .. }) => Some("turn".into()),
         Some(Commands::Cache { .. }) => Some("cache".into()),
@@ -3550,21 +3809,26 @@ mod neural_request_tests {
             .await
             .unwrap();
         let metrics = r#"{"precision":0.8,"bakeoff":{"families":{"named_trigger":{"scored":1,"hits":1},"paraphrase":{"scored":1,"hits":1},"abstention":{"scored":1,"hits":1},"delivery_budget":{"scored":1,"hits":1}}}}"#;
-        let flags = ["--explicit"];
         for (version, checksum) in [("1", "aaa"), ("2", "bbb")] {
             let words = ["register", "m", version, checksum, "--metrics", metrics];
             send(root, &db, &words).await;
         }
-        send(root, &db, &[&["promote", "m", "1"][..], &flags].concat()).await;
-        send(root, &db, &[&["promote", "m", "2"][..], &flags].concat()).await;
+        // Registered metrics are claims: a model ax cannot run is never promoted.
+        let (name, args) = request(&["promote", "m", "2", "--explicit"]).unwrap();
+        let error = ax_neural::dispatch::handle(root, name, &args, Some(db.pool()))
+            .await
+            .unwrap_err();
+        assert!(error.contains("cannot be run by ax"), "{error}");
         let status = send(root, &db, &["model-status", "m"]).await;
-        assert_eq!(status["promotedChecksum"], "bbb");
-
-        let back = send(root, &db, &["rollback", "m"]).await;
-        assert_eq!(back["rolledBackTo"], "1");
-        let status = send(root, &db, &["model-status", "m"]).await;
-        assert_eq!(status["promotedChecksum"], "aaa");
+        assert_eq!(status["promotedChecksum"], Value::Null);
+        let (name, args) = request(&["rollback", "m"]).unwrap();
+        let error = ax_neural::dispatch::handle(root, name, &args, Some(db.pool()))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "no promoted model to roll back");
         let models = send(root, &db, &["models"]).await;
-        assert_eq!(models["models"].as_array().unwrap().len(), 2);
+        let models = models["models"].as_array().unwrap();
+        assert_eq!(models.len(), 2);
+        assert!(models.iter().all(|model| model["promoted"] == false));
     }
 }

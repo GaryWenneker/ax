@@ -20,6 +20,19 @@ const NEVER_STUB: &[&str] = &[
     "ax_expand",
     "ax_stash",
     "ax_cache_status",
+    // Management answers are data for a client page: a stub would drop the
+    // structured list or the memory body it asked for.
+    "ax_memory_manage",
+    "ax_sessions",
+    "ax_policy_manage",
+    // Small admin reports read by ax-admin's pages; all are bounded by their
+    // own limits, so a stub would only cost the page its structured data.
+    "ax_logs",
+    "ax_status",
+    "ax_cost",
+    "ax_tool_economics",
+    "ax_budget",
+    "ax_optimization_advice",
 ];
 
 /// Graph answers replace file reads, so they stay inline up to a larger budget
@@ -57,6 +70,10 @@ pub enum CacheOutcome {
 pub struct ExpandPage {
     pub text: String,
     pub next_offset: Option<usize>,
+    /// Characters of the cached reply in `text`; the rest of `text` is the footer.
+    pub chars: usize,
+    /// Characters in the whole cached reply.
+    pub total: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -479,6 +496,8 @@ pub fn page_body(body: &str, offset: usize, limit: Option<usize>) -> ExpandPage 
         return ExpandPage {
             text: format!("offset {offset} is past the end ({})", chars.len()),
             next_offset: None,
+            chars: 0,
+            total: chars.len(),
         };
     }
     let limit = limit
@@ -496,6 +515,8 @@ pub fn page_body(body: &str, offset: usize, limit: Option<usize>) -> ExpandPage 
     ExpandPage {
         text: out,
         next_offset,
+        chars: end - offset,
+        total: chars.len(),
     }
 }
 
@@ -557,12 +578,13 @@ pub async fn note_session_event(
     tool: &str,
     body: &str,
     existing_cache_id: Option<&str>,
+    project: Option<&std::path::Path>,
 ) -> Result<(), String> {
     if !cache_enabled() || body.trim().is_empty() {
         return Ok(());
     }
     let pool = open_pool().await.map_err(|e| e.to_string())?;
-    index_session_event(&pool, session_id, tool, body, existing_cache_id).await
+    index_session_event(&pool, session_id, tool, body, existing_cache_id, project).await
 }
 
 /// Insert one row into `mcp_session_index` and drop rows older than the cache
@@ -573,6 +595,7 @@ async fn index_session_event(
     tool: &str,
     body: &str,
     cache_id: Option<&str>,
+    project: Option<&std::path::Path>,
 ) -> Result<(), String> {
     let original_tokens = count_tokens(body) as i64;
     let summary = one_line_summary(body);
@@ -584,8 +607,8 @@ async fn index_session_event(
         .map_err(|e| e.to_string())?;
     sqlx::query(
         "INSERT INTO mcp_session_index
-         (session_id, tool, summary, original_tokens, cache_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
+         (session_id, tool, summary, original_tokens, cache_id, created_at, project)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(session_id.filter(|s| !s.is_empty()))
     .bind(tool)
@@ -593,10 +616,81 @@ async fn index_session_event(
     .bind(original_tokens)
     .bind(cache_id)
     .bind(now)
+    .bind(project.map(project_scope))
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// A session's activity in one project, from the session event index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSessionActivity {
+    pub session_id: String,
+    /// Unix milliseconds of the newest event.
+    pub last_at_ms: i64,
+    pub events: i64,
+}
+
+/// The `axs_` sessions with events in this project, newest activity first. Rows
+/// written before events carried their project are matched through their cached
+/// reply, which always records the project.
+pub async fn project_session_activity(
+    root: &std::path::Path,
+    limit: usize,
+) -> Result<Vec<ProjectSessionActivity>, String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    project_session_activity_with(&pool, root, limit).await
+}
+
+pub(crate) async fn project_session_activity_with(
+    pool: &SqlitePool,
+    root: &std::path::Path,
+    limit: usize,
+) -> Result<Vec<ProjectSessionActivity>, String> {
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT i.session_id, MAX(i.created_at), COUNT(*)
+         FROM mcp_session_index i
+         LEFT JOIN mcp_context_cache c ON c.id = i.cache_id
+         WHERE substr(i.session_id, 1, 4) = 'axs_'
+           AND (
+             i.project = ?1
+             OR (i.project IS NULL AND c.project = ?1)
+             -- Older events carry no project: the call log, which always did,
+             -- recorded the same tool for this project within a few seconds.
+             -- Only when no other project made the same call then: an ambiguous
+             -- moment (two projects busy at once) proves nothing.
+             OR (i.project IS NULL AND EXISTS (
+               SELECT 1 FROM mcp_call_log l
+               WHERE l.tool = i.tool AND l.project IN (?1, ?3)
+                 AND l.created_at BETWEEN i.created_at * 1000 - 3000 AND i.created_at * 1000 + 3000
+             ) AND NOT EXISTS (
+               SELECT 1 FROM mcp_call_log l
+               WHERE l.tool = i.tool AND l.project NOT IN (?1, ?3)
+                 AND l.created_at BETWEEN i.created_at * 1000 - 3000 AND i.created_at * 1000 + 3000
+             ))
+           )
+         GROUP BY i.session_id
+         -- An agent session runs preflight or sends prompts; a connection that only
+         -- calls tools (ax-admin, a script) is not one.
+         HAVING SUM(i.tool IN ('ax_preflight', 'user_prompt')) > 0
+         ORDER BY MAX(i.created_at) DESC
+         LIMIT ?2",
+    )
+    .bind(project_scope(root))
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .bind(root.display().to_string())
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|(session_id, last, events)| ProjectSessionActivity {
+            session_id,
+            last_at_ms: last.saturating_mul(1000),
+            events,
+        })
+        .collect())
 }
 
 pub fn spawn_note_session_event(
@@ -604,6 +698,7 @@ pub fn spawn_note_session_event(
     tool: String,
     body: String,
     existing_cache_id: Option<String>,
+    project: Option<std::path::PathBuf>,
 ) {
     tokio::spawn(async move {
         let _ = note_session_event(
@@ -611,6 +706,7 @@ pub fn spawn_note_session_event(
             &tool,
             &body,
             existing_cache_id.as_deref(),
+            project.as_deref(),
         )
         .await;
     });
@@ -713,6 +809,26 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    #[test]
+    fn admin_reports_keep_their_structured_data_but_the_file_list_is_still_cached() {
+        for tool in [
+            "ax_logs",
+            "ax_status",
+            "ax_cost",
+            "ax_tool_economics",
+            "ax_budget",
+            "ax_optimization_advice",
+            "ax_policy_manage",
+            "ax_memory_manage",
+            "ax_sessions",
+        ] {
+            assert!(exempt_from_cache(tool), "{tool}");
+        }
+        // Unbounded answers stay cacheable for agents.
+        assert!(!exempt_from_cache("ax_files"));
+        assert!(!exempt_from_cache("ax_explore"));
+    }
+
     fn big_body() -> String {
         "line one of the cached reply\n".repeat(4_000)
     }
@@ -736,7 +852,7 @@ mod tests {
         let body = big_body();
         let tokens = count_tokens(&body) as i64;
         assert!(tokens >= cache_threshold());
-        note_session_event(Some("sess-inline"), "ax_preflight", &body, None)
+        note_session_event(Some("sess-inline"), "ax_preflight", &body, None, None)
             .await
             .unwrap();
         let cached: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM mcp_context_cache")
@@ -760,6 +876,7 @@ mod tests {
             "ax_explore",
             &big_body(),
             Some("cc_given"),
+            None,
         )
         .await
         .unwrap();
@@ -784,7 +901,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        note_session_event(Some("new"), "ax_search", "a small reply", None)
+        note_session_event(Some("new"), "ax_search", "a small reply", None, None)
             .await
             .unwrap();
         let sessions: Vec<(String,)> =
@@ -922,6 +1039,18 @@ mod tests {
     }
 
     #[test]
+    fn page_reports_how_much_of_the_text_is_the_reply() {
+        let body = "é".repeat(30);
+        let first = page_body(&body, 0, Some(20));
+        assert_eq!((first.chars, first.total, first.next_offset), (20, 30, Some(20)));
+        assert_eq!(first.text.chars().take(first.chars).collect::<String>(), "é".repeat(20));
+        assert!(first.text.chars().skip(first.chars).collect::<String>().contains("more remains"));
+        let last = page_body(&body, 20, Some(20));
+        assert_eq!((last.chars, last.next_offset), (10, None));
+        assert_eq!(last.text, "é".repeat(10));
+    }
+
+    #[test]
     fn page_respects_offset_and_clamps_limit() {
         let body: String = (0..100).map(|i| char::from(b'a' + (i % 26))).collect();
         let page = page_body(&body, 10, Some(5));
@@ -1012,6 +1141,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sessions_of_a_project_come_from_its_events_newest_first() {
+        let path: PathBuf =
+            std::env::temp_dir().join(format!("ax-session-activity-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}?mode=rwc", path.display()))
+            .await
+            .unwrap();
+        for ddl in [
+            "CREATE TABLE mcp_context_cache (id TEXT PRIMARY KEY, tool TEXT NOT NULL, body TEXT NOT NULL,
+              original_tokens INTEGER NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, project TEXT)",
+            "CREATE TABLE mcp_session_index (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, tool TEXT NOT NULL,
+              summary TEXT NOT NULL, original_tokens INTEGER NOT NULL, cache_id TEXT, created_at INTEGER NOT NULL, project TEXT)",
+            "CREATE TABLE mcp_call_log (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT NOT NULL, project TEXT, created_at INTEGER NOT NULL)",
+        ] {
+            sqlx::query(ddl).execute(&pool).await.unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let here = project_scope(dir.path());
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let there = project_scope(&other);
+        sqlx::query("INSERT INTO mcp_context_cache VALUES ('cc_old', 'ax_node', 'b', 1, 1, 9999999999, ?)")
+            .bind(&here)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (session, tool, at, project, cache) in [
+            ("axs_now", "ax_node", 300, Some(here.as_str()), None),
+            ("axs_now", "ax_preflight", 200, Some(here.as_str()), None),
+            ("axs_before", "ax_preflight", 100, None, Some("cc_old")), // older row, matched through its cache entry
+            ("axs_elsewhere", "ax_preflight", 400, Some(there.as_str()), None),
+            ("axs_tool_only", "ax_logs", 450, Some(here.as_str()), None), // ax-admin: no preflight
+            ("axs_logged", "ax_preflight", 50, None, None), // older row, matched through the call log
+            ("axs_ambiguous", "ax_preflight", 70, None, None), // both projects called then: no proof
+            ("not-a-session", "ax_preflight", 500, Some(here.as_str()), None),
+        ] {
+            sqlx::query("INSERT INTO mcp_session_index (session_id, tool, summary, original_tokens, cache_id, created_at, project) VALUES (?, ?, 's', 1, ?, ?, ?)")
+                .bind(session)
+                .bind(tool)
+                .bind(cache)
+                .bind(at)
+                .bind(project)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        for (project, at) in [(&here, 51_000), (&here, 70_500), (&there, 71_000)] {
+            sqlx::query("INSERT INTO mcp_call_log (tool, project, created_at) VALUES ('ax_preflight', ?, ?)")
+                .bind(project)
+                .bind(at)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let found = project_session_activity_with(&pool, dir.path(), 10).await.unwrap();
+        let ids: Vec<&str> = found.iter().map(|a| a.session_id.as_str()).collect();
+        assert_eq!(ids, vec!["axs_now", "axs_before", "axs_logged"]);
+        assert_eq!((found[0].last_at_ms, found[0].events), (300_000, 2));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
     async fn counts_live_and_expired_without_selecting_bodies() {
         let path: PathBuf =
             std::env::temp_dir().join(format!("ax-context-cache-counts-{}.db", std::process::id()));
@@ -1041,7 +1232,8 @@ mod tests {
               summary TEXT NOT NULL,
               original_tokens INTEGER NOT NULL,
               cache_id TEXT,
-              created_at INTEGER NOT NULL
+              created_at INTEGER NOT NULL,
+              project TEXT
             )",
         )
         .execute(&pool)

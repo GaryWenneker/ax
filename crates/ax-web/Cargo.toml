@@ -1,6 +1,6 @@
 [package]
 name = "ax-web"
-version = "10.1.2"
+version = "10.1.4"
 edition = "2021"
 
 [dependencies]
@@ -39,7 +39,8 @@ ax-reasoning = { workspace = true }
 ax-neural = { workspace = true, features = ["neural-runtime"] }
 ax-lsp = { workspace = true }
 ax-plugins = { workspace = true }
-ax-mcp = { workspace = true }
+ax-mcp = { workspace = true, features = ["replication"] }
+ax-replication-setup = { workspace = true }
 ax-docs-catalog = { workspace = true }
 ax-global-db = { workspace = true }
 ax-core = { workspace = true }
@@ -54,7 +55,8 @@ argon2 = "0.5"
 blake3 = { workspace = true }
 webauthn-rs = { version = "0.6.2", features = ["conditional-ui"] }
 portable-pty = "0.9"
-dav-server = { version = "0.11", default-features = false }
+# `proppatch` keeps PROPPATCH handled; dav-server 0.12 moved it behind a default feature.
+dav-server = { version = "0.12", default-features = false, features = ["proppatch"] }
 bytes = "1"
 serde_yaml = { workspace = true }
 

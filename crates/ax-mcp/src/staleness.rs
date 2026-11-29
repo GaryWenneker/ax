@@ -9,9 +9,21 @@ use std::collections::BTreeSet;
 use ax_types::PendingFile;
 use serde_json::Value;
 
+/// The reply text of tool `name` with the staleness notes where they belong. A page
+/// of a stored reply (`ax_expand`, `ax_stash`) is a slice of that reply: a note in
+/// front of it would land in the middle of the content, so it gets none.
+pub fn annotate_reply(name: &str, text: &str, value: &Value, pending: &[PendingFile]) -> String {
+    if matches!(name, "ax_expand" | "ax_stash") {
+        return text.to_string();
+    }
+    annotate_staleness(text, value, pending)
+}
+
 /// Annotate `text` with a banner and/or footer based on pending files.
 pub fn annotate_staleness(text: &str, value: &Value, pending: &[PendingFile]) -> String {
-    if pending.is_empty() {
+    // A JSON document is data for a program; a banner around it makes it unreadable.
+    let trimmed = text.trim_start();
+    if pending.is_empty() || trimmed.starts_with('{') || trimmed.starts_with('[') {
         return text.to_string();
     }
 
@@ -203,6 +215,25 @@ mod tests {
         assert!(out.contains("elsewhere"));
         assert!(out.contains("src/a.ts"));
         assert!(out.starts_with("hello"));
+    }
+
+    #[test]
+    fn pages_of_stored_replies_are_never_annotated() {
+        let pending = vec![pf("crates/ax-mcp/src/server.rs")];
+        let page = r#"server.rs","size":12},{"path":"crates/ax-mcp/src/server.rs"}]}"#;
+        let value = serde_json::json!({ "text": page });
+        assert_eq!(annotate_reply("ax_expand", page, &value, &pending), page);
+        assert_eq!(annotate_reply("ax_stash", page, &value, &pending), page);
+        assert_ne!(annotate_reply("ax_node", page, &value, &pending), page);
+    }
+
+    #[test]
+    fn json_answers_are_never_annotated() {
+        let pending = vec![pf("crates/ax-mcp/src/server.rs")];
+        let text = r#"{"files":[{"path":"crates/ax-mcp/src/server.rs"}]}"#;
+        let value = serde_json::json!({ "text": text });
+        assert_eq!(annotate_staleness(text, &value, &pending), text);
+        assert_eq!(annotate_staleness("  [1,2]", &value, &pending), "  [1,2]");
     }
 
     #[test]

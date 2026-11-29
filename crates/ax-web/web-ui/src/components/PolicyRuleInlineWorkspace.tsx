@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { fetchPolicyRule, savePolicyRule } from '../policyApi';
 import PolicyBodyCard from './PolicyBodyCard';
 import ModalShell from './ModalShell';
@@ -12,6 +12,8 @@ import { RULE_PROPERTY_RESERVED } from '../lib/policyProperties';
 import { POLICY_SCOPES, type RuleFrontmatter } from '../policyTypes';
 import { SKILL_GROUPS, resolveSkillGroup } from '../skillGroups';
 import SettingsSelect from './ui/SettingsSelect';
+import { cleanPolicyList } from '../lib/policyList';
+import { usePolicyDoc } from '../hooks/usePolicyDoc';
 
 interface Props {
   ruleId: string;
@@ -22,10 +24,8 @@ interface Props {
   /** Open the properties popup as soon as this rule is shown. */
   openProperties?: boolean;
   propertiesTick?: number;
-}
-
-function parseCsv(s: string): string[] {
-  return s.split(',').map((x) => x.trim()).filter(Boolean);
+  /** Called with true while the editor holds changes that are not saved yet. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 function normalizeRuleFm(fm: RuleFrontmatter): RuleFrontmatter {
@@ -42,86 +42,50 @@ function normalizeRuleFm(fm: RuleFrontmatter): RuleFrontmatter {
   };
 }
 
-export default function PolicyRuleInlineWorkspace({ ruleId, origin, projectId, onClose, onSaved, openProperties = false, propertiesTick = 0 }: Props) {
-  const [fm, setFm] = useState<RuleFrontmatter | null>(null);
-  const [body, setBody] = useState('');
-  const links = useItemLinks('rule', ruleId, origin, body);
-  const [globsText, setGlobsText] = useState('');
-  const [triggersText, setTriggersText] = useState('');
-  const [tagsText, setTagsText] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [propsOpen, setPropsOpen] = useState(openProperties);
-  /** Reveal content when switching rows; first open uses the blade slide-in only. */
-  const [reveal, setReveal] = useState(false);
-  const prevRuleIdRef = useRef<string | null>(null);
+const ruleLists = (fm: RuleFrontmatter) => [fm.globs, fm.triggers, fm.tags];
 
-  useEffect(() => {
-    let cancelled = false;
-    const switching = prevRuleIdRef.current !== null && prevRuleIdRef.current !== ruleId;
-    prevRuleIdRef.current = ruleId;
-    setReveal(switching);
-    setLoading(true);
-    setError('');
-    setFm(null);
-    setBody('');
-    fetchPolicyRule(ruleId, { origin, projectId })
-      .then((doc) => {
-        if (cancelled) return;
-        const normalized = normalizeRuleFm(doc.frontmatter);
-        setFm(normalized);
-        setBody(doc.body);
-        setGlobsText(normalized.globs.join(', '));
-        setTriggersText(normalized.triggers.join(', '));
-        setTagsText(normalized.tags.join(', '));
-      })
-      .catch((e: Error) => {
-        if (!cancelled) setError(e.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [ruleId, origin, projectId]);
+export default function PolicyRuleInlineWorkspace({ ruleId, origin, projectId, onClose, onSaved, openProperties = false, propertiesTick = 0, onDirtyChange }: Props) {
+  const doc = usePolicyDoc({
+    itemId: ruleId,
+    origin,
+    projectId,
+    load: () => fetchPolicyRule(ruleId, { origin, projectId }),
+    normalize: normalizeRuleFm,
+    listsOf: ruleLists,
+    onSaved,
+    onDirtyChange,
+  });
+  const { fm, setFm, body, setBody, loading, saving, error, reveal } = doc;
+  const [globs = [], triggers = [], tags = []] = doc.lists;
+  const setGlobs = (v: string[]) => doc.setList(0, v);
+  const setTriggers = (v: string[]) => doc.setList(1, v);
+  const setTags = (v: string[]) => doc.setList(2, v);
+  const links = useItemLinks('rule', ruleId, origin, body, doc.savedTick);
+  const [propsOpen, setPropsOpen] = useState(openProperties);
 
   useEffect(() => {
     if (openProperties) setPropsOpen(true);
   }, [openProperties, ruleId, propertiesTick]);
 
-  async function save() {
-    if (!fm) return;
-    setSaving(true);
-    setError('');
-    try {
-      const tags = parseCsv(tagsText);
-      if (tags.length === 0) {
-        setError('At least one tag is required so rules can be filtered in the list.');
-        return;
-      }
-      const globs = parseCsv(globsText);
-      const triggers = parseCsv(triggersText);
-      if (!fm.alwaysApply && globs.length === 0 && triggers.length === 0) {
-        setError('Turn on Always apply, or set at least one glob or trigger — otherwise the rule never matches.');
-        return;
+  function save() {
+    return doc.save(async (fm) => {
+      const savedTags = cleanPolicyList(tags);
+      if (savedTags.length === 0) return 'At least one tag is required so rules can be filtered in the list.';
+      const savedGlobs = cleanPolicyList(globs);
+      const savedTriggers = cleanPolicyList(triggers);
+      if (!fm.alwaysApply && savedGlobs.length === 0 && savedTriggers.length === 0) {
+        return 'Turn on Always apply, or set at least one glob or trigger — otherwise the rule never matches.';
       }
       const frontmatter: RuleFrontmatter = {
         ...fm,
         alwaysApply: !!fm.alwaysApply,
         enabled: fm.enabled !== false,
-        globs,
-        triggers,
-        tags,
+        globs: savedGlobs,
+        triggers: savedTriggers,
+        tags: savedTags,
       };
       await savePolicyRule(ruleId, frontmatter, body, { origin, projectId });
-      onSaved?.();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Save failed');
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   return (
@@ -138,21 +102,7 @@ export default function PolicyRuleInlineWorkspace({ ruleId, origin, projectId, o
           <PolicyRevisionHistory
             kind="rule"
             itemId={ruleId}
-            onRestored={() => {
-              setLoading(true);
-              fetchPolicyRule(ruleId, { origin, projectId })
-                .then((doc) => {
-                  const normalized = normalizeRuleFm(doc.frontmatter);
-                  setFm(normalized);
-                  setBody(doc.body);
-                  setGlobsText(normalized.globs.join(', '));
-                  setTriggersText(normalized.triggers.join(', '));
-                  setTagsText(normalized.tags.join(', '));
-                  onSaved?.();
-                })
-                .catch((e: Error) => setError(e.message))
-                .finally(() => setLoading(false));
-            }}
+            onRestored={doc.reload}
           />
           )}
           <button type="button" className="btn primary" disabled={saving || loading || !fm} onClick={() => void save()}>
@@ -279,15 +229,15 @@ export default function PolicyRuleInlineWorkspace({ ruleId, origin, projectId, o
                 />
               </PageRow>
               <PageRow title="Globs">
-                <PolicyChipField label="Globs" values={parseCsv(globsText)} suggestions={['**/*.ts', '**/*.tsx', '**/*.rs', '**/*.md', '**/*.css']} onChange={(next) => setGlobsText(next.join(', '))} />
+                <PolicyChipField label="Globs" values={globs} suggestions={['**/*.ts', '**/*.tsx', '**/*.rs', '**/*.md', '**/*.css']} onChange={setGlobs} />
               </PageRow>
               <PageRow title="Triggers">
-                <PolicyChipField label="Triggers" values={parseCsv(triggersText)} suggestions={['implement', 'review', 'test', 'mcp', 'preflight', 'always', 'never']} onChange={(next) => setTriggersText(next.join(', '))} />
+                <PolicyChipField label="Triggers" values={triggers} suggestions={['implement', 'review', 'test', 'mcp', 'preflight', 'always', 'never']} onChange={setTriggers} />
               </PageRow>
               <PageRow title="Tags">
                 <div className="policy-chips">
-                  <button type="button" className="btn" onClick={() => setTagsText([...parseCsv(tagsText), ...suggestTags(body, fm.id, parseCsv(tagsText))].join(', '))}>Autotag</button>
-                  <PolicyChipField label="Tags" values={parseCsv(tagsText)} suggestions={['policy', 'mcp', 'frontend', 'security', 'testing', 'docs']} onChange={(next) => setTagsText(next.join(', '))} />
+                  <button type="button" className="btn" onClick={() => setTags([...tags, ...suggestTags(body, fm.id, tags)])}>Autotag</button>
+                  <PolicyChipField label="Tags" values={tags} suggestions={['policy', 'mcp', 'frontend', 'security', 'testing', 'docs']} onChange={setTags} />
                 </div>
               </PageRow>
               <PolicyPropertiesEditor

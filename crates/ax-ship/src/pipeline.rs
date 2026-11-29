@@ -239,7 +239,7 @@ impl ShipPipeline {
 
         self.step_start("tests");
         logger.step_start("tests");
-        let tests_ok = run_impacted_tests(&self.config, &tia);
+        let tests_ok = run_impacted_tests(&self.config, &tia).await;
         let tests_detail = if tia.tests.is_empty() {
             Some("Skipped — no impacted tests".to_string())
         } else if tests_ok {
@@ -326,10 +326,19 @@ impl ShipPipeline {
                     self.step_ok("sonar", Some("Scan completed".to_string()));
                     logger.step_ok("sonar", Some("Scan completed"));
                 }
-                let sonar_result = sonar
-                    .fetch_quality_gate_snapshot(&self.project_root, &repo_names)
-                    .await
-                    .ok();
+                // After a successful scan, wait for SonarQube to process the
+                // report so the gate describes this code, not the last run.
+                let sonar_result = if scan_ok {
+                    sonar
+                        .fetch_quality_gate(&self.project_root, &repo_names)
+                        .await
+                        .ok()
+                } else {
+                    sonar
+                        .fetch_quality_gate_snapshot(&self.project_root, &repo_names)
+                        .await
+                        .ok()
+                };
                 let (status, detail) = if !scan_ok {
                     ("failed", Some("Scanner failed — see log".to_string()))
                 } else if let Some(ref gate) = sonar_result {
@@ -562,8 +571,8 @@ impl ShipPipeline {
     }
 }
 
-fn run_impacted_tests(config: &ShipConfig, tia: &ax_tia::TiaResult) -> bool {
-    crate::runners::run_impacted_tests(config, tia)
+async fn run_impacted_tests(config: &ShipConfig, tia: &ax_tia::TiaResult) -> bool {
+    crate::runners::run_impacted_tests(config, tia).await
 }
 
 fn dispatch_sonar_progress(

@@ -7,7 +7,9 @@ use ax_types::{Language, Node, NodeKind, ReferenceKind, UnresolvedReference};
 
 use crate::strip_comments::strip_comments_for_regex;
 
-use super::extract::{language_for_path, now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{
+    language_for_path, now_ms, stable_node_id, static_regex, FrameworkExtractResult, LineIndex,
+};
 
 const RESERVED_CALLS: &[&str] = &[
     "json",
@@ -99,10 +101,10 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
 
     let lang = language_for_path(file_path);
     let safe = strip_comments_for_regex(content, lang);
-    let head_re = Regex::new(
-        r#"\b(app|router)\.(get|post|put|patch|delete|all|use)\s*\(\s*['"]([^'"]+)['"]\s*,"#,
-    )
-    .expect("express head regex");
+    let safe_lines = LineIndex::new(&safe);
+    let head_re = static_regex!(
+        r#"\b(app|router)\.(get|post|put|patch|delete|all|use)\s*\(\s*['"]([^'"]+)['"]\s*,"#
+    );
 
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
@@ -115,7 +117,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         }
 
         let match_start = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let line = safe[..match_start].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(match_start);
         let qualified = format!("{}::{}:{}", file_path, method.to_uppercase(), route_path);
         let route_id = stable_node_id(file_path, &qualified);
 
@@ -149,10 +151,11 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
             continue;
         }
         let open_paren = match_start + open_paren.unwrap();
-        let close_paren = match_delim(&safe, open_paren, '(', ')');
-        if close_paren <= open_paren {
+        // An unbalanced call (a half-typed file, or a `(` inside a regex
+        // literal) has no closing paren: keep the route node, skip the args.
+        let Some(close_paren) = match_delim(&safe, open_paren, '(', ')') else {
             continue;
-        }
+        };
         let args = safe[open_paren + 1..close_paren].to_string();
 
         if let Some(arrow_at) = args.find("=>") {
@@ -255,8 +258,7 @@ fn extract_arrow_body(after_arrow: &str) -> &str {
     let brace_at = after_arrow.find('{');
     if let Some(b) = brace_at {
         if after_arrow[..b].trim().is_empty() {
-            let end = match_delim(after_arrow, b, '{', '}');
-            if end > b {
+            if let Some(end) = match_delim(after_arrow, b, '{', '}') {
                 return &after_arrow[b + 1..end];
             }
         }
@@ -264,7 +266,9 @@ fn extract_arrow_body(after_arrow: &str) -> &str {
     after_arrow
 }
 
-fn match_delim(s: &str, open: usize, open_ch: char, close_ch: char) -> usize {
+/// Index of the delimiter that closes the one at `open`, skipping quoted
+/// strings. `None` when the text ends before the depth returns to zero.
+fn match_delim(s: &str, open: usize, open_ch: char, close_ch: char) -> Option<usize> {
     let bytes = s.as_bytes();
     let open_b = open_ch as u8;
     let close_b = close_ch as u8;
@@ -288,15 +292,47 @@ fn match_delim(s: &str, open: usize, open_ch: char, close_ch: char) -> usize {
         } else if b == close_b {
             depth -= 1;
             if depth == 0 {
-                return i;
+                return Some(i);
             }
         }
         i += 1;
     }
-    usize::MAX
+    None
 }
 
 fn call_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\b([A-Za-z_$][\w$]*)\s*\(").expect("call regex"))
+    RE.get_or_init(|| regex::Regex::new(r"\b([A-Za-z_$][\w$]*)\s*\(").expect("valid static regex"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unbalanced_route_call_does_not_panic() {
+        // A half-typed file: the route call never closes.
+        let src = "app.get('/a', (req, res) => {\n  res.send(1\n";
+        let out = extract_file("src/app.js", src);
+        assert_eq!(out.nodes.len(), 1, "the route node is still recorded");
+    }
+
+    #[test]
+    fn regex_literal_paren_does_not_panic() {
+        let src = "app.get('/a', (req, res) => res.send(/\\(/.source))\n";
+        let out = extract_file("src/app.js", src);
+        assert_eq!(out.nodes.len(), 1);
+    }
+
+    #[test]
+    fn unbalanced_arrow_body_does_not_panic() {
+        assert_eq!(extract_arrow_body(" { a(); "), " { a(); ");
+    }
+
+    #[test]
+    fn balanced_route_call_still_yields_handler_calls() {
+        let src = "app.get('/a', (req, res) => { handle(req); })\n";
+        let out = extract_file("src/app.js", src);
+        assert!(out.references.iter().any(|r| r.reference_name == "handle"));
+    }
 }

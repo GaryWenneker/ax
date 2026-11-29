@@ -584,6 +584,40 @@ impl QueryBuilder {
         Ok(nodes)
     }
 
+    /// One page of non-exported nodes of `kinds` that no edge other than
+    /// `contains` points at, in a stable order (file, line, id). Callers page
+    /// with `offset` until a page comes back shorter than `limit`.
+    pub async fn get_unreferenced_nodes(
+        &self,
+        kinds: &[NodeKind],
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<Node>, AxError> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ph = kinds.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT n.* FROM nodes n \
+             WHERE n.kind IN ({ph}) AND COALESCE(n.is_exported, 0) = 0 \
+             AND NOT EXISTS (SELECT 1 FROM edges e WHERE e.target = n.id AND e.kind != ?) \
+             ORDER BY n.file_path, n.start_line, n.id LIMIT ? OFFSET ?"
+        );
+        // Safe: only a `?` placeholder list is interpolated; kinds are bound.
+        let mut query = sqlx::query_as::<_, NodeRow>(sqlx::AssertSqlSafe(sql));
+        for kind in kinds {
+            query = query.bind(kind.as_str());
+        }
+        let rows = query
+            .bind(EdgeKind::Contains.as_str())
+            .bind(i64::from(limit))
+            .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| self.sql_err(e))?;
+        Ok(rows.into_iter().map(|r| r.into_node()).collect())
+    }
+
     pub async fn get_nodes_by_name(&self, name: &str) -> Result<Vec<Node>, AxError> {
         // SQLite's lower() folds ASCII only, so the cache key does the same.
         let key = name.to_ascii_lowercase();
@@ -617,7 +651,8 @@ impl QueryBuilder {
                 "SELECT source, target, kind, metadata, line, col, provenance, confidence FROM edges WHERE source = ? AND kind IN ({})",
                 placeholders.iter().map(|_| "?").collect::<Vec<_>>().join(",")
             );
-            let mut query = sqlx::query_as::<_, EdgeRow>(&sql).bind(node_id);
+            // Safe: only a `?` placeholder list is interpolated.
+            let mut query = sqlx::query_as::<_, EdgeRow>(sqlx::AssertSqlSafe(sql)).bind(node_id);
             for k in kinds {
                 query = query.bind(k.as_str());
             }
@@ -634,6 +669,22 @@ impl QueryBuilder {
             .await
             .map_err(|e| self.sql_err(e))?
         };
+        Ok(rows.into_iter().map(|r| r.into_edge()).collect())
+    }
+
+    /// Edges from doc and contract nodes (`doc:…`, `contract:…`) into nodes
+    /// of `file_path`. A scoped re-extract deletes those nodes, which drops
+    /// these edges by cascade; the caller stores them again afterwards.
+    pub async fn get_doc_edges_into_file(&self, file_path: &str) -> Result<Vec<Edge>, AxError> {
+        let rows = sqlx::query_as::<_, EdgeRow>(
+            "SELECT e.source, e.target, e.kind, e.metadata, e.line, e.col, e.provenance, e.confidence \
+             FROM edges e JOIN nodes n ON n.id = e.target \
+             WHERE n.file_path = ? AND (e.source LIKE 'doc:%' OR e.source LIKE 'contract:%')",
+        )
+        .bind(file_path)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| self.sql_err(e))?;
         Ok(rows.into_iter().map(|r| r.into_edge()).collect())
     }
 
@@ -731,6 +782,41 @@ impl QueryBuilder {
         Ok(())
     }
 
+    /// Remove every node whose id starts with `prefix` and is not in `keep`
+    /// (edges cascade via FK). Replica nodes are never touched.
+    ///
+    /// Used by passes that rewrite a whole id namespace, such as `contract:`,
+    /// so ids an older run wrote and the current run no longer produces do
+    /// not linger. Returns the number of nodes removed.
+    pub async fn delete_nodes_with_prefix_except(
+        &self,
+        prefix: &str,
+        keep: &std::collections::HashSet<String>,
+    ) -> Result<usize, AxError> {
+        let ids = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM nodes WHERE substr(id, 1, length(?1)) = ?1 \
+             AND id NOT GLOB 'ax-replica/*'",
+        )
+        .bind(prefix)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| self.sql_err(e))?;
+        let stale: Vec<String> = ids.into_iter().filter(|id| !keep.contains(id)).collect();
+        if stale.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await.map_err(|e| self.sql_err(e))?;
+        for id in &stale {
+            sqlx::query("DELETE FROM nodes WHERE id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| self.sql_err(e))?;
+        }
+        tx.commit().await.map_err(|e| self.sql_err(e))?;
+        Ok(stale.len())
+    }
+
     /// Node ids whose exact `qualified_name` or `name` equals `symbol`
     /// (excluding doc nodes). Used to link doc mentions to code symbols.
     pub async fn get_node_ids_by_symbol(
@@ -757,6 +843,31 @@ impl QueryBuilder {
             .await
             .map_err(|e| self.sql_err(e))?;
         Ok(v)
+    }
+
+    /// Append the include/exclude path predicates of `opts` (substring
+    /// matches on `{col}`) so they apply before `LIMIT`.
+    fn push_path_filters(
+        sql: &mut String,
+        binds: &mut Vec<String>,
+        col: &str,
+        opts: &SearchOptions,
+    ) {
+        if let Some(patterns) = opts.include_patterns.as_ref().filter(|p| !p.is_empty()) {
+            let any = patterns
+                .iter()
+                .map(|_| format!("instr({col}, ?) > 0"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            sql.push_str(&format!(" AND ({any})"));
+            binds.extend(patterns.iter().cloned());
+        }
+        if let Some(patterns) = &opts.exclude_patterns {
+            for p in patterns {
+                sql.push_str(&format!(" AND instr({col}, ?) = 0"));
+                binds.push(p.clone());
+            }
+        }
     }
 
     pub async fn search_nodes(
@@ -788,8 +899,10 @@ impl QueryBuilder {
                 sql.push_str(&format!(" AND language IN ({})", ph));
                 binds.extend(langs.clone());
             }
+            Self::push_path_filters(&mut sql, &mut binds, "file_path", opts);
             sql.push_str(" LIMIT ? OFFSET ?");
-            let mut q = sqlx::query_as::<_, NodeRow>(&sql);
+            // Safe: only `?` placeholder lists are appended; values are bound.
+            let mut q = sqlx::query_as::<_, NodeRow>(sqlx::AssertSqlSafe(sql));
             for b in &binds {
                 q = q.bind(b);
             }
@@ -816,8 +929,10 @@ impl QueryBuilder {
                     sql.push_str(&format!(" AND n.language IN ({})", ph));
                     binds.extend(langs.clone());
                 }
+                Self::push_path_filters(&mut sql, &mut binds, "n.file_path", opts);
                 sql.push_str(" ORDER BY rank LIMIT ? OFFSET ?");
-                let mut q = sqlx::query_as::<_, NodeRow>(&sql);
+                // Safe: only `?` placeholder lists are appended; values are bound.
+                let mut q = sqlx::query_as::<_, NodeRow>(sqlx::AssertSqlSafe(sql));
                 for b in &binds {
                     q = q.bind(b);
                 }
@@ -833,7 +948,7 @@ impl QueryBuilder {
             if rows.is_empty() && query.trim().len() >= 2 {
                 let like = format!("%{}%", query.trim().to_lowercase());
                 let mut sql = String::from(
-                    "SELECT * FROM nodes WHERE lower(name) LIKE ? OR lower(qualified_name) LIKE ?",
+                    "SELECT * FROM nodes WHERE (lower(name) LIKE ? OR lower(qualified_name) LIKE ?)",
                 );
                 let mut binds: Vec<String> = vec![like.clone(), like];
                 if let Some(kinds) = &kind_filter {
@@ -846,8 +961,10 @@ impl QueryBuilder {
                     sql.push_str(&format!(" AND language IN ({})", ph));
                     binds.extend(langs.clone());
                 }
+                Self::push_path_filters(&mut sql, &mut binds, "file_path", opts);
                 sql.push_str(" LIMIT ? OFFSET ?");
-                let mut q = sqlx::query_as::<_, NodeRow>(&sql);
+                // Safe: only `?` placeholder lists are appended; values are bound.
+                let mut q = sqlx::query_as::<_, NodeRow>(sqlx::AssertSqlSafe(sql));
                 for b in &binds {
                     q = q.bind(b);
                 }
@@ -875,18 +992,33 @@ impl QueryBuilder {
             })
             .collect();
 
-        results.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        // One predicate for every row, so the exact-name supplement below
+        // honours the same kind, language and path filters as FTS/LIKE.
+        let passes_filters = |node: &Node| -> bool {
+            if let Some(kinds) = &opts.kinds {
+                if !kinds.contains(&node.kind) {
+                    return false;
+                }
+            }
+            if let Some(langs) = &opts.languages {
+                if !langs.contains(&node.language) {
+                    return false;
+                }
+            }
+            if let Some(patterns) = &opts.include_patterns {
+                if !patterns.iter().any(|p| node.file_path.contains(p)) {
+                    return false;
+                }
+            }
+            if let Some(patterns) = &opts.exclude_patterns {
+                if patterns.iter().any(|p| node.file_path.contains(p)) {
+                    return false;
+                }
+            }
+            true
+        };
 
-        if let Some(patterns) = &opts.include_patterns {
-            results.retain(|r| patterns.iter().any(|p| r.node.file_path.contains(p)));
-        }
-        if let Some(patterns) = &opts.exclude_patterns {
-            results.retain(|r| !patterns.iter().any(|p| r.node.file_path.contains(p)));
-        }
+        results.retain(|r| passes_filters(&r.node));
 
         // CG: exact name supplement when FTS/LIKE returned candidates.
         if !query.trim().is_empty() && !results.is_empty() {
@@ -895,7 +1027,7 @@ impl QueryBuilder {
             for term in query.split_whitespace().filter(|t| t.len() >= 2) {
                 let exact = self.get_nodes_by_lower_name(term).await?;
                 for node in exact {
-                    if existing.insert(node.id.clone()) {
+                    if passes_filters(&node) && existing.insert(node.id.clone()) {
                         results.push(SearchResult {
                             node,
                             score: 1.0,
@@ -905,6 +1037,13 @@ impl QueryBuilder {
                 }
             }
         }
+
+        // Stable sort: supplement rows keep their place among equal scores.
+        results.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         if results.len() > limit as usize {
             results.truncate(limit as usize);
@@ -991,7 +1130,8 @@ impl QueryBuilder {
             "SELECT * FROM unresolved_refs WHERE file_path IN ({})",
             placeholders
         );
-        let mut query = sqlx::query_as::<_, UnresolvedRefRow>(&sql);
+        // Safe: only a `?` placeholder list is interpolated.
+        let mut query = sqlx::query_as::<_, UnresolvedRefRow>(sqlx::AssertSqlSafe(sql));
         for f in files {
             query = query.bind(f);
         }
@@ -1160,7 +1300,8 @@ impl QueryBuilder {
         let sql = format!(
             "DELETE FROM unresolved_refs WHERE from_node_id NOT GLOB 'ax-replica/*' AND reference_kind = 'calls' AND reference_name IN ({placeholders})"
         );
-        let mut query = sqlx::query(&sql);
+        // Safe: only a `?` placeholder list is interpolated.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for name in EXTERNAL {
             query = query.bind(*name);
         }
@@ -1236,32 +1377,40 @@ impl QueryBuilder {
 
     async fn count_grouped(
         &self,
-        table: &str,
-        column: &str,
+        table: &'static str,
+        column: &'static str,
     ) -> Result<HashMap<String, i64>, AxError> {
         let sql = format!(
             "SELECT {}, COUNT(*) as cnt FROM {} GROUP BY {}",
             column, table, column
         );
-        let rows: Vec<(String, i64)> = sqlx::query_as(&sql)
+        // Safe: table and column are `'static` identifiers chosen by the caller.
+        let rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .fetch_all(&self.pool)
             .await
             .map_err(|e| self.sql_err(e))?;
         Ok(rows.into_iter().collect())
     }
 
-    /// Doc nodes grouped by lowercase file extension (`md`, `pdf`, `docx`, …).
+    /// Doc nodes per lower-cased extension, taken from the last dot of the
+    /// file name (not of the whole path); `(no ext)` when the name has none
+    /// or is a dotfile such as `.env`.
     pub async fn count_doc_extensions(&self) -> Result<HashMap<String, i64>, AxError> {
         let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT LOWER(CASE \
-             WHEN instr(file_path, '.') > 0 THEN substr(file_path, instr(file_path, '.') + 1) \
-             ELSE '(no ext)' END) AS ext, COUNT(*) AS cnt \
-             FROM nodes WHERE kind = 'doc' GROUP BY ext",
+            "SELECT file_path, COUNT(*) FROM nodes WHERE kind = 'doc' GROUP BY file_path",
         )
         .fetch_all(&self.pool)
         .await
         .map_err(|e| self.sql_err(e))?;
-        Ok(rows.into_iter().collect())
+        let mut out: HashMap<String, i64> = HashMap::new();
+        for (path, count) in rows {
+            let ext = std::path::Path::new(&path)
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_else(|| "(no ext)".to_string());
+            *out.entry(ext).or_default() += count;
+        }
+        Ok(out)
     }
 
     pub async fn get_last_indexed_at(&self) -> Result<i64, AxError> {
@@ -1326,27 +1475,24 @@ impl QueryBuilder {
         Ok(rows.into_iter().map(|r| r.into_file()).collect())
     }
 
+    /// Delete the local graph (replicated rows stay) in one transaction, so
+    /// a failure or an interrupted run never leaves `files` rows, with their
+    /// content hashes, next to an emptied graph.
     pub async fn clear_all(&self) -> Result<(), AxError> {
-        sqlx::query("DELETE FROM edges WHERE source NOT GLOB 'ax-replica/*'")
-            .execute(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
-        sqlx::query("DELETE FROM unresolved_refs WHERE from_node_id NOT GLOB 'ax-replica/*'")
-            .execute(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
-        sqlx::query("DELETE FROM nodes WHERE id NOT GLOB 'ax-replica/*'")
-            .execute(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
-        sqlx::query("DELETE FROM files WHERE path NOT GLOB 'ax-replica/*'")
-            .execute(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
-        sqlx::query("DELETE FROM file_contents WHERE path NOT GLOB 'ax-replica/*'")
-            .execute(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
+        let mut tx = self.pool.begin().await.map_err(|e| self.sql_err(e))?;
+        for sql in [
+            "DELETE FROM edges WHERE source NOT GLOB 'ax-replica/*'",
+            "DELETE FROM unresolved_refs WHERE from_node_id NOT GLOB 'ax-replica/*'",
+            "DELETE FROM nodes WHERE id NOT GLOB 'ax-replica/*'",
+            "DELETE FROM files WHERE path NOT GLOB 'ax-replica/*'",
+            "DELETE FROM file_contents WHERE path NOT GLOB 'ax-replica/*'",
+        ] {
+            sqlx::query(sql)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| self.sql_err(e))?;
+        }
+        tx.commit().await.map_err(|e| self.sql_err(e))?;
         Ok(())
     }
 

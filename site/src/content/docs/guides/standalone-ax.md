@@ -1,6 +1,9 @@
 ---
 title: Standalone server and replicas
 description: Run Ax as a long-lived primary or replica, with authenticated UDP change notifications and resilient HTTPS synchronization.
+banner:
+  content: |
+    The Command Center is being phased out. <a href="/guides/phase-out/">ax-admin becomes the only visual interface</a>.
 ---
 
 Ax can run independently of an IDE. A **primary** maintains an enrolled Ax project; one or more **replicas** contribute their existing knowledge and receive the combined cluster state. Native records remain intact, and received policy stays in review. The optional LAN notification channel makes synchronization responsive, while HTTPS polling catches missed notifications.
@@ -252,6 +255,10 @@ The selected advertised IP is used for the listener and UDP 9071 broadcast. A LA
 These controls require the local writable Owner session with CSRF protection. Remote client tokens cannot configure or start local node processes. Team/client credentials and project replication enrollment credentials remain separate.
 
 These controls ship in v8.1.0.
+
+### From another computer, with ax-admin
+
+The same setup is available without sitting at the machine: in [`ax-admin`](/guides/remote-admin/#this-node), **Settings → Replication → This node** sets the project up as a Primary or a Replica, starts, stops and removes the service, and shows its credential. It uses the `ax_replication` tool of the remote MCP server, needs the admin grant (or a client token with `admin:nodes` for everything except the credential and connecting as a replica), and works when that server is a full build of `ax`. A service set up there is the same service this page controls. When `ax mcp remote serve` starts, it starts the saved replication service of its projects again.
 
 ## Replication access and connection status
 

@@ -44,7 +44,14 @@ pub async fn run(args: ShipArgs) -> Result<(), String> {
             enabled: if auto_commit { Some(true) } else { None },
             revert_on_fail: if revert_on_fail { Some(true) } else { None },
         };
-        let report = match ax_ship::evaluate_project_with_overrides(root.clone(), overrides).await {
+        // Test runners run in their own process group, which a Ctrl+C in
+        // the terminal does not reach. Dropping the evaluate on Ctrl+C stops
+        // them (and the test processes they started) before ax exits.
+        let evaluated = tokio::select! {
+            r = ax_ship::evaluate_project_with_overrides(root.clone(), overrides) => r,
+            _ = tokio::signal::ctrl_c() => Err("interrupted".to_string()),
+        };
+        let report = match evaluated {
             Ok(r) => r,
             Err(e) => {
                 if ci {

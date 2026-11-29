@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { parseConnectionDetails } from '@cc/connectionTransfer';
-import { createConnection, startLogin, testConnection, updateConnection, type Connection, type StartedSignIn } from '../api';
+import { parseConnectionDetails } from '../connectionTransfer';
+import { createConnection, discoverLocal, startLocal, startLogin, testConnection, updateConnection, type Connection, type LocalServer, type StartedSignIn } from '../api';
+import LocalSetupDialog from './LocalSetupDialog';
 import { EMPTY_INPUT, inputProblem, suggestedName, type ConnectionInput, type InputField } from '../connectionInput';
 import CredentialFields from './CredentialFields';
 import SignInWait from './SignInWait';
@@ -39,10 +40,46 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
   // The form takes the focus when it appears: on first start, when the panel
   // switches to it, and when it comes back after a sign-in that did not finish.
   const first = useRef<HTMLInputElement>(null);
+  // Discovery may answer while someone types; it never overwrites their input.
+  const typedAddress = useRef(false);
   const showing = signIn === null;
   useEffect(() => {
     if (showing) first.current?.focus();
   }, [showing]);
+
+  // Ax servers running on this computer. With exactly one that is not saved
+  // yet, its address is filled in while the field is still empty.
+  const [local, setLocal] = useState<LocalServer[]>([]);
+  const [starting, setStarting] = useState<string | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
+  useEffect(() => {
+    if (editing) return undefined;
+    let live = true;
+    void discoverLocal().then((found) => {
+      if (!live) return;
+      setLocal(found);
+      const fresh = found.filter((server) => !server.saved);
+      const only = fresh.length === 1 ? fresh[0] : undefined;
+      if (only) {
+        setInput((current) => (typedAddress.current || current.url.trim() ? current : { ...current, url: only.url, mode: 'api_key' }));
+      }
+    });
+    return () => { live = false; };
+  }, [editing]);
+
+  const startServer = async (server: LocalServer) => {
+    setStarting(server.serverId);
+    setNote(null);
+    try {
+      setLocal(await startLocal(server.serverId));
+      setInput((current) => ({ ...current, url: server.url, mode: 'api_key', clientId: '' }));
+      setNote({ kind: 'ok', text: `Started ${server.name}.` });
+    } catch (e) {
+      fail(e);
+    } finally {
+      setStarting(null);
+    }
+  };
 
   const set = (patch: Partial<ConnectionInput>) => {
     setInput((current) => ({ ...current, ...patch }));
@@ -154,6 +191,66 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
       {note?.kind === 'err' && <div id={noteId} className="settings-toast settings-toast--err" role="alert">{note.text}</div>}
       {note?.kind === 'ok' && <div className="settings-toast settings-toast--ok" role="status">{note.text}</div>}
 
+      {!editing && (
+        <div className="admin-field" role="group" aria-labelledby={`${ids}-local`}>
+          <div className="admin-local-head">
+            <span id={`${ids}-local`} className="admin-field-label">
+              {local.length > 0 ? 'On this computer' : 'No Ax server found on this computer'}
+            </span>
+            <button
+              type="button"
+              className="btn btn-subtle admin-icon-button"
+              onClick={() => setSetupOpen(true)}
+              aria-label="How to set up and start an Ax server on this computer"
+              title="How to set up and start an Ax server on this computer"
+            >
+              <span className="codicon codicon-info" aria-hidden="true" />
+            </button>
+          </div>
+          {local.length > 0 && (
+            <ul className="admin-local-servers">
+              {local.map((server) => (
+                <li key={server.url}>
+                  {server.running ? (
+                    <button
+                      type="button"
+                      className="btn btn-subtle"
+                      aria-pressed={input.url.trim() === server.url}
+                      onClick={() => set({ url: server.url, mode: 'api_key', clientId: '' })}
+                    >
+                      Use
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={starting !== null}
+                      onClick={() => void startServer(server)}
+                    >
+                      {starting === server.serverId ? 'Starting…' : 'Start'}
+                    </button>
+                  )}
+                  <span className="admin-local-server">
+                    <span>
+                      {server.name}
+                      {server.running ? '' : ' · stopped'}
+                      {server.saved ? ' · already saved' : ''}
+                    </span>
+                    <span className="admin-field-hint settings-input--mono">{server.url}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <span className="admin-field-hint">
+            {local.length > 0
+              ? 'Found automatically. Enter the server\'s API key below to connect.'
+              : 'Start one with ax mcp remote serve, or use the information button for the steps.'}
+          </span>
+        </div>
+      )}
+      {setupOpen && <LocalSetupDialog onClose={() => setSetupOpen(false)} />}
+
       <div className="admin-field">
         <label htmlFor={`${ids}-url`}>Address</label>
         <input
@@ -167,7 +264,7 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
           value={input.url}
           disabled={oauthEdit}
           ref={oauthEdit ? undefined : first}
-          onChange={(e) => set({ url: e.target.value })}
+          onChange={(e) => { typedAddress.current = true; set({ url: e.target.value }); }}
           required
           {...invalid('url')}
         />

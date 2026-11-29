@@ -1,0 +1,16 @@
+# Helm chart for the ax headless remote MCP server (ax-mcp): one replica, a ReadWriteOnce
+# volume, a ClusterIP Service, an optional Ingress and a NetworkPolicy.
+# Deployment Center: https://getax.wenneker.io/deploy/
+apiVersion: v2
+name: ax-mcp
+description: ax headless remote MCP server for one git repository (code graph, memories, policy) over HTTPS.
+type: application
+version: 0.1.0
+appVersion: "10.1.4"
+home: https://getax.wenneker.io/deploy/
+sources:
+  - https://github.com/GaryWenneker/ax
+keywords:
+  - mcp
+  - ax
+  - code-intelligence

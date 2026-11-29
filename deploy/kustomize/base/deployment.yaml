@@ -1,0 +1,101 @@
+# Deployment of the ax headless remote MCP server (ax-mcp): clones AX_REPO_URL, indexes it
+# and serves MCP over plain HTTP on 8080. Exactly one replica: several servers must never
+# share one index. https://getax.wenneker.io/deploy/
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ax-mcp
+  labels:
+    app.kubernetes.io/name: ax-mcp
+    app.kubernetes.io/part-of: ax
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ax-mcp
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ax-mcp
+        app.kubernetes.io/part-of: ax
+    spec:
+      serviceAccountName: ax-mcp
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ax
+          # The ax release this file was published with (deploy/scripts/set-version.mjs).
+          image: ghcr.io/garywenneker/ax-slim:10.1.4-server
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "8080"
+            - name: AX_REPO_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ax-mcp
+                  key: AX_REPO_URL
+            - name: AX_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ax-mcp
+                  key: AX_API_KEY
+          envFrom:
+            - configMapRef:
+                name: ax-mcp-config
+          # The first start clones and indexes the repository: /health answers only after
+          # that. 90 x 10 s = 15 minutes before the startup probe gives up.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 90
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: data
+              mountPath: /home/ax
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ax-mcp-data

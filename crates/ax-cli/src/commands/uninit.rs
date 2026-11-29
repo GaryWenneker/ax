@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use ax_context::directory::get_ax_dir;
-use ax_sync::git_hooks::remove_git_sync_hooks;
+use ax_sync::git_hooks::{remove_git_sync_hooks, HookRemoval};
 
 use crate::commands::resolve_target_dir;
 
@@ -15,7 +15,14 @@ pub async fn run(path: Option<String>, yes: bool) -> Result<(), String> {
         return Err("cancelled; nothing was removed".into());
     }
     // Hooks first: if this fails, .ax/ is still there and `ax` keeps working.
-    remove_git_sync_hooks(&root).map_err(|e| e.to_string())?;
+    if let HookRemoval::KeptShared(other) =
+        remove_git_sync_hooks(&root).map_err(|e| e.to_string())?
+    {
+        eprintln!(
+            "Kept the ax lines in the shared git hooks: {} still uses ax.",
+            other.display()
+        );
+    }
     if ax_dir.exists() {
         std::fs::remove_dir_all(&ax_dir).map_err(|e| e.to_string())?;
     }

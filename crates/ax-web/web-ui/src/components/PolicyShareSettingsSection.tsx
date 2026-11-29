@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { memoryRowAge } from '../memoryHeadline';
 import { useNow } from '../lib/useNow';
+import {
+  errorText,
+  saveQuietly,
+  shareFieldDisabled,
+  shareTokenMode,
+  startSerialPoll,
+  withShareToken,
+  withShareTokenCleared,
+} from '../lib/shareSettings';
 
 import ModalShell from './ModalShell';
 import { BusyLabel } from './ui/PageLayout';
@@ -18,6 +27,7 @@ import {
   signOutMicrosoft,
   startMicrosoftDeviceFlow,
   type DeviceFlowStart,
+  type GithubShareConfig,
   type MicrosoftAuthStatus,
   type ShareConfig,
   type ShareConfigResponse,
@@ -91,6 +101,88 @@ function ProviderIcon({ provider }: { provider: ShareProvider }) {
         d="M12.5 2.5h8.25A1.25 1.25 0 0 1 22 3.75v8.25a1.25 1.25 0 0 1-1.25 1.25H12.5A1.25 1.25 0 0 1 11.25 13V3.75A1.25 1.25 0 0 1 12.5 2.5ZM3.75 2.5H12a1.25 1.25 0 0 1 1.25 1.25v8.25A1.25 1.25 0 0 1 12 13H3.75A1.25 1.25 0 0 1 2.5 11.75V3.75A1.25 1.25 0 0 1 3.75 2.5Zm0 11.25H12A1.25 1.25 0 0 1 13.25 15v8.25A1.25 1.25 0 0 1 12 24H3.75A1.25 1.25 0 0 1 2.5 22.75V15A1.25 1.25 0 0 1 3.75 13.75Zm8.75 0h8.25A1.25 1.25 0 0 1 22 15v8.25A1.25 1.25 0 0 1 20.75 24.75H12.5A1.25 1.25 0 0 1 11.25 23.5V15a1.25 1.25 0 0 1 1.25-1.25Z"
       />
     </svg>
+  );
+}
+
+/**
+ * Write-only API token. The server never returns the token, only whether one is
+ * stored, so a stored token shows "Token set" with Replace and Clear. A typed
+ * token lives only in this field until Save token sends it; blur-saves of the
+ * other fields never carry it.
+ */
+function ShareTokenField({
+  github,
+  disabled,
+  onSave,
+  onClear,
+}: {
+  github: GithubShareConfig;
+  disabled: boolean;
+  onSave: (typed: string) => Promise<boolean>;
+  onClear: () => Promise<boolean>;
+}) {
+  const [replacing, setReplacing] = useState(false);
+  const [typed, setTyped] = useState('');
+  const mode = shareTokenMode(github, replacing);
+  const stored = github.tokenSet || github.tokenUnreadable;
+
+  async function save() {
+    if (!typed.trim()) return;
+    if (await onSave(typed)) {
+      setTyped('');
+      setReplacing(false);
+    }
+  }
+
+  function cancel() {
+    setTyped('');
+    setReplacing(false);
+  }
+
+  if (mode === 'stored') {
+    return (
+      <div className="share-token-stored">
+        <span className="share-token-state" role="status">
+          {github.tokenSet ? 'Token set' : 'Credential store locked; unlock it to use the stored token'}
+        </span>
+        <button type="button" className="btn btn-subtle" disabled={disabled} onClick={() => setReplacing(true)}>
+          Replace token
+        </button>
+        <button type="button" className="btn btn-subtle" disabled={disabled} onClick={() => void onClear()}>
+          Clear token
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="share-token-entry">
+      <input
+        type="password"
+        aria-label="API token"
+        className="settings-input settings-input--wide settings-input--mono"
+        value={typed}
+        autoComplete="new-password"
+        autoFocus={replacing}
+        onChange={(e) => setTyped(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            void save();
+          }
+          if (e.key === 'Escape' && replacing) cancel();
+        }}
+        placeholder="glpat-… / personal or project access token"
+      />
+      <button type="button" className="btn btn-subtle" disabled={disabled || !typed.trim()} onClick={() => void save()}>
+        Save token
+      </button>
+      {replacing && stored ? (
+        <button type="button" className="btn btn-subtle" onClick={cancel}>
+          Cancel
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -186,11 +278,14 @@ export default function PolicyShareSettingsSection() {
   const [msModal, setMsModal] = useState<DeviceFlowStart | null>(null);
   const [msModalErr, setMsModalErr] = useState<string | null>(null);
   const [msPolling, setMsPolling] = useState(false);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollRef = useRef<{ stop: () => void } | null>(null);
+  // The latest config, for async work that finishes after later edits or reloads.
+  const configRef = useRef(config);
+  configRef.current = config;
 
   const stopPolling = useCallback(() => {
     if (pollRef.current) {
-      clearInterval(pollRef.current);
+      pollRef.current.stop();
       pollRef.current = null;
     }
     setMsPolling(false);
@@ -229,20 +324,34 @@ export default function PolicyShareSettingsSection() {
     }
   }, [msModal]);
 
-  async function persist(next: ShareConfig, toast?: string) {
+  /**
+   * Saves `next`; a failure shows in the error toast and resolves false. The
+   * server's reply replaces the shown config only while it still equals `base`
+   * (the config the request was built from), so edits typed during the save stay.
+   * A token request is built from the shown config but is not itself shown, so it
+   * passes that config as `base`.
+   */
+  async function persist(next: ShareConfig, toast?: string, base: ShareConfig = next): Promise<boolean> {
     setBusy('save');
     setErr(null);
     setMsg(null);
-    try {
+    const ok = await saveQuietly(async () => {
       const saved = await saveShareConfig(next);
-      setConfig(mergeConfig(saved));
+      // Text fields stay editable during a save; keep edits typed since it started.
+      if (configRef.current === base) setConfig(mergeConfig(saved));
       setConfigPath(saved.configPath || 'ax.json');
       setMsg(toast ?? `Remote share settings saved to ${saved.configPath || 'ax.json'}`);
+    }, setErr);
+    setBusy(null);
+    return ok;
+  }
+
+  async function refreshStatusShown() {
+    setErr(null);
+    try {
+      await refreshStatus();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-      throw e;
-    } finally {
-      setBusy(null);
+      setErr(`Could not refresh status: ${errorText(e)}`);
     }
   }
 
@@ -258,7 +367,7 @@ export default function PolicyShareSettingsSection() {
   }
 
   async function saveCurrent() {
-    await persist(config);
+    await persist(configRef.current);
   }
 
   async function runSync() {
@@ -288,8 +397,10 @@ export default function PolicyShareSettingsSection() {
     stopPolling();
     setMsPolling(true);
     const intervalMs = Math.max(5, intervalSec) * 1000;
-    pollRef.current = setInterval(() => {
-      void (async () => {
+    // The next poll starts only after this one settled, so sign-in completes once.
+    pollRef.current = startSerialPoll({
+      intervalMs,
+      tick: async () => {
         try {
           const result = await pollMicrosoftDeviceFlow();
           setStatus((prev) =>
@@ -305,7 +416,7 @@ export default function PolicyShareSettingsSection() {
             setBusy('sync');
             setErr(null);
             try {
-              await saveShareConfig(config);
+              await saveShareConfig(configRef.current);
               const syncStatus = await runShareSync('pull');
               setStatus((prev) =>
                 prev
@@ -324,14 +435,17 @@ export default function PolicyShareSettingsSection() {
             } finally {
               setBusy(null);
             }
+            return true;
           }
+          return false;
         } catch (e) {
           setMsModalErr(e instanceof Error ? e.message : String(e));
           stopPolling();
           setMsPolling(false);
+          return true;
         }
-      })();
-    }, intervalMs);
+      },
+    });
   }
 
   async function startMicrosoftSignIn() {
@@ -433,9 +547,9 @@ export default function PolicyShareSettingsSection() {
               <input
                 className="settings-input settings-input--wide settings-input--mono"
                 value={config.onedrive.shareUrl}
-                disabled={!loaded || !!busy}
+                disabled={shareFieldDisabled({ loaded, busy, kind: 'text' })}
                 onChange={(e) => patch({ onedrive: { ...config.onedrive, shareUrl: e.target.value } })}
-                onBlur={() => void saveCurrent().catch(() => undefined)}
+                onBlur={() => void saveCurrent()}
                 placeholder={DEFAULT_SHARE_CONFIG.onedrive.shareUrl}
               />
             </SettingRow>
@@ -481,9 +595,9 @@ export default function PolicyShareSettingsSection() {
               <input
                 className="settings-input settings-input--wide settings-input--mono"
                 value={config.github.repoUrl}
-                disabled={!loaded || !!busy}
+                disabled={shareFieldDisabled({ loaded, busy, kind: 'text' })}
                 onChange={(e) => patch({ github: { ...config.github, repoUrl: e.target.value } })}
-                onBlur={() => void saveCurrent().catch(() => undefined)}
+                onBlur={() => void saveCurrent()}
                 placeholder="https://github.com/org/repo.git"
               />
             </SettingRow>
@@ -491,18 +605,18 @@ export default function PolicyShareSettingsSection() {
               <input
                 className="settings-input"
                 value={config.github.branch}
-                disabled={!loaded || !!busy}
+                disabled={shareFieldDisabled({ loaded, busy, kind: 'text' })}
                 onChange={(e) => patch({ github: { ...config.github, branch: e.target.value } })}
-                onBlur={() => void saveCurrent().catch(() => undefined)}
+                onBlur={() => void saveCurrent()}
               />
             </SettingRow>
             <SettingRow title="Subpath" description="Folder inside the repo (default .ax).">
               <input
                 className="settings-input settings-input--mono"
                 value={config.github.subpath}
-                disabled={!loaded || !!busy}
+                disabled={shareFieldDisabled({ loaded, busy, kind: 'text' })}
                 onChange={(e) => patch({ github: { ...config.github, subpath: e.target.value } })}
-                onBlur={() => void saveCurrent().catch(() => undefined)}
+                onBlur={() => void saveCurrent()}
               />
             </SettingRow>
 
@@ -521,37 +635,14 @@ export default function PolicyShareSettingsSection() {
             ) : (
               <SettingRow
                 title="API token (optional)"
-                description="Only needed on locked-down GitLab instances where raw git (SSH/HTTPS) is forced through SSO and can't be used headlessly. When set, sync uses that host's /api/v4 REST API instead of git clone/push. The token is kept in ~/.ax/auth on this machine, never in ax.json. Leave blank to use normal git credentials."
+                description="Only needed on locked-down GitLab instances where raw git (SSH/HTTPS) is forced through SSO and can't be used headlessly. When set, sync uses that host's /api/v4 REST API instead of git clone/push. The token is kept in this machine's OS credential store, never in ax.json, and is never shown again after you save it. Leave blank to use normal git credentials."
               >
-                <input
-                  type="password"
-                  className="settings-input settings-input--wide settings-input--mono"
-                  value={config.github.token}
-                  disabled={!loaded || !!busy}
-                  autoComplete="off"
-                  onChange={(e) => patch({ github: { ...config.github, token: e.target.value } })}
-                  onBlur={() => void saveCurrent().catch(() => undefined)}
-                  placeholder={
-                    config.github.hasToken
-                      ? 'Saved in ~/.ax/auth (type to replace)'
-                      : 'glpat-… / personal or project access token'
-                  }
+                <ShareTokenField
+                  github={config.github}
+                  disabled={shareFieldDisabled({ loaded, busy, kind: 'control' })}
+                  onSave={(typed) => persist(withShareToken(config, typed), 'API token saved', config)}
+                  onClear={() => persist(withShareTokenCleared(config), 'API token removed', config)}
                 />
-                {config.github.hasToken ? (
-                  <button
-                    type="button"
-                    className="btn btn-subtle"
-                    disabled={!loaded || !!busy}
-                    onClick={() =>
-                      void persist(
-                        { ...config, github: { ...config.github, token: '', clearToken: true } },
-                        'API token removed',
-                      ).catch(() => undefined)
-                    }
-                  >
-                    Remove token
-                  </button>
-                ) : null}
               </SettingRow>
             )}
           </>
@@ -644,7 +735,7 @@ export default function PolicyShareSettingsSection() {
             <button type="button" className="btn primary" disabled={!loaded || !!busy} onClick={() => void runSync()}>
               {busy === 'sync' ? <BusyLabel label="Syncing…" /> : 'Sync now'}
             </button>
-            <button type="button" className="btn btn-subtle" disabled={!loaded || !!busy} onClick={() => void refreshStatus()}>
+            <button type="button" className="btn btn-subtle" disabled={!loaded || !!busy} onClick={() => void refreshStatusShown()}>
               Refresh status
             </button>
           </div>

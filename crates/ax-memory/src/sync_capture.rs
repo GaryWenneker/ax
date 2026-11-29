@@ -290,6 +290,7 @@ pub async fn record_versions_for_paths(
             .into_iter()
             .map(|(key, version, body_hash)| (key, (version, body_hash)))
             .collect();
+        let mut batch = Vec::new();
         for (id, name, kind, signature, start, end) in rows {
             let signature = signature.unwrap_or_default();
             let legacy = legacy_body(&name, &signature);
@@ -321,27 +322,22 @@ pub async fn record_versions_for_paths(
                     continue;
                 }
             }
-            let ok = ax_db::graph_history::record_node_version(
-                pool,
-                &ax_db::graph_history::GraphNodeVersion {
-                    node_key: id,
-                    body,
-                    signature,
-                    kind,
-                    file_path: path.to_string(),
-                    start_line: start,
-                    end_line: end,
-                    valid_from: now_ms,
-                    commit_id: String::new(),
-                    session_id: session_id.clone(),
-                    turn_id: turn_id.clone(),
-                },
-            )
-            .await?;
-            if ok {
-                written += 1;
-            }
+            batch.push(ax_db::graph_history::GraphNodeVersion {
+                node_key: id,
+                body,
+                signature,
+                kind,
+                file_path: path.to_string(),
+                start_line: start,
+                end_line: end,
+                valid_from: now_ms,
+                commit_id: String::new(),
+                session_id: session_id.clone(),
+                turn_id: turn_id.clone(),
+            });
         }
+        // One transaction per file instead of three or four commits per node.
+        written += ax_db::graph_history::record_node_versions(pool, &batch).await?;
     }
     Ok(written)
 }

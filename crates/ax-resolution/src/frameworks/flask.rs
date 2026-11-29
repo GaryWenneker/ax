@@ -10,7 +10,7 @@ use ax_types::{Language, Node, NodeKind, ReferenceKind, UnresolvedReference};
 use crate::strip_comments::strip_comments_for_regex;
 use crate::types::UnresolvedRef;
 
-use super::extract::{now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{now_ms, stable_node_id, static_regex, FrameworkExtractResult, LineIndex};
 
 const ROUTER_DIRS: &[&str] = &["/routers/", "/api/", "/routes/", "/endpoints/"];
 const DEP_DIRS: &[&str] = &["/dependencies/", "/deps/", "/core/"];
@@ -24,8 +24,7 @@ pub fn flask_detect(project_root: &Path, file_paths: &[String]) -> bool {
             }
         }
     }
-    let entry_re =
-        regex::Regex::new(r"(?:^|/)(app|application|main|wsgi|__init__)\.py$").expect("entry");
+    let entry_re = static_regex!(r"(?:^|/)(app|application|main|wsgi|__init__)\.py$");
     for fp in file_paths.iter().take(50) {
         if !entry_re.is_match(fp) {
             continue;
@@ -68,7 +67,9 @@ pub fn flask_extract_file(file_path: &str, content: &str) -> FrameworkExtractRes
     let mut out = extract_decorator_routes(
         file_path,
         &safe,
-        r#"@(\w+)\.route\s*\(\s*['"]([^'"]*)['"](?:\s*,\s*methods\s*=\s*(?:\[|\()([^\])]+)(?:\]|\)))?\s*\)"#,
+        static_regex!(
+            r#"@(\w+)\.route\s*\(\s*['"]([^'"]*)['"](?:\s*,\s*methods\s*=\s*(?:\[|\()([^\])]+)(?:\]|\)))?\s*\)"#
+        ),
         "GET",
         true,
         DecoratorMode::FlaskMethods,
@@ -85,7 +86,9 @@ pub fn fastapi_extract_file(file_path: &str, content: &str) -> FrameworkExtractR
     extract_decorator_routes(
         file_path,
         &safe,
-        r#"@(\w+)\.(get|post|put|patch|delete|options|head)\s*\(\s*['"]([^'"]*)['"]"#,
+        static_regex!(
+            r#"@(\w+)\.(get|post|put|patch|delete|options|head)\s*\(\s*['"]([^'"]*)['"]"#
+        ),
         "",
         true,
         DecoratorMode::FastapiMethod,
@@ -123,19 +126,19 @@ enum DecoratorMode {
 fn extract_decorator_routes(
     file_path: &str,
     safe: &str,
-    pattern: &str,
+    re: &Regex,
     default_method: &str,
     find_handler: bool,
     mode: DecoratorMode,
 ) -> FrameworkExtractResult {
-    let re = regex::Regex::new(pattern).expect("decorator re");
-    let def_re = regex::Regex::new(r"\n\s*(?:async\s+)?def\s+(\w+)").expect("def re");
+    let safe_lines = LineIndex::new(safe);
+    let def_re = static_regex!(r"\n\s*(?:async\s+)?def\s+(\w+)");
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
 
     for cap in re.captures_iter(safe) {
         let match_start = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let line = safe[..match_start].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(match_start);
 
         let (method, route_path) = match mode {
             DecoratorMode::FlaskMethods => {
@@ -210,11 +213,10 @@ fn extract_decorator_routes(
 }
 
 fn extract_flask_restful(file_path: &str, safe: &str) -> FrameworkExtractResult {
-    let re = regex::Regex::new(
-        r#"\.add\w*[Rr]esource\s*\(\s*(\w+)\s*,\s*((?:['"][^'"]+['"]\s*,?\s*)+)"#,
-    )
-    .expect("restful re");
-    let path_re = regex::Regex::new(r#"['"]([^'"]+)['"]"#).expect("path re");
+    let safe_lines = LineIndex::new(safe);
+    let re =
+        static_regex!(r#"\.add\w*[Rr]esource\s*\(\s*(\w+)\s*,\s*((?:['"][^'"]+['"]\s*,?\s*)+)"#);
+    let path_re = static_regex!(r#"['"]([^'"]+)['"]"#);
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
 
@@ -222,7 +224,7 @@ fn extract_flask_restful(file_path: &str, safe: &str) -> FrameworkExtractResult 
         let class_name = cap.get(1).map(|m| m.as_str()).unwrap_or("");
         let paths_blob = cap.get(2).map(|m| m.as_str()).unwrap_or("");
         let match_start = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let line = safe[..match_start].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(match_start);
 
         for path_cap in path_re.captures_iter(paths_blob) {
             let route_path = path_cap.get(1).map(|m| m.as_str()).unwrap_or("");
@@ -270,20 +272,22 @@ async fn resolve_by_kind(
     let nodes = queries.get_nodes_by_name(name).await.unwrap_or_default();
     let filtered: Vec<Node> = nodes
         .into_iter()
-        .filter(|n| kinds.contains(&n.kind))
+        .filter(|n| kinds.contains(&n.kind) && n.language == Language::Python)
         .collect();
-    if filtered.is_empty() {
-        return None;
+    pick_python_target(filtered, dirs)
+}
+
+/// The one candidate to link, or none. With preferred `dirs`, exactly one
+/// candidate must live in them; without, exactly one candidate must exist.
+/// Never an arbitrary first match.
+fn pick_python_target(candidates: Vec<Node>, dirs: &[&str]) -> Option<Node> {
+    let mut chosen = candidates
+        .into_iter()
+        .filter(|n| dirs.is_empty() || dirs.iter().any(|d| n.file_path.contains(d)));
+    match (chosen.next(), chosen.next()) {
+        (Some(n), None) => Some(n),
+        _ => None,
     }
-    if dirs.is_empty() {
-        return filtered.first().cloned();
-    }
-    let preferred: Vec<Node> = filtered
-        .iter()
-        .filter(|n| dirs.iter().any(|d| n.file_path.contains(d)))
-        .cloned()
-        .collect();
-    preferred.first().or_else(|| filtered.first()).cloned()
 }
 
 fn merge_extract(dst: &mut FrameworkExtractResult, src: FrameworkExtractResult) {
@@ -312,17 +316,17 @@ fn make_ref(
 
 fn flask_dep_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\bflask\b").expect("flask dependency"))
+    RE.get_or_init(|| regex::Regex::new(r"\bflask\b").expect("valid static regex"))
 }
 
 fn fastapi_dep_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\bfastapi\b").expect("fastapi dependency"))
+    RE.get_or_init(|| regex::Regex::new(r"\bfastapi\b").expect("valid static regex"))
 }
 
 fn method_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"['"]([A-Z]+)['"]"#).expect("method"))
+    RE.get_or_init(|| regex::Regex::new(r#"['"]([A-Z]+)['"]"#).expect("valid static regex"))
 }
 
 #[cfg(test)]

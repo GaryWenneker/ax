@@ -87,6 +87,42 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  installers:
+    name: install-slim-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Headless installer on Linux, WSL and macOS identities (no build, no network)
+        run: |
+          bash scripts/test-install-slim.sh
+          cmp install-slim.sh site/public/install-slim.sh
+      - name: Windows headless installer under PowerShell 7
+        run: |
+          bash scripts/test-install-slim-ps1.sh
+          cmp install-slim.ps1 site/public/install-slim.ps1
+
+  headless-build:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    name: headless-check-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-headless
+      - name: The headless feature set compiles on this system
+        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc"
+
   admin-ui:
     name: ax-admin-interface
     needs: changes
@@ -129,17 +165,22 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Build UI
         run: npm run build
-      - name: Theme contrast tests
-        run: node --experimental-strip-types --test src/lib/themes.test.ts
-      - name: Test Remote Settings and portal pages
+      - name: Unit tests
+        run: npm test
+      # Specs that mock every API call they make (the `mocked` entries in
+      # e2e/backends.ts, the default AX_E2E_BACKEND), run against the built UI.
+      # Specs that need a running ax web server or live project data are `live`.
+      - name: Test pages against mocked APIs
         env:
           AX_WEB_URL: http://127.0.0.1:5190
+          # API calls a spec does not mock fail on a closed port.
+          AX_VITE_API_TARGET: http://127.0.0.1:9
         run: |
-          npm run dev -- --host 127.0.0.1 --port 5190 > /tmp/remote-vite.log 2>&1 &
-          VITE_PID=$!
-          trap 'kill "$VITE_PID"' EXIT
+          npm run preview -- --host 127.0.0.1 --port 5190 --strictPort > /tmp/ui-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID"' EXIT
           for attempt in $(seq 1 60); do
             if curl --fail --silent "$AX_WEB_URL/settings" > /dev/null; then break; fi
             sleep 1
           done
-          npm run test:e2e -- remote-mcp.spec.ts azure-portal.spec.ts access-settings.spec.ts access-workflows.spec.ts --project=desktop-chrome
+          npm run test:e2e -- --project=desktop-chrome

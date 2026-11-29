@@ -1,6 +1,6 @@
 [package]
 name = "ax-mcp"
-version = "10.1.2"
+version = "10.1.4"
 edition = "2021"
 
 [dependencies]
@@ -9,6 +9,8 @@ ax-types = { workspace = true }
 ax-utils = { workspace = true }
 ax-global-db = { workspace = true }
 ax-remote-client = { workspace = true }
+ax-remote = { workspace = true }
+ax-replication-setup = { workspace = true, optional = true }
 ax-core = { workspace = true }
 ax-policy = { workspace = true }
 ax-skill-catalog = { workspace = true }
@@ -37,14 +39,20 @@ sha2 = "0.11"
 hex = "0.4"
 axum = "0.8"
 reqwest = { workspace = true }
-jsonwebtoken = "10.3.0"
+jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
 oauth2 = { version = "5", default-features = false, features = ["reqwest", "rustls-tls", "timing-resistant-secret-traits"] }
 url = "2"
 subtle = "2"
 fs2 = { workspace = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
+[features]
+## The `ax_replication` tool of the remote server. On in a full build of ax
+## (through ax-web); off in the headless build, which has no replication.
+replication = ["dep:ax-replication-setup"]
+
 [dev-dependencies]
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 openssl = { version = "0.10.81", features = ["vendored"] }

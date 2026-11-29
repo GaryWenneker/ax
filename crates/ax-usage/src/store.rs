@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS mcp_session_index (
   summary TEXT NOT NULL,
   original_tokens INTEGER NOT NULL,
   cache_id TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  project TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_session_index_created ON mcp_session_index(created_at);
 CREATE INDEX IF NOT EXISTS idx_mcp_session_index_session ON mcp_session_index(session_id, created_at);
@@ -220,6 +221,11 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     "ALTER TABLE mcp_call_log ADD COLUMN replica_origin TEXT",
     "ALTER TABLE agent_usage_event ADD COLUMN replica_origin TEXT",
     "ALTER TABLE mcp_call_log ADD COLUMN transport TEXT NOT NULL DEFAULT 'mcp'",
+    // Which project a session event belongs to, so a project lists its sessions by activity.
+    "ALTER TABLE mcp_session_index ADD COLUMN project TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_mcp_session_index_project ON mcp_session_index(project, session_id)",
+    // Linking older session events to a project looks up calls by tool and time.
+    "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_tool_time ON mcp_call_log(tool, created_at)",
 ];
 
 const PRICING_SCHEMA: &str = "
@@ -395,9 +401,13 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
         .acquire_timeout(wait)
         .after_connect(move |conn, _meta| {
             Box::pin(async move {
-                sqlx::query(&format!("PRAGMA busy_timeout = {}", wait.as_millis()))
-                    .execute(&mut *conn)
-                    .await?;
+                // Safe: integer milliseconds.
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "PRAGMA busy_timeout = {}",
+                    wait.as_millis()
+                )))
+                .execute(&mut *conn)
+                .await?;
                 Ok(())
             })
         })
@@ -443,7 +453,7 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
         // "duplicate column name" is expected on already-migrated databases. Any
         // other failure (busy, read-only, disk full) leaves the column missing, so
         // it is returned and the schema version stays unstamped for a retry.
-        if let Err(error) = sqlx::query(stmt).execute(&pool).await {
+        if let Err(error) = sqlx::query(*stmt).execute(&pool).await {
             if !error.to_string().contains("duplicate column name") {
                 return Err(AxError::Database(DatabaseError::new(format!(
                     "usage migration `{stmt}`: {error}"
@@ -452,10 +462,13 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
         }
     }
 
-    sqlx::query(&format!("PRAGMA user_version = {fingerprint}"))
-        .execute(&pool)
-        .await
-        .map_err(|e| AxError::Database(DatabaseError::new(format!("usage schema: {e}"))))?;
+    // Safe: `fingerprint` is an `i32` hash.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {fingerprint}"
+    )))
+    .execute(&pool)
+    .await
+    .map_err(|e| AxError::Database(DatabaseError::new(format!("usage schema: {e}"))))?;
 
     Ok(pool)
 }
@@ -465,9 +478,83 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
 #[cfg(test)]
 pub(crate) static USAGE_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Points `AX_USAGE_DB` at a database for one test, under [`USAGE_ENV_LOCK`].
+///
+/// Dropping it, also when the test panics, puts back the variable's previous
+/// value and removes the temporary folder, so one failed assertion cannot
+/// leave later tests pointed at a removed database.
+#[cfg(test)]
+pub(crate) struct UsageDbEnv {
+    db: std::path::PathBuf,
+    previous: Option<std::ffi::OsString>,
+    _dir: Option<tempfile::TempDir>,
+    _lock: tokio::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl UsageDbEnv {
+    /// A fresh database in a new temporary folder.
+    pub(crate) async fn new() -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = dir.path().join("usage.db");
+        Self::set(db, Some(dir)).await
+    }
+
+    /// `AX_USAGE_DB` set to `db` as given; the caller owns that path.
+    pub(crate) async fn at(db: std::path::PathBuf) -> Self {
+        Self::set(db, None).await
+    }
+
+    async fn set(db: std::path::PathBuf, dir: Option<tempfile::TempDir>) -> Self {
+        let lock = USAGE_ENV_LOCK.lock().await;
+        let previous = std::env::var_os("AX_USAGE_DB");
+        std::env::set_var("AX_USAGE_DB", &db);
+        Self {
+            db,
+            previous,
+            _dir: dir,
+            _lock: lock,
+        }
+    }
+
+    pub(crate) fn db(&self) -> &std::path::Path {
+        &self.db
+    }
+}
+
+#[cfg(test)]
+impl Drop for UsageDbEnv {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(value) => std::env::set_var("AX_USAGE_DB", value),
+            None => std::env::remove_var("AX_USAGE_DB"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn usage_db_env_restores_the_variable_when_a_test_panics() {
+        let before = {
+            let _probe = USAGE_ENV_LOCK.lock().await;
+            std::env::var_os("AX_USAGE_DB")
+        };
+        let failed = tokio::spawn(async {
+            let env = UsageDbEnv::new().await;
+            assert_eq!(
+                std::env::var_os("AX_USAGE_DB").as_deref(),
+                Some(env.db().as_os_str())
+            );
+            panic!("simulated failing assertion");
+        })
+        .await;
+        assert!(failed.is_err());
+        let _probe = USAGE_ENV_LOCK.lock().await;
+        assert_eq!(std::env::var_os("AX_USAGE_DB"), before);
+    }
 
     async fn index_exists(pool: &SqlitePool, name: &str) -> bool {
         let row: Option<(String,)> =
@@ -548,8 +635,16 @@ mod tests {
         drop(first);
         #[cfg(not(unix))]
         first.close().await;
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        // After `close` the SQLite worker thread can hold the file a moment
+        // longer, and Windows refuses to remove an open file: retry briefly.
+        for _ in 0..100 {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+            }
+            if !path.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(!path.exists(), "the database file was not removed");
         let second = open_pool().await.unwrap();

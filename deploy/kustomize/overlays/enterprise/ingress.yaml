@@ -1,0 +1,33 @@
+# Private Ingress for the ax headless remote MCP server (ax-mcp), enterprise overlay.
+# Change ingressClassName to your internal controller's class and the host to yours; the
+# TLS Secret "ax-mcp-tls" is created by you or cert-manager. The nginx annotations keep
+# long MCP streams open on ingress-nginx; other controllers ignore them.
+# https://getax.wenneker.io/deploy/
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ax-mcp
+  labels:
+    app.kubernetes.io/name: ax-mcp
+    app.kubernetes.io/part-of: ax
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+spec:
+  ingressClassName: internal
+  tls:
+    - hosts:
+        - ax.internal.example.com
+      secretName: ax-mcp-tls
+  rules:
+    - host: ax.internal.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ax-mcp
+                port:
+                  name: http

@@ -1,58 +1,209 @@
-// Which pages exist, and which tools each one needs. A page is shown only when
-// the connected server lists at least one of its tools, so an older server
-// simply shows fewer pages.
+// Which pages exist, how they are grouped, and which tools each one needs. A
+// page is shown only when the connected server lists at least one of its
+// tools, so an older server or a weaker credential simply shows fewer pages.
+// The groups follow the five things Ax gives every agent (website order).
 
 export type PageId =
-  | 'status' | 'search' | 'nodes' | 'explore' | 'insights'
-  | 'rules' | 'skills' | 'memory' | 'sessions'
-  | 'operations' | 'files' | 'usage' | 'logging'
-  | 'tools';
+  | 'overview'
+  | 'shared-rules' | 'shared-skills' | 'policy-specs' | 'shared-capture'
+  | 'code-search' | 'code-symbol' | 'code-explore' | 'code-architecture' | 'code-files'
+  | 'memory-vault' | 'memory-sessions'
+  | 'activity-logs' | 'activity-stats' | 'activity-usage'
+  | 'system-operations' | 'system-settings' | 'tools';
+
+export type SectionId = 'home' | 'memory' | 'code' | 'specs' | 'shared' | 'independence' | 'environment' | 'system';
+
+export interface SectionDef {
+  id: SectionId;
+  /** The pillar name, used as the page eyebrow and on the Overview. */
+  label: string;
+  icon: string;
+  /** One line on what the pillar gives an agent. */
+  promise?: string;
+}
+
+// The pillars: each page belongs to one, shown as its eyebrow and on the Overview.
+export const SECTIONS: readonly SectionDef[] = [
+  { id: 'home', label: 'Overview', icon: 'home' },
+  { id: 'shared', label: 'Shared Intelligence', icon: 'organization', promise: 'Decisions, guidelines and lessons learned for every developer, team and agent.' },
+  { id: 'code', label: 'Code Intelligence', icon: 'type-hierarchy', promise: 'Structure, dependencies and relationships, without re-analysing the codebase.' },
+  { id: 'memory', label: 'Persistent Memory', icon: 'database', promise: 'Sessions, fixes, decisions and instructions. No agent starts from zero again.' },
+  { id: 'specs', label: 'Spec-Driven Development', icon: 'checklist', promise: 'Specs, plans, revision history and validation, connected to the implementation.' },
+  { id: 'independence', label: 'AI Independence', icon: 'unlock', promise: 'Not tied to one model, vendor or IDE. The organisation owns its context.' },
+  { id: 'environment', label: 'Environment', icon: 'server-environment' },
+  { id: 'system', label: 'System', icon: 'tools' },
+];
+
+/** The sidebar groups, in the order of the Command Center: what a person manages first. */
+export type NavGroupId = 'home' | 'policy' | 'code' | 'reference' | 'activity' | 'system';
+
+export interface NavGroupDef {
+  id: NavGroupId;
+  label: string;
+}
+
+export const NAV_GROUPS: readonly NavGroupDef[] = [
+  { id: 'home', label: 'Overview' },
+  { id: 'policy', label: 'Policy' },
+  { id: 'code', label: 'Code' },
+  { id: 'reference', label: 'Reference' },
+  { id: 'activity', label: 'Activity' },
+  { id: 'system', label: 'System' },
+];
+
+/**
+ * How much of Ax the interface shows. A playful name for a serious idea: a
+ * newcomer sees the essentials, an expert every switch. Each mode includes
+ * everything of the modes before it.
+ */
+export type Mode = 'novice' | 'pro' | 'hardcore';
+
+export interface ModeDef {
+  id: Mode;
+  label: string;
+  tagline: string;
+  description: string;
+  icon: string;
+}
+
+export const MODES: readonly ModeDef[] = [
+  { id: 'novice', label: 'Novice', tagline: 'Training wheels on.', description: 'The essentials: overview, finding things, reading rules and skills and switching them on or off.', icon: 'mortar-board' },
+  { id: 'pro', label: 'Pro', tagline: 'The good stuff, no clutter.', description: 'Adds editing, capture, symbols, architecture, sessions, index & sync and usage.', icon: 'rocket' },
+  { id: 'hardcore', label: 'Hardcore', tagline: 'Every switch, every wire. You asked for it.', description: 'Everything: every tool, the call log, files, raw JSON and the durable store.', icon: 'flame' },
+];
+
+const MODE_RANK: Record<Mode, number> = { novice: 0, pro: 1, hardcore: 2 };
+
+/** True when `mode` shows what needs `needed`. */
+export function modeAllows(mode: Mode, needed: Mode): boolean {
+  return MODE_RANK[mode] >= MODE_RANK[needed];
+}
+
+export function modeFrom(value: unknown): Mode {
+  return value === 'novice' || value === 'pro' || value === 'hardcore' ? value : 'pro';
+}
 
 export interface PageDef {
   id: PageId;
+  /** The lowest mode that shows this page. */
+  mode: Mode;
   label: string;
   icon: string;
-  section: 'Graph' | 'Knowledge' | 'Management' | 'System';
+  /** The pillar: the page eyebrow. */
+  section: SectionId;
+  /** The sidebar group. */
+  group: NavGroupId;
+  /** The address of the page, without the leading "#". */
+  path: string;
+  /** One of these tools must be listed. Empty: always shown. */
   tools: readonly string[];
+  /** Short text for the command palette. */
+  hint: string;
 }
 
 export const PAGES: readonly PageDef[] = [
-  { id: 'status', label: 'Status', icon: 'pulse', section: 'Graph', tools: ['ax_status', 'ax_cache_status'] },
-  { id: 'search', label: 'Search', icon: 'search', section: 'Graph', tools: ['ax_search'] },
-  { id: 'nodes', label: 'Nodes', icon: 'symbol-class', section: 'Graph', tools: ['ax_node', 'ax_callers', 'ax_callees', 'ax_impact'] },
-  { id: 'explore', label: 'Explore', icon: 'compass', section: 'Graph', tools: ['ax_explore'] },
-  { id: 'insights', label: 'Insights', icon: 'graph', section: 'Graph', tools: ['ax_insights', 'ax_report'] },
-  { id: 'rules', label: 'Rules', icon: 'law', section: 'Knowledge', tools: ['ax_rules'] },
-  { id: 'skills', label: 'Skills', icon: 'checklist', section: 'Knowledge', tools: ['ax_skill'] },
-  { id: 'memory', label: 'Memory', icon: 'note', section: 'Knowledge', tools: ['ax_recall', 'ax_history', 'ax_remember'] },
-  { id: 'sessions', label: 'Sessions', icon: 'comment-discussion', section: 'Knowledge', tools: ['ax_session', 'ax_durable'] },
-  { id: 'operations', label: 'Operations', icon: 'server-process', section: 'Management', tools: ['ax_sync', 'ax_index', 'ax_policy_index'] },
-  { id: 'files', label: 'Files', icon: 'files', section: 'Management', tools: ['ax_files'] },
-  { id: 'usage', label: 'Usage', icon: 'dashboard', section: 'Management', tools: ['ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice'] },
-  { id: 'logging', label: 'Logging', icon: 'output', section: 'Management', tools: ['ax_logs'] },
-  // Every listed tool, also the ones this version has no page for.
-  { id: 'tools', label: 'Tools', icon: 'tools', section: 'System', tools: [] },
+  { id: 'overview', mode: 'novice', label: 'Overview', icon: 'home', section: 'home', group: 'home', path: '/overview', tools: ['ax_status'], hint: 'Health of every pillar' },
+  { id: 'shared-rules', mode: 'novice', label: 'Rules', icon: 'law', section: 'shared', group: 'policy', path: '/shared/rules', tools: ['ax_rules'], hint: 'Rules every agent follows' },
+  { id: 'shared-skills', mode: 'novice', label: 'Skills', icon: 'book', section: 'shared', group: 'policy', path: '/shared/skills', tools: ['ax_skill'], hint: 'Workflows handed to agents' },
+  { id: 'policy-specs', mode: 'novice', label: 'Specs & plans', icon: 'checklist', section: 'specs', group: 'policy', path: '/policy/specs', tools: ['ax_specs'], hint: 'Read, change and approve the agreements' },
+  { id: 'shared-capture', mode: 'pro', label: 'Capture', icon: 'lightbulb', section: 'shared', group: 'policy', path: '/shared/capture', tools: ['ax_policy_capture'], hint: 'Turn a sentence into a rule' },
+  { id: 'code-search', mode: 'novice', label: 'Search', icon: 'search', section: 'code', group: 'code', path: '/code/search', tools: ['ax_search'], hint: 'Find symbols' },
+  { id: 'code-symbol', mode: 'pro', label: 'Symbol', icon: 'symbol-class', section: 'code', group: 'code', path: '/code/symbol', tools: ['ax_node', 'ax_callers', 'ax_callees', 'ax_impact'], hint: 'Source, callers, callees, impact' },
+  { id: 'code-explore', mode: 'novice', label: 'Explore', icon: 'compass', section: 'code', group: 'code', path: '/code/explore', tools: ['ax_explore'], hint: 'Ask how something works' },
+  { id: 'code-architecture', mode: 'pro', label: 'Architecture', icon: 'graph', section: 'code', group: 'code', path: '/code/architecture', tools: ['ax_insights', 'ax_report'], hint: 'Communities, hubs, surprising links' },
+  { id: 'code-files', mode: 'pro', label: 'Files', icon: 'files', section: 'code', group: 'code', path: '/code/files', tools: ['ax_files'], hint: 'Indexed files' },
+  { id: 'memory-vault', mode: 'novice', label: 'Vault', icon: 'database', section: 'memory', group: 'reference', path: '/memory/vault', tools: ['ax_memory_manage', 'ax_recall', 'ax_history', 'ax_remember'], hint: 'Everything the agents remember' },
+  { id: 'memory-sessions', mode: 'pro', label: 'Sessions', icon: 'comment-discussion', section: 'memory', group: 'reference', path: '/memory/sessions', tools: ['ax_sessions', 'ax_session', 'ax_durable'], hint: 'What every agent is working on' },
+  { id: 'activity-logs', mode: 'pro', label: 'Call log', icon: 'output', section: 'environment', group: 'activity', path: '/activity/logs', tools: ['ax_logs'], hint: 'What was called, never the content' },
+  { id: 'activity-stats', mode: 'pro', label: 'Stats', icon: 'pulse', section: 'code', group: 'activity', path: '/activity/stats', tools: ['ax_status', 'ax_cache_status'], hint: 'Index size, languages and caches' },
+  { id: 'activity-usage', mode: 'pro', label: 'Usage', icon: 'dashboard', section: 'independence', group: 'activity', path: '/activity/usage', tools: ['ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice'], hint: 'Budget, cost and savings' },
+  { id: 'system-operations', mode: 'pro', label: 'Index & sync', icon: 'server-process', section: 'environment', group: 'system', path: '/system/operations', tools: ['ax_sync', 'ax_index', 'ax_policy_index'], hint: 'Re-index and reload policy' },
+  { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings', 'ax_access', 'ax_api_keys'], hint: 'Project settings, people, tokens and keys' },
+  { id: 'tools', mode: 'hardcore', label: 'Tools', icon: 'tools', section: 'system', group: 'system', path: '/tools', tools: [], hint: 'Run any tool' },
 ];
 
-export const SECTIONS = ['Graph', 'Knowledge', 'Management', 'System'] as const;
-
-/** Tools that exist only for an admin grant on the remote server. */
-export const ADMIN_TOOLS: readonly string[] = [
-  'ax_sync', 'ax_index', 'ax_policy_index', 'ax_files',
-  'ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice', 'ax_logs',
-];
-
-export function visiblePages(toolNames: readonly string[]): PageDef[] {
+/** Pages the server has tools for and the mode shows (all of them without a mode). */
+export function visiblePages(toolNames: readonly string[], mode: Mode = 'hardcore'): PageDef[] {
   const offered = new Set(toolNames);
-  return PAGES.filter((page) => page.id === 'tools' || page.tools.some((tool) => offered.has(tool)));
+  return PAGES.filter((page) => modeAllows(mode, page.mode) && (page.tools.length === 0 || page.tools.some((tool) => offered.has(tool))));
 }
 
-export function hasAdminAccess(toolNames: readonly string[]): boolean {
-  return toolNames.some((name) => ADMIN_TOOLS.includes(name));
+/** Sections that have at least one visible page, in order. */
+export function visibleSections(pages: readonly PageDef[]): SectionDef[] {
+  return SECTIONS.filter((section) => pages.some((page) => page.section === section.id));
 }
 
-/** The page to show for a location hash such as "#/memory". */
+/** Sidebar groups that have at least one visible page, in order. */
+export function visibleGroups(pages: readonly PageDef[]): NavGroupDef[] {
+  return NAV_GROUPS.filter((group) => pages.some((page) => page.group === group.id));
+}
+
+/** True when the server lists a tool that needs its admin grant (see `Tool.admin`). */
+export function hasAdminAccess(tools: readonly { admin: boolean }[]): boolean {
+  return tools.some((tool) => tool.admin);
+}
+
+/** Addresses from before the pillars, so bookmarks keep working. */
+const LEGACY: Readonly<Record<string, PageId>> = {
+  status: 'activity-stats',
+  'code/index': 'activity-stats',
+  search: 'code-search',
+  nodes: 'code-symbol',
+  explore: 'code-explore',
+  insights: 'code-architecture',
+  rules: 'shared-rules',
+  skills: 'shared-skills',
+  memory: 'memory-vault',
+  sessions: 'memory-sessions',
+  operations: 'system-operations',
+  files: 'code-files',
+  usage: 'activity-usage',
+  logging: 'activity-logs',
+  stats: 'activity-stats',
+  specs: 'policy-specs',
+  'environment/operations': 'system-operations',
+  'environment/files': 'code-files',
+  'environment/usage': 'activity-usage',
+  'environment/logs': 'activity-logs',
+  tools: 'tools',
+};
+
+export interface Route {
+  page: PageId;
+  /** The item a page shows, e.g. a skill name: "#/shared/skills/startup". */
+  item: string | null;
+}
+
+/** Reads an address such as "#/shared/skills/startup" against the visible pages. */
+export function routeFromHash(hash: string, pages: readonly PageDef[]): Route {
+  const path = hash.replace(/^#/, '').replace(/^\/?/, '/').replace(/\/+$/, '') || '/';
+  const fallback: Route = { page: pages[0]?.id ?? 'tools', item: null };
+  const legacy = LEGACY[path.slice(1)];
+  if (legacy) return pages.some((p) => p.id === legacy) ? { page: legacy, item: null } : fallback;
+  // The longest matching path wins, so "/shared/skills/x" is the Skills page.
+  const match = [...pages]
+    .sort((a, b) => b.path.length - a.path.length)
+    .find((page) => path === page.path || path.startsWith(`${page.path}/`));
+  if (!match) return fallback;
+  const rest = path.slice(match.path.length + 1);
+  let item: string | null = null;
+  if (rest) {
+    try {
+      item = decodeURIComponent(rest);
+    } catch {
+      item = null;
+    }
+  }
+  return { page: match.id, item };
+}
+
+export function hashFor(page: PageId, item: string | null = null): string {
+  const def = PAGES.find((p) => p.id === page);
+  const base = def?.path ?? '/tools';
+  return `#${base}${item ? `/${encodeURIComponent(item)}` : ''}`;
+}
+
+/** Kept for callers that only need the page. */
 export function pageFromHash(hash: string, pages: readonly PageDef[]): PageId {
-  const id = hash.replace(/^#\/?/, '');
-  return pages.find((page) => page.id === id)?.id ?? pages[0]?.id ?? 'tools';
+  return routeFromHash(hash, pages).page;
 }

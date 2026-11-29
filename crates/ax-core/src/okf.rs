@@ -5,11 +5,11 @@
 //! remains the source of truth; OKF is a portable projection.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ax_types::{Edge, EdgeKind, Node, NodeKind};
+use ax_utils::{contained_join, ensure_within, safe_relative};
 use serde::Deserialize;
 
 const DEFAULT_OUT_DIR: &str = ".ax/knowledge";
@@ -130,20 +130,57 @@ impl OkfConfig {
         cfg
     }
 
-    pub fn out_dir_abs(&self, project_root: &Path) -> PathBuf {
-        project_root.join(&self.out_dir)
+    /// `outDir` under the project root; refuses absolute paths, `..` and
+    /// links that lead outside the project.
+    pub fn out_dir_checked(&self, project_root: &Path) -> Result<PathBuf, String> {
+        contained_join(project_root, &self.out_dir)
+            .map_err(|e| format!("okf.outDir {:?} is not allowed: {e}", self.out_dir))
     }
 
-    pub fn wiki_local_abs(&self, project_root: &Path) -> PathBuf {
-        project_root.join(&self.azdo_wiki.local)
+    /// The wiki clone folder (`azdoWiki.local`) under the project root.
+    pub fn wiki_local_checked(&self, project_root: &Path) -> Result<PathBuf, String> {
+        contained_join(project_root, &self.azdo_wiki.local).map_err(|e| {
+            format!(
+                "okf.azdoWiki.local {:?} is not allowed: {e}",
+                self.azdo_wiki.local
+            )
+        })
+    }
+
+    /// The folder inside the wiki clone that publish replaces. It must be a
+    /// real subfolder: never the clone itself and never its `.git` folder.
+    pub fn wiki_subdir_checked(&self, wiki_local: &Path) -> Result<PathBuf, String> {
+        let bad = |e: String| {
+            format!(
+                "okf.azdoWiki.subdir {:?} is not allowed: {e}",
+                self.azdo_wiki.subdir
+            )
+        };
+        let rel = safe_relative(&self.azdo_wiki.subdir).map_err(|e| bad(e.to_string()))?;
+        if rel
+            .components()
+            .next()
+            .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+        {
+            return Err(bad("it points into the clone's .git folder".into()));
+        }
+        let dest = wiki_local.join(rel);
+        ensure_within(wiki_local, &dest).map_err(|e| bad(e.to_string()))?;
+        Ok(dest)
     }
 }
 
 fn read_okf_section(project_root: &Path) -> Option<OkfJson> {
     for name in ["ax.json", ".ax.json"] {
         let path = project_root.join(name);
-        let content = std::fs::read_to_string(&path).ok()?;
-        let root: AxJsonRoot = serde_json::from_str(&content).ok()?;
+        // A missing or unparseable file falls through to the alias.
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(root) = serde_json::from_str::<AxJsonRoot>(&content) else {
+            tracing::warn!("ignoring {}: not valid JSON", path.display());
+            continue;
+        };
         if root.okf.is_some() {
             return root.okf;
         }
@@ -151,8 +188,11 @@ fn read_okf_section(project_root: &Path) -> Option<OkfJson> {
     None
 }
 
+/// Swaps backslashes and drops trailing slashes. A leading slash is kept so
+/// an absolute path is refused when the path is used, not silently made
+/// relative.
 fn normalize_rel(s: &str) -> String {
-    s.replace('\\', "/").trim_matches('/').to_string()
+    s.replace('\\', "/").trim_end_matches('/').to_string()
 }
 
 /// Result of writing an Open Knowledge Format (OKF) bundle.
@@ -188,7 +228,7 @@ pub fn export_okf_bundle(
     let out_dir = match &opts.out {
         Some(p) if p.is_absolute() => p.clone(),
         Some(p) => project_root.join(p),
-        None => cfg.out_dir_abs(project_root),
+        None => cfg.out_dir_checked(project_root)?,
     };
 
     let by_id: HashMap<&str, &Node> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
@@ -223,17 +263,20 @@ pub fn export_okf_bundle(
             .as_str()
             .cmp(b.kind.as_str())
             .then_with(|| a.qualified_name.cmp(&b.qualified_name))
+            .then_with(|| a.id.cmp(&b.id))
     });
     if opts.limit > 0 {
         symbols.truncate(opts.limit);
     }
+    let pages = page_paths(&symbols);
 
     let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
     let mut exported = 0usize;
 
+    let mut written: HashSet<PathBuf> = HashSet::new();
     for n in &symbols {
-        let rel = concept_rel_path(n);
-        let dest = out_dir.join(&rel);
+        let rel = &pages[n.id.as_str()];
+        let dest = out_dir.join(rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("create OKF dir {}: {e}", parent.display()))?;
@@ -241,14 +284,18 @@ pub fn export_okf_bundle(
         let body = render_concept(
             n,
             &by_id,
+            &pages,
             calls.get(n.id.as_str()),
             called_by.get(n.id.as_str()),
         );
         std::fs::write(&dest, body)
             .map_err(|e| format!("write OKF page {}: {e}", dest.display()))?;
+        written.insert(dest);
         *by_kind.entry(n.kind.as_str().to_string()).or_default() += 1;
         exported += 1;
     }
+
+    remove_stale_pages(&out_dir, &written);
 
     let index = render_index(exported, &by_kind, &cfg.out_dir);
     std::fs::write(out_dir.join("index.md"), &index).map_err(|e| e.to_string())?;
@@ -277,8 +324,57 @@ fn render_index(exported: usize, by_kind: &BTreeMap<String, usize>, out_rel: &st
     out
 }
 
-fn concept_rel_path(n: &Node) -> PathBuf {
-    PathBuf::from(n.kind.as_str()).join(format!("{}.md", sanitize(&n.qualified_name)))
+/// The page of every exported symbol: `<kind>/<sanitized name>.md`. When
+/// two symbols of one kind map to the same file name (overloads, names that
+/// differ only in characters `sanitize` replaces, or only in case on a
+/// case-insensitive disk), the first keeps the plain name and the others
+/// get a short hash of their id appended. Should that name be taken too
+/// (another symbol's plain name), a counter follows until the name is free,
+/// so no two symbols ever share a page.
+fn page_paths<'a>(symbols: &[&'a Node]) -> HashMap<&'a str, PathBuf> {
+    let mut taken: HashSet<(String, String)> = HashSet::new();
+    let mut out = HashMap::new();
+    for n in symbols {
+        let kind = n.kind.as_str().to_string();
+        let plain = sanitize(&n.qualified_name);
+        let mut stem = plain.clone();
+        let mut attempt = 0usize;
+        while !taken.insert((kind.clone(), stem.to_lowercase())) {
+            stem = match attempt {
+                0 => format!("{plain}_{}", short_hash(&n.id)),
+                k => format!("{plain}_{}_{k}", short_hash(&n.id)),
+            };
+            attempt += 1;
+        }
+        out.insert(
+            n.id.as_str(),
+            PathBuf::from(kind).join(format!("{stem}.md")),
+        );
+    }
+    out
+}
+
+/// Front matter line every page ax writes carries; only such pages are
+/// ever deleted.
+const OKF_PAGE_MARK: &str = "  format: Open Knowledge Format (OKF)\n";
+
+/// Delete pages an earlier export wrote that this one did not (symbols
+/// that were renamed or deleted). Files without ax's page mark stay.
+fn remove_stale_pages(out_dir: &Path, written: &HashSet<PathBuf>) {
+    let mut found = Vec::new();
+    if collect_md_files(out_dir, &mut found).is_err() {
+        return;
+    }
+    for page in found {
+        if written.contains(&page) || page.parent() == Some(out_dir) {
+            continue;
+        }
+        let ours = std::fs::read_to_string(&page)
+            .is_ok_and(|text| text.starts_with("---\n") && text.contains(OKF_PAGE_MARK));
+        if ours {
+            let _ = std::fs::remove_file(&page);
+        }
+    }
 }
 
 /// Max stem length for concept filenames (Windows component limit is 255).
@@ -311,10 +407,9 @@ fn sanitize(s: &str) -> String {
     out
 }
 
+/// Eight hex digits of a fixed hash, so file names stay the same across builds.
 fn short_hash(s: &str) -> String {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    s.hash(&mut hasher);
-    format!("{:08x}", hasher.finish() as u32)
+    ax_utils::stable_node_id(s, "")[..8].to_string()
 }
 
 fn is_windows_reserved_stem(stem: &str) -> bool {
@@ -349,6 +444,7 @@ fn is_windows_reserved_stem(stem: &str) -> bool {
 fn render_concept(
     n: &Node,
     by_id: &HashMap<&str, &Node>,
+    pages: &HashMap<&str, PathBuf>,
     calls: Option<&Vec<&str>>,
     called_by: Option<&Vec<&str>>,
 ) -> String {
@@ -365,7 +461,7 @@ fn render_concept(
     ));
     out.push_str("generated:\n");
     out.push_str(&format!("  by: ax/{}\n", env!("CARGO_PKG_VERSION")));
-    out.push_str("  format: Open Knowledge Format (OKF)\n");
+    out.push_str(OKF_PAGE_MARK);
 
     let call_ids = unique_sorted_ids(calls);
     let caller_ids = unique_sorted_ids(called_by);
@@ -391,10 +487,10 @@ fn render_concept(
         out.push_str(&format!("`{sig}`\n\n"));
     }
     out.push_str("## Calls\n\n");
-    append_link_list(&mut out, calls, by_id);
+    append_link_list(&mut out, calls, by_id, pages);
     out.push('\n');
     out.push_str("## Called by\n\n");
-    append_link_list(&mut out, called_by, by_id);
+    append_link_list(&mut out, called_by, by_id, pages);
     out.push('\n');
     out
 }
@@ -409,21 +505,40 @@ fn unique_sorted_ids(ids: Option<&Vec<&str>>) -> Vec<String> {
     v
 }
 
-fn append_link_list(out: &mut String, ids: Option<&Vec<&str>>, by_id: &HashMap<&str, &Node>) {
+/// One link per related symbol, to the page `page_paths` gave it. The
+/// target is wrapped in `<...>` so `(`, `)` or spaces in it cannot end the
+/// link early, and `[`, `]` in the text are escaped. A symbol without a page
+/// (filtered out or over the limit) is listed as plain text.
+fn append_link_list(
+    out: &mut String,
+    ids: Option<&Vec<&str>>,
+    by_id: &HashMap<&str, &Node>,
+    pages: &HashMap<&str, PathBuf>,
+) {
     match ids {
         Some(ids) if !ids.is_empty() => {
-            let mut names: Vec<(&str, &str)> = ids
+            let mut rows: Vec<(&str, &str)> = ids
                 .iter()
                 .filter_map(|id| {
                     by_id
                         .get(id)
-                        .map(|n| (n.qualified_name.as_str(), n.kind.as_str()))
+                        .map(|n| (n.qualified_name.as_str(), n.id.as_str()))
                 })
                 .collect();
-            names.sort_by(|a, b| a.0.cmp(b.0));
-            names.dedup_by(|a, b| a.0 == b.0);
-            for (name, kind) in names {
-                out.push_str(&format!("- [{name}](../{kind}/{}.md)\n", sanitize(name)));
+            rows.sort();
+            rows.dedup();
+            for (name, id) in rows {
+                let text = name
+                    .replace('\\', "\\\\")
+                    .replace('[', "\\[")
+                    .replace(']', "\\]");
+                match pages.get(id) {
+                    Some(page) => {
+                        let target = page.to_string_lossy().replace('\\', "/");
+                        out.push_str(&format!("- [{text}](<../{target}>)\n"));
+                    }
+                    None => out.push_str(&format!("- {text}\n")),
+                }
             }
         }
         _ => out.push_str("_none_\n"),
@@ -525,16 +640,21 @@ pub fn validate_okf_bundle(out_dir: &Path) -> Result<OkfValidateReport, String> 
     Ok(report)
 }
 
+/// Markdown files under `dir`. Symlinks are skipped, never followed: the
+/// stale-page cleanup deletes what this returns, so a linked folder must
+/// not reach outside `dir`, and a link loop must not recurse forever.
 fn collect_md_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
             collect_md_files(&path, out)?;
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        } else if kind.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("md"))
         {
             out.push(path);
         }
@@ -542,23 +662,26 @@ fn collect_md_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
+/// Link targets in `content`: `](<target>)` (which may hold `)`) and
+/// plain `](target)`.
 fn extract_md_links(content: &str) -> Vec<String> {
     let mut links = Vec::new();
-    let bytes = content.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'[' {
-            if let Some(close) = content[i..].find("](") {
-                let start = i + close + 2;
-                if let Some(end_rel) = content[start..].find(')') {
-                    let target = &content[start..start + end_rel];
-                    links.push(target.to_string());
-                    i = start + end_rel + 1;
-                    continue;
-                }
+    let mut rest = content;
+    while let Some(at) = rest.find("](") {
+        let after = &rest[at + 2..];
+        let (target, used) = if let Some(inner) = after.strip_prefix('<') {
+            match inner.find(">)") {
+                Some(end) => (&inner[..end], end + 3),
+                None => break,
             }
-        }
-        i += 1;
+        } else {
+            match after.find(')') {
+                Some(end) => (&after[..end], end + 1),
+                None => break,
+            }
+        };
+        links.push(target.to_string());
+        rest = &after[used..];
     }
     links
 }
@@ -608,8 +731,9 @@ pub fn publish_okf_wiki(
         ));
     }
 
-    let wiki_local = cfg.wiki_local_abs(project_root);
-    let dest = wiki_local.join(&cfg.azdo_wiki.subdir);
+    let wiki_local = cfg.wiki_local_checked(project_root)?;
+    let dest = cfg.wiki_subdir_checked(&wiki_local)?;
+    check_remote(&cfg.azdo_wiki.remote)?;
 
     if opts.dry_run {
         let mut files_copied = 0usize;
@@ -625,22 +749,26 @@ pub fn publish_okf_wiki(
     }
 
     let wiki_action = sync_wiki_repo(&cfg.azdo_wiki.remote, &wiki_local)?;
+    // The clone now exists; check again so a link inside it cannot redirect
+    // the delete below.
+    let dest = cfg.wiki_subdir_checked(&wiki_local)?;
     if dest.exists() {
         std::fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
     }
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
     let files_copied = copy_dir_md(bundle_dir, &dest)?;
 
-    let status = Command::new("git")
+    let status = git()
         .current_dir(&wiki_local)
-        .args(["add", "-A", &cfg.azdo_wiki.subdir])
+        .args(["add", "-A", "--"])
+        .arg(dest.strip_prefix(&wiki_local).map_err(|e| e.to_string())?)
         .status()
         .map_err(|e| format!("git add failed: {e}"))?;
     if !status.success() {
         return Err("git add failed for OKF wiki publish".into());
     }
 
-    let diff = Command::new("git")
+    let diff = git()
         .current_dir(&wiki_local)
         .args(["diff", "--cached", "--quiet"])
         .status()
@@ -649,7 +777,7 @@ pub fn publish_okf_wiki(
 
     let mut committed = false;
     if has_changes {
-        let status = Command::new("git")
+        let status = git()
             .current_dir(&wiki_local)
             .args(["commit", "-m", &cfg.azdo_wiki.commit_message])
             .status()
@@ -662,7 +790,7 @@ pub fn publish_okf_wiki(
 
     let mut pushed = false;
     if committed && !opts.no_push {
-        let status = Command::new("git")
+        let status = git()
             .current_dir(&wiki_local)
             .args(["push"])
             .status()
@@ -686,13 +814,33 @@ pub fn publish_okf_wiki(
     })
 }
 
+/// `git` with credential prompts off, so a missing login fails instead of
+/// waiting for input that never comes.
+fn git() -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    cmd
+}
+
+/// The remote comes from the project's ax.json; a value that starts with `-`
+/// would be read by git as an option.
+fn check_remote(remote: &str) -> Result<(), String> {
+    if remote.trim_start().starts_with('-') {
+        return Err(format!(
+            "okf.azdoWiki.remote {remote:?} is not allowed: it must not start with '-'"
+        ));
+    }
+    Ok(())
+}
+
 fn sync_wiki_repo(remote: &str, local: &Path) -> Result<String, String> {
+    check_remote(remote)?;
     if !local.exists() {
         if let Some(parent) = local.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let status = Command::new("git")
-            .args(["clone", remote])
+        let status = git()
+            .args(["clone", "--", remote])
             .arg(local)
             .status()
             .map_err(|e| format!("git clone failed: {e}"))?;
@@ -701,7 +849,7 @@ fn sync_wiki_repo(remote: &str, local: &Path) -> Result<String, String> {
         }
         return Ok("cloned".into());
     }
-    let output = Command::new("git")
+    let output = git()
         .current_dir(local)
         .args(["pull", "--ff-only"])
         .output()
@@ -789,6 +937,40 @@ mod tests {
             return_type: None,
             updated_at: 0,
         }
+    }
+
+    #[test]
+    fn page_paths_never_share_a_page_when_a_hashed_name_is_already_taken() {
+        let first = sample_node("id-a", "foo", NodeKind::Function);
+        let dup = sample_node("id-b", "foo", NodeKind::Function);
+        // A symbol whose plain name equals the hashed name `dup` would get.
+        let generated = sample_node(
+            "id-c",
+            &format!("foo_{}", short_hash("id-b")),
+            NodeKind::Function,
+        );
+        let symbols = [&first, &generated, &dup];
+        let pages = page_paths(&symbols);
+        let unique: HashSet<String> = pages
+            .values()
+            .map(|p| p.to_string_lossy().to_lowercase())
+            .collect();
+        assert_eq!(unique.len(), 3, "{pages:?}");
+    }
+
+    #[test]
+    fn dot_ax_json_is_read_when_ax_json_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(".ax.json"), r#"{"okf":{"outDir":"kb"}}"#).unwrap();
+        assert_eq!(OkfConfig::load(tmp.path()).out_dir, "kb");
+    }
+
+    #[test]
+    fn dot_ax_json_is_read_when_ax_json_does_not_parse() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("ax.json"), "{ not json").unwrap();
+        std::fs::write(tmp.path().join(".ax.json"), r#"{"okf":{"outDir":"kb"}}"#).unwrap();
+        assert_eq!(OkfConfig::load(tmp.path()).out_dir, "kb");
     }
 
     #[test]
@@ -899,5 +1081,234 @@ mod tests {
         let name = pages[0].file_name().to_string_lossy().into_owned();
         assert!(name.ends_with(".md"));
         assert!(name.len() < 255);
+    }
+
+    fn git_ok(args: &[&str], dir: &Path) {
+        let st = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(st.status.success(), "git {args:?}: {st:?}");
+    }
+
+    /// A project whose wiki remote is a local bare repository, plus a bundle.
+    fn wiki_project(okf_wiki: &str) -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("proj");
+        std::fs::create_dir_all(root.join(".ax")).unwrap();
+        std::fs::write(root.join(".ax/ax.db"), "keep").unwrap();
+        let remote = tmp.path().join("remote.git");
+        std::fs::create_dir_all(&remote).unwrap();
+        git_ok(&["init", "--bare", "-q"], &remote);
+        let wiki = okf_wiki.replace("REMOTE", &remote.display().to_string().replace('\\', "/"));
+        std::fs::write(
+            root.join("ax.json"),
+            format!(r#"{{"okf":{{"azdoWiki":{wiki}}}}}"#),
+        )
+        .unwrap();
+        let bundle = root.join(".ax/knowledge");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("index.md"), "# ok\n").unwrap();
+        (tmp, root)
+    }
+
+    #[test]
+    fn publish_refuses_subdir_that_climbs_out_of_the_wiki_clone() {
+        for subdir in ["..", "../..", ".", "a/../..", ".git", "/etc"] {
+            let (_tmp, root) = wiki_project(&format!(
+                r#"{{"enabled":true,"remote":"REMOTE","subdir":"{subdir}"}}"#
+            ));
+            let opts = OkfPublishOptions {
+                dry_run: false,
+                no_push: true,
+            };
+            let res = publish_okf_wiki(&root, &root.join(".ax/knowledge"), &opts);
+            assert!(res.is_err(), "subdir {subdir:?} must be refused");
+            assert!(
+                root.join(".ax/ax.db").is_file(),
+                "subdir {subdir:?} deleted .ax"
+            );
+        }
+    }
+
+    #[test]
+    fn publish_refuses_local_clone_outside_the_project() {
+        let (tmp, root) =
+            wiki_project(r#"{"enabled":true,"remote":"REMOTE","local":"../outside"}"#);
+        let opts = OkfPublishOptions {
+            dry_run: false,
+            no_push: true,
+        };
+        assert!(publish_okf_wiki(&root, &root.join(".ax/knowledge"), &opts).is_err());
+        assert!(!tmp.path().join("outside").exists());
+    }
+
+    #[test]
+    fn export_refuses_out_dir_outside_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("ax.json"), r#"{"okf":{"outDir":"../escaped"}}"#).unwrap();
+        let n = sample_node("fn:a", "a", NodeKind::Function);
+        assert!(export_okf_bundle(&root, &[n], &[], &OkfExportOptions::default()).is_err());
+        assert!(!tmp.path().join("escaped").exists());
+    }
+
+    #[test]
+    fn out_dir_checked_refuses_absolute_and_parent_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        for bad in ["/abs/okf", "../x", "a/../../x"] {
+            let body = serde_json::json!({ "okf": { "outDir": bad } }).to_string();
+            std::fs::write(root.join("ax.json"), body).unwrap();
+            let cfg = OkfConfig::load(&root);
+            assert!(cfg.out_dir_checked(&root).is_err(), "{bad} was accepted");
+        }
+        std::fs::write(root.join("ax.json"), r#"{"okf":{"outDir":"docs/okf"}}"#).unwrap();
+        let cfg = OkfConfig::load(&root);
+        assert_eq!(cfg.out_dir_checked(&root).unwrap(), root.join("docs/okf"));
+    }
+
+    #[test]
+    fn publish_refuses_remote_that_looks_like_a_git_option() {
+        let (tmp, root) = wiki_project(
+            r#"{"enabled":true,"remote":"--upload-pack=touch pwned","local":".ax/wiki"}"#,
+        );
+        let opts = OkfPublishOptions {
+            dry_run: false,
+            no_push: true,
+        };
+        let err = publish_okf_wiki(&root, &root.join(".ax/knowledge"), &opts).unwrap_err();
+        assert!(err.contains("must not start with '-'"), "{err}");
+        assert!(!root.join(".ax/wiki").exists());
+        assert!(!tmp.path().join("pwned").exists());
+    }
+
+    #[test]
+    fn publish_clones_a_valid_remote_into_the_configured_subdir() {
+        let (_tmp, root) =
+            wiki_project(r#"{"enabled":true,"remote":"REMOTE","subdir":"docs/okf"}"#);
+        let opts = OkfPublishOptions {
+            dry_run: false,
+            no_push: true,
+        };
+        // The commit may fail without a git identity; the copy happens first.
+        let _ = publish_okf_wiki(&root, &root.join(".ax/knowledge"), &opts);
+        assert!(root.join(".ax/wiki-okf/docs/okf/index.md").is_file());
+        assert!(root.join(".ax/wiki-okf/.git").is_dir());
+        assert!(root.join(".ax/ax.db").is_file());
+    }
+
+    fn enabled_project() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("ax.json"),
+            r#"{"okf":{"outDir":"knowledge","enabled":true}}"#,
+        )
+        .unwrap();
+        tmp
+    }
+
+    fn calls(source: &str, target: &str) -> Edge {
+        Edge {
+            source: source.into(),
+            target: target.into(),
+            kind: EdgeKind::Calls,
+            metadata: None,
+            line: None,
+            column: None,
+            provenance: None,
+            confidence: None,
+        }
+    }
+
+    #[test]
+    fn same_named_symbols_get_their_own_pages_and_links() {
+        let tmp = enabled_project();
+        let a = sample_node("fn:a", "new", NodeKind::Function);
+        let b = sample_node("fn:b", "new", NodeKind::Function);
+        let mut c = sample_node("fn:c", "Run", NodeKind::Function);
+        let mut d = sample_node("fn:d", "run", NodeKind::Function);
+        c.qualified_name = "demo::Run".into();
+        d.qualified_name = "demo::run".into();
+        let caller = sample_node("fn:caller", "caller", NodeKind::Function);
+        let nodes = vec![a, b, c, d, caller];
+        let edges = vec![calls("fn:caller", "fn:a"), calls("fn:caller", "fn:b")];
+        let report =
+            export_okf_bundle(tmp.path(), &nodes, &edges, &OkfExportOptions::default()).unwrap();
+        assert_eq!(report.exported, 5);
+        let v = validate_okf_bundle(&report.out_dir).unwrap();
+        assert_eq!(v.pages, 5, "every exported symbol needs its own page");
+        assert!(v.ok, "dangling={:?}", v.dangling_links);
+        let caller_page =
+            std::fs::read_to_string(report.out_dir.join("function").join("demo__caller.md"))
+                .unwrap();
+        assert_eq!(caller_page.matches("](").count(), 2, "{caller_page}");
+    }
+
+    #[test]
+    fn a_new_export_removes_pages_of_deleted_symbols_only() {
+        let tmp = enabled_project();
+        let a = sample_node("fn:a", "alpha", NodeKind::Function);
+        let b = sample_node("fn:b", "beta", NodeKind::Function);
+        let report = export_okf_bundle(
+            tmp.path(),
+            &[a.clone(), b],
+            &[],
+            &OkfExportOptions::default(),
+        )
+        .unwrap();
+        let mine = report.out_dir.join("function").join("notes.md");
+        std::fs::write(&mine, "my own notes\n").unwrap();
+        let report =
+            export_okf_bundle(tmp.path(), &[a], &[], &OkfExportOptions::default()).unwrap();
+        let v = validate_okf_bundle(&report.out_dir).unwrap();
+        assert!(!report
+            .out_dir
+            .join("function")
+            .join("demo__beta.md")
+            .exists());
+        assert!(mine.exists(), "a file ax did not write must stay");
+        assert_eq!(v.pages, 2);
+    }
+
+    #[test]
+    fn links_survive_parentheses_and_brackets_in_names() {
+        let tmp = enabled_project();
+        let mut route = sample_node("route:shop", "page", NodeKind::Route);
+        route.qualified_name = "app/(shop)/page [id]".into();
+        let caller = sample_node("fn:caller", "caller", NodeKind::Function);
+        let report = export_okf_bundle(
+            tmp.path(),
+            &[route, caller],
+            &[calls("fn:caller", "route:shop")],
+            &OkfExportOptions::default(),
+        )
+        .unwrap();
+        let v = validate_okf_bundle(&report.out_dir).unwrap();
+        assert!(v.ok, "dangling={:?}", v.dangling_links);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_page_cleanup_never_follows_a_symlinked_folder() {
+        let outside = tempfile::tempdir().unwrap();
+        let page = format!("---\n{OKF_PAGE_MARK}---\nold\n");
+        let foreign = outside.path().join("concepts").join("x.md");
+        std::fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+        std::fs::write(&foreign, &page).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let out_dir = out.path().to_path_buf();
+        std::os::unix::fs::symlink(outside.path(), out_dir.join("linked")).unwrap();
+        // A loop back to the output folder must not recurse forever.
+        std::os::unix::fs::symlink(&out_dir, out_dir.join("loop")).unwrap();
+        let stale = out_dir.join("concepts").join("gone.md");
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, &page).unwrap();
+        remove_stale_pages(&out_dir, &HashSet::new());
+        assert!(foreign.exists(), "deleted a page outside the output folder");
+        assert!(!stale.exists(), "a stale page inside the folder stays");
     }
 }

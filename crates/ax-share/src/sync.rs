@@ -8,7 +8,7 @@ use sqlx::SqlitePool;
 
 use crate::config::{load_share_config, ShareConfig, ShareProvider};
 use crate::paths::share_cache_dir;
-use crate::providers::{github, gitlab_api, onedrive};
+use crate::providers::{self, cancel, github, gitlab_api, onedrive};
 use crate::status::{now_secs, save_status, ShareSyncStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +28,15 @@ pub async fn run_sync(
     pool: &SqlitePool,
     direction: SyncDirection,
 ) -> Result<SyncRunResult, String> {
-    let config = load_share_config(project_root);
+    // The credential store can block (a macOS Keychain access prompt, a
+    // slow Secret Service over D-Bus), so it is read off the runtime thread.
+    let config = {
+        let root = project_root.to_path_buf();
+        tokio::task::spawn_blocking(move || load_share_config(&root))
+            .await
+            .map_err(|e| format!("load share config: {e}"))?
+    };
+    require_readable_token(&config)?;
     let mut status = ShareSyncStatus {
         provider: Some(config.provider.as_str().to_string()),
         ..Default::default()
@@ -36,10 +44,9 @@ pub async fn run_sync(
 
     let cache = share_cache_dir();
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-    let work = cache.join("work");
-    if work.exists() {
-        std::fs::remove_dir_all(&work).ok();
-    }
+    sweep_stale_scratch(&cache, STALE_RUN_AGE);
+    let run = RunDir::new(&cache)?;
+    let work = run.path().join("work");
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
 
     let (require_review, force) = config.import_mode.import_flags();
@@ -52,7 +59,11 @@ pub async fn run_sync(
                     .map_err(|e| e.to_string())?
             }
             ShareProvider::Github => {
-                github::pull_github(&config.github, &work).map_err(|e| e.to_string())?
+                // Several git commands of up to GIT_TIMEOUT each: run them
+                // off the runtime thread.
+                let github = config.github.clone();
+                let work = work.clone();
+                providers::run_blocking(move || github::pull_github(&github, &work)).await?
             }
             ShareProvider::Onedrive => onedrive::pull_onedrive(&config.onedrive, &work)
                 .await
@@ -92,7 +103,7 @@ pub async fn run_sync(
     }
 
     if matches!(direction, SyncDirection::Push | SyncDirection::Both) {
-        push_to_remote(project_root, pool, &config).await?;
+        push_to_remote(project_root, pool, &config, run.path()).await?;
     }
 
     status.last_sync_at = Some(now_secs());
@@ -105,11 +116,9 @@ async fn push_to_remote(
     project_root: &Path,
     pool: &SqlitePool,
     config: &ShareConfig,
+    run_dir: &Path,
 ) -> Result<(), String> {
-    let cache = share_cache_dir().join("push");
-    if cache.exists() {
-        std::fs::remove_dir_all(&cache).ok();
-    }
+    let cache = run_dir.join("push");
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
 
     let pack_out = cache.join("policy").join("shared");
@@ -138,16 +147,39 @@ async fn push_to_remote(
             gitlab_api::push_gitlab_api(&config.github, &pack_out, memory_path.as_deref()).await?;
         }
         ShareProvider::Github => {
-            github::push_github(&config.github, &pack_out, memory_path.as_deref())?;
+            let github = config.github.clone();
+            let run_dir = run_dir.to_path_buf();
+            providers::run_blocking(move || {
+                github::push_github(&github, &pack_out, memory_path.as_deref(), &run_dir)
+            })
+            .await?;
         }
     }
     Ok(())
 }
 
-/// The share config as shown to API clients: `github.hasToken` tells whether
-/// a git API token is stored; the token itself is never included.
+/// Fails a git sync while the credential store refuses to read the API token:
+/// running without it would switch the transport to plain git.
+fn require_readable_token(config: &ShareConfig) -> Result<(), String> {
+    if config.provider == ShareProvider::Github && config.github.token_unreadable {
+        return Err(
+            "Cannot read the git API token from the OS credential store; unlock it and try again"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// The share config as shown to API clients: `github.tokenSet` tells whether
+/// a git API token is stored; the token itself is never included. Read-only,
+/// but it reads the credential store, which can block: async callers run it
+/// on a blocking thread.
 pub fn share_config_for_api(project_root: &Path) -> ShareConfig {
-    let mut config = load_share_config(project_root);
+    redacted_for_api(load_share_config(project_root))
+}
+
+/// `config` without its token, for API clients.
+pub fn redacted_for_api(mut config: ShareConfig) -> ShareConfig {
     config.github.token.clear();
     config
 }
@@ -229,5 +261,180 @@ mod provenance_tests {
             share_origin(&config),
             "OneDrive policy share configured remote"
         );
+    }
+}
+
+/// Runs `work` (a share sync) until `cancel` completes first. On cancel the
+/// git commands the sync started, and their helpers, are stopped, the sync
+/// is dropped (its scratch directory with it), and an error is returned.
+/// git runs in its own process group, so a terminal's Ctrl+C does not stop
+/// it by itself: the CLI passes Ctrl+C as `cancel`.
+pub async fn until_cancelled<T>(
+    work: impl std::future::Future<Output = Result<T, String>>,
+    cancel: impl std::future::Future<Output = ()>,
+) -> Result<T, String> {
+    let scope = cancel::new_scope();
+    // A blocking thread of the sync can outlive this call; it holds the
+    // scope too, so the cancel stays in force until that thread is done.
+    let _hold = cancel::hold(scope);
+    let work = cancel::scoped(scope, work);
+    tokio::pin!(work);
+    tokio::select! {
+        result = &mut work => result,
+        () = cancel => {
+            cancel::cancel(scope);
+            Err("share sync cancelled; git was stopped and nothing more was sent".into())
+        }
+    }
+}
+
+/// Scratch directories older than this are left over from a sync that was
+/// killed or crashed; no live run takes this long (each git command stops
+/// after GIT_TIMEOUT).
+const STALE_RUN_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Removes what earlier syncs left in `cache`: `run-*` directories older
+/// than `max_age`, and the fixed `work`, `push` and `push-git` directories
+/// of older ax versions. Best effort: a failure only leaves files behind.
+fn sweep_stale_scratch(cache: &Path, max_age: std::time::Duration) {
+    for legacy in ["work", "push", "push-git"] {
+        let dir = cache.join(legacy);
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(cache) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("run-") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > max_age);
+        if meta.is_dir() && old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// A scratch directory for one sync run (`<cache>/run-XXXXXX`), removed when
+/// dropped. Each run gets its own, so syncs of different projects, or of one
+/// project from two processes, never delete each other's files.
+pub(crate) struct RunDir {
+    dir: tempfile::TempDir,
+}
+
+impl RunDir {
+    pub(crate) fn new(cache: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(cache).map_err(|e| e.to_string())?;
+        let dir = tempfile::Builder::new()
+            .prefix("run-")
+            .tempdir_in(cache)
+            .map_err(|e| format!("create share scratch directory: {e}"))?;
+        Ok(Self { dir })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+#[cfg(test)]
+mod run_dir_tests {
+    use super::*;
+
+    /// Two syncs (two projects, or two processes) running at once must not
+    /// share, wipe or delete each other's scratch files.
+    #[test]
+    fn concurrent_runs_get_their_own_scratch_directories() {
+        let cache = tempfile::tempdir().unwrap();
+        let one = RunDir::new(cache.path()).unwrap();
+        std::fs::write(one.path().join("pulled.txt"), "one").unwrap();
+        let two = RunDir::new(cache.path()).unwrap();
+        assert_ne!(one.path(), two.path());
+        assert!(
+            one.path().join("pulled.txt").is_file(),
+            "run two wiped run one"
+        );
+        let gone = two.path().to_path_buf();
+        drop(two);
+        assert!(!gone.exists(), "a finished run leaves its scratch behind");
+        assert!(one.path().join("pulled.txt").is_file());
+    }
+
+    /// A run that was killed leaves its `run-*` directory; older ax versions
+    /// left fixed `work`, `push` and `push-git` directories. The next sync
+    /// removes them, but never a run that may still be going.
+    #[test]
+    fn a_sync_sweeps_scratch_left_by_killed_runs_and_older_versions() {
+        let cache = tempfile::tempdir().unwrap();
+        let old_run = cache.path().join("run-old123");
+        std::fs::create_dir_all(old_run.join("push-git/clone")).unwrap();
+        let two_days_ago =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+        // Windows opens a directory only with FILE_FLAG_BACKUP_SEMANTICS, and setting its
+        // time needs FILE_WRITE_ATTRIBUTES; a plain File::open is "Access is denied".
+        #[cfg(windows)]
+        let dir = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .access_mode(0x0100) // FILE_WRITE_ATTRIBUTES
+                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+                .open(&old_run)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let dir = std::fs::File::open(&old_run).unwrap();
+        dir.set_modified(two_days_ago).unwrap();
+        let live = RunDir::new(cache.path()).unwrap();
+        std::fs::write(live.path().join("pulled.txt"), "live").unwrap();
+        for legacy in ["work", "push", "push-git"] {
+            std::fs::create_dir_all(cache.path().join(legacy).join("x")).unwrap();
+        }
+        let unrelated = cache.path().join("keep-me");
+        std::fs::create_dir_all(&unrelated).unwrap();
+
+        sweep_stale_scratch(cache.path(), STALE_RUN_AGE);
+
+        assert!(!old_run.exists(), "a killed run's scratch was kept");
+        for legacy in ["work", "push", "push-git"] {
+            assert!(!cache.path().join(legacy).exists(), "{legacy} was kept");
+        }
+        assert!(
+            live.path().join("pulled.txt").is_file(),
+            "a live run was swept"
+        );
+        assert!(unrelated.is_dir());
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+
+    #[test]
+    fn a_git_sync_fails_while_the_token_cannot_be_read() {
+        let mut config = ShareConfig {
+            provider: ShareProvider::Github,
+            ..Default::default()
+        };
+        assert!(require_readable_token(&config).is_ok());
+        config.github.token_unreadable = true;
+        let err = require_readable_token(&config).expect_err("must not sync without the token");
+        assert!(
+            err.contains("credential store"),
+            "the error does not name the credential store"
+        );
+        // OneDrive does not use the git token.
+        config.provider = ShareProvider::Onedrive;
+        assert!(require_readable_token(&config).is_ok());
     }
 }

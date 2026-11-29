@@ -35,12 +35,22 @@ pub fn run(path: Option<String>, port: u16, bind: String) -> Result<(), String> 
     eprintln!("ax desktop  starting embedded ax-web on {base_url}");
     eprintln!("  Graph + policy: {}", root.display());
 
-    let server = EmbeddedServer::start(root.clone(), port, bind)
-        .map(Arc::new)
+    let (server, failure) = EmbeddedServer::start(root.clone(), port, bind)
         .map_err(|e| format!("failed to start embedded server: {e}"))?;
+    let server = Arc::new(server);
 
-    // Give the listener a moment to bind before the first UI fetch.
-    std::thread::sleep(std::time::Duration::from_millis(350));
+    // Wait until our own server answers for this project before the first UI
+    // fetch, instead of a fixed pause that may be too short (or end up
+    // talking to another process on the port).
+    let probe =
+        api::ApiClient::with_request_timeout(base_url.clone(), std::time::Duration::from_secs(2));
+    server::wait_until_ready(
+        &failure,
+        || serves_root(&probe, &root),
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_millis(100),
+    )
+    .map_err(|e| format!("failed to start embedded server on {base_url}: {e}"))?;
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -66,6 +76,16 @@ pub fn run(path: Option<String>, port: u16, bind: String) -> Result<(), String> 
         }),
     )
     .map_err(|e| e.to_string())
+}
+
+/// True when the server at `client` answers and serves `root`.
+fn serves_root(client: &api::ApiClient, root: &Path) -> bool {
+    match client.mcp_trace_path() {
+        // An older server does not report its root; answering is enough.
+        Ok(info) if info.project_root.is_empty() => true,
+        Ok(info) => canonicalize_path(Path::new(&info.project_root)) == canonicalize_path(root),
+        Err(_) => false,
+    }
 }
 
 fn resolve_root(path: Option<String>) -> PathBuf {

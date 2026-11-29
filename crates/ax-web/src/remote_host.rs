@@ -6,8 +6,8 @@ use ax_mcp::{
         oauth::OAuthStore,
         publications, RemoteConfig,
     },
-    replication_credentials::{self, Credentials},
 };
+use ax_replication_setup::credentials::{self as replication_credentials, Credentials};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -267,6 +267,7 @@ pub(crate) async fn setup(
                 built_in: true,
                 issuer: format!("{origin}/oauth"),
                 jwks_uri: format!("{origin}/oauth/jwks"),
+                clock_skew_seconds: ax_mcp::remote::config::DEFAULT_CLOCK_SKEW_SECONDS,
             },
             projects: vec![Project {
                 id: format!("project_{}", &workspace[..24]),
@@ -277,6 +278,7 @@ pub(crate) async fn setup(
             }],
             api_keys: vec![],
             allowed_origins: vec![],
+            client_address_header: None,
         }
     };
     let port = free_port().await?;

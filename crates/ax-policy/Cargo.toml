@@ -1,12 +1,13 @@
 [package]
 name = "ax-policy"
-version = "10.1.2"
+version = "10.1.4"
 edition = "2021"
 
 [dependencies]
 ax-db = { workspace = true }
 ax-memory = { workspace = true }
 ax-utils = { workspace = true }
+fs2 = { workspace = true }
 sqlx = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

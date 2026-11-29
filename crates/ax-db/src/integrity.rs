@@ -428,16 +428,12 @@ pub async fn run_quick_check(db_path: &Path, force: bool) -> Result<(), String> 
     .await;
     if report.ok {
         clear_incident(db_path);
-    } else if report
-        .findings
-        .iter()
-        .any(|item| item.code == "writers_active")
-        || report.findings.iter().all(|item| is_transient(&item.code))
-    {
-        // Another process is writing, or only the WAL still holds frames
-        // (normal while any connection is open; PASSIVE checkpoints never
-        // shrink the file). Neither is damage: recording an incident here
-        // switched the watcher off until `ax db repair`. Check again next time.
+    } else if worth_checking_again(&report.findings) {
+        // Another process is writing, only the WAL still holds frames (normal
+        // while any connection is open; PASSIVE checkpoints never shrink the
+        // file), or the check could not read the file this time. None is
+        // damage: recording an incident here switched the watcher off until
+        // `ax db repair`. Check again next time.
         return Ok(());
     } else if report
         .findings
@@ -446,7 +442,7 @@ pub async fn run_quick_check(db_path: &Path, force: bool) -> Result<(), String> 
         && !report
             .findings
             .iter()
-            .any(|item| item.code == "not_a_database")
+            .any(|item| needs_manual_repair(&item.code))
     {
         repair_rebuildable_indexes(db_path).await?;
     } else {
@@ -456,8 +452,10 @@ pub async fn run_quick_check(db_path: &Path, force: bool) -> Result<(), String> 
     Ok(())
 }
 
+/// Derived data the unattended check may rebuild in place. `integrity` is
+/// not here: a damaged file is only rewritten by `ax db repair`, which takes
+/// a backup first.
 const REBUILDABLE: &[&str] = &[
-    "integrity",
     "missing_index",
     "fts",
     "orphan_cues",
@@ -469,13 +467,34 @@ pub fn is_rebuildable(code: &str) -> bool {
     REBUILDABLE.contains(&code)
 }
 
+/// Findings that stop the unattended check from writing anything: the file
+/// is damaged or unreadable, so the next step is `ax db repair`.
+fn needs_manual_repair(code: &str) -> bool {
+    matches!(code, "integrity" | "not_a_database" | "io")
+}
+
+/// True when the unattended check should neither repair nor record an
+/// incident, only run again next time: a writer held the lock, every finding
+/// is transient, or the check hit an I/O error or timeout (`io`) and found no
+/// damage. `io` stays in [`needs_manual_repair`], so the check never rewrites
+/// a file it could not read.
+fn worth_checking_again(findings: &[Finding]) -> bool {
+    let damaged = findings
+        .iter()
+        .any(|item| matches!(item.code.as_str(), "integrity" | "not_a_database"));
+    findings.iter().any(|item| item.code == "writers_active")
+        || findings.iter().all(|item| is_transient(&item.code))
+        || (!damaged && findings.iter().any(|item| item.code == "io"))
+}
+
 /// Findings that describe a busy or not yet checkpointed database, not damage.
 pub fn is_transient(code: &str) -> bool {
     matches!(code, "wal_uncheckpointed" | "writers_active")
 }
 
 /// Rebuilds derived indexes only. Memories, edges, file contents, and unresolved
-/// refs stay for `ax db repair`. This path does not copy a backup.
+/// refs stay for `ax db repair`. This path does not copy a backup, so it does
+/// nothing when the file itself is damaged or could not be read.
 pub async fn repair_rebuildable_indexes(path: &Path) -> Result<Vec<String>, String> {
     if !path.is_file() {
         return Ok(Vec::new());
@@ -489,7 +508,7 @@ pub async fn repair_rebuildable_indexes(path: &Path) -> Result<Vec<String>, Stri
     )
     .await;
     if before.findings.iter().any(|item| {
-        item.code == "not_a_database" || item.code == "writers_active" || item.code == "missing"
+        needs_manual_repair(&item.code) || item.code == "writers_active" || item.code == "missing"
     }) {
         return Ok(Vec::new());
     }
@@ -731,7 +750,12 @@ async fn collect(pool: &SqlitePool, options: &CheckOptions, include_fts: bool) -
         Err(err) if is_locked(&err) => findings.push(finding("writers_active", "", err)),
         Ok(rows) if rows.len() == 1 && rows[0] == "ok" => {}
         Ok(rows) => findings.push(finding("integrity", "", truncate(&rows.join("; ")))),
-        Err(err) => findings.push(finding("integrity", "", err)),
+        // A malformed image is damage; any other failure (I/O, timeout) says
+        // nothing about the file's contents.
+        Err(err) if err.to_lowercase().contains("malformed") => {
+            findings.push(finding("integrity", "", err))
+        }
+        Err(err) => findings.push(finding("io", "", err)),
     }
     match count(pool, "SELECT COUNT(*) FROM pragma_foreign_key_check").await {
         Ok(0) => {}
@@ -830,14 +854,14 @@ fn step_finding(err: String) -> Finding {
     }
 }
 
-async fn pragma_rows(pool: &SqlitePool, sql: &str) -> Result<Vec<String>, String> {
+async fn pragma_rows(pool: &SqlitePool, sql: &'static str) -> Result<Vec<String>, String> {
     sqlx::query_scalar::<_, String>(sql)
         .fetch_all(pool)
         .await
         .map_err(|err| err.to_string())
 }
 
-async fn count(pool: &SqlitePool, sql: &str) -> Result<i64, String> {
+async fn count(pool: &SqlitePool, sql: &'static str) -> Result<i64, String> {
     sqlx::query_scalar::<_, i64>(sql)
         .fetch_one(pool)
         .await
@@ -884,8 +908,9 @@ async fn push_fts(pool: &SqlitePool, findings: &mut Vec<Finding>) -> Result<(), 
     for name in names {
         // rank 1 compares the index with the content table. Without it, a deleted
         // index row is invisible to the check.
+        // Safe: `fts_tables` keeps only `safe_ident` names ([A-Za-z0-9_]).
         let sql = format!("INSERT INTO \"{name}\"(\"{name}\", rank) VALUES ('integrity-check', 1)");
-        if let Err(err) = sqlx::query(&sql).execute(pool).await {
+        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await {
             let detail = err.to_string();
             if is_locked(&detail) {
                 findings.push(finding("writers_active", &name, detail));
@@ -1057,16 +1082,16 @@ async fn push_embedding_dimension(
     if column == 0 {
         return Ok(());
     }
-    let n = count(
-        pool,
-        &format!(
-            "SELECT COUNT(*) FROM memories
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM memories
              WHERE embedding IS NOT NULL
                AND length(embedding) > 0
-               AND length(embedding) != {EMBED_BYTES}"
-        ),
+               AND length(embedding) != ?1",
     )
-    .await?;
+    .bind(EMBED_BYTES)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| err.to_string())?;
     if n > 0 {
         findings.push(finding(
             "embedding_dimension",
@@ -1173,7 +1198,7 @@ async fn apply(
                 .iter()
                 .find(|(name, _, _)| *name == finding.subject)
             {
-                sqlx::query(sql)
+                sqlx::query(*sql)
                     .execute(pool)
                     .await
                     .map_err(|err| err.to_string())?;
@@ -1182,8 +1207,9 @@ async fn apply(
         }
         if finding.code == "fts" && safe_ident(&finding.subject) {
             let name = &finding.subject;
+            // Safe: guarded by `safe_ident` above.
             let sql = format!("INSERT INTO \"{name}\"(\"{name}\") VALUES ('rebuild')");
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .execute(pool)
                 .await
                 .map_err(|err| err.to_string())?;
@@ -1261,18 +1287,49 @@ async fn apply(
     Ok(())
 }
 
+/// How many repair backups `.ax/backups/db` keeps; each is a full copy of
+/// the database, so older ones are deleted after a new one is written.
+pub const KEPT_BACKUPS: usize = 5;
+
 async fn backup_database(path: &Path, backup_dir: &Path) -> Result<PathBuf, String> {
-    match vacuum_into(path, backup_dir).await {
-        Ok(dest) => Ok(dest),
-        Err(_) => copy_bytes(path, backup_dir),
+    let dest = match vacuum_into(path, backup_dir).await {
+        Ok(dest) => dest,
+        Err(_) => copy_bytes(path, backup_dir)?,
+    };
+    prune_backups(backup_dir, KEPT_BACKUPS);
+    Ok(dest)
+}
+
+/// Delete all but the newest `keep` backups (`ax-<nanos>-<seq>.db`) and
+/// their `-wal`, `-shm` and `.blake3` files. Other files are left alone.
+fn prune_backups(backup_dir: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(backup_dir) else {
+        return;
+    };
+    let mut backups: Vec<((u128, u64), PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let stem = name.strip_prefix("ax-")?.strip_suffix(".db")?;
+            let (nanos, seq) = stem.split_once('-')?;
+            Some(((nanos.parse().ok()?, seq.parse().ok()?), e.path()))
+        })
+        .collect();
+    backups.sort_by_key(|b| std::cmp::Reverse(b.0));
+    for (_, db) in backups.into_iter().skip(keep) {
+        for suffix in ["-wal", "-shm", ".blake3"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+        }
+        let _ = std::fs::remove_file(&db);
     }
 }
 
 async fn vacuum_into(path: &Path, backup_dir: &Path) -> Result<PathBuf, String> {
     let dest = backup_destination(backup_dir)?;
-    let quoted = dest.display().to_string().replace('\'', "''");
+    let target = dest.display().to_string();
     let pool = open_pool(path, true).await.map_err(|err| err.detail)?;
-    let written = sqlx::query(&format!("VACUUM INTO '{quoted}'"))
+    let written = sqlx::query("VACUUM INTO ?1")
+        .bind(target)
         .execute(&pool)
         .await;
     pool.close().await;
@@ -1318,9 +1375,13 @@ fn backup_destination(backup_dir: &Path) -> Result<PathBuf, String> {
     Ok(backup_dir.join(format!("ax-{nanos}-{seq}.db")))
 }
 
+/// Write `<dest>.blake3`, hashing the file as a stream so a multi-GB
+/// database is never held in memory.
 fn write_blake3(dest: &Path) -> Result<(), String> {
-    let bytes = std::fs::read(dest).map_err(|err| err.to_string())?;
-    let hash = blake3::hash(&bytes);
+    let mut file = std::fs::File::open(dest).map_err(|err| err.to_string())?;
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut file, &mut hasher).map_err(|err| err.to_string())?;
+    let hash = hasher.finalize();
     let sidecar = PathBuf::from(format!("{}.blake3", dest.display()));
     std::fs::write(&sidecar, hash.to_hex().as_bytes()).map_err(|err| err.to_string())
 }
@@ -1341,10 +1402,7 @@ fn copy_bytes(source: &Path, backup_dir: &Path) -> Result<PathBuf, String> {
             std::fs::copy(&from, &to).map_err(|err| err.to_string())?;
         }
     }
-    let bytes = std::fs::read(&dest).map_err(|err| err.to_string())?;
-    let hash = blake3::hash(&bytes);
-    let sidecar = PathBuf::from(format!("{}.blake3", dest.display()));
-    std::fs::write(&sidecar, hash.to_hex().as_bytes()).map_err(|err| err.to_string())?;
+    write_blake3(&dest)?;
     Ok(dest)
 }
 
@@ -1370,5 +1428,85 @@ fn truncate(text: &str) -> String {
         text.to_string()
     } else {
         format!("{}…", &text[..500])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn findings(codes: &[&str]) -> Vec<Finding> {
+        codes.iter().map(|code| finding(code, "", "x")).collect()
+    }
+
+    #[test]
+    fn an_io_failure_is_checked_again_not_recorded() {
+        assert!(worth_checking_again(&findings(&["io"])));
+        assert!(worth_checking_again(&findings(&["io", "missing_index"])));
+        assert!(worth_checking_again(&findings(&[
+            "wal_uncheckpointed",
+            "io"
+        ])));
+    }
+
+    #[test]
+    fn damage_is_recorded_even_next_to_an_io_failure() {
+        assert!(!worth_checking_again(&findings(&["integrity"])));
+        assert!(!worth_checking_again(&findings(&["io", "integrity"])));
+        assert!(!worth_checking_again(&findings(&["not_a_database", "io"])));
+        assert!(!worth_checking_again(&findings(&["missing_index"])));
+    }
+
+    #[test]
+    fn a_busy_or_unflushed_database_is_checked_again() {
+        assert!(worth_checking_again(&findings(&[
+            "writers_active",
+            "integrity"
+        ])));
+        assert!(worth_checking_again(&findings(&["wal_uncheckpointed"])));
+    }
+
+    #[test]
+    fn only_the_newest_backups_are_kept_with_their_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 1..=8u64 {
+            let db = dir.path().join(format!("ax-{n}-0.db"));
+            std::fs::write(&db, b"x").unwrap();
+            std::fs::write(format!("{}.blake3", db.display()), b"h").unwrap();
+            std::fs::write(format!("{}-wal", db.display()), b"w").unwrap();
+        }
+        std::fs::write(dir.path().join("keep-me.txt"), b"other").unwrap();
+        prune_backups(dir.path(), 3);
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![
+                "ax-6-0.db",
+                "ax-6-0.db-wal",
+                "ax-6-0.db.blake3",
+                "ax-7-0.db",
+                "ax-7-0.db-wal",
+                "ax-7-0.db.blake3",
+                "ax-8-0.db",
+                "ax-8-0.db-wal",
+                "ax-8-0.db.blake3",
+                "keep-me.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_streamed_checksum_equals_the_whole_file_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ax-1-0.db");
+        let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&file, &bytes).unwrap();
+        write_blake3(&file).unwrap();
+        let sidecar = std::fs::read_to_string(format!("{}.blake3", file.display())).unwrap();
+        assert_eq!(sidecar, blake3::hash(&bytes).to_hex().to_string());
     }
 }

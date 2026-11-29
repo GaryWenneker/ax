@@ -1,32 +1,45 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import AxMark from '@cc/components/AxMark';
-import Codicon from '@cc/components/Codicon';
-import { ErrorBoundary } from '@cc/components/ErrorBoundary';
-import { PageCard, PageLoading } from '@cc/components/ui/PageLayout';
-import { listConnections, remoteInfo, type Connection, type RemoteInfo } from './api';
-import { ActiveConnectionContext, type ActiveConnection } from './activeConnection';
-import { SECTIONS, hasAdminAccess, pageFromHash, visiblePages, type PageId } from './pages';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Icon from './ui/Icon';
+import { ErrorBoundary } from './ui/ErrorBoundary';
+import { PageCard, PageLoading } from './ui/Layout';
+import { disconnectConnection, listConnections, remoteInfo, type Connection, type RemoteInfo } from './api';
 import ConnectionForm from './components/ConnectionForm';
 import ConnectionsPanel from './components/ConnectionsPanel';
-import { PageView } from './pages/index';
+import GridBackdrop from './components/GridBackdrop';
+import SavedConnections from './components/SavedConnections';
+import Shell from './Shell';
+import AxMark from './ui/AxMark';
 
 type Remote =
   | { state: 'loading' }
+  /** Connections are saved, but none is in use (after Disconnect). */
+  | { state: 'none' }
   | { state: 'ready'; info: RemoteInfo; connection: Connection }
   | { state: 'error'; message: string };
 
 const describe = (e: unknown): string => (e instanceof Error ? e.message : 'Something went wrong');
-const NO_TOOLS: RemoteInfo['tools'] = [];
+
+/** Removes what ax-admin remembered for a connection that no longer exists. */
+function forgetRemoved(connections: readonly Connection[]) {
+  try {
+    const known = new Set(connections.map((c) => c.id));
+    for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
+      const key = window.localStorage.key(i) ?? '';
+      const match = /^ax-admin:(?:cache:)?([0-9a-f-]{36})/.exec(key);
+      if (match?.[1] && !known.has(match[1])) window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Storage is unavailable: nothing was remembered either.
+  }
+}
 
 export default function App() {
   const [connections, setConnections] = useState<Connection[] | null>(null);
   const [startupError, setStartupError] = useState<string | null>(null);
   const [remote, setRemote] = useState<Remote>({ state: 'loading' });
   const [panel, setPanel] = useState(false);
-  const [hash, setHash] = useState(window.location.hash);
   const [notice, setNotice] = useState<string | null>(null);
   const latest = useRef(0);
-  const main = useRef<HTMLElement>(null);
 
   // Loads the saved connections and the active environment. Only the newest
   // call may change what is shown: an older, slower answer is dropped.
@@ -37,10 +50,14 @@ export default function App() {
       const list = await listConnections();
       if (!current()) return;
       setConnections(list.connections);
+      forgetRemoved(list.connections);
       setStartupError(null);
-      if (list.connections.length === 0) setPanel(false);
-      if (!list.activeId) return;
-      setRemote({ state: 'loading' });
+      if (!list.activeId) {
+        if (list.connections.length === 0) setPanel(false);
+        setRemote({ state: 'none' });
+        return;
+      }
+      setRemote((old) => (old.state === 'ready' && old.connection.id === list.activeId ? old : { state: 'loading' }));
       try {
         const loaded = await remoteInfo();
         if (current()) setRemote({ state: 'ready', ...loaded });
@@ -57,44 +74,35 @@ export default function App() {
     return () => { latest.current += 1; };
   }, [reload]);
 
-  useEffect(() => {
-    const onHash = () => setHash(window.location.hash);
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
-  }, []);
-
-  // Pages, tools and names all come from the environment that answered, so
-  // they can never belong to two different environments.
-  const shown = remote.state === 'ready' ? remote.connection : connections?.find((c) => c.active) ?? null;
-  const tools = remote.state === 'ready' ? remote.info.tools : NO_TOOLS;
-  const names = useMemo(() => tools.map((tool) => tool.name), [tools]);
-  const pages = useMemo(() => visiblePages(names), [names]);
-  const page: PageId = pageFromHash(hash, pages);
-
-  useEffect(() => {
-    document.title = shown ? `${shown.name} · Ax Admin` : 'Ax Admin';
-  }, [shown]);
-
-  // A new page starts at its heading for keyboard and screen-reader users.
-  const firstPage = useRef(true);
-  useEffect(() => {
-    if (firstPage.current) firstPage.current = false;
-    else main.current?.focus();
-  }, [page]);
-
   const reloadSoon = useCallback(() => { void reload(); }, [reload]);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const disconnect = useCallback(async () => {
+    setDisconnecting(true);
+    try {
+      await disconnectConnection();
+      setNotice(null);
+      await reload();
+    } catch (e) {
+      setNotice(describe(e));
+    } finally {
+      setDisconnecting(false);
+    }
+  }, [reload]);
   const environmentChanged = useCallback((message: string) => {
     setNotice(message);
     void reload();
   }, [reload]);
-  const active = useMemo<ActiveConnection | null>(
-    () => (remote.state === 'ready' ? { id: remote.connection.id, name: remote.connection.name, changed: environmentChanged } : null),
-    [remote, environmentChanged],
-  );
+
+  const connectionsPanel = panel && connections && connections.length > 0 ? (
+    <ErrorBoundary fallbackTitle="The connections panel failed to render">
+      <ConnectionsPanel connections={connections} onClose={() => setPanel(false)} onChanged={async () => { setNotice(null); await reload(); }} />
+    </ErrorBoundary>
+  ) : null;
 
   if (startupError) {
     return (
       <div className="admin-connect">
+        <GridBackdrop />
         <div className="admin-connect-panel">
           <div className="settings-toast settings-toast--err" role="alert">{startupError}</div>
           <div className="admin-actions"><button type="button" className="btn" onClick={reloadSoon}>Try again</button></div>
@@ -103,118 +111,67 @@ export default function App() {
     );
   }
   if (connections === null) {
-    return <div className="admin-connect"><PageLoading label="Starting…" /></div>;
+    return <div className="admin-connect"><GridBackdrop /><PageLoading label="Starting…" /></div>;
   }
 
-  // First start: nothing else is reachable until one environment is connected.
-  if (connections.length === 0) {
+  // First start, or after Disconnect: nothing else is reachable until an
+  // environment is connected. With saved connections the page only offers a
+  // choice; adding and managing them is in the Connections panel.
+  if (connections.length === 0 || remote.state === 'none') {
+    const saved = connections.length > 0;
     return (
       <main className="admin-connect" data-testid="connect-screen">
-        <div className="admin-connect-panel">
-          <div className="admin-connect-brand">
+        <GridBackdrop />
+        <header className="admin-connect-bar">
+          <span className="admin-connect-brand">
             <span className="ax-app-wordmark"><AxMark /></span>
-            <span>Admin</span>
+            <span className="mono">admin</span>
+          </span>
+          {saved && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPanel(true)} aria-haspopup="dialog">
+              <Icon name="plug" />
+              Connections
+            </button>
+          )}
+        </header>
+        <div className="admin-connect-panel">
+          <div className="connect-intro">
+            <span className="connect-logo"><AxMark /></span>
+            <span className="eyebrow">The context layer for AI agents</span>
+            <h1 className="connect-title">{saved ? 'Welcome back.' : 'Connect your first Ax.'}</h1>
           </div>
-          <ErrorBoundary fallbackTitle="The connect form failed to render">
-            <PageCard title="Connect to an Ax environment" description="Enter the address of the environment and credentials for it. You can add more environments afterwards.">
-              <ConnectionForm submitLabel="Connect" onSaved={reloadSoon} onChanged={reloadSoon} />
-            </PageCard>
-          </ErrorBoundary>
+          {saved ? (
+            <ErrorBoundary fallbackTitle="The saved connections failed to render">
+              <PageCard title="Choose an environment" description="Add, test, edit or remove environments with Connections, top right.">
+                <SavedConnections connections={connections} onChanged={reload} />
+              </PageCard>
+            </ErrorBoundary>
+          ) : (
+            <ErrorBoundary fallbackTitle="The connect form failed to render">
+              <PageCard title="Connect to an Ax environment" description="Enter the address of the environment and credentials for it. You can add more environments afterwards.">
+                <ConnectionForm submitLabel="Connect" onSaved={reloadSoon} onChanged={reloadSoon} />
+              </PageCard>
+            </ErrorBoundary>
+          )}
         </div>
+        {connectionsPanel}
       </main>
     );
   }
 
-  const access = hasAdminAccess(names) ? 'admin access' : names.includes('ax_remember') ? 'write access' : 'read access';
+  const shown = remote.state === 'ready' ? remote.connection : connections.find((c) => c.active) ?? null;
   return (
-    <div className="app">
-      <header className="titlebar">
-        <div className="titlebar-inner">
-          <span className="titlebar-brand">
-            <span className="ax-app-wordmark"><AxMark /></span>
-            <span>/ admin</span>
-          </span>
-          <div className="titlebar-tools">
-            <span className="admin-titlebar-current" title={shown?.url} data-testid="active-name">{shown?.name}</span>
-            <button type="button" className="admin-titlebar-button" onClick={() => setPanel(true)} aria-haspopup="dialog">
-              <Codicon name="plug" />
-              Connections
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <nav className="sidebar" aria-label="Main navigation">
-        {SECTIONS.map((section) => {
-          const items = pages.filter((p) => p.section === section);
-          if (items.length === 0) return null;
-          return (
-            <div key={section} className="nav-section">
-              <div className="nav-section-label">{section}</div>
-              {items.map((item) => (
-                <a key={item.id} href={`#/${item.id}`} className={`nav-item${item.id === page ? ' active' : ''}`} aria-current={item.id === page ? 'page' : undefined}>
-                  <Codicon name={item.icon} className="nav-icon" />
-                  {item.label}
-                </a>
-              ))}
-            </div>
-          );
-        })}
-      </nav>
-
-      <div className="workspace">
-        <main ref={main} className="container" id="main-content" tabIndex={-1}>
-          {notice && (
-            <div className="settings-toast settings-toast--warn admin-notice" role="alert">
-              <span>{notice}</span>
-              <button type="button" className="btn btn-subtle" onClick={() => setNotice(null)}>Dismiss</button>
-            </div>
-          )}
-          {remote.state === 'loading' && <PageLoading label={`Connecting to ${shown?.name ?? 'the environment'}…`} />}
-          {remote.state === 'error' && (
-            <div className="page settings-page">
-              <div className="settings-toast settings-toast--err" role="alert">{remote.message}</div>
-              <div className="admin-actions">
-                <button type="button" className="btn" onClick={reloadSoon}>Try again</button>
-                <button type="button" className="btn btn-secondary" onClick={() => setPanel(true)}>Open connections</button>
-              </div>
-            </div>
-          )}
-          {active && (
-            <ActiveConnectionContext.Provider value={active}>
-              {/* A new environment or page starts from a clean page state. */}
-              <ErrorBoundary key={`${active.id}:${page}`} fallbackTitle="This view failed to render">
-                <PageView page={page} tools={tools} />
-              </ErrorBoundary>
-            </ActiveConnectionContext.Provider>
-          )}
-        </main>
-      </div>
-
-      <footer className="statusbar status-bar" aria-label="Connection status">
-        <div className="statusbar-inner">
-          <div className="statusbar-left">
-            <span className="status-item"><Codicon name="server-environment" /> <span className="status-lbl">{shown?.name}</span></span>
-            {remote.state === 'ready' && (
-              <>
-                <span className="status-item"><span className="status-lbl">{remote.info.serverName || 'Ax'} {remote.info.serverVersion}</span></span>
-                <span className="status-item"><span className="status-lbl">{tools.length} tools</span></span>
-                <span className="status-item" data-testid="access-level"><span className="status-lbl">{access}</span></span>
-              </>
-            )}
-            {remote.state === 'error' && <span className="status-item"><span className="status-lbl">not connected</span></span>}
-          </div>
-          <div className="statusbar-right">
-            {remote.state === 'ready' && <span className="status-item"><span className="status-lbl">MCP {remote.info.protocolVersion}</span></span>}
-          </div>
-        </div>
-      </footer>
-
-      {panel && (
-        <ErrorBoundary fallbackTitle="The connections panel failed to render">
-          <ConnectionsPanel connections={connections} onClose={() => setPanel(false)} onChanged={async () => { setNotice(null); await reload(); }} />
-        </ErrorBoundary>
-      )}
-    </div>
+    <Shell
+      remote={remote}
+      shown={shown}
+      onConnections={() => setPanel(true)}
+      onDisconnect={() => void disconnect()}
+      disconnecting={disconnecting}
+      onRetry={reloadSoon}
+      onChanged={environmentChanged}
+      notice={notice}
+      onDismissNotice={() => setNotice(null)}
+      panel={connectionsPanel}
+    />
   );
 }

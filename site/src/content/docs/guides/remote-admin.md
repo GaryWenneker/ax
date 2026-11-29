@@ -1,13 +1,17 @@
 ---
-title: Remote admin (ax-admin)
-description: A standalone application with the Command Center look that manages any Ax, including the headless build, through its remote MCP endpoint.
+title: ax-admin
+description: The visual interface of Ax. A separate application that looks after any Ax, including headless ax, through its remote MCP endpoint.
 ---
 
-`ax-admin` is a separate application for looking after an Ax that runs somewhere else: in a container, in a sandbox or on another computer. It has the look of the Command Center, but it is not part of `ax` and does not need `ax` installed.
+`ax-admin` is the interface of Ax. `ax` itself is headless: the CLI and the MCP server. `ax-admin` is the application you open to look at an Ax and to look after it: status, search, symbols, insights, rules, skills, memory, sessions, usage and the MCP call log.
 
-The headless Linux build has no `ax web`. `ax-admin` is the interface for it, and it works the same against a full Ax.
+It is a separate application. It runs on your own computer and connects to an Ax through that Ax's [remote MCP](/guides/remote-mcp/) address, wherever it runs: in a container, in a sandbox, on a server or on another computer. It is not part of `ax` and does not need `ax` installed. One `ax-admin` can hold connections to several environments.
 
-![The Operations page of ax-admin connected to a headless Ax](/screenshots/ax-admin-operations.png)
+:::note[Direction]
+`ax-admin` becomes the only visual interface of Ax. The Command Center (`ax web`) and the desktop client are being phased out together with the full ax. `ax-admin` works the same against the [headless ax](/guides/headless-ax/) and against a full ax. See [Headless ax and ax-admin](/guides/phase-out/) for what moves where.
+:::
+
+![ax-admin connected to a headless Ax, with sync and rebuild index](/screenshots/ax-admin-operations.png)
 
 ## How it connects
 
@@ -91,17 +95,27 @@ With no saved connection, `ax-admin` shows only the connect screen. Nothing else
 
 ![The connect screen shown on first start](/screenshots/ax-admin-connect.png)
 
+### An Ax server on this computer
+
+When you add an environment, `ax-admin` looks for remote MCP servers on this computer and lists their projects under **On this computer**. With exactly one such project not yet saved, its address is already filled in. **Use** puts a project's address in the form; you still enter its API key.
+
+A server that was started with `ax mcp remote serve --config <file>` and has stopped is listed as stopped, with **Start**. That starts it again in the background with the same `ax` program, configuration file, bind address and port it last used, so a saved address keeps working. Its output goes to `~/.ax-admin/logs/remote-<id>.log`, and it keeps running when `ax-admin` stops; stop it as you would any process. If the program or configuration file has moved, or the port is taken, Start says so and nothing else happens.
+
+How it finds them: while it runs, `ax mcp remote serve` keeps a small file per server in `~/.ax/remote-mcp/runtime/` (`AX_REMOTE_RUNTIME_DIR` overrides the folder). It holds the local address, the project addresses and, for a later start, the paths above. It holds no key, token or project path. A server only counts as running when it answers its `/health` check, so a file left by a server that crashed shows it as stopped. Only `http://` addresses on this computer are offered. A server bound to a specific network address other than loopback, or running in a container, is not listed; enter its address by hand.
+
+The **information** button next to **On this computer** shows the steps to set up, configure and start such a server, each with a copy button: index the project, create an API key and its hash, write the configuration, start the server on a fixed port, and connect.
+
 ### API key
 
 Paste a key whose SHA-256 hash is listed under `api_keys` in the server's remote MCP configuration. See [Give a key the admin grant](#give-a-key-the-admin-grant) for a key that also shows the management pages.
 
 ### Browser sign-in
 
-Choose **Browser sign-in**, enter the public client ID of the environment and select **Sign in with browser**. Finish the sign-in in the tab that opens; `ax-admin` continues when access is granted, and saves the connection only then. **Paste connection details** accepts the text that **Copy connection details** produces in a Command Center and fills in the address and client ID.
+Choose **Browser sign-in**, enter the public client ID of the environment and select **Sign in with browser**. Finish the sign-in in the tab that opens; `ax-admin` continues when access is granted, and saves the connection only then. **Paste connection details** fills in the address and client ID from connection details that the owner of the environment sent you. That text is produced by **Copy connection details** in the Command Center of a full ax; with a headless Ax, type the address and client ID yourself.
 
 Tick **Also ask for admin access** when your account has the admin grant and you want the management pages; it asks for write access as well. An environment whose authorization server does not issue the admin scope refuses such a sign-in, so leave it off there.
 
-Browser sign-in needs an `https://` address. It uses the same sign-in as `ax mcp remote login` and shares its stored tokens for that address: removing the connection in `ax-admin` also signs out `ax mcp remote` for that address on this computer. Closing or cancelling the sign-in before it finishes stores nothing.
+Browser sign-in needs an `https://` address. It uses the same sign-in as `ax mcp remote login` and shares its stored tokens for that address. Removing the connection in `ax-admin`, or a sign-in whose check fails, removes and revokes those tokens only when nothing else uses them: when `ax mcp remote login` or the Command Center also signed in to that address (or the tokens were stored by a version that did not record who uses them), they stay and `ax mcp remote` keeps working. `ax mcp remote logout` still signs the address out for everyone. Closing or cancelling the sign-in before it finishes stores nothing.
 
 ## Several environments
 
@@ -111,7 +125,7 @@ The **Connections** button in the title bar is always visible. It lists the save
 - **Switch to this**: make another environment the one you are looking at. The pages reload from that server.
 - **Test**: check a saved connection without retyping its key.
 - **Edit**: change the name, the address or the key. A changed key is checked before it replaces the saved one. A saved key is only ever sent to the address it was saved for, so another address needs its key entered again.
-- **Remove**: delete the connection and its stored credential from this computer. The environment itself is not changed.
+- **Remove**: delete the connection and its stored credential from this computer. A browser sign-in that `ax mcp remote` also uses stays for it. The environment itself is not changed.
 
 ![The Connections panel with saved environments](/screenshots/ax-admin-connections.png)
 
@@ -119,7 +133,9 @@ The Logging page shows what the environment was asked, never the content:
 
 ![The MCP call log of an environment](/screenshots/ax-admin-logging.png)
 
-After a restart, `ax-admin` opens the environment that was active last.
+**Disconnect**, next to Connections, stops using the current environment without removing anything. The connect screen then only lists the saved connections: select one and choose **Connect** (or press Enter). To add, test, edit or remove one, use **Connections** at the top right, the same panel as in the title bar; its **Add connection** also lists the Ax servers found on this computer.
+
+Saved connections stay saved across restarts: names and addresses in `~/.ax-admin/connections.json`, keys in the OS credential store. After a restart, `ax-admin` opens the environment that was active last, also after a Disconnect: Disconnect only lasts until `ax-admin` stops.
 
 List the saved connections from a terminal (names and addresses only):
 
@@ -135,34 +151,153 @@ ax-admin connections
 | API keys | The operating system's credential store: macOS Keychain, Windows Credential Manager or the Linux Secret Service |
 | Browser sign-in tokens | The same credential store, shared with `ax mcp remote login` |
 
+Several ax-admin processes may share one folder (for example two `--port` values): each change is made to `connections.json` as it is on disk at that moment, under a lock, so one process never drops a connection another one saved.
+
 A key is never written to a file, a log or the browser, and the interface never shows a saved key. There is no plaintext fallback: when the credential store is unavailable, saving a connection fails with a message.
 
 ## Pages
 
-| Page | Shown when the server offers | What it does |
+The sidebar follows the Command Center (`ax web`): first what you manage (policy and specs), then the code, the memory as reference, what happened, and the environment itself. Each page carries the pillar it belongs to as its eyebrow. A page appears only when the server offers its tools, so an older server or a weaker credential simply shows fewer pages.
+
+| Group | Page | Shown when the server offers | What it does |
+|---|---|---|---|
+| | Overview | `ax_status` | One card per pillar with live numbers and a link onwards; ask the memory a question straight from it |
+| Policy | Rules | `ax_rules` | Every rule with level, scope and state; filters; the full text; which rules match a prompt |
+| | Skills | `ax_skill` | Every skill with its text, without typing a name (needs an Ax that lists skills) |
+| | Specs & plans | `ax_specs` (admin) | Every registered spec with its state (approved, waiting for approval, never approved), the text of any revision, what changed since the approved one, and the revision history. A spec's plans are rows under it in the list: collapse or expand them with the chevron (or the left and right arrow keys), find one by typing its name in the filter, and open one to read it and its own revision history at its own address. Plans are read here, not edited or approved. In Pro mode: edit as a new draft, approve a revision, and **Import project plans** from the project's agent plan folders |
+| | Capture | `ax_policy_capture` | Turn a sentence such as "Always …" into a rule; saving needs write access |
+| Code | Search | `ax_search` | Symbol search with kinds and files; a result opens the symbol |
+| | Symbol | `ax_node`, `ax_callers`, `ax_callees`, `ax_impact` | Source, callers, callees and impact of one symbol |
+| | Explore | `ax_explore` | Ask how something works |
+| | Architecture | `ax_insights`, `ax_report` | The graph of subsystems and their links, the most connected symbols and the architecture report |
+| | Files | `ax_files` (admin) | The indexed files as a tree, with language, size, symbols and parse problems per file |
+| Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | Every memory at once, newest first, with filters by text, kind and on/off and the full text; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question |
+| | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. Without it: this connection's own working context |
+| Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool or failures, a compact table per tool; a call opens with its savings |
+| | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
+| | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | One-screen dashboard: savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend, and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation; tokens and cost; the busiest tools and savings advice |
+| System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
+| | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship, PR provider and the Command Center port. Access: users and roles, clients and tokens, replication nodes. The entry an IDE needs to connect. And the theme, accent color and experience mode of this browser |
+| | Tools | always | Every tool the server offers, with a form built from its input schema |
+
+Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the access level of the active connection: read, write or admin. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
+
+### Rules and skills
+
+Rules and Skills are a list with a detail pane. Filter by text, level, on/off and scope; the selected item is part of the address (`#/shared/skills/startup`), so it can be bookmarked. With the admin grant (`ax_policy_manage`) each item has an on/off switch, and **Edit**, **Delete** and **New rule** / **New skill** change the project's policy directly: level, triggers, file patterns, tags, priority, "always applied" and the Markdown text. Agents get the change on their next turn. Only project-scope items can be changed from here; company and private policy stay as they are.
+
+A text can name a related rule or skill as `[[name]]` (or `[[skills/name]]`, `[[name|shown text]]`). The detail pane and the editor preview show it as a link that opens that item; a name that matches nothing is shown muted. **Link** on a project item opens a list of every other rule and skill: pick one and both get a `- [[…]]` line under `## Related`, so each links to the other. A company or private item is read-only, so only the open item gets the link.
+
+### Experience modes
+
+How much of all this you see is your choice, under the gear icon (top right), the mode button at the bottom of the sidebar, or **Settings → This browser**:
+
+| Mode | | Shows |
 |---|---|---|
-| Status | `ax_status`, `ax_cache_status` | Index statistics, freshness and cache counts |
-| Search | `ax_search` | Full-text symbol search |
-| Nodes | `ax_node`, `ax_callers`, `ax_callees`, `ax_impact` | Source, callers, callees and impact of one symbol |
-| Explore | `ax_explore` | Ask how something works |
-| Insights | `ax_insights`, `ax_report` | Subsystems, most connected symbols, architecture report |
-| Rules | `ax_rules` | Policy rules, and which rules match a prompt |
-| Skills | `ax_skill` | Open a skill by name |
-| Memory | `ax_recall`, `ax_history`, `ax_remember` | Search memories and history. **Add memory** appears only with write access |
-| Sessions | `ax_session`, `ax_durable` | Working context and durable transcripts of this connection |
-| Operations | `ax_sync`, `ax_index`, `ax_policy_index` | Sync, rebuild the index, reload policy. Each one asks first and names the environment |
-| Files | `ax_files` | Indexed files |
-| Usage | `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` | Cost, tool economics, budget and advice |
-| Logging | `ax_logs` | MCP calls handled for this project: time, tool, result, duration, size |
-| Tools | always | Every tool the server offers, with a form built from its input schema |
+| Novice | *Training wheels on.* | Overview, Rules and Skills (read, switch on and off), Specs & plans (read), Search, Explore and Vault |
+| Pro (default) | *The good stuff, no clutter.* | Adds editing and approving, Capture, Symbol, Architecture, Files, Sessions, Call log, Stats, Usage, Index & sync and Settings |
+| Hardcore | *Every switch, every wire. You asked for it.* | Everything: Tools and the raw data of every answer |
 
-Operations, Files, Usage and Logging are the management pages. They appear only when the connection has the admin grant. The status bar shows the access level of the active connection: read, write or admin.
+A mode only hides things; what a connection is allowed to do is decided by the server. The mode is remembered in this browser.
 
-The **Tools** page runs any tool the server lists, including tools this version of `ax-admin` has no page for. It asks first for the three tools that change the index.
+### Theme
+
+The interface is dark by default. Under **Settings → This browser** you choose **Dark** or **Light**. The light theme uses the same layout with dark text on a light ground, and a darker shade of your accent color so that text and buttons stay readable. The choice is remembered in this browser only; nothing is sent to the server.
+
+### Accent color
+
+The accent is lime by default. Under the gear icon or **Settings → This browser** you choose one of six: Lime, VS Code blue, Cursor frost (in the style of Cursor's dark theme), or one of three greys with a small tint: Graphite, Steel and Sand. The whole interface follows at once, including the connect screen, the dot grid and the Ax mark. The colors for ok, warning, error and information do not change.
+
+The choice is remembered in this browser, for every environment you open in it. Another browser or another machine starts on lime.
+
+When you place the cursor in a text box, a light in the accent color goes once around its border; after that the box shows its normal focus look. With reduced motion switched on in your system, there is no light.
+
+### Working like an application
+
+- **Cmd/Ctrl+K** opens a palette: jump to any page, rule or skill by typing part of its name, or switch mode or accent color.
+- Pages stay open once visited: switching away and back keeps filters, the selection, scroll position and text you typed.
+- Answers are cached per environment and shown at once, then refreshed in the background; a dot in the top bar shows when something is loading. The last page and filters per environment are remembered across restarts (in browser storage, never keys).
+- Switching a rule or skill on or off shows the change at once and puts it back with a message if the server refuses.
+- `ax-admin` can be installed as an app (the install button in the browser's address bar), so it opens in its own window.
 
 Every page belongs to the environment it was opened for. If another window switches `ax-admin` to a different environment, a page that still shows the old one refuses to run anything and reloads.
 
+## Settings
+
+The **Settings** page changes the settings of the project on the server. They apply to every agent that connects to that environment.
+
+| Section | Settings |
+|---|---|
+| Agent output | MCP output, context budget, timezone for log timestamps |
+| Reviews | Language of the comments an agent posts on a pull request |
+| Ship | Target branch, test runner, index scope |
+| PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
+| Command Center | The dashboard port of the Command Center on that machine, and (read-only) the git repositories it found in the project |
+| Status | Read-only: the environment, its embeddings model, and what the server reports about itself: public address, project address, how people sign in, and whether replication can run there |
+| Users & roles | Members, their roles, add, disable, enable, remove |
+| Clients & tokens | Applications per member, their permissions, issue, rotate and revoke tokens |
+| Replication | This node: set up as Primary or Replica, start, stop, credential, remove. Trusted nodes: block, allow re-enrollment, remove |
+| API keys | The server's API keys for this project: create, change access, remove |
+| Connect an IDE | The MCP address of this project and the entry to copy for Cursor, VS Code, Claude Code and the Ax proxy |
+| This browser | The theme, the accent color and the experience mode. All three are kept in the browser; nothing is sent to the server |
+
+An edited row is marked as modified and a bar shows how many changes are unsaved. **Save changes** sends them in one call. If the server refuses a value, nothing is saved and the row says why. **Discard** drops the edits, and the arrow on a row sets it back to its default. Leaving the page with unsaved changes asks first; choosing **Leave** drops them.
+
+### Command Center port
+
+The dashboard port cannot change while a program listens on the current port on that machine: the Command Center itself refuses that change too. Stop the Command Center there, save the new port, and start it again. The list of git repositories is found by the Command Center and cannot be edited here.
+
+### Connect an IDE
+
+**Settings → Connect an IDE** shows the MCP address of the project and a ready entry for each client, in the formats of the [remote MCP guide](/guides/remote-mcp/#copy-a-projects-remote-configuration). Merge the entry into the client's file. An entry names the address only: it holds no key or token, the client signs in itself, and nothing is installed on the server.
+
+### Access
+
+**Users & roles**, **Clients & tokens** and **Replication** manage the access database of the machine behind the environment. A change there applies to **every project on that host**, and each section says so.
+
+They appear for a connection with the admin grant, and for a client token that carries `admin:team`, `admin:clients` or `admin:nodes` (then only the sections its scopes name). Unlike the project settings, these actions apply at once; the ones that take access away ask first and name the environment.
+
+- A new token is shown once, in a dialog with **Copy**. Ax keeps only a hash, so it cannot be shown again; afterwards the page shows its first characters. The admin never stores it.
+- Only an owner can give the owner role or change an owner. A connection made with an API key is no member, so it cannot.
+- The last active owner, your own member and the client you are connected with cannot be disabled, removed or revoked from here.
+
+Member passwords and passkeys stay in the Command Center on the machine.
+
+### This node
+
+At the top of **Replication**, the card **This node** sets the Ax behind the environment up as a replication Primary or Replica for this project. It appears when the server is a full build of `ax`; a headless server shows the trusted nodes only.
+
+- **Make this a Primary** asks who can connect (this computer only, or the machines on one of its private networks) and a port. A new Primary's credential is shown once, with **Copy**.
+- **Connect as a Replica** asks for the Primary's address and its replication credential. **Find on the server's network** looks for Primaries near the server for about 12 seconds. Connecting asks first: the Primary's memories, rules and skills are applied to this project. The credential field is cleared afterwards.
+- Once set up, the card shows the role, who can reach it, the cluster and project id, and whether it runs, with **Start**, **Stop**, **Show credential** and **Remove**. Stop and Remove ask first.
+- The service runs on the server machine and keeps running when the page or the remote server closes. The Command Center on that machine shows and controls the same service.
+- **Show credential** and **Connect as a Replica** need a connection with the admin grant. A client token with only `admin:nodes` can do the rest.
+
+### API keys
+
+**API keys** lists the keys of the server that open the project of this environment, and lets you make, change and remove them without editing the server's configuration file. It appears for a connection with the admin grant, and for a client token that carries `admin:clients`.
+
+- **New key** asks for a name and an access level: **Read**, **Read & write** or **Admin**. The server makes the key and the page shows it once, in a dialog with **Copy**. The server keeps only a hash.
+- Changing a key's access is a draft until **Save access**. Giving admin access asks first.
+- **Remove** asks first. A removed key is refused from its next request.
+- A change is saved in the server's configuration file and applies at once. The server does not restart and open connections stay open.
+- A key always belongs to the project of the environment. A key that also opens another project is shown but locked; change it in the configuration file.
+- The key you are connected with keeps its admin access and cannot be removed from here. You cannot give a key more access than your own connection has.
+- If the server was not started with `--config`, the keys are shown and cannot be changed.
+
+The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
+
+Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installers, plugins, the vault mount, passkeys and member passwords, sharing, policy sharing and policy sync. The server is not started or stopped from the admin: stopping it would cut the admin's own connection.
+
 ## Give a key the admin grant
+
+On the server, one command creates a key with the admin grant, adds its hash to the remote MCP configuration and prints the token to paste into `ax-admin`:
+
+```bash
+ax mcp remote key --config /absolute/path/remote-mcp.json
+```
+
+The token is shown once. Restart `ax mcp remote serve` to load the key. `--id` names the key (default `admin`) and `--project` limits it to one project. To change an existing key by hand instead:
 
 Management tools are off unless the server's remote MCP configuration grants them. Add `"admin": true` to an API key; it also needs `"write": true`:
 
@@ -176,14 +311,16 @@ Management tools are off unless the server's remote MCP configuration grants the
 }
 ```
 
-For an external OAuth provider, list the subject under `admin_subjects` of the project (it must also be in `write_subjects`) and issue the token with the `ax:admin` scope. Restart `ax mcp remote serve` after changing the configuration. See [Admin access](/guides/remote-mcp/#admin-access) for the rules.
+For an external OAuth provider, list the subject under `admin_subjects` of the project (it must also be in `write_subjects`) and issue the token with the `ax:admin` scope. Restart `ax mcp remote serve` after changing the configuration by hand. See [Admin access](/guides/remote-mcp/#admin-access) for the rules.
+
+The first admin key is made this way. Once you are connected with it, further keys are made, changed and removed on the **Settings** page under [API keys](#api-keys), without a restart.
 
 ## Limits
 
 - `ax-admin` cannot change server settings, edit rules or skills in an editor, edit specifications, show the graph canvas, or run ship, LSP or a shell command on the server. The remote MCP server offers no tools for those.
-- The built-in authorization server of a host set up from a Command Center issues context and write access only. Use an API key, or an external OAuth provider, for admin access.
-- `ax mcp remote serve` listens on `127.0.0.1` unless it is started with `--bind`. Making it reachable over HTTPS stays part of deploying the environment: a tunnel or ingress in front of it, or one of the [hosted deployments](/guides/headless-linux/#deploy-to-the-cloud), whose address and `AX_API_KEY` are what you enter in `ax-admin`. A static host such as Netlify cannot run Ax.
-- Management calls wait up to ten minutes for the server; other calls just over two minutes. An index run that takes longer keeps running on the server: `ax-admin` then says the server is still working on it, and Status and Logging show when it is done.
+- The built-in authorization server of Ax issues context and write access only, and its sign-in requests are approved in the Command Center of a full ax. Use an API key, or an external OAuth provider, for admin access. On a headless Ax these two are also the only ways to sign in.
+- `ax mcp remote serve` listens on `127.0.0.1` unless it is started with `--bind`. Making it reachable over HTTPS stays part of deploying the environment: a tunnel or ingress in front of it, or one of the [hosted deployments](/guides/headless-ax/#deploy-to-the-cloud), whose address and `AX_API_KEY` are what you enter in `ax-admin`. A static host such as Netlify cannot run Ax.
+- Management calls wait up to ten minutes for the server; other calls just over two minutes. A management tool is one the server lists with the `ax:admin` scope; the same mark decides when the title bar says **admin access**. An index run that takes longer keeps running on the server: `ax-admin` then says the server is still working on it, and Status and Logging show when it is done.
 - While an index operation runs, other calls to the same project are told that the project is being re-indexed and to try again; they do not queue. One index operation runs at a time per project, and a server accepts a few of them at once across all projects.
 - A browser sign-in that finishes while no page is waiting for it (the page was closed or reloaded) is dropped after a minute, together with its tokens. Start the sign-in again from the form.
 - Reload policy re-imports the project's own policy files. Restoring removed rules and the policy history are not available remotely.

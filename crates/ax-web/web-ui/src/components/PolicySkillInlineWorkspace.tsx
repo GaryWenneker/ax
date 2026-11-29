@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { fetchPolicySkill, savePolicySkill } from '../policyApi';
 import PolicyBodyCard from './PolicyBodyCard';
 import ModalShell from './ModalShell';
@@ -12,6 +12,8 @@ import { SKILL_PROPERTY_RESERVED } from '../lib/policyProperties';
 import { POLICY_SCOPES, type SkillFrontmatter } from '../policyTypes';
 import { SKILL_GROUPS, resolveSkillGroup } from '../skillGroups';
 import SettingsSelect from './ui/SettingsSelect';
+import { cleanPolicyList } from '../lib/policyList';
+import { usePolicyDoc } from '../hooks/usePolicyDoc';
 
 interface Props {
   skillName: string;
@@ -22,10 +24,8 @@ interface Props {
   /** Open the properties popup as soon as this skill is shown. */
   openProperties?: boolean;
   propertiesTick?: number;
-}
-
-function parseCsv(s: string): string[] {
-  return s.split(',').map((x) => x.trim()).filter(Boolean);
+  /** Called with true while the editor holds changes that are not saved yet. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 function normalizeSkillFm(fm: SkillFrontmatter): SkillFrontmatter {
@@ -41,76 +41,42 @@ function normalizeSkillFm(fm: SkillFrontmatter): SkillFrontmatter {
   };
 }
 
-export default function PolicySkillInlineWorkspace({ skillName, origin, projectId, onClose, onSaved, openProperties = false, propertiesTick = 0 }: Props) {
-  const [fm, setFm] = useState<SkillFrontmatter | null>(null);
-  const [body, setBody] = useState('');
-  const links = useItemLinks('skill', skillName, origin, body);
-  const [triggersText, setTriggersText] = useState('');
-  const [tagsText, setTagsText] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [propsOpen, setPropsOpen] = useState(openProperties);
-  /** Reveal content when switching rows; first open uses the blade slide-in only. */
-  const [reveal, setReveal] = useState(false);
-  const prevSkillNameRef = useRef<string | null>(null);
+const skillLists = (fm: SkillFrontmatter) => [fm.triggers, fm.tags];
 
-  useEffect(() => {
-    let cancelled = false;
-    const switching = prevSkillNameRef.current !== null && prevSkillNameRef.current !== skillName;
-    prevSkillNameRef.current = skillName;
-    setReveal(switching);
-    setLoading(true);
-    setError('');
-    setFm(null);
-    setBody('');
-    fetchPolicySkill(skillName, { origin, projectId })
-      .then((doc) => {
-        if (cancelled) return;
-        const normalized = normalizeSkillFm(doc.frontmatter);
-        setFm(normalized);
-        setBody(doc.body);
-        setTriggersText(normalized.triggers.join(', '));
-        setTagsText(normalized.tags.join(', '));
-      })
-      .catch((e: Error) => {
-        if (!cancelled) setError(e.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [skillName, origin, projectId]);
+export default function PolicySkillInlineWorkspace({ skillName, origin, projectId, onClose, onSaved, openProperties = false, propertiesTick = 0, onDirtyChange }: Props) {
+  const doc = usePolicyDoc({
+    itemId: skillName,
+    origin,
+    projectId,
+    load: () => fetchPolicySkill(skillName, { origin, projectId }),
+    normalize: normalizeSkillFm,
+    listsOf: skillLists,
+    onSaved,
+    onDirtyChange,
+  });
+  const { fm, setFm, body, setBody, loading, saving, error, reveal } = doc;
+  const [triggers = [], tags = []] = doc.lists;
+  const setTriggers = (v: string[]) => doc.setList(0, v);
+  const setTags = (v: string[]) => doc.setList(1, v);
+  const links = useItemLinks('skill', skillName, origin, body, doc.savedTick);
+  const [propsOpen, setPropsOpen] = useState(openProperties);
 
   useEffect(() => {
     if (openProperties) setPropsOpen(true);
   }, [openProperties, skillName, propertiesTick]);
 
-  async function save() {
-    if (!fm) return;
-    setSaving(true);
-    setError('');
-    try {
-      const tags = parseCsv(tagsText);
-      if (tags.length === 0) {
-        setError('At least one tag is required so skills can be filtered in the list.');
-        return;
-      }
+  function save() {
+    return doc.save(async (fm) => {
+      const savedTags = cleanPolicyList(tags);
+      if (savedTags.length === 0) return 'At least one tag is required so skills can be filtered in the list.';
       const frontmatter: SkillFrontmatter = {
         ...fm,
         enabled: fm.enabled !== false,
-        triggers: parseCsv(triggersText),
-        tags,
+        triggers: cleanPolicyList(triggers),
+        tags: savedTags,
       };
       await savePolicySkill(skillName, frontmatter, body, { origin, projectId });
-      onSaved?.();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Save failed');
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   return (
@@ -127,20 +93,7 @@ export default function PolicySkillInlineWorkspace({ skillName, origin, projectI
           <PolicyRevisionHistory
             kind="skill"
             itemId={skillName}
-            onRestored={() => {
-              setLoading(true);
-              fetchPolicySkill(skillName, { origin, projectId })
-                .then((doc) => {
-                  const normalized = normalizeSkillFm(doc.frontmatter);
-                  setFm(normalized);
-                  setBody(doc.body);
-                  setTriggersText(normalized.triggers.join(', '));
-                  setTagsText(normalized.tags.join(', '));
-                  onSaved?.();
-                })
-                .catch((e: Error) => setError(e.message))
-                .finally(() => setLoading(false));
-            }}
+            onRestored={doc.reload}
           />
           )}
           <button type="button" className="btn primary" disabled={saving || loading || !fm} onClick={() => void save()}>
@@ -260,12 +213,12 @@ export default function PolicySkillInlineWorkspace({ skillName, origin, projectI
                 />
               </PageRow>
               <PageRow title="Triggers">
-                <PolicyChipField label="Triggers" values={parseCsv(triggersText)} suggestions={['implement', 'review', 'test', 'mcp', 'preflight', 'always', 'never']} onChange={(next) => setTriggersText(next.join(', '))} />
+                <PolicyChipField label="Triggers" values={triggers} suggestions={['implement', 'review', 'test', 'mcp', 'preflight', 'always', 'never']} onChange={setTriggers} />
               </PageRow>
               <PageRow title="Tags">
                 <div className="policy-chips">
-                  <button type="button" className="btn" onClick={() => setTagsText([...parseCsv(tagsText), ...suggestTags(body, fm.name, parseCsv(tagsText))].join(', '))}>Autotag</button>
-                  <PolicyChipField label="Tags" values={parseCsv(tagsText)} suggestions={['policy', 'mcp', 'frontend', 'security', 'testing', 'docs']} onChange={(next) => setTagsText(next.join(', '))} />
+                  <button type="button" className="btn" onClick={() => setTags([...tags, ...suggestTags(body, fm.name, tags)])}>Autotag</button>
+                  <PolicyChipField label="Tags" values={tags} suggestions={['policy', 'mcp', 'frontend', 'security', 'testing', 'docs']} onChange={setTags} />
                 </div>
               </PageRow>
               <PageRow title="Context task">

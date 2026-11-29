@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod paths;
 pub mod providers;
+pub mod secret;
 pub mod status;
 pub mod sync;
 
@@ -20,6 +21,6 @@ pub use status::{
     load_status as load_share_status, save_status as save_share_status, ShareSyncStatus,
 };
 pub use sync::{
-    open_policy_pool, run_sync, share_config_for_api, share_status_for_api, SyncDirection,
-    SyncRunResult,
+    open_policy_pool, run_sync, share_config_for_api, share_status_for_api, until_cancelled,
+    SyncDirection, SyncRunResult,
 };

@@ -1,0 +1,13 @@
+{
+  "name": "Ax Admin",
+  "short_name": "Ax Admin",
+  "description": "Manage an Ax environment: memory, code intelligence and shared rules and skills.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#080a09",
+  "theme_color": "#080a09",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

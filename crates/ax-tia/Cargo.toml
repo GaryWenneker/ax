@@ -1,6 +1,6 @@
 [package]
 name = "ax-tia"
-version = "10.1.2"
+version = "10.1.4"
 edition = "2021"
 
 [dependencies]
@@ -14,3 +14,6 @@ serde_json = { workspace = true }
 globset = { workspace = true }
 tokio = { workspace = true }
 sqlx = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

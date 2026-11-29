@@ -47,7 +47,7 @@ impl Fixture {
             self.root(),
             conv,
             Reply { tool, args, body },
-            &self.index(),
+            &IndexView::from_hashes(self.index()),
             2_000_000,
         )
         .await
@@ -56,11 +56,20 @@ impl Fixture {
 
     async fn lookup(&self, conv: &str, tool: &str, args: &Value) -> Option<ReuseHit> {
         let candidate = lookup(&self.pool, self.root(), conv, tool, args).await?;
-        index_matches(&candidate, &self.index()).then_some(candidate.hit)
+        index_matches(&candidate, &IndexView::from_hashes(self.index()))
+            .await
+            .then_some(candidate.hit)
     }
 
     async fn context(&self, conv: &str) -> Option<String> {
-        session_context(&self.pool, self.root(), conv, 1_500, &self.index()).await
+        session_context(
+            &self.pool,
+            self.root(),
+            conv,
+            1_500,
+            &IndexView::from_hashes(self.index()),
+        )
+        .await
     }
 }
 
@@ -330,7 +339,11 @@ fn conversation_key_prefers_active_session() {
 
 #[test]
 fn cap_defaults_to_two_megabytes() {
-    assert_eq!(reuse_cap_bytes(), 2 * 1024 * 1024);
+    // Parsed from a value, so a developer's own AX_REUSE_CACHE_BYTES does not
+    // change the result.
+    assert_eq!(reuse_cap_from(None), 2 * 1024 * 1024);
+    assert_eq!(reuse_cap_from(Some("not a number")), 2 * 1024 * 1024);
+    assert_eq!(reuse_cap_from(Some(" 4096 ")), 4096);
 }
 
 // ---------- L2: store ----------
@@ -369,9 +382,15 @@ async fn same_call_in_another_project_misses_even_with_identical_files() {
     assert!(lookup(&a.pool, b.root(), "c1", "ax_node", &args())
         .await
         .is_none());
-    assert!(session_context(&a.pool, b.root(), "c1", 1_500, &b.index())
-        .await
-        .is_none());
+    assert!(session_context(
+        &a.pool,
+        b.root(),
+        "c1",
+        1_500,
+        &IndexView::from_hashes(b.index())
+    )
+    .await
+    .is_none());
     b.store("c1", "ax_node", &args(), &node_body())
         .await
         .unwrap();
@@ -608,7 +627,7 @@ async fn size_cap_evicts_oldest_first_and_never_exceeds_cap() {
                 args: &a,
                 body: &body,
             },
-            &f.index(),
+            &IndexView::from_hashes(f.index()),
             cap,
         )
         .await
@@ -646,7 +665,7 @@ async fn size_cap_evicts_oldest_first_and_never_exceeds_cap() {
             args: &args(),
             body: &node_body(),
         },
-        &f.index(),
+        &IndexView::from_hashes(f.index()),
         cap,
     )
     .await
@@ -671,7 +690,7 @@ async fn body_larger_than_cap_is_not_stored() {
             args: &args(),
             body: &node_body(),
         },
-        &f.index(),
+        &IndexView::from_hashes(f.index()),
         10,
     )
     .await
@@ -699,7 +718,7 @@ async fn concurrent_identical_stores_leave_one_intact_row() {
                     args: &args(),
                     body: &node_body(),
                 },
-                &index,
+                &IndexView::from_hashes(index.clone()),
                 2_000_000,
             )
             .await
@@ -740,6 +759,41 @@ async fn session_context_lists_only_fresh_entries_of_this_conversation() {
     assert!(!text.contains("beta"), "stale entry listed: {text}");
     assert!(!text.contains("zeta"), "other conversation listed: {text}");
     assert!(f.context("c9").await.is_none());
+}
+
+#[tokio::test]
+async fn session_context_hashes_a_file_cited_by_many_entries_once() {
+    let f = Fixture::new().await;
+    for n in 0..6 {
+        f.store(
+            "c1",
+            "ax_node",
+            &json!({ "symbol": format!("alpha{n}") }),
+            &node_body(),
+        )
+        .await
+        .unwrap();
+    }
+    hash_reads::take(f.root());
+    let text = f.context("c1").await.expect("block");
+    assert!(text.contains("alpha"), "{text}");
+    assert_eq!(
+        hash_reads::take(f.root()),
+        1,
+        "src/lib.rs is cited by six entries and must be hashed once"
+    );
+}
+
+#[tokio::test]
+async fn session_context_skips_disk_work_for_index_stale_entries() {
+    let f = Fixture::new().await;
+    f.store("c1", "ax_node", &args(), &node_body())
+        .await
+        .unwrap();
+    f.set_index("src/lib.rs", "idx2");
+    hash_reads::take(f.root());
+    assert!(f.context("c1").await.is_none(), "index-stale entry listed");
+    assert_eq!(hash_reads::take(f.root()), 0, "stale rows were hashed");
 }
 
 #[tokio::test]
@@ -961,7 +1015,7 @@ async fn limits_are_inclusive_at_the_boundary() {
             args: &args(),
             body: &body,
         },
-        &f.index(),
+        &IndexView::from_hashes(f.index()),
         body.len() as i64,
     )
     .await
@@ -991,4 +1045,79 @@ fn session_context_includes_an_entry_that_fits_exactly() {
     let full = format_session_context(std::slice::from_ref(&entry), 10_000);
     let exact = count_tokens(&full) as i64;
     assert_eq!(format_session_context(&[entry], exact), full);
+}
+
+// ---------- project index generation (ax-db schema v47) ----------
+
+async fn index_file(pool: &SqlitePool, path: &str, hash: &str) {
+    sqlx::query(
+        "INSERT INTO files (path, content_hash, language, size, modified_at, indexed_at)
+         VALUES (?, ?, 'rust', 1, 0, 0)
+         ON CONFLICT(path) DO UPDATE SET content_hash = excluded.content_hash",
+    )
+    .bind(path)
+    .bind(hash)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_project_view_hits_until_any_indexed_file_changes() {
+    let f = Fixture::new().await;
+    let db = ax_db::Database::open(&f.root().join("ax.db"))
+        .await
+        .unwrap();
+    index_file(db.pool(), "src/lib.rs", "h1").await;
+    index_file(db.pool(), "src/other.rs", "h1").await;
+    let view = IndexView::of_project(db.pool()).await.unwrap();
+    let id = store_reply(
+        &f.pool,
+        f.root(),
+        "c1",
+        Reply {
+            tool: "ax_node",
+            args: &args(),
+            body: &node_body(),
+        },
+        &view,
+        2_000_000,
+    )
+    .await
+    .unwrap();
+    assert!(id.is_some(), "reply was not stored");
+    let candidate = lookup(&f.pool, f.root(), "c1", "ax_node", &args())
+        .await
+        .expect("disk-fresh entry");
+    assert_eq!(
+        candidate.indexed,
+        vec![("src/lib.rs".to_string(), Some("h1".to_string()))],
+        "only the cited file's hash is recorded"
+    );
+    let now = IndexView::of_project(db.pool()).await.unwrap();
+    assert!(
+        index_matches(&candidate, &now).await,
+        "unchanged index must hit"
+    );
+
+    // A file the reply does not cite changes: a new caller can change the
+    // answer, so the generation alone makes this a miss.
+    index_file(db.pool(), "src/other.rs", "h2").await;
+    let now = IndexView::of_project(db.pool()).await.unwrap();
+    assert!(!index_matches(&candidate, &now).await);
+    assert!(session_entries(&f.pool, f.root(), "c1", &now)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_view_without_a_generation_row_is_an_error_not_a_hit() {
+    let f = Fixture::new().await;
+    let pool = open_pool_at(&f.root().join("bare.db")).await.unwrap();
+    sqlx::query("CREATE TABLE files (path TEXT PRIMARY KEY, content_hash TEXT)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(IndexView::of_project(&pool).await.is_err());
 }

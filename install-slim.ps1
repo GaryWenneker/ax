@@ -1,0 +1,216 @@
+# Headless ax installer for Windows (x64 and arm64).
+# Headless ax is the CLI and the MCP server, without a built-in interface.
+# In WSL2, on Linux and on macOS use install-slim.sh instead.
+#
+#   irm https://getax.wenneker.io/install-slim.ps1 | iex
+#
+# With options, download the script first:
+#   .\install-slim.ps1 -Version v10.1.2
+#   .\install-slim.ps1 -Uninstall
+#
+# Environment: AX_VERSION, AX_SLIM_INSTALL_DIR (default %LOCALAPPDATA%\ax-slim),
+# AX_GITHUB_REPO, AX_SLIM_DOWNLOAD_BASE, AX_GITHUB_API.
+#
+# Installs %LOCALAPPDATA%\ax-slim\bin\ax.exe and adds that folder to the user
+# PATH. A full ax from install.ps1 lives in another folder and is not touched.
+# No agent configuration, no ~/.ax install tree and no self-update: run this
+# script again to upgrade.
+param(
+  [string]$Version = $env:AX_VERSION,
+  [switch]$Uninstall
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$repo = if ($env:AX_GITHUB_REPO) { $env:AX_GITHUB_REPO } else { 'GaryWenneker/ax' }
+$downloadBase = if ($env:AX_SLIM_DOWNLOAD_BASE) { $env:AX_SLIM_DOWNLOAD_BASE } else { "https://github.com/$repo/releases/download" }
+$apiBase = if ($env:AX_GITHUB_API) { $env:AX_GITHUB_API } else { 'https://api.github.com' }
+$installDir = if ($env:AX_SLIM_INSTALL_DIR) { $env:AX_SLIM_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'ax-slim' }
+$binDir = Join-Path $installDir 'bin'
+$exe = Join-Path $binDir 'ax.exe'
+
+function Say([string]$message) { Write-Host "ax: $message" }
+
+# The user PATH is read and written unexpanded, so entries such as
+# %USERPROFILE%\bin stay as they are.
+function Get-UserPathEntries {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+  if (-not $key) { return @() }
+  try {
+    $path = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+  } finally {
+    $key.Dispose()
+  }
+  if (-not $path) { return @() }
+  return @(([string]$path).Split(';') | Where-Object { $_ })
+}
+
+function Set-UserPathEntries([string[]]$entries) {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+  try {
+    $key.SetValue('Path', ($entries -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+  } finally {
+    $key.Dispose()
+  }
+  # A direct registry write is not announced. Tell running programs (Explorer
+  # among them) that the environment changed, so a new terminal sees the PATH.
+  # The PATH is already changed at this point; a system that does not allow
+  # this call (constrained language mode) only misses the announcement.
+  try {
+    if (-not ('AxSlim.Environment' -as [type])) {
+      Add-Type -Namespace AxSlim -Name Environment -MemberDefinition @'
+[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+'@
+    }
+    $result = [UIntPtr]::Zero
+    # HWND_BROADCAST, WM_SETTINGCHANGE, SMTO_ABORTIFHUNG, 5 seconds
+    [void][AxSlim.Environment]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+  } catch {
+    Say 'the PATH change could not be announced; sign out and in again if a new terminal does not see it'
+  }
+}
+
+# Windows keeps a running program's file locked. An earlier run renames such a
+# file aside; it can be removed once that program has stopped.
+function Remove-StaleBinaries {
+  if (-not (Test-Path -LiteralPath $binDir)) { return }
+  Get-ChildItem -LiteralPath $binDir -Filter 'ax.exe.old-*' -ErrorAction SilentlyContinue |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+}
+
+$onWindows = $env:OS -eq 'Windows_NT'
+
+if ($Uninstall) {
+  Remove-StaleBinaries
+  if (Test-Path -LiteralPath $exe) {
+    try {
+      Remove-Item -LiteralPath $exe -Force
+    } catch {
+      throw "cannot remove $exe; stop the programs that run it (an agent's MCP server, ax watch) and run this again. ($($_.Exception.Message))"
+    }
+    Say "removed $exe"
+  } else {
+    Say "nothing to remove at $exe"
+  }
+  if ($onWindows) {
+    $entries = Get-UserPathEntries
+    $kept = @($entries | Where-Object { $_.TrimEnd('\') -ne $binDir.TrimEnd('\') })
+    if ($kept.Count -ne $entries.Count) {
+      Set-UserPathEntries $kept
+      Say "removed $binDir from the user PATH (open a new terminal to see it)"
+    }
+  }
+  Say 'project indexes (.ax in each project) and ~/.ax were left in place'
+  return
+}
+
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'x64' }
+$name = "ax-slim-win32-$arch"
+$asset = "$name.zip"
+$headers = @{ 'User-Agent' = 'ax-install-slim' }
+
+function Get-ReleaseTagsWithAsset($releases) {
+  foreach ($release in @($releases)) {
+    if ($release.draft -or $release.prerelease) { continue }
+    if (@($release.assets | Where-Object { $_.name -eq $asset }).Count -gt 0) { $release.tag_name }
+  }
+}
+
+function Resolve-Tag {
+  if ($Version) {
+    if ($Version -notmatch '^v') { $script:Version = "v$Version" }
+    $pinned = $null
+    try {
+      $pinned = Invoke-RestMethod -Uri "$apiBase/repos/$repo/releases/tags/$Version" -Headers $headers
+    } catch {
+      # API unreachable or the tag is unknown to it: trust the pin; the download
+      # and the checksum still verify it.
+      return $Version
+    }
+    if (Get-ReleaseTagsWithAsset $pinned) { return $Version }
+    Say "release $Version has no $asset; installing the newest release that has one"
+  }
+  try {
+    $latest = Invoke-RestMethod -Uri "$apiBase/repos/$repo/releases/latest" -Headers $headers
+    $tag = Get-ReleaseTagsWithAsset $latest | Select-Object -First 1
+    if ($tag) { return $tag }
+    $releases = Invoke-RestMethod -Uri "$apiBase/repos/$repo/releases?per_page=30" -Headers $headers
+    $tag = Get-ReleaseTagsWithAsset $releases |
+      Sort-Object { [version](($_ -replace '^v', '') -replace '[^0-9.].*$', '') } -Descending |
+      Select-Object -First 1
+    if ($tag) { return $tag }
+  } catch {
+    throw "Cannot reach the GitHub API to find the newest release. Pass -Version vX.Y.Z. ($($_.Exception.Message))"
+  }
+  throw "No published release of $repo contains $asset yet."
+}
+
+$tag = Resolve-Tag
+Say "installing headless ax $tag (win32-$arch) to $exe"
+
+$temp = Join-Path ([IO.Path]::GetTempPath()) ("ax-slim-" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $temp -Force | Out-Null
+try {
+  $zip = Join-Path $temp $asset
+  $sums = Join-Path $temp 'SHA256SUMS'
+  Invoke-WebRequest -Uri "$downloadBase/$tag/$asset" -OutFile $zip -Headers $headers -UseBasicParsing
+  Invoke-WebRequest -Uri "$downloadBase/$tag/SHA256SUMS" -OutFile $sums -Headers $headers -UseBasicParsing
+
+  $expected = $null
+  foreach ($line in [IO.File]::ReadAllLines($sums)) {
+    $parts = $line -split '\s+', 2
+    if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -eq $asset) { $expected = $parts[0].ToLowerInvariant(); break }
+  }
+  if (-not $expected) { throw "SHA256SUMS of $tag has no entry for $asset" }
+  $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actual -ne $expected) { throw "checksum mismatch for $asset (expected $expected, got $actual)" }
+
+  Expand-Archive -LiteralPath $zip -DestinationPath $temp -Force
+  $source = Join-Path (Join-Path $temp $name) 'ax.exe'
+  if (-not (Test-Path -LiteralPath $source)) { throw "archive $asset does not contain $name\ax.exe" }
+
+  # The working program is replaced only by one that runs on this computer.
+  $installed = $null
+  try { $installed = & $source version } catch { $global:LASTEXITCODE = 1 }
+  if ($LASTEXITCODE -ne 0) { throw "the downloaded ax does not run on this computer; $exe was left as it was" }
+
+  New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+  Remove-StaleBinaries
+  $staged = "$exe.new"
+  Copy-Item -LiteralPath $source -Destination $staged -Force
+  try {
+    Move-Item -LiteralPath $staged -Destination $exe -Force
+  } catch {
+    # ax.exe is running (an agent's MCP server, ax watch). A running program
+    # can be renamed but not overwritten: move it aside and put the new one in.
+    $aside = "$exe.old-" + [Guid]::NewGuid().ToString('N')
+    try {
+      Move-Item -LiteralPath $exe -Destination $aside -Force
+      Move-Item -LiteralPath $staged -Destination $exe -Force
+    } catch {
+      Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+      throw "cannot replace $exe; stop the programs that run it and run this again. ($($_.Exception.Message))"
+    }
+    Say 'ax was running: programs started earlier keep the old version until they restart'
+  }
+} finally {
+  Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+Say "installed $(($installed | Select-Object -First 1) -replace '\x1b\[[0-9;]*m', '')"
+
+if (-not $onWindows) {
+  Say "run it as: $exe"
+  return
+}
+$entries = Get-UserPathEntries
+if (-not ($entries | Where-Object { $_.TrimEnd('\') -eq $binDir.TrimEnd('\') })) {
+  Set-UserPathEntries ($entries + $binDir)
+  Say "added $binDir to the user PATH; open a new terminal, then run: ax"
+}
+# Another ax earlier on PATH (a full ax from install.ps1) would still win.
+$first = Get-Command ax -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($first -and $first.Source -and ($first.Source -ne $exe)) {
+  Say "note: 'ax' on PATH is $($first.Source), not $exe; remove the other ax or put $binDir before it in PATH"
+}

@@ -20,6 +20,7 @@ pub struct UnresolvedPage {
     show_enrich: bool,
     enrich_limit: i64,
     lsp: Option<LspStatus>,
+    lsp_pending: Option<Receiver<Result<LspStatus, String>>>,
     loaded: bool,
 }
 
@@ -30,6 +31,33 @@ struct Load {
 }
 
 impl UnresolvedPage {
+    /// Stores the LSP status once its background fetch answers.
+    fn poll_lsp(&mut self) {
+        let Some(rx) = &self.lsp_pending else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(status)) => {
+                self.lsp = Some(status);
+                self.lsp_pending = None;
+            }
+            Ok(Err(e)) => {
+                self.err = Some(e);
+                self.lsp_pending = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(_) => self.lsp_pending = None,
+        }
+    }
+
+    /// Opens the enrich dialog and loads the LSP status for it in the
+    /// background; this runs on the UI thread, so it never waits for HTTP.
+    fn start_enrich(&mut self, client: &crate::api::client::SharedClient) {
+        self.show_enrich = true;
+        let c = client.clone();
+        self.lsp_pending = Some(spawn_fetch(move || c.lsp_status()));
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, ctx: &mut PageCtx<'_>) {
         heading(
             ui,
@@ -76,21 +104,7 @@ impl UnresolvedPage {
                 }));
             }
             if ui.button("Enrich with LSP…").clicked() {
-                self.show_enrich = true;
-                let c = ctx.client.clone();
-                self.action_pending = Some(spawn_fetch(move || {
-                    let s = c.lsp_status()?;
-                    Ok(serde_json::to_string(&serde_json::json!({
-                        "servers": s.servers.iter().map(|x| {
-                            serde_json::json!({"id": x.id, "available": x.available})
-                        }).collect::<Vec<_>>()
-                    }))
-                    .unwrap_or_default())
-                }));
-                // Also fetch LSP status into local state
-                if let Ok(s) = ctx.client.lsp_status() {
-                    self.lsp = Some(s);
-                }
+                self.start_enrich(&ctx.client);
             }
         });
 
@@ -133,12 +147,8 @@ impl UnresolvedPage {
         if let Some(rx) = &self.action_pending {
             match rx.try_recv() {
                 Ok(Ok(msg)) => {
-                    if msg.starts_with('{') {
-                        // LSP status JSON ignored; enrich modal handles it
-                    } else {
-                        self.ok = Some(msg);
-                        self.loaded = false;
-                    }
+                    self.ok = Some(msg);
+                    self.loaded = false;
                     self.action_pending = None;
                 }
                 Ok(Err(e)) => {
@@ -150,6 +160,7 @@ impl UnresolvedPage {
             }
         }
 
+        self.poll_lsp();
         err_label(ui, &self.err);
         ok_label(ui, &self.ok);
 
@@ -248,5 +259,64 @@ impl UnresolvedPage {
                     });
                 });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// Answers every request for the LSP status after `delay`, counting them.
+    fn slow_lsp_server(delay: Duration, hits: Arc<AtomicUsize>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let hits = hits.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(delay);
+                    let body = r#"{"servers":[{"id":"rust-analyzer","available":true}]}"#;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// The button handler runs on the UI thread: it must only start the
+    /// fetch, fetch the status once, and fill `lsp` when the answer arrives.
+    #[test]
+    fn enrich_button_never_blocks_the_ui_thread() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let base = slow_lsp_server(Duration::from_millis(800), hits.clone());
+        let client: crate::api::client::SharedClient = Arc::new(crate::api::ApiClient::new(base));
+        let mut page = UnresolvedPage::default();
+        let started = Instant::now();
+        page.start_enrich(&client);
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "the handler waited {:?} for the server",
+            started.elapsed()
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while page.lsp.is_none() && Instant::now() < deadline {
+            page.poll_lsp();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(page.lsp.is_some(), "the status never arrived");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "LSP status fetched twice");
     }
 }

@@ -9,7 +9,7 @@ use ax_types::{Language, Node, NodeKind, ReferenceKind, SearchOptions, Unresolve
 use crate::strip_comments::strip_comments_for_regex;
 use crate::types::UnresolvedRef;
 
-use super::extract::{now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{now_ms, stable_node_id, static_regex, FrameworkExtractResult, LineIndex};
 
 const SERVICE_DIRS: &[&str] = &["/service/", "/services/"];
 const REPO_DIRS: &[&str] = &["/repository/", "/repositories/"];
@@ -300,19 +300,18 @@ fn extract_java_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         Language::Java
     };
     let safe = strip_comments_for_regex(content, lang);
+    let safe_lines = LineIndex::new(&safe);
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
 
     let class_prefix = extract_class_request_mapping_prefix(&safe);
-    for (ann, verb) in [
-        ("GetMapping", "GET"),
-        ("PostMapping", "POST"),
-        ("PutMapping", "PUT"),
-        ("PatchMapping", "PATCH"),
-        ("DeleteMapping", "DELETE"),
+    for (verb, re) in [
+        ("GET", static_regex!(r"@GetMapping\s*\(")),
+        ("POST", static_regex!(r"@PostMapping\s*\(")),
+        ("PUT", static_regex!(r"@PutMapping\s*\(")),
+        ("PATCH", static_regex!(r"@PatchMapping\s*\(")),
+        ("DELETE", static_regex!(r"@DeleteMapping\s*\(")),
     ] {
-        let pattern = format!(r"@{ann}\s*\(");
-        let re = regex::Regex::new(&pattern).expect("mapping regex");
         for m in re.find_iter(&safe) {
             let args_end = read_balanced_paren_end(&safe, m.end() - 1);
             let args = if args_end != usize::MAX {
@@ -322,8 +321,8 @@ fn extract_java_file(file_path: &str, content: &str) -> FrameworkExtractResult {
             };
             let sub = parse_mapping_path(args);
             let route_path = join_http_path(&class_prefix, &sub);
-            let line = safe[..m.start()].matches('\n').count() as i32 + 1;
-            let qualified = format!("{}::route:{}", file_path, route_path);
+            let line = safe_lines.line_of(m.start());
+            let qualified = format!("{}::route:{}:{}", file_path, verb, route_path);
             let route_id = stable_node_id(file_path, &qualified);
             out.nodes.push(Node {
                 id: route_id.clone(),
@@ -388,10 +387,9 @@ fn read_balanced_paren_end(s: &str, open: usize) -> usize {
 }
 
 fn extract_class_request_mapping_prefix(safe: &str) -> String {
-    let re = regex::Regex::new(
-        r"@RequestMapping\s*\(([^)]*)\)\s*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:public\s+|final\s+|abstract\s+|open\s+|data\s+|sealed\s+)*class\b",
-    )
-    .expect("class mapping");
+    let re = static_regex!(
+        r"@RequestMapping\s*\(([^)]*)\)\s*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:public\s+|final\s+|abstract\s+|open\s+|data\s+|sealed\s+)*class\b"
+    );
     if let Some(cap) = re.captures(safe) {
         parse_mapping_path(cap.get(1).map(|m| m.as_str()).unwrap_or(""))
     } else {
@@ -406,14 +404,14 @@ fn extract_spring_value_bindings(
     now: i64,
     out: &mut FrameworkExtractResult,
 ) {
-    let value_re = regex::Regex::new(r#"@Value\s*\(\s*["']\$\{([^}:]+)(?::[^}]*)?\}["']\s*\)"#)
-        .expect("value");
+    let safe_lines = LineIndex::new(safe);
+    let value_re = static_regex!(r#"@Value\s*\(\s*["']\$\{([^}:]+)(?::[^}]*)?\}["']\s*\)"#);
     for cap in value_re.captures_iter(safe) {
         let key = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
         if key.is_empty() {
             continue;
         }
-        let line = safe[..cap.get(0).unwrap().start()].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(cap.get(0).unwrap().start());
         let qualified = format!("{}::@Value:{}", file_path, key);
         let bind_id = stable_node_id(file_path, &qualified);
         out.nodes.push(Node {
@@ -452,14 +450,13 @@ fn extract_spring_value_bindings(
     }
 
     let cp_re =
-        regex::Regex::new(r#"@ConfigurationProperties\s*\(\s*(?:prefix\s*=\s*)?["']([^"']+)["']"#)
-            .expect("cp");
+        static_regex!(r#"@ConfigurationProperties\s*\(\s*(?:prefix\s*=\s*)?["']([^"']+)["']"#);
     for cap in cp_re.captures_iter(safe) {
         let prefix = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
         if prefix.is_empty() {
             continue;
         }
-        let line = safe[..cap.get(0).unwrap().start()].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(cap.get(0).unwrap().start());
         let qualified = format!("{}::@ConfigurationProperties:{}", file_path, prefix);
         let bind_id = stable_node_id(file_path, &qualified);
         out.nodes.push(Node {
@@ -499,7 +496,7 @@ fn extract_spring_value_bindings(
 }
 
 fn parse_mapping_path(args: &str) -> String {
-    let re = regex::Regex::new(r#"["']([^"']*)["']"#).expect("path");
+    let re = static_regex!(r#"["']([^"']*)["']"#);
     re.captures(args)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())
@@ -521,10 +518,8 @@ fn join_http_path(prefix: &str, sub: &str) -> String {
 
 fn method_name_after(safe: &str, start: usize) -> Option<String> {
     let tail = safe.get(start..start + 600.min(safe.len().saturating_sub(start)))?;
-    let re = regex::Regex::new(
-        r"\bfun\s+(\w+)\s*\(|\b(?:public|private|protected)\s+[^;{=]*?\s+(\w+)\s*\(",
-    )
-    .expect("method");
+    let re =
+        static_regex!(r"\bfun\s+(\w+)\s*\(|\b(?:public|private|protected)\s+[^;{=]*?\s+(\w+)\s*\(");
     re.captures(tail).and_then(|c| {
         c.get(1)
             .or_else(|| c.get(2))
@@ -580,6 +575,20 @@ fn is_pascal_entity(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn get_and_post_on_one_path_are_two_routes() {
+        let src = "@RestController\n@RequestMapping(\"/users\")\nclass UserController {\n  @GetMapping(\"/all\")\n  List<User> list() { return null; }\n  @PostMapping(\"/all\")\n  User create() { return null; }\n}\n";
+        let out = extract_file("src/main/java/UserController.java", src);
+        let routes: Vec<_> = out
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Route)
+            .collect();
+        let ids: std::collections::HashSet<_> = routes.iter().map(|n| n.id.clone()).collect();
+        assert_eq!(routes.len(), 2);
+        assert_eq!(ids.len(), 2, "GET and POST /users share a node id");
+    }
+
     use super::*;
 
     #[test]

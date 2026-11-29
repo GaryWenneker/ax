@@ -68,12 +68,23 @@ pub struct App {
     remotes: Mutex<Remotes>,
     /// How long a finished sign-in may wait to be saved before it is dropped.
     sign_in_grace: Duration,
+    /// How often an open sign-in is asked where it stands.
+    sign_in_poll: Duration,
     pending: Mutex<HashMap<String, PendingLogin>>,
     /// Addresses with tokens from a finished sign-in that nobody saved, kept
     /// because another attempt for the address was open at that moment.
     leftovers: Mutex<std::collections::HashSet<String>>,
     csrf: String,
     port: u16,
+    /// Where local remote MCP servers announce themselves (see `discover`).
+    runtime_dir: Option<PathBuf>,
+    /// Output of servers started from here (`<home>/logs`).
+    log_dir: PathBuf,
+    /// One start at a time: a second click waits and then finds it running.
+    starting: Mutex<()>,
+    /// Set by Disconnect, cleared when a connection is chosen or saved. Kept in
+    /// memory only: the next start opens the connection that was active last.
+    disconnected: std::sync::atomic::AtomicBool,
 }
 
 impl App {
@@ -97,12 +108,29 @@ impl App {
         port: u16,
         sign_in_grace: Duration,
     ) -> Result<Arc<Self>, String> {
+        Self::with_sign_in_timing(home, secrets, logins, port, sign_in_grace, ABANDON_POLL)
+    }
+
+    /// Like `with_sign_in_grace`, and `sign_in_poll` sets how often an open
+    /// sign-in is asked where it stands.
+    pub fn with_sign_in_timing(
+        home: PathBuf,
+        secrets: Arc<dyn SecretStore>,
+        logins: Arc<dyn LoginBackend>,
+        port: u16,
+        sign_in_grace: Duration,
+        sign_in_poll: Duration,
+    ) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
+            log_dir: home.join("logs"),
+            starting: Mutex::new(()),
+            disconnected: std::sync::atomic::AtomicBool::new(false),
             store: Arc::new(std::sync::Mutex::new(Store::open(&home)?)),
             secrets,
             logins,
             remotes: Mutex::new(Remotes::default()),
             sign_in_grace,
+            sign_in_poll,
             pending: Mutex::new(HashMap::new()),
             leftovers: Mutex::new(std::collections::HashSet::new()),
             csrf: format!(
@@ -111,7 +139,22 @@ impl App {
                 uuid::Uuid::new_v4().simple()
             ),
             port,
+            runtime_dir: ax_utils::paths::remote_runtime_dir(),
         }))
+    }
+
+    fn is_disconnected(&self) -> bool {
+        self.disconnected.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn set_disconnected(&self, value: bool) {
+        self.disconnected
+            .store(value, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The active connection as the page sees it: none after Disconnect.
+    fn shown_active(&self, active: Option<String>) -> Option<String> {
+        active.filter(|_| !self.is_disconnected())
     }
 
     fn allowed_hosts(&self) -> [String; 3] {
@@ -251,10 +294,14 @@ pub fn router(app: Arc<App>) -> Router {
             "/connections/{id}",
             put(update_connection).delete(remove_connection),
         )
+        .route("/connections/disconnect", post(disconnect_connection))
         .route("/connections/{id}/activate", post(activate_connection))
         .route("/login", post(start_login))
         .route("/login/{id}", get(login_status).delete(cancel_login))
         .route("/login/{id}/complete", post(complete_login))
+        .route("/discover", get(discover_local))
+        .route("/discover/{server}/start", post(start_local))
+        .route("/discover/{server}/restart", post(restart_local))
         .route("/remote/info", get(remote_info))
         .route("/remote/tools/{name}", post(call_tool))
         .fallback(|| async {
@@ -291,6 +338,7 @@ async fn static_file(request: Request) -> Response {
         Some("css") => "text/css; charset=utf-8",
         Some("svg") => "image/svg+xml",
         Some("json") => "application/json; charset=utf-8",
+        Some("webmanifest") => "application/manifest+json",
         Some("woff2") => "font/woff2",
         Some("ttf") => "font/ttf",
         Some("png") => "image/png",
@@ -319,10 +367,118 @@ fn connection_json(connection: &SavedConnection, active: Option<&str>) -> Value 
     })
 }
 
+/// Remote MCP servers running on this computer, for the connection form.
+/// `saved` marks an address that already has a saved connection.
+async fn discover_local(State(app): State<Arc<App>>) -> Api {
+    let found = crate::discover::discover_in(app.runtime_dir.as_deref()).await;
+    let saved: Vec<String> = app
+        .store(|store| store.list().iter().map(|c| c.url.clone()).collect())
+        .await?;
+    ok(json!({
+        "servers": found.iter().map(|d| json!({
+            "serverId": d.server_id,
+            "running": d.running,
+            "name": d.name,
+            "url": d.url,
+            "publicUrl": d.public_url,
+            "projectId": d.project_id,
+            "saved": saved.iter().any(|url| same_address(url, &d.url)),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Starts a stopped local server with the configuration it last ran with,
+/// then answers with the refreshed list.
+async fn start_local(State(app): State<Arc<App>>, Path(server): Path<String>) -> Api {
+    use crate::discover::{start_in, StartError};
+    let Some(dir) = app.runtime_dir.clone() else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "unknown_server",
+            StartError::Unknown.message(),
+        ));
+    };
+    {
+        let _one = app.starting.lock().await;
+        match start_in(&dir, &server, &app.log_dir).await {
+            Ok(()) => {}
+            Err(e @ StartError::Unknown) => {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "unknown_server",
+                    e.message(),
+                ))
+            }
+            Err(e @ StartError::NotStartable(_)) => {
+                return Err(ApiError(StatusCode::CONFLICT, "not_startable", e.message()))
+            }
+            Err(e @ StartError::Failed(_)) => {
+                return Err(ApiError(
+                    StatusCode::BAD_GATEWAY,
+                    "start_failed",
+                    e.message(),
+                ))
+            }
+        }
+    }
+    discover_local(State(app)).await
+}
+
+/// Restarts a running local server on the `ax` program now on disk, then
+/// answers with the refreshed list.
+async fn restart_local(State(app): State<Arc<App>>, Path(server): Path<String>) -> Api {
+    use crate::discover::{restart_in, StartError};
+    let Some(dir) = app.runtime_dir.clone() else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "unknown_server",
+            StartError::Unknown.message(),
+        ));
+    };
+    {
+        let _one = app.starting.lock().await;
+        match restart_in(&dir, &server, &app.log_dir).await {
+            Ok(()) => {}
+            Err(e @ StartError::Unknown) => {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "unknown_server",
+                    e.message(),
+                ))
+            }
+            Err(e @ StartError::NotStartable(_)) => {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "not_restartable",
+                    e.message(),
+                ))
+            }
+            Err(e @ StartError::Failed(_)) => {
+                return Err(ApiError(
+                    StatusCode::BAD_GATEWAY,
+                    "restart_failed",
+                    e.message(),
+                ))
+            }
+        }
+    }
+    // Every client of this environment talks to a new process now.
+    app.remotes.lock().await.clients.clear();
+    discover_local(State(app)).await
+}
+
+fn same_address(a: &str, b: &str) -> bool {
+    match (project_url(a), project_url(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 async fn list_connections(State(app): State<Arc<App>>) -> Api {
     let (connections, active) = app
         .store(|store| (store.list().to_vec(), store.active_id().map(str::to_owned)))
         .await?;
+    let active = app.shown_active(active);
     ok(json!({
         "csrf": app.csrf,
         "activeId": active,
@@ -457,6 +613,7 @@ impl App {
             let connection = self
                 .store(|store| store.active().cloned())
                 .await?
+                .filter(|_| !self.is_disconnected())
                 .ok_or_else(|| {
                     ApiError(
                         StatusCode::CONFLICT,
@@ -543,19 +700,24 @@ impl App {
     }
 }
 
+/// How many polls of an open sign-in fit in its lifetime.
+fn polls_until_expiry(poll: Duration) -> u128 {
+    LOGIN_TTL.as_millis() / poll.as_millis().max(1)
+}
+
 /// Follows one sign-in to its end. The page normally saves it within a second
 /// of the browser answering. If the page is gone by then (closed, reloaded,
 /// lost its connection to ax-admin), the attempt is dropped after a grace
 /// period and its tokens removed, so no sign-in is left behind unseen.
 fn watch_sign_in(app: Arc<App>, id: String, url: String) {
     tokio::spawn(async move {
-        for _ in 0..(LOGIN_TTL.as_secs() * 2) {
+        for _ in 0..polls_until_expiry(app.sign_in_poll) {
             // Saved or cancelled meanwhile: those paths clean up themselves.
             if !app.pending.lock().await.contains_key(&id) {
                 return;
             }
             match app.logins.status(&id).await {
-                Some(LoginState::Pending) => tokio::time::sleep(ABANDON_POLL).await,
+                Some(LoginState::Pending) => tokio::time::sleep(app.sign_in_poll).await,
                 Some(LoginState::Connected) => {
                     tokio::time::sleep(app.sign_in_grace).await;
                     if app.pending.lock().await.remove(&id).is_some() {
@@ -579,9 +741,9 @@ fn watch_sign_in(app: Arc<App>, id: String, url: String) {
 /// its outcome and remove the tokens it stored, so nothing is left behind.
 fn abandon(app: Arc<App>, id: String, url: String) {
     tokio::spawn(async move {
-        for _ in 0..(LOGIN_TTL.as_secs() * 2) {
+        for _ in 0..polls_until_expiry(app.sign_in_poll) {
             match app.logins.status(&id).await {
-                Some(LoginState::Pending) => tokio::time::sleep(ABANDON_POLL).await,
+                Some(LoginState::Pending) => tokio::time::sleep(app.sign_in_poll).await,
                 Some(LoginState::Connected) => {
                     app.drop_unused_sign_in(&url).await;
                     return;
@@ -640,11 +802,14 @@ async fn create_connection(State(app): State<Arc<App>>, body: axum::body::Bytes)
     let id = connection.id.clone();
     blocking(move || secrets.set(&id, &key)).await?;
     let saved = connection.clone();
-    if let Err(e) = app
+    let result = app
         .store(move |store| store.upsert(saved, true))
         .await
-        .and_then(|r| r.map_err(internal))
-    {
+        .and_then(|r| r.map_err(internal));
+    if result.is_ok() {
+        app.set_disconnected(false);
+    }
+    if let Err(e) = result {
         // Without its entry the key would be unreachable: take it out again.
         let secrets = app.secrets.clone();
         let id = connection.id.clone();
@@ -696,13 +861,12 @@ async fn update_connection(
     if url_changed && new_key.is_none() {
         return Err(bad_request("Enter the key again to use another address"));
     }
-    let mut updated = saved.clone();
-    updated.url = url.to_string();
-    if let Some(name) = input.name {
-        updated.name = connection_name(Some(name), &url)?;
-    }
+    let new_name = match input.name {
+        Some(name) => Some(connection_name(Some(name), &url)?),
+        None => None,
+    };
     if let Some(key) = &new_key {
-        probe(url, Arc::new(StaticToken(key.clone()))).await?;
+        probe(url.clone(), Arc::new(StaticToken(key.clone()))).await?;
     }
     // From here the key and the entry change. A client built in between is
     // not cached (see `Remotes`), and none is left over afterwards.
@@ -721,24 +885,34 @@ async fn update_connection(
         }
         None => None,
     };
-    let to_save = updated.clone();
+    // The edit is applied to the entry as it is now, in one step: a removal
+    // that finished meanwhile is not undone by writing back an older copy.
+    let (edit_id, new_url) = (id.clone(), url.to_string());
     let result = app
         .store(move |store| {
             store
-                .upsert(to_save, false)
-                .map(|()| store.active_id().map(str::to_owned))
+                .update(&edit_id, |connection| {
+                    connection.url = new_url;
+                    if let Some(name) = new_name {
+                        connection.name = name;
+                    }
+                })
+                .map(|updated| updated.map(|c| (c, store.active_id().map(str::to_owned))))
         })
         .await
-        .and_then(|r| r.map_err(internal));
-    let active = match result {
-        Ok(active) => active,
+        .and_then(|r| r.map_err(internal))
+        .and_then(|r| r.ok_or_else(unknown_connection));
+    let (updated, active) = match result {
+        Ok((updated, active)) => (updated, app.shown_active(active)),
         Err(e) => {
-            // The entry still names the old address: put its key back.
             if let Some(previous) = previous_key {
+                // The entry still names the old address: put its key back. A
+                // connection that is gone keeps no key at all.
+                let gone = e.1 == "unknown_connection";
                 let (secrets, id) = (app.secrets.clone(), id.clone());
                 let undo = blocking(move || match previous {
-                    Some(key) => secrets.set(&id, &key),
-                    None => secrets.delete(&id),
+                    Some(key) if !gone => secrets.set(&id, &key),
+                    _ => secrets.delete(&id),
                 })
                 .await;
                 if let Err(undo) = undo {
@@ -782,6 +956,7 @@ async fn remove_connection(State(app): State<Arc<App>>, Path(id): Path<String>) 
         })
         .await?
         .map_err(internal)?;
+    let active = app.shown_active(active);
     app.remotes.lock().await.invalidate(&id);
     ok(json!({"removed": id, "activeId": active}))
 }
@@ -798,7 +973,17 @@ async fn activate_connection(State(app): State<Arc<App>>, Path(id): Path<String>
     if !found {
         return Err(unknown_connection());
     }
+    app.set_disconnected(false);
     ok(json!({"activeId": id}))
+}
+
+/// Stops using the active connection until ax-admin stops; nothing is
+/// removed or written. The page shows the connect screen with the saved
+/// connections until one is chosen again. The next start reconnects to the
+/// connection that was active last.
+async fn disconnect_connection(State(app): State<Arc<App>>) -> Api {
+    app.set_disconnected(true);
+    ok(json!({"activeId": null}))
 }
 
 #[derive(Deserialize)]
@@ -921,6 +1106,7 @@ async fn complete_login(State(app): State<Arc<App>>, Path(id): Path<String>) -> 
         app.drop_unused_sign_in(&connection.url).await;
         return Err(e);
     }
+    app.set_disconnected(false);
     app.remotes
         .lock()
         .await

@@ -1,0 +1,206 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "3159627624205945069"
+    },
+    "description": "ax remote MCP server on Azure Container Instances with Caddy for HTTPS; no volume (state rebuilt at start). Generated from main.bicep; https://getax.wenneker.io/deploy/"
+  },
+  "parameters": {
+    "name": {
+      "type": "string",
+      "defaultValue": "ax-mcp",
+      "metadata": {
+        "description": "Name of the container group."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Azure region. Defaults to the resource group's region."
+      }
+    },
+    "axVersion": {
+      "type": "string",
+      "defaultValue": "10.1.4",
+      "metadata": {
+        "description": "Published ax release; the image is ghcr.io/garywenneker/ax-slim:<axVersion>-server."
+      }
+    },
+    "dnsNameLabel": {
+      "type": "string",
+      "defaultValue": "[format('ax-{0}', uniqueString(resourceGroup().id, parameters('name')))]",
+      "minLength": 3,
+      "maxLength": 63,
+      "metadata": {
+        "description": "DNS label of the public IP; the endpoint is <label>.<location>.azurecontainer.io. Must be unique in the region."
+      }
+    },
+    "repoUrl": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Git URL of the repository to serve. May carry a read token for a private repository."
+      }
+    },
+    "apiKey": {
+      "type": "securestring",
+      "minLength": 32,
+      "metadata": {
+        "description": "Bearer key clients send: at least 32 characters of letters, digits and ._~+/=- (openssl rand -hex 32)."
+      }
+    },
+    "apiKeyWrite": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Let the key write memories and policy. Off: read-only context."
+      }
+    },
+    "projectId": {
+      "type": "string",
+      "defaultValue": "project",
+      "metadata": {
+        "description": "Project ID in the MCP URL: <origin>/projects/<projectId>/mcp."
+      }
+    }
+  },
+  "variables": {
+    "image": "[format('ghcr.io/garywenneker/ax-slim:{0}-server', parameters('axVersion'))]",
+    "fqdn": "[format('{0}.{1}.azurecontainer.io', parameters('dnsNameLabel'), parameters('location'))]",
+    "publicUrl": "[format('https://{0}', variables('fqdn'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.ContainerInstance/containerGroups",
+      "apiVersion": "2023-05-01",
+      "name": "[parameters('name')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "osType": "Linux",
+        "sku": "Standard",
+        "restartPolicy": "Always",
+        "ipAddress": {
+          "type": "Public",
+          "dnsNameLabel": "[parameters('dnsNameLabel')]",
+          "ports": [
+            {
+              "port": 80,
+              "protocol": "TCP"
+            },
+            {
+              "port": 443,
+              "protocol": "TCP"
+            }
+          ]
+        },
+        "containers": [
+          {
+            "name": "ax",
+            "properties": {
+              "image": "[variables('image')]",
+              "ports": [
+                {
+                  "port": 8080,
+                  "protocol": "TCP"
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "cpu": "[json('0.5')]",
+                  "memoryInGB": "[json('1')]"
+                }
+              },
+              "environmentVariables": [
+                {
+                  "name": "AX_API_KEY",
+                  "secureValue": "[parameters('apiKey')]"
+                },
+                {
+                  "name": "AX_REPO_URL",
+                  "secureValue": "[parameters('repoUrl')]"
+                },
+                {
+                  "name": "AX_PUBLIC_URL",
+                  "value": "[variables('publicUrl')]"
+                },
+                {
+                  "name": "AX_API_KEY_WRITE",
+                  "value": "[if(parameters('apiKeyWrite'), '1', '0')]"
+                },
+                {
+                  "name": "AX_PROJECT_ID",
+                  "value": "[parameters('projectId')]"
+                },
+                {
+                  "name": "PORT",
+                  "value": "8080"
+                }
+              ],
+              "livenessProbe": {
+                "httpGet": {
+                  "path": "/health",
+                  "port": 8080,
+                  "scheme": "http"
+                },
+                "initialDelaySeconds": 900,
+                "periodSeconds": 30,
+                "failureThreshold": 3,
+                "timeoutSeconds": 5
+              }
+            }
+          },
+          {
+            "name": "caddy",
+            "properties": {
+              "image": "docker.io/library/caddy:2.10.2",
+              "command": [
+                "caddy",
+                "reverse-proxy",
+                "--from",
+                "[variables('fqdn')]",
+                "--to",
+                "localhost:8080"
+              ],
+              "ports": [
+                {
+                  "port": 80,
+                  "protocol": "TCP"
+                },
+                {
+                  "port": 443,
+                  "protocol": "TCP"
+                }
+              ],
+              "resources": {
+                "requests": {
+                  "cpu": "[json('0.25')]",
+                  "memoryInGB": "[json('0.5')]"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "outputs": {
+    "mcpUrl": {
+      "type": "string",
+      "metadata": {
+        "description": "MCP endpoint; send Authorization: Bearer <apiKey>."
+      },
+      "value": "[format('{0}/projects/{1}/mcp', variables('publicUrl'), parameters('projectId'))]"
+    },
+    "fqdn": {
+      "type": "string",
+      "metadata": {
+        "description": "Public FQDN reported by Azure; matches the name Caddy requests a certificate for."
+      },
+      "value": "[reference(resourceId('Microsoft.ContainerInstance/containerGroups', parameters('name')), '2023-05-01').ipAddress.fqdn]"
+    }
+  }
+}

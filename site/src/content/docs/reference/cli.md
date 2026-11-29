@@ -7,6 +7,27 @@ Run `ax <command> --help` for the same information from the installed binary. Gl
 
 The MCP server (`ax serve --mcp`) is started by your agent — you do not run it manually. See [MCP Server](/reference/mcp-server/).
 
+This page describes the CLI of the headless ax: the CLI and the MCP server, without a built-in interface. The visual interface is [`ax-admin`](#ax-admin), a separate program.
+
+## Which build has which command
+
+There are two builds of `ax`. Headless ax has the CLI and the MCP server. The full ax adds the Command Center, the desktop client and self-update. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS, Windows and WSL2 ([Headless ax](/guides/headless-ax/)); the CLI and MCP server of the full ax are the same commands.
+
+Every command on this page is in both builds, except these:
+
+| Command | In headless ax |
+|---|---|
+| [`ax web`](#ax-web-path) | Exits with a message that it is not part of this build |
+| [`ax share`](#ax-share-path) | Exits with a message that it is not part of this build |
+| [`ax desktop`](#ax-desktop-path) | Exits with a message that it is not part of this build |
+| [`ax ship --watch`](#ax-ship-path) | Exits with a message that it is not part of this build. `ax ship --evaluate`, `--ci` and `--draft` work |
+| [`ax upgrade`](#ax-upgrade-version) | Exits with a message that self-update is disabled. Run the installer again to upgrade. The update notice after other commands is off too |
+| [`ax server`](#ax-server-sync-apply-and-run) | Removed. The command does not exist |
+
+These commands belong to the full ax. Their sections below are marked "Full ax only".
+
+The headless installer (`install-slim.sh`) installs the binary only. It does not configure agents; run [`ax install`](#ax--ax-install) yourself for that.
+
 ## Global options
 
 | Flag | Description |
@@ -97,9 +118,11 @@ ax uninstall
 
 ### `ax init [path]`
 
-`ax init --all` is what the installer and `ax upgrade` run after the binary is in place. It walks four levels under your home directory, skips hidden folders and dependency folders, and refreshes every directory that already has `.ax/ax.db`. A git repository or other software project without that database is left untouched. It does not prompt. A nested package inside an existing ax project is left to that project. `AX_SKIP_PROJECT_INIT=1` skips the scan. After `ax install`, run `ax init` in each directory where you want to use ax. `--all` does not do that.
+`ax init --all` is what the full ax installer and `ax upgrade` (full ax only) run after the binary is in place. It walks four levels under your home directory, skips hidden folders and dependency folders, and refreshes every directory that already has `.ax/ax.db`. A git repository or other software project without that database is left untouched. It does not prompt. A nested package inside an existing ax project is left to that project. `AX_SKIP_PROJECT_INIT=1` skips the scan. After `ax install`, run `ax init` in each directory where you want to use ax. `--all` does not do that.
 
 Initialize a project: create `.ax/` (database, lock, `ship.toml`), index the project, install git hooks, install the Cursor savings hook (`ax savings hook install`), import Claude and Cursor savings logs (`ax savings import --all`), then offer the agent installer. A workspace init runs the savings steps once, after every member.
+
+The git hooks (`post-commit`, `post-merge`, `post-checkout`) go where Git reads them: `.git/hooks` in a normal checkout, the shared hooks folder of the main repository in a linked `git worktree` or submodule. Lines you already have in a hook stay; ax adds its own lines below them, with the path to the ax binary in single quotes so any character in that path is safe for the shell. A hook that cannot be read as UTF-8 text is never rewritten: init reports it and leaves the file as it is. When `core.hooksPath` points at another folder (husky, lefthook and similar tools), ax writes no hooks and prints a warning; a leading `~` in that value is expanded the way Git does, and a value that names the default hooks folder (for example `.git/hooks`) is treated as unset, so ax installs its hooks there as usual; add `ax sync --quiet` to that tool's hooks yourself, or rely on the [file watcher](/guides/indexing/#stay-fresh-automatically).
 
 On **first init**, runs a full index. If `.ax/ax.db` already exists, runs an incremental `ax sync` instead — use `ax index` when you need a full rebuild.
 
@@ -126,14 +149,14 @@ ax init --all
 
 ### `ax bootstrap [path]`
 
-Apply the versioned architecture seed. The seed version is independent of the ax binary version. A second run does not duplicate entities, relationships, rules, or skills. The command does not start Pi.
+Apply the versioned architecture seed. The seed version is independent of the ax binary version. A second run does not duplicate entities, relationships, rules, or skills. The command does not start Pi. The seed entries in `.ax/domain-graph.json` are checked before any rule or skill file is written, so a failed check changes nothing. Problems in nodes and edges you wrote yourself (a missing summary, an edge to a missing node) are printed as warnings and do not stop the run. Rule ids in `.ax/seed/project.json` must be kebab-case.
 
 | Argument / flag | Type | Description |
 |---|---|---|
 | `path` | optional | Project root (default: current directory) |
 | `--dry-run` | flag | Print the seed plan and write nothing |
 | `--verify` | flag | Check required entities, relationships, rules, and skills. Exit non-zero when any are missing |
-| `--json` | flag | Machine-readable result (`seedVersion`, `status`, `entitiesCreated`, `relationshipsCreated`, `rulesCreated`, `skillsCreated`) |
+| `--json` | flag | Machine-readable result (`seedVersion`, `status`, `entitiesCreated`, `relationshipsCreated`, `rulesCreated`, `skillsCreated`, `warnings`) |
 
 ```bash
 ax bootstrap
@@ -144,7 +167,9 @@ ax bootstrap --json
 
 ### `ax uninit [path]`
 
-Remove the git sync hooks, then delete the `.ax/` directory. This permanently removes everything in `.ax/`: the index and stored memories (`ax.db`), project rules and skills (`policy/`), shared memories (`memory/`) and backups. The command lists what `.ax/` holds and asks before deleting. Without a terminal (a script or CI) it deletes nothing unless `--yes` is given. When a git hook cannot be cleaned, the command stops before `.ax/` is touched.
+Remove the git sync hooks, then delete the `.ax/` directory. This permanently removes everything in `.ax/`: the index and stored memories (`ax.db`), project rules and skills (`policy/`), shared memories (`memory/`) and backups. The command lists what `.ax/` holds and asks before deleting. Without a terminal (a script or CI) it deletes nothing unless `--yes` is given. Only lines that run an ax binary (`ax`, or a path to a program named `ax`, `ax-…` or `ax_…`) with exactly the arguments ax writes are removed; your own lines, including your own `ax …` commands with other flags and other programs with the same arguments, stay, and a hook without ax lines is not rewritten. When a git hook cannot be cleaned (for example a hook that is not UTF-8 text), the command stops before `.ax/` is touched.
+
+All worktrees of one repository (the main checkout and every linked `git worktree`) share a single hooks folder. When another worktree of the repository still has `.ax/`, uninit leaves the ax lines in those shared hooks, prints which checkout still uses ax, and only deletes this checkout's `.ax/`. In the checkout you uninitialized the hooks then exit silently. Running uninit in the last initialized worktree removes the ax lines.
 
 | Argument | Type | Description |
 |---|---|---|
@@ -230,7 +255,7 @@ ax plugins untrust
 
 ### `ax status [path]`
 
-Index statistics: node/edge/file counts, **document inventory by extension** (markdown, office, PDF, other opaque types), unresolved refs, pending sync, and last indexed time. When `.ax/integrity.json` records a database incident, the text and `--json` include it and name `ax db repair`. The project daemon runs a quick check once a day, and again after a crash. A broken full-text index, cue index, or vector map is rebuilt then. Stored rows, including a dangling edge, wait for `ax db repair`. The incident file is written when something remains. A recorded incident also skips the background file watcher until a later check passes.
+Index statistics: node/edge/file counts, **document inventory by extension** (markdown, office, PDF, other opaque types), unresolved refs, pending sync, and last indexed time. When `.ax/integrity.json` records a database incident, the text and `--json` include it and name `ax db repair`. The project daemon runs a quick check once a day, and again after a crash. A broken full-text index, cue index, or vector map is rebuilt then. When the check finds damage in the file itself, it writes nothing and records an incident instead, because only `ax db repair` takes a backup before it rewrites the file. When the check cannot read the file (an I/O error or a timeout) and finds no damage, it writes nothing, records no incident, and runs again next time. Stored rows, including a dangling edge, wait for `ax db repair`. The incident file is written when something remains. A recorded incident also skips the background file watcher until a later check passes.
 
 | Argument / flag | Type | Description |
 |---|---|---|
@@ -413,7 +438,7 @@ ax api crates/ax-share/src --limit 50 --json
 
 ## Architecture insights
 
-Whole-graph analysis built on the same engine as the `ax_insights` / `ax_report` MCP tools and the Command Center **Graph** page. See [Architecture Insights](/guides/architecture-insights/).
+Whole-graph analysis built on the same engine as the `ax_insights` / `ax_report` MCP tools. In ax-admin, the **Insights** page shows the communities and the most connected nodes. See [Architecture Insights](/guides/architecture-insights/).
 
 ### `ax insights [path]`
 
@@ -470,7 +495,7 @@ ax validate --ci
 
 ### `ax export okf [path]` / `ax export concepts [path]`
 
-Export an **Open Knowledge Format (OKF)** Markdown bundle from the indexed graph — one YAML-frontmatter page per concept with Calls / Called by links. Configure the relative output path under `okf` in `ax.json` (default `.ax/knowledge`). The same export can be started from Command Center **Settings → Open Knowledge Format (OKF)**. See [Open Knowledge Format (OKF)](/guides/okf/).
+Export an **Open Knowledge Format (OKF)** Markdown bundle from the indexed graph — one YAML-frontmatter page per concept with Calls / Called by links. Configure the relative output path under `okf` in `ax.json` (default `.ax/knowledge`). See [Open Knowledge Format (OKF)](/guides/okf/).
 
 | Argument / flag | Type | Default | Description |
 |---|---|---|---|
@@ -496,7 +521,7 @@ ax export concepts
 
 ### `ax export graph [path]`
 
-Export the knowledge graph for external tools. Includes Leiden community ids, degree, and god-node flags. Command Center **Graph** can download the same formats (except interactive HTML) via **Export → Download**.
+Export the knowledge graph for external tools. Includes Leiden community ids, degree, and god-node flags.
 
 | Argument / flag | Type | Description |
 |---|---|---|
@@ -615,6 +640,26 @@ ax capture-git --limit 50
 ax capture-git --limit 1 --quiet    # same as the post-commit hook
 ```
 
+### `ax memory list|get|edit|enable|disable|forget`
+
+Browse and look after the memory vault. Same engine as MCP `ax_memory_manage`: `--json` prints exactly the `structuredContent` an MCP client gets (same field names and ids).
+
+| Command | Does |
+|---|---|
+| `ax memory list` | Memories, newest first, without bodies. Filters: `--kind`, `--text`, `--from-session <id>`, `--on` / `--off`; paging with `--limit` (default 50, at most 100) and `--offset` |
+| `ax memory get <id>` | One memory with its full text |
+| `ax memory edit <id>` | Change `--title`, `--body` (or `--body-stdin`), `--kind`, `--tags a,b` (replaces the tags). Fields you leave out stay |
+| `ax memory disable <id>` / `enable <id>` | Switch a memory off (kept, but agents no longer recall it) or on again |
+| `ax memory forget <id> --yes` | Remove it for every agent, with its cues, links and vectors; it cannot come back through sync. Without `--yes` nothing happens |
+
+```bash
+ax memory list --kind decision --text payments
+ax memory get 07df7061-6eb5-489d-9b3e-452a141bcfc2
+ax memory edit 07df7061-6eb5-489d-9b3e-452a141bcfc2 --tags security,logging
+ax memory disable 07df7061-6eb5-489d-9b3e-452a141bcfc2
+ax memory list --json | jq '.memories[].title'
+```
+
 ### `ax memory export`
 
 Export memories that carry a tag (default: `shared`) to `.ax/memory/shared.jsonl` for team git sync. Memories tagged `local`, `noshare` or `private`, disabled memories, and kinds the import skips (turns, folder docs and kinds ax does not know) are not exported.
@@ -661,7 +706,7 @@ ax memory prune-file-changes --apply
 
 ### `ax docs-catalog sync`
 
-Build `documentation-catalog` memories from an optional git wiki, `.docs/`, agent skills, and script READMEs, import them into `ax.db`, and run `ax sync`. The Command Center Memory page (**Sync docs catalog**) uses the same engine.
+Build `documentation-catalog` memories from an optional git wiki, `.docs/`, agent skills, and script READMEs, import them into `ax.db`, and run `ax sync`.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -730,6 +775,26 @@ SESSION=$(ax session start --json | jq -r .session)
 printf '%s' '{"action":"add","facts":["Auth uses SameSite=Lax"]}' \
   | ax session add --session "$SESSION" --stdin
 ax session get --session "$SESSION"
+```
+
+### `ax sessions list|get`
+
+Every agent session of this project, newest first, with its objective, agent, model and counts (`list`), or one session with its working context, the memories it left behind and its recent activity (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
+
+```bash
+ax sessions list --limit 20
+ax sessions get axs_870896cd466d482f --json
+```
+
+### `ax specs list|get|plan|save|import|approve`
+
+The specs and plans registered in this project, for a person: list them, read every revision of a spec (`get`) or a plan (`plan`), save a Markdown file as a new draft (`save`), register the finished plans in the project's agent plan folders (`import`), and approve a revision (`approve`). Same engine as MCP `ax_specs`, which a remote MCP server offers to admin credentials only.
+
+```bash
+ax specs list
+ax specs get ax-admin-pillars
+ax specs save ax-admin-pillars --based-on 3 --file SPEC.md
+ax specs approve ax-admin-pillars --version 4
 ```
 
 ### `ax durable`
@@ -801,9 +866,9 @@ ax db repair --dry-run
 ax db repair
 ```
 
-`ax db check` exits non-zero when it finds a problem. `ax db repair` writes a `VACUUM INTO` snapshot into `.ax/backups/db/` before it changes a readable database. A file that cannot be vacuumed is copied as bytes, including its write-ahead log. Repair rebuilds indexes and full-text search, removes cues, links, edges, file contents, and unresolved refs that point at a missing parent, extracts again any project file that still has a node on a dangling edge, checkpoints the write-ahead log, and applies migrations that have not run. An embedding that is not 1024 bytes is reported and left for a later re-embed. It does not delete a memory to make a check pass. A file that is not a database is copied aside and left in place.
+`ax db check` exits non-zero when it finds a problem. `ax db repair` writes a `VACUUM INTO` snapshot into `.ax/backups/db/` before it changes a readable database. A file that cannot be vacuumed is copied as bytes, including its write-ahead log. Each backup gets a `.blake3` checksum, computed as a stream so a large database is not loaded into memory, and only the five newest backups are kept. Repair rebuilds indexes and full-text search, removes cues, links, edges, file contents, and unresolved refs that point at a missing parent, extracts again any project file that still has a node on a dangling edge, checkpoints the write-ahead log, and applies migrations that have not run. An embedding that is not 1024 bytes is reported and left for a later re-embed. It does not delete a memory to make a check pass. A file that is not a database is copied aside and left in place.
 
-`--stop-writers` stops the project daemon and retries. A file that is still locked is left unchanged. The lock finding names the process id and command when `lsof` can see who has the file open. It does not stop MCP or `ax web`.
+`--stop-writers` stops the project daemon and retries. A file that is still locked is left unchanged. The lock finding names the process id and command when `lsof` can see who has the file open. It does not stop MCP, or `ax web` in the full ax.
 
 ### Guard mapping (`ax_guard`)
 
@@ -855,7 +920,9 @@ ax diff --base origin/main --json
 
 ### `ax test-impact`
 
-Test-function impact analysis (git diff + TIA graph). When git cannot diff against the base (an unknown ref, a shallow clone without it, or no git repository), the command fails with the git error instead of reporting zero changed files.
+Test-function impact analysis (git diff + TIA graph). Every symbol in a changed source file counts as changed (functions, methods, types, constants and variables), and the graph is walked backwards along calls, references, imports, instantiations and `Covers` edges. An edited test file always selects its own tests. Each test comes with a command that runs it, with the name quoted for the shell: for a Rust test in `tests/<name>.rs` that is `cargo test --test <name> <test>`, for other Rust tests `cargo test <test>` (both are name filters, which may run a few more tests but never none).
+
+When git cannot diff against the base (an unknown ref, a shallow clone without it, or no git repository), the command fails with the git error instead of reporting zero changed files.
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
@@ -888,34 +955,35 @@ git diff --name-only main | ax affected --stdin
 
 ---
 
-## Command Center
+<a id="command-center"></a>
+
+## Quality gate, LSP and agent hooks
 
 ### `ax ship [path]`
 
-Git-aware quality gates, SSE dashboard, draft PRs. See [Command Center](/guides/command-center/).
+Git-aware quality gate and draft PRs. The MCP tool `ax_ship` runs the same evaluation (`mode`: `evaluate` or `ci`). `--watch`, with `--port` and `--open`, starts the dashboard of the full ax and is not in headless ax; see [Which build has which command](#which-build-has-which-command).
 
 | Argument / flag | Type | Default | Description |
 |---|---|---|---|
 | `path` | optional | cwd | Project root |
-| `--watch` | flag | — | Watch git events and open dashboard |
+| `--watch` | flag | — | Full ax only. Watch git events and open dashboard |
 | `--evaluate` | flag | — | Run one quality-gate evaluation |
 | `--ci` | flag | — | Headless CI: evaluate, print JSON on stdout, summary on stderr, **exit 1** if the gate failed |
 | `--draft` | flag | — | Create draft PR after quality gate |
 | `--title` | string | — | PR title |
-| `--port` | number | `7070` | Dashboard port |
-| `--open` | flag | — | Open browser |
+| `--port` | number | `7070` | Full ax only. Dashboard port for `--watch` |
+| `--open` | flag | — | Full ax only. Open browser for `--watch` |
 | `--auto-commit` | flag | — | Force-enable Aider-style checkpoint commit before this evaluation, overriding `.ax/ship.toml` `[auto_commit]` for this run only |
 | `--revert-on-fail` | flag | — | With `--auto-commit`, `git reset --mixed` the checkpoint if the quality gate fails (file contents stay on disk, uncommitted) |
 | `--quiet` | flag | — | With `--evaluate`: print nothing when the gate passes and one line on stderr (`ax: quality gate failed: <steps>`) when it fails. Exits 0 whether the gate passes or fails. The git hooks ax installs use this. In a directory without `.ax/` it does nothing and exits 0 |
 
 ```bash
-ax ship --watch --open
 ax ship --evaluate
 ax ship --evaluate --quiet       # what the git hooks run
 ax ship --ci                     # CI / GitHub Actions
 ax ship --evaluate --auto-commit --revert-on-fail
 ax ship --draft --title "feat: memory vault"
-ax web --open                    # Command Center without git watch
+ax ship --watch --open           # full ax only
 ```
 
 Example workflows:
@@ -927,6 +995,8 @@ Example workflows:
 ---
 
 ### `ax share [path]`
+
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Share Command Center on the LAN with a bearer token (read-only session).
 
@@ -1004,14 +1074,14 @@ Zed, Continue, Kiro, opencode, Antigravity, and Hermes have no blocking tool hoo
 
 MCP background daemon control (shared index connection per project). IDEs attach as stdio proxies; `restart` clears a stuck daemon and stale locks.
 
-The daemon follows its binary. It checks every 30 seconds (`AX_DAEMON_EXE_CHECK_MS`) whether its `ax` file was replaced, for example by `ax upgrade`, and then stops cleanly. A proxy on a newer `ax` build restarts an older daemon on its own binary; a proxy on an older build attaches to a newer daemon and leaves it running. When the daemon goes away, the proxies reconnect or start a new one without the IDE noticing. A call that was in flight gets the error `ax daemon restarted; retry the call`. If no daemon is back within 15 seconds, the proxy exits with the reason on stderr.
+The daemon follows its binary. It checks every 30 seconds (`AX_DAEMON_EXE_CHECK_MS`) whether its `ax` file was replaced, for example by an upgrade, and then stops cleanly. A proxy on a newer `ax` build restarts an older daemon on its own binary; a proxy on an older build attaches to a newer daemon and leaves it running. When the daemon goes away, the proxies reconnect or start a new one without the IDE noticing. A call that was in flight gets the error `ax daemon restarted; retry the call`. If no daemon is back within 15 seconds, the proxy exits with the reason on stderr.
 
 | Argument / subcommand | Description |
 |---|---|
 | `path` | Optional project root (before subcommand) |
 | `status` | Show pid, port, socket from `.ax/daemon.json` (default) |
 | `stop` | Stop the running daemon. It first checks that the recorded pid is still an ax daemon, sends SIGTERM, waits up to 5 seconds, then sends SIGKILL; it reports "stopped" only once the process is gone and fails otherwise. A pid that now belongs to another program is left running and the stale `.ax/daemon.json` is removed |
-| `restart` | Stop + start a fresh daemon (Command Center **Reload MCP** uses the same path) |
+| `restart` | Stop (the same way) + start a fresh daemon (Command Center **Reload MCP** uses the same path). Restarts are serialized by `.ax/daemon-restart.lock`, so restarts started from several proxies or windows at once never stop each other's new daemon; a proxy whose restart finds the daemon already on its build skips it |
 
 ```bash
 ax daemon status
@@ -1034,6 +1104,10 @@ ax --version
 ```
 
 ### `ax upgrade [version]`
+
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+
+To upgrade headless ax, run its installer again or pull a newer image; see [Headless ax](/guides/headless-ax/#install).
 
 Self-update from GitHub Releases, with [getax.wenneker.io/releases](https://getax.wenneker.io/releases/latest.txt) as the fallback. Non-interactive — no confirmation prompt.
 
@@ -1083,20 +1157,24 @@ ax telemetry off
 
 `ax install` without `--yes` asks once whether to share usage data and stores the answer. When it runs without a terminal (a script, CI or an IDE task), it does not ask and stores nothing, so the question comes back on the next interactive install.
 
+`ax telemetry off` also reaches processes that are already running, such as an MCP server or `ax web`: they re-read the setting when it changes. Usage they counted before the change is dropped rather than queued, and a batch they were already sending is checked against the setting right before the send and dropped, not put back to be sent if telemetry is turned on again later. `DO_NOT_TRACK` and `AX_TELEMETRY=0` also stop a send in progress.
+
 ---
 
 ## Context savings
 
 ### `ax savings`
 
-Estimated context-token savings from graph queries. Stored locally in `~/.ax/usage.db`. Each graph MCP call, and each CLI command with that MCP twin (`ax explore`, `ax query`, `ax node`, and the rest of the graph commands), logs response size and a counterfactual file-read estimate. Commands with no twin, such as `ax install` and `ax web`, are not logged. The combined total is what `ax savings` and the Savings page report.
+Estimated context-token savings from graph queries. Stored locally in `~/.ax/usage.db`. Each graph MCP call, and each CLI command with that MCP twin (`ax explore`, `ax query`, `ax node`, and the rest of the graph commands), logs response size and a counterfactual file-read estimate. Commands with no twin, such as `ax install`, are not logged. The combined total is what `ax savings` reports.
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--period` | string | `month_to_date` | `week` \| `month_to_date` \| `month` \| `year` \| `custom` |
 | `--from` | `YYYY-MM-DD` | — | Start date (required for `custom`) |
-| `--to` | `YYYY-MM-DD` | — | End date (optional for `custom`) |
+| `--to` | `YYYY-MM-DD` | — | End date (optional for `custom`); a `--to` before `--from` is rejected |
 | `--json` | flag | — | JSON summary with per-tool and daily breakdown |
+
+Days are bounded in your local time zone. On a day whose midnight does not exist (clocks jump forward at 00:00) the day starts at the first valid local time; on a day whose midnight happens twice it starts at the first one.
 
 ```bash
 ax savings
@@ -1113,11 +1191,11 @@ ax savings hook install
 | `tag-session` | Manually record model name for a session id |
 | `hook install` | Install the Cursor sessionStart hook into `~/.cursor/hooks/` (executable) and merge it into `~/.cursor/hooks.json`; a `hooks.json` that is not valid JSON is left untouched with a message |
 
-The **Savings** page in `ax web` (enable in Settings) exposes the same filters. See [Token savings](/guides/token-savings/).
+In ax-admin, the **Usage** page shows cost and savings; it needs the admin grant. See [Token savings](/guides/token-savings/).
 
 ### `ax pricing`
 
-Daily model price sync from [OpenRouter](https://openrouter.ai/models) (no API key). Snapshots land in `~/.ax/usage.db` and drive Savings USD estimates plus the Command Center **Prices** page. `ax web` / MCP auto-sync once per calendar day; use this command to force or inspect.
+Daily model price sync from [OpenRouter](https://openrouter.ai/models) (no API key). Snapshots land in `~/.ax/usage.db` and drive the USD estimates of `ax savings`. The MCP server syncs once per calendar day; use this command to force or inspect.
 
 | Subcommand | Description |
 |---|---|
@@ -1135,7 +1213,7 @@ ax pricing list --json
 ax pricing history claude-sonnet --days 30
 ```
 
-Optional overrides in `~/.ax/pricing.toml` always win over synced rates.
+Optional overrides in `~/.ax/pricing.toml` always win over synced rates. The file is read once when the process starts, so restart a running `ax web` or MCP server after you edit it.
 
 ### `ax costs`
 
@@ -1184,34 +1262,39 @@ Plan, simulate, and store a local monthly budget. Decisions are allow, warn, or 
 |---|---|
 | `plan` | Monthly, daily, and hourly allowance (`--json`) |
 | `simulate` | Scale recorded cycle cost (`--cycles`, `--days`, `--model`, `--strategy`, `--cost-per-cycle`, `--json`) |
-| `set` | Write `~/.ax/config.json` (`--monthly`, `--currency`, `--usd-per-eur`, `--working-days`, `--hours`, `--warning`, `--critical`, `--hard`) |
+| `set` | Write `~/.ax/config.json`, or the project's `ax.json` with `--project` (`--monthly`, `--currency`, `--usd-per-eur`, `--working-days`, `--hours`, `--warning`, `--critical`, `--hard`, `--enabled true\|false`). Amounts must be positive, the currency USD or EUR, working days 1 to 23; saving switches the budget on unless `--enabled false` |
 
 ```bash
 ax budget plan
 ax budget simulate --cycles 500
 ax budget set --monthly 60 --currency eur --usd-per-eur 1.08 --working-days 22 --hours 8 --mode balanced --context-tokens 12000
+ax budget set --project --monthly 150 --currency usd   # this project only, same as ax_budget action=set
+ax budget set --project --enabled false
 ```
 
 ### `ax mcp remote`
 
-Run project-scoped MCP behind your existing HTTPS tunnel. The dedicated listener uses an available loopback port; it does not expose the Command Center administration API. Native browser login uses Authorization Code + PKCE and the operating system credential store.
+Run project-scoped MCP behind your existing HTTPS tunnel. The dedicated listener uses an available loopback port; it does not expose the Command Center administration API of the full ax. Native browser login uses Authorization Code + PKCE and the operating system credential store.
 
 ```bash
 ax mcp remote register --config /absolute/path/remote-mcp.json --name "Team Ax"
 ax mcp remote register --config /absolute/path/remote-mcp.json --native-client-id YOUR_NATIVE_PUBLIC_CLIENT_ID --cursor-client-id YOUR_CURSOR_PUBLIC_CLIENT_ID --vscode-client-id YOUR_VSCODE_PUBLIC_CLIENT_ID
 ax mcp remote serve --config /absolute/path/remote-mcp.json --port 0
 ax mcp remote serve --config /absolute/path/remote-mcp.json --port 0 --socket /absolute/path/ax-remote.sock
+ax mcp remote key --config /absolute/path/remote-mcp.json
+ax mcp remote key --config /absolute/path/remote-mcp.json --id ide-laptop --grant read --project my-project
+ax mcp remote key --json
 ax mcp remote login --url https://ax.example.com/projects/my-project/mcp --client-id YOUR_NATIVE_CLIENT_ID
 ax mcp remote status
 ax mcp remote proxy --url https://ax.example.com/projects/my-project/mcp
 ax mcp remote logout --url https://ax.example.com/projects/my-project/mcp
 ```
 
-`register` saves validated public project export metadata without starting the server or signing in. Find client presets and copy/download actions in **Settings → Connections → Remote MCP → Share this project**. `serve` registers metadata automatically. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
+`register` saves validated public project export metadata without starting the server or signing in. `serve` registers metadata automatically. `key` creates an API key: it prints the token once and its SHA-256, and with `--config` adds the hash to that configuration under `--id` (default `admin`). `--grant` is `read`, `write` or `admin` (default `admin`, what [ax-admin](/guides/remote-admin/) needs for its management pages); `--project` limits the key to the named projects, and without it the key covers every project in the configuration. The file is changed only when the result is a configuration `serve` accepts; restart `serve` to load the key. Without `--config` nothing is written and the entry to paste is printed. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
 
 ### `ax mcp audit`
 
-Correlate `<project>/.ax/mcp-verbose-*.log` (daily files) with a Cursor agent transcript and score MCP quality (preflight, enrichment, explore-before-grep, correlation). Same engine powers the Command Center **Quality** status-bar chip and slide-out. Persists a snapshot to `.ax/audit/latest.json`. Exit code `2` when critical findings are present.
+Correlate `<project>/.ax/mcp-verbose-*.log` (daily files) with a Cursor agent transcript and score MCP quality (preflight, enrichment, explore-before-grep, correlation). Persists a snapshot to `.ax/audit/latest.json`. Exit code `2` when critical findings are present.
 
 CLI graph and policy commands (`ax explore`, `ax node`, `ax query`, `ax remember` / `ax recall`, `ax preflight`, `ax policy match|index|guard|skill`, …) append the same inbound/outbound shapes as MCP (branded `[ax]`) from **ax 8.4.4**, plus Internal domain lines. See [MCP Logging & Quality — Directions](/guides/mcp-quality/#directions-inbound-outbound-internal).
 
@@ -1264,6 +1347,8 @@ Save and restore Cursor IDE auth sessions for fast subscription switching. Snaps
 | `--json` | all | JSON output |
 
 Close Cursor before `use`, then restart Cursor after switching.
+
+`use` replaces every `cursorAuth/*` key in one transaction, so Cursor never holds a mix of two accounts. A key the saved profile does not have, such as the cached email of a profile saved with `--from-auth-json`, is removed rather than kept at the previous account's value; Cursor fills it in again after the restart. Tokens missing from the saved keys come from the profile's own `auth.json`. A profile with no access token is refused and leaves Cursor's sign-in unchanged.
 
 ```bash
 ax cursor auth status
@@ -1329,20 +1414,28 @@ ax neural export --out neural-feedback.json
 
 - `status` shows measured numbers when the project database answers: feedback rows, the token delta from dropped duplicate blocks, rank latency per preflight, the last evaluated precision, and promoted models. A number that was not measured is reported as unavailable.
 - `benchmark` scores the fused hash-v1 recall pipeline on the built-in coding fixture in a temporary database. It reports hits per question family and the measured query latency. It does not open `.ax/ax.db` and it does not download a model.
+- The lexical challenger (`lexical-semantic-cpu`) is admitted only when it beats hash-v1 on held-out paraphrase questions (`benchmarks/memory/paraphrase-held-out.json`) that were not used to write its synonym table. Both are measured on that set; nothing is compared with a stored number. `benchmark` shows the result under `heldOut`, and `challengerFamilies` keeps the challenger's scores on the coding fixture's own paraphrase question. While the challenger is not admitted, search, `status`, `models` and the other commands stay on hash-v1. With the current held-out set it is not admitted.
 - `evaluate` holds out each coding-fixture question in turn, predicts its memories from the rest, and stores precision, false-positive rate, and coverage for `status`.
 - `feedback` takes `--context-id`, `--skill-id`, and `--rule-id` (repeat each for more), plus `--retry-count`, `--input-tokens`, and `--output-tokens`. It is refused unless `neural.learning.feedback_collection` is true.
 - `learn` trains a ranking prior from this project's stored feedback and never promotes it. It reads stored feedback only while `neural.learning.feedback_collection` is true, and reports `applied: false` with a reason when collection is off or there are no feedback rows. The MCP tool also takes `rows` to train on rows you pass instead.
 - `graph` reads this project's edges and successful feedback and stores suggestions labeled `predicted`. It never writes edges. `--edges '<json array>'` previews suggestions for the edges you pass and stores nothing. It returns nothing while `neural.graph.enabled` is false.
 - `rank <query> --blocks '<json array>'` ranks blocks the way preflight does.
 - `register <model-id> <version> <checksum>` takes `--model-type`, `--dataset-version`, `--platforms`, and `--metrics '<json object>'`. Registering does not promote.
-- `promote` is refused unless you pass `--explicit` and the version was registered with bake-off evidence in `--metrics`: a `bakeoff.families` object (`{family: {scored, hits}}`) that scores the same questions as the built-in coding fixture, hits every `named_trigger`, `abstention` and `delivery_budget` question, and beats hash-v1 on `paraphrase`. hash-v1 is scored on the fixture during the promote.
+- `promote` needs `--explicit` and only accepts a model ax can measure itself: the installed ONNX model `onnx-minilm-l6-v2` (`~/.ax/models/all-MiniLM-L6-v2.onnx` with its `tokenizer.json`). During the promote ax runs that file through the embed bake-off. The promote is refused when the file's checksum (`blake3:<hex>`) differs from the checksum the version was registered with, or when the bake-off does not admit it over hash-v1. Admission needs paraphrase recall@3 above hash-v1, held-out recall@3 no lower than hash-v1, and no regression against hash-v1 in the locked families `named_trigger`, `abstention`, and `delivery_budget`: in each, the model must hit at least as many questions as hash-v1 in the same bake-off. Any other model id is refused with a message that ax cannot run it, whatever `--metrics` it was registered with. Registered metrics are stored for reference and are never read as evidence. A build without the ONNX runtime (the `neural-ort` feature; the standard binaries do not link it) refuses every promote. ax hashes the model file at every promote: when you replace `all-MiniLM-L6-v2.onnx` while the MCP server runs, the server loads the new file before it measures it, so the checksum it checks is the file on disk. It reads the model once and builds the runtime session from the same bytes it hashes. Replacing `tokenizer.json` also makes the server load the model again; the checksum covers the model file only. Promotes run their measurements one at a time, so a second promote cannot load a replaced model in the middle of another promote's bake-off. When the model the bake-off reports is not the one the promote loaded, the promote is refused with `the installed model changed while it was measured`; run it again.
+- `rollback <model-id>` returns to the version that was promoted before the current one. It selects only a version that ax measured when it was promoted, and only while that version keeps the checksum it was measured with. Promotions made before ax measured promotions (any model id promoted from registered `--metrics`) stay in the database: `status` lists them under `promotedModels` with `"measured": false`, and rollback skips them. A legacy promotion of `onnx-minilm-l6-v2` stays listed until a measured version of that model is promoted. A legacy promotion of any other model id stays promoted for good: promote refuses that id and rollback skips the unmeasured version, so ax has no command that clears it. It has no effect at runtime: search and the other commands stay on hash-v1, and the row is only reported. Clearing a project's data also removes its measurement records, so rollback then skips the versions that project promoted.
 - `export --out <file>` writes feedback rows for an offline trainer. It leaves out the project path, execution ids, and secret-shaped rows. It has no MCP tool and sends nothing.
 
 ---
 
 ## Web UI
 
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+
+For a visual interface next to headless ax, use [`ax-admin`](#ax-admin).
+
 ### `ax web [path]`
+
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Local web UI — graph browser, policy editor, token usage dashboard, Command Center tab.
 
@@ -1367,6 +1460,8 @@ ax web ./my-repo --port 8080 --open
 
 ### `ax desktop [path]`
 
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+
 Native wgpu Command Center (egui/eframe). Embeds `ax-web` in-process — same `/api` as the browser UI, no browser required. See [Desktop Client](/guides/desktop-client/).
 
 | Argument / flag | Type | Default | Description |
@@ -1385,6 +1480,8 @@ ax desktop ./my-repo --port 17070 --bind 127.0.0.1
 ```
 
 ### Desktop client binary (`ax-desktop`)
+
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Standalone binary from `crates/ax-desktop-client` (same UI as `ax desktop`):
 
@@ -1425,7 +1522,7 @@ ax policy import ./my-project
 
 ### `ax policy dedup [path]`
 
-Remove project rules and skills that `~/.ax/global.db` already holds. A longer project copy is first promoted into the global row as a new version. Every removed body is kept as a revision; files on disk are not touched. This also runs automatically after sync, policy index, `ax global sync`, `ax install`, and in `ax web` every 10 minutes. Exits non-zero when the run stops on an error. `--dry-run` on a `global.db` from before this feature reports that the schema is older; any real run upgrades it.
+Remove project rules and skills that `~/.ax/global.db` already holds. A longer project copy is first promoted into the global row as a new version. Every removed body is kept as a revision; files on disk are not touched. This also runs automatically after sync, policy index, `ax global sync`, `ax install`, and, in the full ax, in `ax web` every 10 minutes. Exits non-zero when the run stops on an error. `--dry-run` on a `global.db` from before this feature reports that the schema is older; any real run upgrades it.
 
 ```bash
 ax policy dedup --dry-run
@@ -1529,7 +1626,7 @@ ax policy quality english-only
 ax skill report-installs --on
 ```
 
-Installed skills are usable immediately. For a well-known URL, every file the index lists must be relative to the index or on the same origin (scheme, host and port); a file on another server is refused, and so is a redirect that leaves that origin. Each download stops at 25 MiB. `ax skill audit` stores a quality report for one skill and does not hide it. `ax skill brief` prints the edits for skills and rules. `ax policy quality <id>` audits one rule file and stores the same kind of report. Preflight includes both, and `ax_rules` returns rule briefs in `audits`. The agent edits the named file and leaves the skill or rule enabled. `--source` audits a catalog candidate without installing it. An agent submits a verdict JSON file with `verdict` (`pass`, `revise`, or `reject`), scores `clarity`, `trigger`, `steps`, `files`, and `safety` from 1 to 5, and findings whose `evidence` quotes the skill text. Reporting an install to skills.sh stays off until `ax skill report-installs --on` or the Report installs switch on the Skills page.
+Installed skills are usable immediately. A source is an `owner/repo` GitHub shorthand (letters, digits, `.`, `-` and `_` only), `git@github.com:owner/repo.git`, an https URL, or a local path; scp-style `user@host:path` for any host other than github.com is refused with a hint to use the https URL. Git clones always use https and keep a self-hosted port such as `https://gitlab.internal:8443/team/skills`. In a tree URL such as `https://github.com/o/r/tree/feature/x/skills/pdf`, a missing branch `feature` is retried as `feature/x` with path `skills/pdf`, and so on for up to eight segments. Azure `path` and `version` query values are percent-decoded. For a well-known URL, every file the index lists must be relative to the index or on the same origin (scheme, host and port); a file on another server is refused, and so is a redirect that leaves that origin. A relative entry must be a plain relative path: absolute, drive, UNC and `..` paths (backslashes included) are refused. Each download stops at 25 MiB. Skill downloads over HTTP (well-known indexes and their files, catalog search) use http or https only and refuse local hosts, private addresses, embedded credentials, and redirects to any of these. To install from an intranet skill index, list its host names in `allowPrivateHosts` in `.ax/skill-catalog.json`, for example `{"allowPrivateHosts": ["skills.corp.example"]}`: the CLI (`ax skill add`, `ax skill audit --source`) then fetches from those hosts, and from redirects to them, even when they resolve to a private, shared (100.64.0.0/10) or loopback address, and logs a warning each time. The list is empty by default. The Command Center install (`POST /api/policy/skills/catalog/install`) applies the same origin, address and size rules but does not read `allowPrivateHosts`, so an intranet index is installed with the CLI. A skill folder must carry the name in its `SKILL.md` frontmatter, except for a repository whose `SKILL.md` sits at the top level: that skill installs under its frontmatter name, without the repository's `.git` data. `ax skill audit` stores a quality report for one skill and does not hide it. `ax skill brief` prints the edits for skills and rules. `ax policy quality <id>` audits one rule file and stores the same kind of report. Preflight includes both, and `ax_rules` returns rule briefs in `audits`. The agent edits the named file and leaves the skill or rule enabled. `--source` audits a catalog candidate without installing it. The audit never follows a symlink: a symlinked `SKILL.md` or skill directory gives a `symlink` failure and an empty report instead of the target's content. An agent submits a verdict JSON file with `verdict` (`pass`, `revise`, or `reject`), scores `clarity`, `trigger`, `steps`, `files`, and `safety` from 1 to 5, and findings whose `evidence` quotes the skill text. Git sources and the publish remote (`--remote`, or `publishRemote` in `.ax/skill-catalog.json`) must be `https://`, `ssh://` or scp-style `user@host:path`; any other value, including one that starts with `-`, is refused before git runs, and so is a branch or tag that starts with `-`. Reporting an install to skills.sh stays off until `ax skill report-installs --on`.
 
 ### `ax policy skill <name> [path]`
 
@@ -1590,6 +1687,8 @@ ax policy sync --fix --force
 ax policy history
 ax policy restore-item <id>
 ```
+
+`restore-item` takes a rule id (`utf8-no-bom`), a skill name (`startup`) or a template path (`skills/startup/SKILL.md`). When a bundled rule and a bundled skill share the name, such as `subagents`, name the kind: `rule:subagents` or `skill:subagents`.
 
 After `--fix` restores `.ax/policy/` files in database mode, run `ax policy import` so `ax.db` picks up the updated skill bodies.
 ### `ax policy capture <prompt> [path]`
@@ -1660,7 +1759,7 @@ ax policy storage files --global
 
 #### `ax policy storage set-item <id> <files|database> [path]`
 
-Set a **per-item** storage override for one rule id or skill name (hybrid mode).
+Set a **per-item** storage override for one rule id or skill name (hybrid mode). When a rule and a skill share the name, the command refuses and asks for `rule:<id>` or `skill:<name>`.
 
 | Flag | Description |
 |---|---|
@@ -1675,7 +1774,7 @@ ax policy storage set-item mobile-first database --keep-file --json
 
 ### `ax policy enable <id> [path]`
 
-Enable a rule or skill so matcher/preflight include it again.
+Enable a rule or skill so matcher/preflight include it again. When a rule and a skill share the name, pass `rule:<id>` or `skill:<name>`; a bare name that matches both is refused.
 
 ```bash
 ax policy enable mobile-first
@@ -1683,7 +1782,7 @@ ax policy enable mobile-first
 
 ### `ax policy disable <id> [path]`
 
-Disable a rule or skill without deleting it (frontmatter `enabled: false` + DB column).
+Disable a rule or skill without deleting it (frontmatter `enabled: false` + DB column). As with `enable`, use `rule:<id>` or `skill:<name>` when both kinds share the name.
 
 ```bash
 ax policy disable mobile-first
@@ -1691,7 +1790,7 @@ ax policy disable mobile-first
 
 ### `ax policy agents-dir [name] [path]`
 
-Show or set the folder that holds on-disk rules and skills. The default suggestion is `.agents`. The value is `policy.agentsDir` in project `ax.json`. When you set a new name and the old folder exists, ax renames it. `ax init` asks for this name when it is not saved yet.
+Show or set the folder that holds on-disk rules and skills. The default suggestion is `.agents`. The value is `policy.agentsDir` in project `ax.json`. The name must be a single folder inside the project: paths, `..`, `.`, `.ax` and `.git` are refused, and such a value found in `ax.json` is ignored with a warning (ax uses `.agents` instead). When you set a new name and the old folder exists, ax renames it. `ax init` asks for this name when it is not saved yet.
 
 ```bash
 ax policy agents-dir
@@ -1798,7 +1897,7 @@ ax policy pack status --json
 
 #### `ax policy pack install [name] [path]`
 
-Install a built-in pack into **project** scope (`.ax/policy/`), then import/re-index so MCP and Command Center see the new items. In **database** storage mode the install force-imports files into `ax.db` (not counts-only). Company/private scopes are not modified.
+Install a built-in pack into **project** scope (`.ax/policy/`), then import/re-index so MCP sees the new items. In **database** storage mode the install force-imports files into `ax.db` (not counts-only). Company/private scopes are not modified.
 
 | Flag | Description |
 |---|---|
@@ -1831,7 +1930,7 @@ ax policy restore --preview team.ax-policy.zip
 ax policy restore team.ax-policy.zip --decisions decisions.json
 ```
 
-`decisions.json` maps `"rule:<id>"` / `"skill:<name>"` to `overwrite`, `skip`, `{ "action": "merge", "acceptHunks": [0] }`, or `{ "action": "merge", "hunks": [{ "index": 0, "take": "both" }] }` (`take` is `local`, `package`, `both`, or `none`). Preview JSON includes `newer` and each packed path may include `contentHash` (blake3). Missing decision keys: **new** → install (`overwrite`), **conflict** → skip. Invalid hunk indexes fail the restore. Accepted writes are recorded in the local hash-on-change revision log (Command Center **History**).
+`decisions.json` maps `"rule:<id>"` / `"skill:<name>"` to `overwrite`, `skip`, `{ "action": "merge", "acceptHunks": [0] }`, or `{ "action": "merge", "hunks": [{ "index": 0, "take": "both" }] }` (`take` is `local`, `package`, `both`, or `none`). Preview JSON includes `newer` and each packed path may include `contentHash` (blake3). Missing decision keys: **new** → install (`overwrite`), **conflict** → skip. Invalid hunk indexes fail the restore. Accepted writes are recorded in the local hash-on-change revision log.
 
 ### `ax policy review`
 
@@ -1846,8 +1945,8 @@ ax policy review reject mobile-first
 
 | Subcommand | Description |
 |---|---|
-| `list [path]` | List pending rules and skills (`--json`) |
-| `show <id> [path]` | Show a pending item and its diff against the local copy (`--json`) |
+| `list [path]` | List pending rules and skills (`--json`). A pending file that cannot be parsed is reported on stderr with its path and the failing fields; the other items are still listed |
+| `show <id> [path]` | Show a pending item and its diff against the active item, wherever it is stored (`.agents/`, another scope folder or the database) (`--json`). Use `skill:<name>` to pick the skill when a pending rule has the same id |
 | `approve <id> [path]` | Move a pending item into active policy |
 | `reject <id> [path]` | Drop a pending item |
 
@@ -1855,7 +1954,7 @@ ax policy review reject mobile-first
 
 Remote policy share sync from any git host (GitHub, GitLab, Azure DevOps, on-prem) or OneDrive / SharePoint. See [Remote Policy Share](/guides/policy-sharing/).
 
-Config is stored in **`<project>/ax.json`** under the `"share"` key (per project only). Manage in Command Center Settings.
+Config is stored in **`<project>/ax.json`** under the `"share"` key (per project only). `ax policy share config` shows it.
 
 #### `ax policy share config [path]`
 
@@ -1870,6 +1969,8 @@ ax policy share config
 ax policy share config --json
 ax policy share config ./services/api
 ```
+
+The `--json` output reports `github.tokenSet` (`true` when a git API token is stored for `github.repoUrl`) and `github.tokenUnreadable` (`true` when the OS credential store refused to read it, for example while it is locked) and never the token itself. This field was called `github.hasToken` before; a script that reads `github.hasToken` must switch to `github.tokenSet`.
 
 #### `ax policy share sync [path]`
 
@@ -2011,13 +2112,15 @@ Approving a new spec body marks selections of plans written against the previous
 
 `ax spec-policy` records which policy revision applies. A `body` field is rejected. The stored link has the revision id and content hash, not the rule text. Sending the same link again keeps the one row.
 
-A stale `basedOn` on `ax spec-revise` or `ax spec-amend` comes back as an error containing `conflict`, with `base` (the revision you named), `head` (the current revision), and `incoming` (the body that was not stored). Nothing is merged. An empty spec body is rejected. Approval reads the member's role. A `roles` field in the JSON is ignored. The command binds the active owner and forces the actor to be human, so it only runs in an interactive terminal: it shows what will be approved and in whose name, and records the approval only after you type `approve`. Run without a terminal (an agent's shell tool, a script, a pipe), it is refused before anything is read. Approve in the Command Center when you are not at a terminal.
+A stale `basedOn` on `ax spec-revise` or `ax spec-amend` comes back as an error containing `conflict`, with `base` (the revision you named), `head` (the current revision), and `incoming` (the body that was not stored). Nothing is merged. An empty spec body is rejected. Approval reads the member's role. A `roles` field in the JSON is ignored. The command binds the active owner and forces the actor to be human, so it only runs in an interactive terminal: it shows what will be approved and in whose name, and records the approval only after you type `approve`. Run without a terminal (an agent's shell tool, a script, a pipe), it is refused before anything is read. The full ax, which is being phased out, can also approve in its Command Center; see [Command Center](/guides/command-center/).
 
 ```bash
 ax spec-approve '{"projectId":"ax","artifactKind":"plan","artifactId":"ledger","version":1,"reason":"Ready to build."}'
 ```
 
-| Route | CLI |
+The Command Center of the full ax serves the same operations over HTTP. Headless ax has no such routes; use the CLI commands.
+
+| Route (full ax only) | CLI |
 |---|---|
 | `POST /api/specs/with-plan` | `ax spec-create` |
 | `POST /api/specs/alternative-plan` | `ax spec-plan` |
@@ -2067,7 +2170,7 @@ ax capture-git
 # Git / ship
 ax diff --base main --json
 ax test-impact --base main
-ax ship --watch --open
+ax ship --evaluate
 
 # Specifications
 ax spec billing-spec
@@ -2081,7 +2184,7 @@ ax policy capture "always validate input"
 ax policy share sync
 ax auth microsoft status
 
-# Upgrade
+# Upgrade (full ax only)
 ax upgrade
 ax upgrade --local
 ```
@@ -2116,6 +2219,8 @@ ax-admin version
 `AX_ADMIN_HOME` selects the folder that holds `connections.json` (default `~/.ax-admin`).
 
 ## `ax server sync`, `apply` and `run`
+
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 An enrolled Replica contributes native and locally edited knowledge to the configured Primary and receives the combined cluster snapshot. Empty peers and omitted records cannot delete existing local data. Conflicting origins use separate IDs; prior accepted revisions remain retained. Both nodes must support protocol 3. Full graph, indexed source, logs and project-scoped conversation history travel in verified chunks alongside the knowledge exchange.
 

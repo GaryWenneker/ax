@@ -1,0 +1,57 @@
+# ax remote MCP server on DigitalOcean App Platform: one instance of the published server
+# image from GHCR, HTTPS on the app's ondigitalocean.app domain. App Platform has no volumes:
+# the checkout and the index are rebuilt at every start and memories written by clients are
+# lost on restart. Create it with
+#   doctl apps create --spec deploy/digitalocean/app.yaml
+# after setting AX_REPO_URL and AX_API_KEY below (or in the control panel). With the
+# placeholders the server refuses to start. The same spec, wrapped for the Deploy to
+# DigitalOcean button, is .do/deploy.template.yaml. Deployment Center:
+# https://getax.wenneker.io/deploy/
+name: ax-mcp
+region: ams
+services:
+  - name: ax
+    image:
+      registry_type: GHCR
+      registry: garywenneker
+      repository: ax-slim
+      # The ax release this file was published with (deploy/scripts/set-version.mjs).
+      tag: 10.1.4-server
+    http_port: 8080
+    # One writer per project: never more than one instance.
+    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-2gb
+    health_check:
+      http_path: /health
+      # The first start clones and indexes the repository.
+      initial_delay_seconds: 600
+      period_seconds: 30
+      timeout_seconds: 5
+      failure_threshold: 10
+    envs:
+      - key: AX_PUBLIC_URL
+        scope: RUN_TIME
+        value: ${APP_URL}
+      - key: AX_PROJECT_ID
+        scope: RUN_TIME
+        value: project
+      - key: AX_API_KEY_WRITE
+        scope: RUN_TIME
+        value: "0"
+      - key: AX_REPO_URL
+        scope: RUN_TIME
+        type: SECRET
+        value: https://github.com/OWNER/REPO
+      # At least 32 characters (openssl rand -hex 32). The placeholder is too short, so
+      # the server refuses to start until it is replaced.
+      - key: AX_API_KEY
+        scope: RUN_TIME
+        type: SECRET
+        value: REPLACE_ME
+ingress:
+  rules:
+    - component:
+        name: ax
+      match:
+        path:
+          prefix: /
