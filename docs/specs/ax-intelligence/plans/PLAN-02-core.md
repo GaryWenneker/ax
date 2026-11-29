@@ -9,12 +9,13 @@ Status: **revision 1, 2026-11-29; in force with the spec approval of 2026-11-29.
 
 ## Tasks
 
-- [ ] Crate `crates/ax-intelligence`, workspace member, feature `intelligence` in `ax-cli` and `ax-mcp`
-- [ ] `contract.rs`: the sixteen contract types with `schemaVersion`
-- [ ] `config.rs`: `intelligence` key, levels 0 to 4 at user and project scope, validation
-- [ ] `error.rs`: `IntelligenceError` with stable codes
-- [ ] Deadline and cancellation plumbing
-- [ ] Mock provider and fixture set
+- [x] Crate `crates/ax-intelligence`, workspace member
+- [ ] Feature `intelligence` in `ax-cli` and `ax-mcp` (done with plan 22, where the command and the tool are added)
+- [x] `contract.rs`: the sixteen contract types with `schemaVersion`
+- [x] `config.rs`: `intelligence` key, levels 0 to 4 at user and project scope, validation
+- [x] `error.rs`: `IntelligenceError` with stable codes
+- [x] Deadline and cancellation plumbing
+- [x] Mock provider and fixture set
 - [ ] Provider and store injected through traits (no global state)
 
 ## Acceptance
@@ -22,16 +23,17 @@ Status: **revision 1, 2026-11-29; in force with the spec approval of 2026-11-29.
 A box is checked only with a reference to the test or evidence line that shows it.
 
 - [ ] A1: builds without the feature; command and tool absent; dependency tree clean
-- [ ] A2: no table, file or socket when unconfigured
+- [x] A2: no table, file or socket when unconfigured — evidence: `crates/ax-intelligence/tests/core.rs`, 29 passed; mutants 26/26 (commit after `ba9f8e0c`). Covers configuration loading (no file created, none needed); "no table, no socket" is rechecked when storage and the gateway exist (plans 03, 08)
 - [ ] A3: preflight byte-identical with the feature off
-- [ ] A5, A6: level rules
-- [ ] B1: version handling round-trip property test
-- [ ] B2: each invalid configuration is named
-- [ ] B3, B4: deadline and cancel
-- [ ] B5: mock is deterministic
+- [x] A5, A6: level rules — evidence: `crates/ax-intelligence/tests/core.rs`, 29 passed; mutants 26/26 (commit after `ba9f8e0c`)
+- [x] B1: version handling round-trip property test — evidence: `crates/ax-intelligence/tests/core.rs`, 29 passed; mutants 26/26 (commit after `ba9f8e0c`)
+- [x] B2: each invalid configuration is named — evidence: `crates/ax-intelligence/tests/core.rs`, 29 passed; mutants 26/26 (commit after `ba9f8e0c`)
+- [x] B3, B4: deadline and cancel — evidence: `crates/ax-intelligence/tests/core.rs`, 29 passed; mutants 26/26 (commit after `ba9f8e0c`). B4 "no result is cached, one audit row" is checked in plans 05 and 08
+- [x] B5: mock is deterministic — evidence: `crates/ax-intelligence/tests/core.rs`, 29 passed; mutants 26/26 (commit after `ba9f8e0c`)
 
 ## History
 
 | Revision | Date | Change |
 |---|---|---|
 | 1 | 2026-11-29 | First draft |
+| 2 | 2026-11-29 | In-crate work done and checked. A1 and A3 need the `ax-cli` and `ax-mcp` wiring and stay open until plan 22 |
