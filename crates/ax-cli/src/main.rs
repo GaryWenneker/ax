@@ -1034,9 +1034,15 @@ enum BudgetAction {
     },
     /// Store budget fields in ~/.ax/config.json (or the project's ax.json with --project)
     Set {
-        #[arg(long, help = "Write to this project's ax.json instead of ~/.ax/config.json")]
+        #[arg(
+            long,
+            help = "Write to this project's ax.json instead of ~/.ax/config.json"
+        )]
         project: bool,
-        #[arg(long, help = "true | false: check spend against the budget (saving switches it on)")]
+        #[arg(
+            long,
+            help = "true | false: check spend against the budget (saving switches it on)"
+        )]
         enabled: Option<bool>,
         #[arg(long)]
         monthly: Option<f64>,
@@ -1058,6 +1064,16 @@ enum BudgetAction {
         mode: Option<String>,
         #[arg(long, help = "Optional context token budget")]
         context_tokens: Option<u32>,
+    },
+    /// Restart budget counting from now; earlier spend this month is no longer compared with the budget
+    Reset {
+        #[arg(
+            long,
+            help = "Write to this project's ax.json instead of ~/.ax/config.json"
+        )]
+        project: bool,
+        #[arg(long, help = "Remove the reset, so the whole month counts again")]
+        undo: bool,
     },
 }
 
@@ -3188,6 +3204,9 @@ async fn async_main() {
                     context_budget_tokens: context_tokens,
                 },
             ),
+            Some(BudgetAction::Reset { project, undo }) => {
+                commands::budget_cmd::run_reset(project, undo)
+            }
         },
         Some(Commands::DocsCatalog { action }) => match action {
             DocsCatalogAction::Sync {

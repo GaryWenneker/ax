@@ -14,6 +14,7 @@ ax-replication-setup = { workspace = true, optional = true }
 ax-core = { workspace = true }
 ax-db = { workspace = true }
 ax-plugins = { workspace = true }
+ax-share = { workspace = true }
 ax-policy = { workspace = true }
 ax-skill-catalog = { workspace = true }
 ax-memory = { workspace = true }

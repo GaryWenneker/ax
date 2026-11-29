@@ -25,7 +25,7 @@ By default the server lists the **turn contract** plus the **whole graph read su
 | Turn contract | `ax_preflight`, `ax_policy_capture`, and (when policy exists) `ax_rules` / `ax_skill` / `ax_guard` |
 | Graph reads | `ax_explore`, `ax_search`, `ax_node`, `ax_callers`, `ax_callees`, `ax_impact`, `ax_path`, `ax_cycles`, `ax_api`, `ax_context`, `ax_session`, `ax_affected`, `ax_insights`, `ax_report`, `ax_status`, `ax_sync`, `ax_remember`, `ax_recall`, `ax_history`, `ax_expand`, `ax_stash`, `ax_cache_status` |
 | Specifications | `ax_spec_create`, `ax_spec_plan`, `ax_spec_revise`, `ax_spec_amend`, `ax_spec_link`, `ax_spec_select`, `ax_spec_compare`, `ax_spec_tree`, `ax_spec_provenance`, `ax_spec_approve`, `ax_spec_flag`, `ax_spec_review`, `ax_spec_policy`, `ax_spec_compatibility` |
-| Pi economics | `ax_tool_economics`, `ax_optimization_advice`, `ax_cost` (estimates from the Pi adapter; `ax_context` and `ax_explore` are the existing graph tools) |
+| Model use and advice | `ax_tool_economics` and `ax_cost` (`usage`: this month's model calls, tokens and cost per model from the agent sessions recorded on this machine; `report`: one session of the Pi adapter), `ax_optimization_advice` (stored read-guard and runtime advice plus call-log advice). All figures are estimates |
 | Neural (required) | `ax_neural_status`, `ax_neural_search`, `ax_neural_rank`, `ax_neural_predict`, `ax_neural_explain`, `ax_neural_model_list`, `ax_neural_model_status`, `ax_neural_benchmark`. CLI twins are `ax neural …`. Memory embeddings stay `hash-v1`. `ax_neural_search` ranks stored vectors only with a semantic embedding backend; the built-in `cpu-blake3` backend is a text hash, so search answers with the `hash-v1` fallback and a `reason`. Context ranking, prediction, and graph suggestions run in process and do not call a language model. `neural.enabled: false` does not turn the layer off. Every preflight is ranked; `contextBudget.neural` lists the duplicates dropped and their tokens, and the budget counts it. With `neural.prediction.enabled`, preflight adds an optional `neural:predicted` block. |
 
 `ax_explore` remains the one call that usually answers a whole question: give it a natural-language question or a bag of symbol and file names and it returns the **verbatim, line-numbered source** of the relevant symbols grouped by file, plus call paths and a blast-radius summary. Reach for the narrower tools when you already know exactly what you want.
@@ -84,6 +84,9 @@ Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror hig
 | `ax_vault_folders` | Remote MCP only. The vault folders of the project of the connection: list, add, sync, switch importing, remove (see [Vault folders](#vault-folders-ax_vault_folders)) |
 | `ax_plugins` | Remote MCP only. The extractor plugins of the project of the connection: list them with what each runs, and trust or untrust one (see [Plugins](#plugins-ax_plugins)) |
 | `ax_policy_review` | Remote MCP only. The rules and skills received from a replication Primary or a policy pack that wait for a decision: list, show, approve, reject (see [Policy review](#policy-review-ax_policy_review)) |
+| `ax_policy_pack` | Remote MCP only. The policy pack of the project (export, import) and zip packages of rules and skills (create, preview, compare, restore) (see [Policy pack](#policy-pack-ax_policy_pack)) |
+| `ax_policy_share` | Remote MCP only. Sharing policy through OneDrive or a git repository: settings, sync, and the Microsoft sign-in of the server (see [Policy sharing](#policy-sharing-ax_policy_share)) |
+| `ax_login` | Remote MCP only. Who is signed in to the Command Center of that machine: sessions and passkeys, and ending them (see [Sign-ins](#sign-ins-of-the-command-center-ax_login)) |
 | `ax_server` | Remote MCP only. The server process itself: whether it can be stopped from here, and stop it (see [Stop the server](#stop-the-server-ax_server)) |
 
 `ax_sync` is **not** in this list — it is advertised by default, because `prefer-mcp-ops` requires agents to call it after edits rather than running `ax sync` in a shell.
@@ -104,7 +107,7 @@ ax_settings({ "action": "set", "values": { "ship.target_branch": "main", "review
 
 ### Management tools over remote MCP
 
-The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins`, `ax_vault_folders`, `ax_server` and `ax_policy_review`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
+The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins`, `ax_vault_folders`, `ax_server`, `ax_policy_review`, `ax_policy_pack`, `ax_policy_share` and `ax_login`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
 
 ## Policy tools
 
@@ -246,6 +249,60 @@ ax_policy_review({ "action": "show", "id": "launch-rule" })
 ax_policy_review({ "action": "approve", "id": "launch-rule", "expected_incoming": "<incomingContent from show>" })
 ```
 
+### Policy pack: `ax_policy_pack`
+
+Remote MCP only, for a credential with the admin grant.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `status` (default) | | The pack folder (relative to the project), what is in it, and how many shared rules and skills the project has |
+| `export` | | Writes the shared rules and skills to the pack folder |
+| `import` | optional `force` | Reads the pack folder into the project. Items that differ from active ones wait for [review](#policy-review-ax_policy_review); with `force: true` they are overwritten |
+| `package_create` | `name`, optional `description`, `rule_ids`, `skill_names` | A zip of the named rules and skills: `filename`, `bytes`, `zip_base64` |
+| `package_preview` | `zip_base64` | What the package holds and how each item compares with the project |
+| `package_diff` | `zip_base64`, `kind`, `id` | The difference for one item |
+| `package_restore` | `zip_base64`, `decisions` | Writes the items into the project. `decisions` maps `rule:<id>` or `skill:<name>` to `"overwrite"` or `"skip"` |
+
+- A package is sent inside the call as base64, so the request limit of the server (128 KiB) bounds an upload to about 88 kB of zip. A created package comes back in the answer, up to the package limit of 8 MB.
+- No answer holds an absolute path. Every export, import, creation and restore is written to the audit table with who asked; never the text of a rule or skill.
+
+### Policy sharing: `ax_policy_share`
+
+Remote MCP only, for a credential with the admin grant.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `status` (default) | | `config` (the share settings, never a token), `sync` (the last sync) and `microsoft` (the sign-in state of the server) |
+| `set_config` | `config` | Saves the settings. A token in `config.github.token` is stored in the credential store of the server; `clearToken: true` removes it |
+| `sync` | optional `direction`: `pull` (default), `push` or `both` | Runs a sync now |
+| `ms_start` | | Begins a Microsoft device sign-in: the code to type and the address to open |
+| `ms_poll` | | Whether that sign-in finished |
+| `ms_set_client` | `client_id` | Saves the Microsoft application id |
+| `ms_sign_out` | | Removes the stored Microsoft sign-in |
+
+- The Microsoft sign-in belongs to the server machine and is used for every project on it. In the Command Center only the browser on the machine may change it; over remote MCP the admin grant may.
+- No answer holds a token, the device code the server polls with, or an absolute path. Every change is written to the audit table with who asked.
+
+### Sign-ins of the Command Center: `ax_login`
+
+Remote MCP only, for a credential with the admin grant.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `status` (default) | | The members, the sessions that have not ended (member, created, last used, end) and the passkeys (label, member, created, last used) |
+| `revoke_session` | `id` | Ends one session |
+| `revoke_member_sessions` | `member_id` | Ends every session of one member |
+| `revoke_passkey` | `id` | Removes one passkey |
+
+- A passkey that is the last way an active owner can sign in is not removed; the call says so and changes nothing.
+- A passkey cannot be added here: it is bound to the address of the Command Center. A member's password is set in the Command Center too.
+- No answer holds a session token, a password hash or key material. Every change is written to the audit table (`web_auth.session_revoked`, `web_auth.sessions_revoked`, `web_auth.passkey_revoked`); a refused call as `web_auth.remote_denied`.
+
+```json
+ax_login({})
+ax_login({ "action": "revoke_member_sessions", "member_id": "…" })
+```
+
 ### Stop the server: `ax_server`
 
 Remote MCP only, for a credential with the admin grant.
@@ -369,14 +426,15 @@ It is offered to a credential with the project admin grant, and to a client toke
 | | `describe` (default): what this credential may manage, and the role, scope and client type catalog | any of the three |
 | Members | `members.list`, `members.add`, `members.set_roles`, `members.set_status`, `members.remove` | `admin:team` |
 | Clients | `clients.list`, `clients.add`, `clients.set_scopes`, `clients.revoke` | `admin:clients` |
-| Tokens | `tokens.issue`, `tokens.rotate`, `tokens.revoke` | `admin:clients` |
+| Tokens | `tokens.issue`, `tokens.rotate`, `tokens.revoke`, `tokens.remove` | `admin:clients` |
 | Nodes | `nodes.list`, `nodes.block`, `nodes.allow_reenrollment`, `nodes.remove` | `admin:nodes` |
 
 Rules the server enforces:
 
 - A token is returned once, by `tokens.issue` or `tokens.rotate`. No later call returns it; lists show its first characters.
 - The last active owner cannot be disabled, removed or lose the owner role.
-- Only an owner gives the owner role or changes an owner, an owner's clients or their tokens. An API key or OAuth subject is no member and never counts as an owner.
+- Only an owner, or a credential with the project admin grant, gives the owner role or changes an owner, an owner's clients or their tokens. A client token of another role never does. `describe` says so in `caller.owner`.
+- `tokens.remove` deletes a token that is already revoked; an active token is refused and must be revoked first. The audit table keeps the record.
 - Client scopes cannot exceed what the member's role allows.
 - A client token cannot disable or remove its own member, and cannot revoke, or rotate the tokens of, the client it is connected with.
 - Every change and every refusal for a missing scope is written to the audit table, with the member and client of a token, or the key id or subject of another credential.
@@ -694,4 +752,12 @@ continue to refresh. Explicit import/index remains an intentional operation.
 
 `ax_budget({})` (or `action: "check"`) returns the local budget decision (`allow`, `warn` or `deny`), the stored `settings` (`enabled`, `monthly`, `currency`, `usdPerEur`, `workingDays`, thresholds) and the month-to-date figures in `month` (`spentUsd`, `projectedUsd`, `budgetUsd`, `remainingUsd`, `usagePercent`, working days, `fxKnown`). A `deny` result advises the requesting integration; Ax does not intercept or block a provider API call.
 
-`ax_budget({ action: "set", monthly, currency, usdPerEur, workingDays, enabled })` stores the budget in the project's `ax.json`, which overrides `~/.ax/config.json` for that project; other keys in the file stay. Give at least one field. `monthly` and `usdPerEur` must be positive numbers, `currency` is `USD` or `EUR`, `workingDays` a whole number from 1 to 23. Saving switches the budget on unless `enabled: false`, which switches it off and keeps the amount. The CLI equivalent is `ax budget set --project`. Remotely `ax_budget` needs the admin grant, and `set` counts as a change. Configure thresholds and inspect assumptions in the [budget guide](/guides/budget/).
+`ax_budget({ action: "set", monthly, currency, usdPerEur, workingDays, enabled })` stores the budget in the project's `ax.json`, which overrides `~/.ax/config.json` for that project; other keys in the file stay. Give at least one field. `monthly` and `usdPerEur` must be positive numbers, `currency` is `USD` or `EUR`, `workingDays` a whole number from 1 to 23. Saving switches the budget on unless `enabled: false`, which switches it off and keeps the amount. The CLI equivalent is `ax budget set --project`. Remotely `ax_budget` needs the admin grant, and `set` counts as a change.
+
+`ax_budget({ action: "reset" })` restarts budget counting from now. It stores `budget.resetAt` (Unix milliseconds) in the project's `ax.json` and changes no other key and no usage row. From then on `month.spentUsd`, `usagePercent`, `remainingUsd`, `projectedUsd` and the decision count only spend at or after that moment; `month.resetAt` gives the moment and `month.spentBeforeResetUsd` what is no longer counted. `settings.resetAt` is the stored value. `ax_budget({ action: "reset", undo: true })` removes it and succeeds when there is nothing to remove. A reset from before the current month is ignored. Both count as a change and need the admin grant. The CLI equivalent is `ax budget reset --project`.
+
+### Model use and savings advice
+
+`ax_cost({})` and `ax_tool_economics({})` return two things. `usage` is this month's model use from the agent sessions recorded on this machine, the same data as `ax costs month`: `events`, `pricedEvents`, `unpricedEvents`, `sessionsMerged`, `currency`, `cost` (display currency), `costUsd`, `tokens` (`input`, `output`, `cacheRead`, `cacheWrite`; a count is `null` when no event carried it), `models` (`model`, `cost`, `unpricedEvents`) and `agents` (`agent`, `cost`). A budget reset does not change it. When the usage database cannot be read, `usage` is `null` and `usageError` gives the reason. `report` is one session of the Pi adapter (`sessionId` selects it), unchanged.
+
+`ax_optimization_advice({})` returns `report.items`, most avoidable tokens first. Each item has `label` (the tool that was called), `alternative`, `calls`, `tokens`, `estimated_reduction_percent`, `source` (`read-guard`, `agent-runtime` or `call-log`), `rule`, `advice` (one sentence), `avoidable_tokens` and `measured` (false when no size was recorded, so the token figures say nothing). `report.total_estimated_avoidable_tokens` is the sum. Call-log advice covers the last 30 days of this project: `large-answer` for successful answers over 2,000 tokens and `failed-calls` for a tool with three or more failed calls. When the call log cannot be read the stored advice is still returned and `callLogError` gives the reason. Configure thresholds and inspect assumptions in the [budget guide](/guides/budget/).

@@ -22,6 +22,9 @@ import { KNOWLEDGE_SECTION, KnowledgePanel } from './settingsKnowledge';
 import { PLUGINS_SECTION, PluginsPanel } from './settingsPlugins';
 import { VAULT_SECTION, VaultPanel } from './settingsVault';
 import { REVIEW_SECTION, ReviewPanel } from './settingsReview';
+import { PACK_SECTION, PackPanel } from './settingsPack';
+import { SHARE_SECTION, SharePanel } from './settingsShare';
+import { LOGIN_SECTION, LoginPanel } from './settingsLogin';
 import { parseNeural, type NeuralFacts } from '../neuralModel';
 import { parseServer, stopAsk, stopped, type ServerFacts } from '../serverModel';
 import '../styles/pages/settings.css';
@@ -42,8 +45,7 @@ type Load =
 const LOCAL_ONLY: readonly { icon: string; label: string; why: string }[] = [
   { icon: 'device-desktop', label: 'IDE installers and the vault drive', why: 'They install or mount things on that machine.' },
   { icon: 'broadcast', label: 'Sharing the Command Center on the local network', why: 'It belongs to the Command Center process, which this server does not run.' },
-  { icon: 'shield', label: 'Passkeys and member passwords', why: 'They protect the Command Center login.' },
-  { icon: 'broadcast', label: 'Sharing, policy sharing and policy sync', why: 'They start and stop services on that machine.' },
+  { icon: 'shield', label: 'Adding a passkey, and member passwords', why: 'A passkey is bound to the address of the Command Center; a password is set there.' },
   { icon: 'remote', label: 'Starting this server', why: 'A stopped server cannot receive a call.' },
 ];
 
@@ -318,6 +320,9 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const hasPlugins = tools.some((tool) => tool.name === 'ax_plugins');
   const hasVault = tools.some((tool) => tool.name === 'ax_vault_folders');
   const hasReview = tools.some((tool) => tool.name === 'ax_policy_review');
+  const hasPack = tools.some((tool) => tool.name === 'ax_policy_pack');
+  const hasShare = tools.some((tool) => tool.name === 'ax_policy_share');
+  const hasLogin = tools.some((tool) => tool.name === 'ax_login');
   const hasNeural = tools.some((tool) => tool.name === 'ax_neural_status');
   const [neural, setNeural] = useState<NeuralFacts | null>(null);
   const hasServer = tools.some((tool) => tool.name === 'ax_server');
@@ -558,10 +563,13 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const accessItems: { id: string; label: string; icon: string }[] = [
     ...accessSections(access),
     ...(hasKeys ? [{ id: API_KEYS_SECTION, label: 'API keys', icon: 'lock' }] : []),
+    ...(hasLogin ? [{ id: LOGIN_SECTION, label: 'Sign-ins', icon: 'account' }] : []),
   ];
   const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
     ...(hasReview ? [{ id: REVIEW_SECTION, label: 'Review', icon: 'checklist', count: 0 }] : []),
+    ...(hasPack ? [{ id: PACK_SECTION, label: 'Policy pack', icon: 'package', count: 0 }] : []),
+    ...(hasShare ? [{ id: SHARE_SECTION, label: 'Policy sharing', icon: 'organization', count: 0 }] : []),
     ...(hasKnowledge ? [{ id: KNOWLEDGE_SECTION, label: 'Knowledge export', icon: 'export', count: 0 }] : []),
     ...(hasPlugins ? [{ id: PLUGINS_SECTION, label: 'Plugins', icon: 'extensions', count: 0 }] : []),
     ...(hasVault ? [{ id: VAULT_SECTION, label: 'Vault folders', icon: 'folder-library', count: 0 }] : []),
@@ -629,12 +637,18 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             ))
           ) : shownSection === REVIEW_SECTION ? (
             <ReviewPanel />
+          ) : shownSection === PACK_SECTION ? (
+            <PackPanel />
+          ) : shownSection === SHARE_SECTION ? (
+            <SharePanel />
           ) : shownSection === KNOWLEDGE_SECTION ? (
             <KnowledgePanel />
           ) : shownSection === PLUGINS_SECTION ? (
             <PluginsPanel />
           ) : shownSection === VAULT_SECTION ? (
             <VaultPanel />
+          ) : shownSection === LOGIN_SECTION ? (
+            <LoginPanel />
           ) : shownSection === API_KEYS_SECTION ? (
             <ApiKeysPanel />
           ) : accessSection && access ? (
