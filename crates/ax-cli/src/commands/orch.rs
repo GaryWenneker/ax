@@ -2,7 +2,8 @@
 //! Every command calls `ax-orchestrator`; nothing is decided here.
 
 use crate::commands::resolve_project_root;
-use ax_orchestrator::exec::{self, ExecOptions};
+use ax_orchestrator::events::{self, NewEvent};
+use ax_orchestrator::exec::{self, ContextProvider, ExecOptions};
 use ax_orchestrator::runs::{self, NewRun};
 use ax_orchestrator::schedule::{self, Schedule};
 use ax_orchestrator::sync::{self, SyncOptions};
@@ -258,6 +259,29 @@ pub enum RunCommand {
     Approve { id: String },
     /// Print the stored context snapshot of a run as JSON
     Snapshot { id: String },
+    /// Run a finished run again without push or deployment permission
+    Replay {
+        id: String,
+        #[arg(
+            long,
+            default_value = "original",
+            help = "original: the agent as that run got it; latest: the agent as it is now"
+        )]
+        mode: String,
+        #[arg(long, help = "Use this runtime instead of the first run's")]
+        vendor: Option<String>,
+        #[arg(long, help = "Queue the replay and return")]
+        no_wait: bool,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Compare the output of two runs line by line
+    Diff { first: String, second: String },
+    /// Remove logs, snapshots and output of runs that ended more than --days ago
+    Prune {
+        #[arg(long)]
+        days: i64,
+    },
     /// Stop everything: on, off or status
     KillSwitch { state: String },
     /// Show or set this project's period limits
@@ -270,6 +294,37 @@ pub enum RunCommand {
         max_cost_per_30_days: Option<f64>,
         #[arg(long, help = "Remove every period limit")]
         clear: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum EventCommand {
+    /// Record an event; schedules with a matching event trigger start on the next tick
+    Emit {
+        /// For example git.push, spec.updated, webhook.deploy
+        r#type: String,
+        #[arg(
+            long,
+            default_value = "{}",
+            help = "JSON payload; schedules can filter on its fields"
+        )]
+        payload: String,
+        #[arg(long, default_value = "cli")]
+        source: String,
+        #[arg(
+            long,
+            help = "A second event with this key is ignored (for repeated deliveries)"
+        )]
+        key: Option<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Recorded events, newest first
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+        #[arg(long, help = "JSON output")]
+        json: bool,
     },
 }
 
@@ -425,6 +480,58 @@ fn project(session: &Session) -> Result<&sqlx::SqlitePool, String> {
 fn enabled(root: &Path) -> bool {
     let config = ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json"));
     ax_orchestrator::orchestration_enabled(config.as_deref(), Some(root))
+}
+
+/// Project context from the ax graph, memory and policy, built for the task.
+struct AxContext {
+    root: PathBuf,
+}
+
+impl ContextProvider for AxContext {
+    fn context<'a>(
+        &'a self,
+        agent: &'a ax_orchestrator::ResolvedAgent,
+        prompt: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            let task = format!("{}\n{}", agent.description, prompt);
+            if task.trim().is_empty() {
+                return None;
+            }
+            let mut ax = ax_core::Ax::open(&self.root).await.ok()?;
+            let built = ax
+                .build_context(
+                    ax_types::TaskInput::Text(task),
+                    ax_types::BuildContextOptions::default(),
+                )
+                .await
+                .ok()?;
+            Some(ax_context::format_context_as_markdown(&built))
+        })
+    }
+}
+
+fn local_options(root: &Path) -> ExecOptions {
+    ExecOptions {
+        context: Some(std::sync::Arc::new(AxContext {
+            root: root.to_path_buf(),
+        })),
+        ..ExecOptions::local(root, true)
+    }
+}
+
+async fn run_to_end(session: &Session, run: runs::Run) -> Result<runs::Run, String> {
+    let pool = project(session)?;
+    let options = local_options(&session.root);
+    let lease = options.lease.as_millis() as i64;
+    let claimed = runs::claim(pool, &run.id, &options.worker, lease)
+        .await
+        .map_err(err)?;
+    let runtime = exec::runtime_for(claimed.vendor.as_deref().unwrap_or(""))
+        .map_err(|error| format!("{error}. Name a vendor in the agent or pass --vendor."))?;
+    exec::execute(&session.registry, claimed, runtime.as_ref(), &options)
+        .await
+        .map_err(err)
 }
 
 const OFF: &str = "orchestration is off. Set {\"orchestration\":{\"enabled\":true}} in ~/.ax/config.json to let ax start agents.";
@@ -786,21 +893,7 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             let run = if no_wait || run.state != runs::RunState::Queued {
                 run
             } else {
-                let options = ExecOptions::local(&session.root, true);
-                let claimed = runs::claim(
-                    pool,
-                    &run.id,
-                    &options.worker,
-                    options.lease.as_millis() as i64,
-                )
-                .await
-                .map_err(err)?;
-                let runtime = exec::runtime_for(claimed.vendor.as_deref().unwrap_or("")).map_err(
-                    |error| format!("{error}. Name a vendor in the agent or pass --vendor."),
-                )?;
-                exec::execute(registry, claimed, runtime.as_ref(), &options)
-                    .await
-                    .map_err(err)?
+                run_to_end(&session, run).await?
             };
             if json {
                 return print_json(&run);
@@ -927,7 +1020,7 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             if !enabled(&session.root) {
                 return Err(OFF.into());
             }
-            let options = ExecOptions::local(&session.root, true);
+            let options = local_options(&session.root);
             for run in schedule::fire_startup(registry).await.map_err(err)? {
                 println!("startup: run {} is {}", run.id, run.state.as_str());
             }
@@ -940,6 +1033,9 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                     .map_err(err)?
                 {
                     println!("scheduled: run {} is {}", run.id, run.state.as_str());
+                }
+                for run in events::process(registry).await.map_err(err)? {
+                    println!("event: run {} is {}", run.id, run.state.as_str());
                 }
                 workflow::advance_all(registry).await.map_err(err)?;
                 while let Some(run) = exec::work_once(registry, &options, None)
@@ -1085,6 +1181,72 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
                     .map_err(err)?;
             }
             print_json(&limits)
+        }
+        RunCommand::Replay {
+            id,
+            mode,
+            vendor,
+            no_wait,
+            json,
+        } => {
+            if !enabled(&session.root) {
+                return Err(OFF.into());
+            }
+            let replay = runs::replay(&session.registry, &id, &mode, vendor, &who)
+                .await
+                .map_err(err)?;
+            let replay = if no_wait || replay.state != runs::RunState::Queued {
+                replay
+            } else {
+                run_to_end(&session, replay).await?
+            };
+            if json {
+                return print_json(&replay);
+            }
+            println!("replay {} of {id} is {}", replay.id, replay.state.as_str());
+            if let Some(error) = &replay.error {
+                println!("{error}");
+            }
+            if let Some(output) = &replay.output {
+                print!("{output}");
+            }
+            println!("The context is the same; a model may still answer differently.");
+            Ok(())
+        }
+        RunCommand::Diff { first, second } => {
+            let a = runs::get_run(pool, &first).await.map_err(err)?;
+            let b = runs::get_run(pool, &second).await.map_err(err)?;
+            println!(
+                "{first}: {} ({})   {second}: {} ({})",
+                a.state.as_str(),
+                a.snapshot_hash
+                    .as_deref()
+                    .map(|h| &h[..12])
+                    .unwrap_or("no snapshot"),
+                b.state.as_str(),
+                b.snapshot_hash
+                    .as_deref()
+                    .map(|h| &h[..12])
+                    .unwrap_or("no snapshot"),
+            );
+            let lines = sync::line_diff(
+                a.output.as_deref().unwrap_or_default(),
+                b.output.as_deref().unwrap_or_default(),
+            );
+            if lines.is_empty() {
+                println!("The outputs have the same lines.");
+            }
+            lines.iter().for_each(|line| println!("{line}"));
+            Ok(())
+        }
+        RunCommand::Prune { days } => {
+            if days < 1 {
+                return Err("--days is at least 1".into());
+            }
+            let pruned = runs::prune(pool, runs::now_ms() - days * 86_400_000)
+                .await
+                .map_err(err)?;
+            print_json(&pruned)
         }
         RunCommand::KillSwitch { state } => {
             match state.as_str() {
@@ -1304,6 +1466,61 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
                 return print_json(&runs);
             }
             runs.iter().for_each(show);
+            Ok(())
+        }
+    }
+}
+
+pub async fn run_event(command: EventCommand) -> Result<(), String> {
+    let session = open().await?;
+    let pool = project(&session)?;
+    match command {
+        EventCommand::Emit {
+            r#type,
+            payload,
+            source,
+            key,
+            json,
+        } => {
+            let payload: serde_json::Value =
+                serde_json::from_str(&payload).map_err(|error| format!("--payload: {error}"))?;
+            let event = events::emit(
+                pool,
+                NewEvent {
+                    r#type,
+                    source,
+                    payload,
+                    dedupe_key: key,
+                    causation_run: std::env::var("AX_RUN_ID").ok(),
+                },
+            )
+            .await
+            .map_err(err)?;
+            if json {
+                return print_json(&event);
+            }
+            println!("event {} ({}) recorded", event.id, event.r#type);
+            Ok(())
+        }
+        EventCommand::List { limit, json } => {
+            let found = events::list(pool, limit).await.map_err(err)?;
+            if json {
+                return print_json(&found);
+            }
+            for event in found {
+                println!(
+                    "{} {:<20} {:<10} depth {} {}",
+                    event.id,
+                    event.r#type,
+                    event.source,
+                    event.depth,
+                    if event.processed {
+                        "handled"
+                    } else {
+                        "waiting"
+                    }
+                );
+            }
             Ok(())
         }
     }
