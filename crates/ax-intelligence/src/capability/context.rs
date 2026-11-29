@@ -143,7 +143,7 @@ fn relevance(task: &BTreeSet<String>, block: &BTreeSet<String>) -> f64 {
 
 /// "never log tokens" against "always log tokens": the same words after an
 /// opposite directive, in two blocks of kind rule.
-fn directives(text: &str) -> Vec<(bool, String)> {
+pub(crate) fn directives(text: &str) -> Vec<(bool, String)> {
     let lower = normal(text);
     let words: Vec<&str> = lower.split(' ').collect();
     let mut out = Vec::new();

@@ -3,6 +3,7 @@
 //! changes anything: it returns a plan, findings or proposals.
 
 pub mod context;
+pub mod memory;
 
 /// Words that say nothing about a topic.
 const STOP_WORDS: &[&str] = &[

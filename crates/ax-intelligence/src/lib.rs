@@ -18,6 +18,7 @@ pub mod error;
 pub mod evaluation;
 pub mod policy;
 pub mod privacy;
+pub mod proposals;
 pub mod provider;
 pub mod router;
 pub mod runtime;
