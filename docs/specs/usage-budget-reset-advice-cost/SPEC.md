@@ -99,3 +99,14 @@ The reset deletes nothing. Usage rows, `ax costs`, and the savings figures do no
   - Docs: `site/src/content/docs/guides/remote-admin.md`, `reference/cli.md`, `reference/mcp-server.md`, `README.md`
   - Evidence: `docs/specs/usage-budget-reset-advice-cost/EVIDENCE.md`, `gauntlet.sh` (one command reruns every layer), `mutants.sh`
 - **Gauntlet:** `cargo test` for the four crates, `cargo clippy -D warnings`, `cargo fmt --check`; web-ui `npm test`, `npm run typecheck`, lint; changed-line coverage where the tooling is present (reported as skipped with the reason if not); hand-written mutants with a runner that proves each one ran; one real run of each tool and of the page in a browser, light and dark; review loop until a round has no findings.
+
+## Revisions after approval
+
+The spec is append-only. These are the places where the work differs from what was approved, and why.
+
+- **R1, isolation.** The approved plan was a branch in the main checkout. While the work ran, another session switched that checkout to its own branch and stashed the working tree. The work moved to a worktree of the same branch at `/Users/gary/io/ax-wt/usage-budget-reset`, with its own build directory. The other session's stash was read, not changed.
+- **R2, D6 `source`.** Stored advice comes from two writers: the read guard and Ax's agent runtime. Calling the runtime's advice `read-guard` would be wrong, so `source` has a third value, `agent-runtime`. A stored item is `read-guard` when its tool call carries the guard's marker.
+- **R3, A1 text.** The reset message is built in `ax-usage` (`budget_reset_message`) so `ax_budget` and `ax budget reset` say the same thing, and because the CLI crate has no date library and no dependency may be added (N8).
+- **R4, README.** The README has no command table for `ax budget` or `ax agent`; it links to the budget guide. The guide, the CLI reference, the MCP reference and the remote admin guide are updated; the README is not changed.
+- **R5, D3 wording.** The text report and the page say "size not measured".
+- **R6, B3 tile.** Above twice the budget the hero tile shows the multiple too, labelled "the budget" (it reads "12x the budget"), with the exact percentage in its hint.

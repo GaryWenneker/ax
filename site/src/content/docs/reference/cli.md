@@ -1247,7 +1247,12 @@ ax agent economics --json
 
 ### `ax agent optimize`
 
-Estimated avoidable context from recorded tool calls. The report is advisory. `optimization.mode` defaults to `observe`. `optimize` approves only high-confidence deterministic rules and does not rewrite Pi's transcript.
+Savings advice: where a cheaper call would have done. The report is advisory. It joins two sources and puts the most avoidable tokens first:
+
+- **Stored advice**, written when the read guard or the agent runtime saw a file read or a search that the graph could answer. Each item is listed under the tool that was called (`read`, `rg`) with the tool to use instead (`ax_node`, `ax_explore`). A read the guard stopped is sized at a quarter of the file's bytes; a search, whose output never existed, shows `size not measured`.
+- **The call log** of this project over the last 30 days: answers over 2,000 tokens per tool (`large-answer`, avoidable is what was above the threshold) and tools with three or more failed calls (`failed-calls`).
+
+`optimization.mode` defaults to `observe`. `optimize` approves only high-confidence deterministic rules and does not rewrite Pi's transcript.
 
 ```bash
 ax agent optimize
@@ -1263,6 +1268,7 @@ Plan, simulate, and store a local monthly budget. Decisions are allow, warn, or 
 | `plan` | Monthly, daily, and hourly allowance (`--json`) |
 | `simulate` | Scale recorded cycle cost (`--cycles`, `--days`, `--model`, `--strategy`, `--cost-per-cycle`, `--json`) |
 | `set` | Write `~/.ax/config.json`, or the project's `ax.json` with `--project` (`--monthly`, `--currency`, `--usd-per-eur`, `--working-days`, `--hours`, `--warning`, `--critical`, `--hard`, `--enabled true\|false`). Amounts must be positive, the currency USD or EUR, working days 1 to 23; saving switches the budget on unless `--enabled false` |
+| `reset` | Restart budget counting from now: earlier spend this month is no longer compared with the budget, and nothing is deleted. Stored as `budget.resetAt` in `~/.ax/config.json`, or in the project's `ax.json` with `--project`. `--undo` removes it. A reset from an earlier month has no effect |
 
 ```bash
 ax budget plan
@@ -1270,6 +1276,8 @@ ax budget simulate --cycles 500
 ax budget set --monthly 60 --currency eur --usd-per-eur 1.08 --working-days 22 --hours 8 --mode balanced --context-tokens 12000
 ax budget set --project --monthly 150 --currency usd   # this project only, same as ax_budget action=set
 ax budget set --project --enabled false
+ax budget reset --project            # same as ax_budget action=reset
+ax budget reset --project --undo
 ```
 
 ### `ax mcp remote`

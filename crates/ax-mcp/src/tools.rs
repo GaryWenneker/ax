@@ -442,19 +442,64 @@ async fn pi_economics_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         ax_usage::Currency::Eur => "EUR",
         ax_usage::Currency::Usd => "USD",
     };
-    match ax_pi::read_economics(&db, session, currency, settings.usd_per_eur).await {
-        Ok((text, value)) => Ok(json!({ "text": text, "report": value, "degraded": false })),
+    let session_report =
+        match ax_pi::read_economics(&db, session, currency, settings.usd_per_eur).await {
+            Ok((text, value)) => json!({ "text": text, "report": value, "degraded": false }),
+            Err(err) => {
+                tracing::warn!("AX_PI_INTEGRATION_ERROR {err}");
+                json!({ "text": "AX_PI_INTEGRATION_ERROR", "degraded": true, "error": err })
+            }
+        };
+    let usage = ax_usage::month_usage(Some(ax.project_root())).await;
+    if let Err(err) = &usage {
+        tracing::warn!("AX_USAGE_ERROR {err}");
+    }
+    Ok(attach_month_usage(session_report, usage))
+}
+
+/// Add this month's recorded model use to an `ax_cost` result as `usage`, and
+/// its one-line summary to the text. When it could not be read, `usage` is
+/// null and `usageError` says why; the rest of the result is kept as it is.
+fn attach_month_usage(result: Value, usage: Result<Value, String>) -> Value {
+    let Value::Object(mut out) = result else {
+        return result;
+    };
+    match usage {
+        Ok(usage) => {
+            if let Some(Value::String(text)) = out.get_mut("text") {
+                text.push_str("\n\n");
+                text.push_str(&ax_usage::month_usage_line(&usage));
+            }
+            out.insert("usage".into(), usage);
+        }
         Err(err) => {
-            tracing::warn!("AX_PI_INTEGRATION_ERROR {err}");
-            Ok(json!({ "text": "AX_PI_INTEGRATION_ERROR", "degraded": true, "error": err }))
+            out.insert("usage".into(), Value::Null);
+            out.insert("usageError".into(), Value::String(err));
         }
     }
+    Value::Object(out)
+}
+
+/// The `ax_optimization_advice` result. `call_log_error` is why the call-log
+/// advice is missing, when it is.
+fn advice_result(text: String, report: Value, call_log_error: Option<String>) -> Value {
+    let mut out = json!({ "text": text, "report": report, "degraded": false });
+    if let Some(err) = call_log_error {
+        out["callLogError"] = Value::String(err);
+    }
+    out
 }
 
 async fn pi_optimization_tool(ax: &Ax, _params: Value) -> Result<Value, String> {
     let db = ax.project_root().join(".ax").join("ax.db");
-    match ax_pi::read_optimization(&db).await {
-        Ok((text, value)) => Ok(json!({ "text": text, "report": value, "degraded": false })),
+    let project = ax.project_root().display().to_string();
+    match ax_pi::read_advice(&db, &project).await {
+        Ok((text, value, call_log_error)) => {
+            if let Some(err) = &call_log_error {
+                tracing::warn!("AX_USAGE_ERROR {err}");
+            }
+            Ok(advice_result(text, value, call_log_error))
+        }
         Err(err) => {
             tracing::warn!("AX_PI_INTEGRATION_ERROR {err}");
             Ok(json!({ "text": "AX_PI_INTEGRATION_ERROR", "degraded": true, "error": err }))
@@ -491,7 +536,7 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
 }
 
 /// `ax_budget` actions that change the stored budget.
-pub const BUDGET_WRITE_ACTIONS: &[&str] = &["set"];
+pub const BUDGET_WRITE_ACTIONS: &[&str] = &["set", "reset"];
 
 async fn budget_tool(ax: &Ax, params: Value) -> Result<Value, String> {
     match params
@@ -501,7 +546,8 @@ async fn budget_tool(ax: &Ax, params: Value) -> Result<Value, String> {
     {
         "check" => {}
         "set" => return budget_set(ax.project_root(), &params),
-        other => return Err(format!("unknown action {other:?}: use check or set")),
+        "reset" => return budget_reset(ax.project_root(), &params),
+        other => return Err(format!("unknown action {other:?}: use check, set or reset")),
     }
     let root = ax.project_root();
     let (decision, text, snapshot, settings) = ax_usage::budget_status(Some(root)).await?;
@@ -511,17 +557,7 @@ async fn budget_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         "enforced": false,
         "note": "Ax did not block a provider API call. deny is advice for an integration that asked.",
         "settings": budget_settings_json(&settings, root),
-        "month": {
-            "spentUsd": snapshot.current_spend_usd,
-            "projectedUsd": snapshot.projected_spend_usd,
-            "budgetUsd": snapshot.monthly_budget_usd,
-            "remainingUsd": snapshot.remaining_budget_usd,
-            "recommendedDailyUsd": snapshot.recommended_daily_usd,
-            "usagePercent": snapshot.usage_percent,
-            "workingDays": snapshot.working_days,
-            "elapsedWorkingDays": snapshot.elapsed_working_days,
-            "fxKnown": snapshot.fx_known,
-        },
+        "month": ax_usage::budget_month_json(&snapshot),
     }))
 }
 
@@ -539,8 +575,31 @@ fn budget_settings_json(settings: &ax_usage::BudgetSettings, root: &std::path::P
         "warningPercent": settings.warning_percent,
         "criticalPercent": settings.critical_percent,
         "hardLimitPercent": settings.hard_limit_percent,
+        "resetAt": settings.reset_at_ms,
         "projectFile": root.join("ax.json").is_file(),
     })
+}
+
+/// Restart budget counting from now, or with `undo` count the whole month
+/// again. Stored as `budget.resetAt` in the project's `ax.json`; no usage row
+/// is touched.
+fn budget_reset(root: &std::path::Path, params: &Value) -> Result<Value, String> {
+    let undo = match params.get("undo") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("undo must be true or false".into()),
+    };
+    let reset_at = (!undo).then(ax_usage::budget_reset_now_ms);
+    let path = ax_usage::save_project_budget_reset(root, reset_at)?;
+    let settings = ax_usage::load_settings(Some(root));
+    let text = ax_usage::budget_reset_message(reset_at, &path.display().to_string());
+    Ok(json!({
+        "text": text,
+        "saved": true,
+        "path": path.display().to_string(),
+        "resetAt": reset_at,
+        "settings": budget_settings_json(&settings, root),
+    }))
 }
 
 /// Store the budget in the project's `ax.json`. Remote admins manage one
@@ -3387,7 +3446,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 ));
                 sessions.push(item);
             }
-            Ok(json!({ "text": text, "total": total, "activeToday": active_today, "sessions": sessions }))
+            Ok(
+                json!({ "text": text, "total": total, "activeToday": active_today, "sessions": sessions }),
+            )
         }
         "get" => {
             let id = params
@@ -4144,11 +4205,12 @@ fn extra_tools() -> Vec<Value> {
         json!({ "name": "ax_status", "description": "Index stats and staleness", "inputSchema": { "type": "object", "properties": {} } }),
         json!({
             "name": "ax_budget",
-            "description": "Local budget decision (allow, warn, or deny) with the stored settings and month-to-date spend. Does not block a provider API call. deny is advice for an integration that asked. action=set stores the monthly budget in the project's ax.json.",
+            "description": "Local budget decision (allow, warn, or deny) with the stored settings and month-to-date spend. Does not block a provider API call. deny is advice for an integration that asked. action=set stores the monthly budget in the project's ax.json. action=reset restarts counting from now: earlier spend this month is no longer compared with the budget, and nothing is deleted; undo=true removes the reset.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["check", "set"], "description": "check (default) reads the decision; set changes the project's budget" },
+                    "action": { "type": "string", "enum": ["check", "set", "reset"], "description": "check (default) reads the decision; set changes the project's budget; reset restarts budget counting from now" },
+                    "undo": { "type": "boolean", "description": "reset: true removes the reset, so the whole month counts again" },
                     "monthly": { "type": "number", "description": "set: monthly budget, a positive amount in the budget currency" },
                     "currency": { "type": "string", "enum": ["USD", "EUR"], "description": "set: budget currency" },
                     "usdPerEur": { "type": "number", "description": "set: USD per 1 EUR; needed before a EUR budget is compared with spend" },
@@ -4495,17 +4557,17 @@ fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_tool_economics",
-            "description": "Pi session tool and model economics recorded by the Ax adapter. Estimates only. Does not include prompts or tool output.",
+            "description": "Model use and its estimated cost. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. report: tool and model economics of one Pi session recorded by the Ax adapter. Estimates only. Does not include prompts or tool output.",
             "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" } } }
         }),
         json!({
             "name": "ax_optimization_advice",
-            "description": "Estimated avoidable context from recorded Pi tool calls. Advisory. Ax does not replace the tool.",
+            "description": "Savings advice: where a cheaper call would have done. Combines advice stored when the read guard or the agent runtime saw a file read or search the graph could answer, with the last 30 days of this project's call log (answers over 2000 tokens, tools that fail repeatedly). Each item names the tool, the alternative, one sentence of advice and the avoidable tokens. Advisory. Ax does not replace the tool.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
             "name": "ax_cost",
-            "description": "Estimated model cost for a recorded Pi session, using the existing Ax price catalog. Unknown rates stay unknown.",
+            "description": "Estimated model cost, using the existing Ax price catalog. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. report: one recorded Pi session. Unknown rates stay unknown.",
             "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" } } }
         }),
         json!({
@@ -5588,6 +5650,151 @@ mod tests {
         assert_eq!(off["settings"]["monthly"], json!(75.5));
     }
 
+    #[test]
+    fn month_usage_is_added_next_to_an_untouched_session_report() {
+        let session = json!({ "session_id": "s1", "turns": 0, "input_tokens": 0 });
+        let base = json!({ "text": "AX AGENT ECONOMICS", "report": session, "degraded": false });
+        let usage = json!({ "currency": "EUR", "cost": 12.5, "events": 3 });
+        let out = attach_month_usage(base.clone(), Ok(usage.clone()));
+        assert_eq!(out["report"], base["report"]);
+        assert_eq!(out["degraded"], json!(false));
+        assert_eq!(out["usage"], usage);
+        assert!(out.get("usageError").is_none(), "{out}");
+        assert_eq!(
+            out["text"],
+            json!("AX AGENT ECONOMICS\n\nMonth to date: €12.50, 3 model calls")
+        );
+    }
+
+    #[test]
+    fn a_usage_read_that_fails_keeps_the_session_report_and_names_the_reason() {
+        let base =
+            json!({ "text": "AX AGENT ECONOMICS", "report": { "turns": 2 }, "degraded": false });
+        let out = attach_month_usage(base.clone(), Err("database is locked".into()));
+        assert_eq!(out["report"], base["report"]);
+        assert_eq!(out["text"], base["text"]);
+        assert_eq!(out["usage"], Value::Null);
+        assert!(out.as_object().unwrap().contains_key("usage"));
+        assert_eq!(out["usageError"], json!("database is locked"));
+        // A degraded session report still gets the month's use.
+        let degraded = json!({ "text": "AX_PI_INTEGRATION_ERROR", "degraded": true, "error": "x" });
+        let out = attach_month_usage(degraded, Ok(json!({ "events": 1 })));
+        assert_eq!(out["degraded"], json!(true));
+        assert_eq!(out["usage"]["events"], json!(1));
+    }
+
+    #[test]
+    fn the_advice_result_names_a_call_log_error_and_is_not_degraded_by_it() {
+        let report = json!({ "items": [], "total_estimated_avoidable_tokens": 0 });
+        let ok = advice_result("t".into(), report.clone(), None);
+        assert_eq!(
+            ok,
+            json!({ "text": "t", "report": report, "degraded": false })
+        );
+        let failed = advice_result("t".into(), report.clone(), Some("locked".into()));
+        assert_eq!(
+            failed,
+            json!({ "text": "t", "report": report, "degraded": false, "callLogError": "locked" })
+        );
+    }
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+
+    #[tokio::test]
+    async fn budget_reset_stores_the_moment_and_undo_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let file = dir.path().join("ax.json");
+        std::fs::write(
+            &file,
+            r#"{"name":"keep","budget":{"enabled":false,"monthly":180.0}}"#,
+        )
+        .unwrap();
+        let before = now_ms();
+        let reset = ToolHandler::call_tool(&mut ax, "ax_budget", json!({"action": "reset"}))
+            .await
+            .unwrap();
+        let after = now_ms();
+        assert_eq!(reset["saved"], json!(true));
+        let at = reset["resetAt"].as_i64().unwrap();
+        assert!(
+            (before..=after).contains(&at),
+            "{before} <= {at} <= {after}"
+        );
+        assert_eq!(reset["settings"]["resetAt"], json!(at));
+        assert!(
+            reset["text"].as_str().unwrap().contains("not counted"),
+            "{reset}"
+        );
+        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            stored,
+            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0, "resetAt": at}})
+        );
+
+        let undone = ToolHandler::call_tool(
+            &mut ax,
+            "ax_budget",
+            json!({"action": "reset", "undo": true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(undone["saved"], json!(true));
+        assert_eq!(undone["resetAt"], Value::Null);
+        assert_eq!(undone["settings"]["resetAt"], Value::Null);
+        assert!(
+            undone["text"].as_str().unwrap().contains("whole month"),
+            "{undone}"
+        );
+        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            stored,
+            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0}})
+        );
+
+        // Undo with nothing to undo succeeds and changes nothing.
+        let again = ToolHandler::call_tool(
+            &mut ax,
+            "ax_budget",
+            json!({"action": "reset", "undo": true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(again["saved"], json!(true));
+        let unchanged: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(unchanged, stored);
+    }
+
+    #[tokio::test]
+    async fn budget_reset_rejects_a_bad_undo_and_an_unknown_action_names_the_valid_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let err = ToolHandler::call_tool(
+            &mut ax,
+            "ax_budget",
+            json!({"action": "reset", "undo": "yes"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("undo must be true or false"), "{err}");
+        assert!(!dir.path().join("ax.json").exists());
+        let err = ToolHandler::call_tool(&mut ax, "ax_budget", json!({"action": "wipe"}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("check, set or reset"), "{err}");
+        assert!(BUDGET_WRITE_ACTIONS.contains(&"reset"));
+        assert!(BUDGET_WRITE_ACTIONS.contains(&"set"));
+        assert!(!BUDGET_WRITE_ACTIONS.contains(&"check"));
+    }
+
     #[tokio::test]
     async fn specs_start_empty_and_reject_bad_ids_and_actions() {
         let dir = tempfile::tempdir().unwrap();
@@ -5674,8 +5881,16 @@ mod tests {
             updated_at: 100,
         }];
         let active = vec![
-            ax_usage::ProjectSessionActivity { session_id: "axs_busy".into(), last_at_ms: 500_000, events: 29 },
-            ax_usage::ProjectSessionActivity { session_id: "axs_notes".into(), last_at_ms: 200_000, events: 3 },
+            ax_usage::ProjectSessionActivity {
+                session_id: "axs_busy".into(),
+                last_at_ms: 500_000,
+                events: 29,
+            },
+            ax_usage::ProjectSessionActivity {
+                session_id: "axs_notes".into(),
+                last_at_ms: 200_000,
+                events: 3,
+            },
         ];
         let merged = merge_sessions(&stored, &active);
         let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();

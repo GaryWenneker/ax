@@ -1275,8 +1275,15 @@ async fn post(
                     )),
                 );
             }
-            return api_keys_call(&state, request.id, &principal, client.as_ref(), caller, args)
-                .await;
+            return api_keys_call(
+                &state,
+                request.id,
+                &principal,
+                client.as_ref(),
+                caller,
+                args,
+            )
+            .await;
         }
         if name == "ax_plugins" {
             if !plugins_allowed(client.as_ref(), admin) {
@@ -1995,7 +2002,12 @@ async fn serve_with_launch(
     // bring back the services saved for these projects, as `ax web` does.
     #[cfg(feature = "replication")]
     if ax_replication_setup::setup::executable().is_ok() {
-        let roots: Vec<_> = state.config.projects.iter().map(|p| p.root.clone()).collect();
+        let roots: Vec<_> = state
+            .config
+            .projects
+            .iter()
+            .map(|p| p.root.clone())
+            .collect();
         state = state.with_replication(super::replication::Host::new());
         tokio::spawn(async move {
             for root in roots {
@@ -2422,5 +2434,17 @@ mod client_scope_tests {
             "ax_budget",
             &json!({"action":"set","monthly":50})
         ));
+    }
+
+    #[test]
+    fn a_budget_reset_and_its_undo_are_changes_only_an_admin_may_make() {
+        for write in [
+            json!({"action":"reset"}),
+            json!({"action":"reset","undo":true}),
+        ] {
+            assert!(admin_call_mutates("ax_budget", &write), "{write}");
+            assert!(!tool_permitted("ax_budget", &write, true), "{write}");
+            assert!(!tool_permitted("ax_budget", &write, false), "{write}");
+        }
     }
 }

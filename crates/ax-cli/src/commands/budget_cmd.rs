@@ -227,6 +227,23 @@ pub fn run_set(project: bool, patch: BudgetSectionPatch) -> Result<(), String> {
     Ok(())
 }
 
+/// `ax budget reset`: store the moment budget counting restarts, or remove it.
+/// No usage is deleted; only the comparison with the budget starts later.
+pub fn run_reset(project: bool, undo: bool) -> Result<(), String> {
+    let reset_at = (!undo).then(ax_usage::budget_reset_now_ms);
+    let path = if project {
+        let root = crate::commands::neural::project_root(None)?;
+        ax_usage::save_project_budget_reset(&root, reset_at)?
+    } else {
+        ax_usage::save_global_budget_reset(reset_at)?
+    };
+    println!(
+        "{}",
+        ax_usage::budget_reset_message(reset_at, &path.display().to_string())
+    );
+    Ok(())
+}
+
 fn money_display(amount: Option<f64>, settings: &BudgetSettings) -> String {
     match (amount, settings.currency) {
         (None, _) => "unknown".into(),

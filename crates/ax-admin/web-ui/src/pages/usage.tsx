@@ -9,8 +9,9 @@ import {
   type SavingsBucket, type SavingsPeriod,
 } from '../logModel';
 import {
-  adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetSetArgs, economicsFrom, money,
-  type Budget, type BudgetCurrency, type BudgetDraft,
+  adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetResetArgs, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, meterReading, money,
+  monthUsageFrom, overBudgetUsd,
+  type Advice, type Budget, type BudgetCurrency, type BudgetDraft, type Economics, type MonthUsage,
 } from '../usageModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented, Switch } from '../ui/Controls';
@@ -23,18 +24,17 @@ const NO_ARGS = {};
 const LOG_ARGS = { limit: 500 };
 const CURRENCIES: readonly BudgetCurrency[] = ['USD', 'EUR'];
 
-function Meter({ percent, label = 'used', good = false }: { percent: number; label?: string; good?: boolean }) {
-  const shown = Math.min(100, Math.max(0, percent));
-  // A budget gets warmer as it fills; a saving is good at any height.
-  const tone = good ? 'ok' : percent >= 100 ? 'danger' : percent >= 80 ? 'warn' : 'ok';
+/** The budget ring: it fills up to the budget, and far above it shows the multiple. */
+function Meter({ percent }: { percent: number }) {
+  const reading = meterReading(percent);
   const r = 52;
   const c = 2 * Math.PI * r;
   return (
-    <svg className={`meter meter--${tone}`} viewBox="0 0 120 120" role="img" aria-label={`${Math.round(percent)} percent ${label}`}>
+    <svg className={`meter meter--${reading.tone}`} viewBox="0 0 120 120" role="img" aria-label={reading.spoken}>
       <circle className="meter-track" cx="60" cy="60" r={r} />
-      <circle className="meter-value" cx="60" cy="60" r={r} strokeDasharray={`${(shown / 100) * c} ${c}`} transform="rotate(-90 60 60)" />
-      <text x="60" y="58" textAnchor="middle" className="meter-number">{Math.round(percent)}%</text>
-      <text x="60" y="76" textAnchor="middle" className="meter-label">{label}</text>
+      <circle className="meter-value" cx="60" cy="60" r={r} strokeDasharray={`${(reading.ring / 100) * c} ${c}`} transform="rotate(-90 60 60)" />
+      <text x="60" y="58" textAnchor="middle" className="meter-number">{reading.value}</text>
+      <text x="60" y="76" textAnchor="middle" className="meter-label">{reading.label}</text>
     </svg>
   );
 }
@@ -94,9 +94,12 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const [storedPeriod, setPeriod] = usePersistentState<SavingsPeriod>('usage:savings-period', 'latest-500');
   const period: SavingsPeriod = SAVINGS_PERIODS.includes(storedPeriod) ? storedPeriod : 'latest-500';
   const [editing, setEditing] = useState(false);
+  const [resetting, setResetting] = useState<'reset' | 'undo' | null>(null);
 
   const budget = budgetQ.result ? budgetFrom(budgetQ.result.structuredContent, budgetQ.result.text) : null;
   const economics = costQ.result ? economicsFrom(costQ.result.structuredContent) : null;
+  const monthUsage = costQ.result ? monthUsageFrom(costQ.result.structuredContent) : null;
+  const budgetReading = budget?.percentUsed != null ? meterReading(budget.percentUsed) : null;
   const advice = adviceQ.result ? adviceFrom(adviceQ.result.structuredContent) : null;
   const page = useMemo(() => logPageFrom(logsQ.result?.structuredContent), [logsQ.result]);
   const entries = useMemo(() => page?.entries ?? [], [page]);
@@ -106,7 +109,6 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const best = useMemo(() => bestSavingCall(scope.entries), [scope]);
   const timeline = useMemo(() => savingsOverTime(scope.entries, 24), [scope]);
   const savers = useMemo(() => scope.entries.filter((e) => savedBy(e) > 0).map(savedBy).sort((a, b) => a - b), [scope]);
-  const totalTokens = economics ? economics.inputTokens + economics.outputTokens : 0;
   // ax_budget is offered to admin keys only; an older server cannot store a budget.
   const canEditBudget = proMode && has('ax_budget') && budget?.settings != null;
   const logs = has('ax_logs');
@@ -142,10 +144,10 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             <Tile
               index={5}
               icon="credit-card"
-              tone={budget?.percentUsed != null ? (budget.percentUsed >= 100 ? 'danger' : budget.percentUsed >= 80 ? 'warn' : undefined) : undefined}
-              value={budget?.percentUsed != null ? `${Math.round(budget.percentUsed)}%` : '–'}
-              label="budget used"
-              hint={budget?.amount ? `of ${budget.amount} this month` : 'no monthly budget set'}
+              tone={budgetReading && budgetReading.tone !== 'ok' ? budgetReading.tone : undefined}
+              value={budgetReading ? budgetReading.value : '–'}
+              label={budgetReading && budgetReading.label !== 'used' ? budgetReading.label : 'budget used'}
+              hint={budget?.amount ? `${budget.percentUsed != null ? `${Math.round(budget.percentUsed)}% ` : ''}of ${budget.amount} this month` : 'no monthly budget set'}
             />
           </div>
           <p className="usage-span">
@@ -222,9 +224,16 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         {has('ax_budget') && (
           <PageCard
             title="Budget"
-            description="This month, against the budget for this project."
+            description="This month's model spend recorded on this machine, against this project's budget."
             className="usage-a-budget"
-            actions={canEditBudget ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => setEditing(true)}><Icon name="edit" /> Edit budget</button> : undefined}
+            actions={canEditBudget ? (
+              <>
+                {budget?.settings?.enabled && budget.month && budget.month.resetAt === null && (
+                  <button type="button" className="btn btn-subtle btn-sm" onClick={() => setResetting('reset')}><Icon name="refresh" /> Reset</button>
+                )}
+                <button type="button" className="btn btn-subtle btn-sm" onClick={() => setEditing(true)}><Icon name="edit" /> Edit budget</button>
+              </>
+            ) : undefined}
           >
             <div className="card-body usage-scroll">
               {budgetQ.loading ? <Skeleton lines={4} /> : !budget ? <PageEmpty title="No budget information" /> : (
@@ -238,6 +247,12 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
                     </div>
                     {budget.amount && <p className="budget-amount">Budget <strong>{budget.amount}</strong> per month</p>}
                     <BudgetMonthFigures budget={budget} />
+                    {budget.month && budget.month.resetAt !== null && (
+                      <p className="hint usage-reset">
+                        <Icon name="history" /> Counting since {when(budget.month.resetAt)}. {money(budget.month.spentBeforeResetUsd, 'USD')} spent before that this month is not counted.
+                        {canEditBudget && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setResetting('undo')}>Undo reset</button>}
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
@@ -247,29 +262,17 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         )}
 
         {(has('ax_cost') || has('ax_tool_economics')) && (
-          <PageCard title="Tokens and cost" description={economics?.sessionId ? `Latest Pi session ${economics.sessionId.slice(0, 12)}…` : 'The latest Pi session.'} className="usage-a-cost">
+          <PageCard title="Tokens and cost" description={hasMonthUsage(monthUsage) ? 'This month, from the model calls recorded on this machine.' : 'Model calls recorded on this machine.'} className="usage-a-cost">
             <div className="card-body usage-scroll">
-              {costQ.loading ? <Skeleton lines={5} /> : !economics || (economics.turns === 0 && totalTokens === 0) ? (
-                <PageEmpty title="No model use recorded yet">
-                  <span className="hint">Tokens and cost come from agent sessions that run through Ax's own runtime (Pi). Calls from other agents are in the call log.</span>
+              {costQ.loading ? <Skeleton lines={5} /> : !hasMonthUsage(monthUsage) && !hasSessionUse(economics) ? (
+                <PageEmpty title="No model use recorded this month">
+                  <span className="hint">Tokens and cost come from the agent transcripts (Claude Code, Cursor and others) that Ax imports on the machine it runs on. Calls to Ax itself are in the call log.</span>
                 </PageEmpty>
               ) : (
-                <div className="economics">
-                  <dl className="usage-facts usage-facts--grid">
-                    <div><dt>Turns</dt><dd className="num">{economics.turns.toLocaleString()}</dd></div>
-                    <div><dt>Tokens</dt><dd className="num">{compact(totalTokens)}</dd></div>
-                    <div><dt>Estimated cost</dt><dd className="num">{money(economics.estimatedCost, economics.currency)}</dd></div>
-                    {economics.potentialSaving !== null && <div><dt>Could be saved</dt><dd className="num">{money(economics.potentialSaving, economics.currency)}</dd></div>}
-                  </dl>
-                  <div className="token-split" aria-label="Token split">
-                    {[['input', economics.inputTokens], ['output', economics.outputTokens], ['cached', economics.cachedTokens]].map(([label, value]) => (
-                      <span key={label as string} className={`token-seg token-seg--${label as string}`} style={{ flexGrow: Math.max(Number(value), 0.0001) }} title={`${label as string}: ${(value as number).toLocaleString()}`} />
-                    ))}
-                  </div>
-                  <p className="hint token-legend"><span className="dot dot--input" /> input {compact(economics.inputTokens)} <span className="dot dot--output" /> output {compact(economics.outputTokens)} <span className="dot dot--cached" /> cached {compact(economics.cachedTokens)}</p>
-                  {economics.models.length > 0 && <div className="detail-badges">{economics.models.map((m) => <Badge key={m} icon="sparkle" label={m} />)}</div>}
-                  {economics.toolOutput.some((t) => t.tokens > 0) && <Bars rows={economics.toolOutput.map((t) => ({ label: t.tool, value: t.tokens }))} unit="tokens" />}
-                </div>
+                <>
+                  {monthUsage && hasMonthUsage(monthUsage) && <MonthUsageBlock usage={monthUsage} />}
+                  {economics && hasSessionUse(economics) && <SessionBlock economics={economics} />}
+                </>
               )}
             </div>
           </PageCard>
@@ -286,23 +289,11 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         )}
 
         {has('ax_optimization_advice') && (
-          <PageCard title="Savings advice" description={advice ? `${compact(advice.avoidableTokens)} tokens could be avoided.` : 'Where a cheaper call would do.'} className="usage-a-advice">
+          <PageCard title="Savings advice" description={advice && advice.avoidableTokens > 0 ? `${compact(advice.avoidableTokens)} tokens could be avoided.` : 'Where a cheaper call would do.'} className="usage-a-advice">
             <div className="card-body usage-scroll">
               {adviceQ.loading ? <Skeleton lines={5} /> : !advice || advice.items.length === 0 ? <PageEmpty title="No advice: nothing to save right now." /> : (
                 <ul className="advice-list">
-                  {advice.items.map((item, index) => (
-                    <li key={item.label} className="advice" style={{ animationDelay: `${index * 40}ms` }}>
-                      <span className="advice-head">
-                        <span className="mono advice-tool">{item.label}</span>
-                        {item.alternative && item.alternative !== item.label && <span className="hint">→ use <span className="mono">{item.alternative}</span></span>}
-                      </span>
-                      <span className="advice-figures">
-                        <span><strong className="num">{compact(item.calls)}</strong> calls</span>
-                        <span><strong className="num">{compact(item.tokens)}</strong> tokens</span>
-                        <span className={item.reductionPercent > 0 ? 'ok-text' : 'hint'}><strong className="num">{Math.round(item.reductionPercent)}%</strong> saving</span>
-                      </span>
-                    </li>
-                  ))}
+                  {advice.items.map((item, index) => <AdviceItem key={`${item.rule}:${item.label}:${item.alternative}`} item={item} index={index} />)}
                 </ul>
               )}
             </div>
@@ -310,6 +301,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         )}
       </div>
       {editing && budget?.settings && <BudgetEditor budget={budget} onClose={() => setEditing(false)} />}
+      {resetting && budget?.month && <BudgetReset budget={budget} undo={resetting === 'undo'} onClose={() => setResetting(null)} />}
     </PageShell>
   );
 }
@@ -318,14 +310,158 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
 function BudgetMonthFigures({ budget }: { budget: Budget }) {
   const m = budget.month;
   if (!m) return null;
+  const over = overBudgetUsd(m.remainingUsd);
   return (
     <dl className="usage-facts usage-facts--grid">
       <div><dt>Spent</dt><dd className="num">{money(m.spentUsd, 'USD')}</dd></div>
       <div><dt>Projected</dt><dd className="num">{money(m.projectedUsd, 'USD')}</dd></div>
-      {m.remainingUsd !== null && <div><dt>Left</dt><dd className={`num${m.remainingUsd < 0 ? ' danger-text' : ''}`}>{money(m.remainingUsd, 'USD')}</dd></div>}
+      {over !== null
+        ? <div><dt>Over by</dt><dd className="num danger-text">{money(over, 'USD')}</dd></div>
+        : m.remainingUsd !== null && <div><dt>Left</dt><dd className="num">{money(m.remainingUsd, 'USD')}</dd></div>}
       <div><dt>Working days</dt><dd className="num">{m.elapsedWorkingDays} of {m.workingDays}</dd></div>
       {!m.fxKnown && <div className="usage-facts-wide"><dt>Note</dt><dd>The budget is in EUR without a dollar rate, so spend is not compared with it.</dd></div>}
     </dl>
+  );
+}
+
+/** Asks, then restarts budget counting from now, or counts the whole month again. */
+function BudgetReset({ budget, undo, onClose }: { budget: Budget; undo: boolean; onClose: () => void }) {
+  const connection = useActiveConnection();
+  const store = useStore();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const month = budget.month;
+  const spent = money(month?.spentUsd ?? 0, 'USD');
+  const before = money(month?.spentBeforeResetUsd ?? 0, 'USD');
+
+  const run = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await callTool(connection.id, 'ax_budget', budgetResetArgs(undo));
+      if (result.isError) throw new Error(result.text || 'The environment refused the change');
+      toast('ok', undo ? 'The whole month counts against the budget again.' : 'Budget counting restarted from now.');
+      store.invalidate(['ax_budget']);
+    } catch (e) {
+      toast('err', e instanceof Error ? e.message : 'The reset failed');
+    } finally {
+      onClose();
+    }
+  };
+
+  return undo ? (
+    <ConfirmDialog
+      title="Undo the budget reset?"
+      message={`The whole month counts against the budget again, including the ${before} spent before the reset.`}
+      confirmLabel="Undo reset"
+      onConfirm={() => void run()}
+      onCancel={onClose}
+    />
+  ) : (
+    <ConfirmDialog
+      title="Reset the budget?"
+      message={`Counting against the budget${budget.amount ? ` of ${budget.amount}` : ''} restarts from now. The ${spent} spent so far this month stops counting. Nothing is deleted: usage and cost reports keep every call, and you can undo the reset.`}
+      confirmLabel="Reset budget"
+      onConfirm={() => void run()}
+      onCancel={onClose}
+    />
+  );
+}
+
+const SPLIT: readonly (readonly [key: 'input' | 'output' | 'cacheRead' | 'cacheWrite', css: string, label: string])[] = [
+  ['input', 'input', 'input'],
+  ['output', 'output', 'output'],
+  ['cacheRead', 'cached', 'cache read'],
+  ['cacheWrite', 'cache-write', 'cache write'],
+];
+
+/** This month's model calls, tokens and cost, with the cost per model. */
+function MonthUsageBlock({ usage }: { usage: MonthUsage }) {
+  const maxCost = Math.max(0, ...usage.models.map((m) => m.cost));
+  return (
+    <div className="economics">
+      <dl className="usage-facts usage-facts--grid">
+        <div><dt>Model calls</dt><dd className="num">{usage.events.toLocaleString()}</dd></div>
+        <div><dt>Tokens</dt><dd className="num">{compact(usage.totalTokens)}</dd></div>
+        <div><dt>Estimated cost</dt><dd className="num">{money(usage.cost, usage.currency)}</dd></div>
+        {usage.unpricedEvents > 0 && <div><dt>Without a price</dt><dd className="num">{usage.unpricedEvents.toLocaleString()} {usage.unpricedEvents === 1 ? 'call' : 'calls'}</dd></div>}
+      </dl>
+      {usage.totalTokens > 0 && (
+        <>
+          <div className="token-split" role="img" aria-label={`Token split: ${SPLIT.map(([key, , label]) => `${label} ${(usage.tokens[key] ?? 0).toLocaleString()}`).join(', ')}`}>
+            {SPLIT.map(([key, css, label]) => (
+              <span key={key} className={`token-seg token-seg--${css}`} style={{ flexGrow: Math.max(usage.tokens[key] ?? 0, 0.0001) }} title={`${label}: ${usage.tokens[key] === null ? 'not recorded' : (usage.tokens[key] ?? 0).toLocaleString()}`} />
+            ))}
+          </div>
+          <p className="hint token-legend">
+            {SPLIT.map(([key, css, label]) => (
+              <span key={key}><span className={`dot dot--${css}`} /> {label} {usage.tokens[key] === null ? '–' : compact(usage.tokens[key] ?? 0)} </span>
+            ))}
+          </p>
+        </>
+      )}
+      {usage.models.length > 0 && (
+        <ul className="tool-bars usage-bars" aria-label="Cost per model">
+          {usage.models.map((m, index) => (
+            <li key={m.model} style={{ animationDelay: `${index * 30}ms` }}>
+              <span className="tool-bar">
+                <span className="tool-bar-name mono">{m.model}</span>
+                <span className="tool-bar-track"><span style={{ width: `${maxCost > 0 ? Math.round((m.cost / maxCost) * 100) : 0}%` }} /></span>
+                <span className="tool-bar-num num">{money(m.cost, usage.currency)}</span>
+                <span className="tool-bar-meta">{m.unpricedEvents > 0 ? `${m.unpricedEvents.toLocaleString()} unpriced` : ''}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {usage.sessionsMerged > 0 && <p className="hint">Includes {usage.sessionsMerged.toLocaleString()} imported {usage.sessionsMerged === 1 ? 'session' : 'sessions'} without priced calls of their own.</p>}
+    </div>
+  );
+}
+
+/** The latest session of Ax's own runtime (Pi). */
+function SessionBlock({ economics }: { economics: Economics }) {
+  const totalTokens = economics.inputTokens + economics.outputTokens;
+  return (
+    <div className="economics">
+      <h3 className="usage-subhead">Latest Pi session{economics.sessionId ? <span className="mono hint"> {economics.sessionId.slice(0, 12)}…</span> : null}</h3>
+      <dl className="usage-facts usage-facts--grid">
+        <div><dt>Turns</dt><dd className="num">{economics.turns.toLocaleString()}</dd></div>
+        <div><dt>Tokens</dt><dd className="num">{compact(totalTokens)}</dd></div>
+        <div><dt>Estimated cost</dt><dd className="num">{money(economics.estimatedCost, economics.currency)}</dd></div>
+        {economics.potentialSaving !== null && <div><dt>Could be saved</dt><dd className="num">{money(economics.potentialSaving, economics.currency)}</dd></div>}
+      </dl>
+      <div className="token-split" aria-label="Token split">
+        {[['input', economics.inputTokens], ['output', economics.outputTokens], ['cached', economics.cachedTokens]].map(([label, value]) => (
+          <span key={label as string} className={`token-seg token-seg--${label as string}`} style={{ flexGrow: Math.max(Number(value), 0.0001) }} title={`${label as string}: ${(value as number).toLocaleString()}`} />
+        ))}
+      </div>
+      <p className="hint token-legend"><span className="dot dot--input" /> input {compact(economics.inputTokens)} <span className="dot dot--output" /> output {compact(economics.outputTokens)} <span className="dot dot--cached" /> cached {compact(economics.cachedTokens)}</p>
+      {economics.models.length > 0 && <div className="detail-badges">{economics.models.map((m) => <Badge key={m} icon="sparkle" label={m} />)}</div>}
+      {economics.toolOutput.some((t) => t.tokens > 0) && <Bars rows={economics.toolOutput.map((t) => ({ label: t.tool, value: t.tokens }))} unit="tokens" />}
+    </div>
+  );
+}
+
+/** One piece of savings advice: what was called, what to do instead, and what it would save. */
+function AdviceItem({ item, index }: { item: Advice; index: number }) {
+  return (
+    <li className="advice" style={{ animationDelay: `${index * 40}ms` }}>
+      <span className="advice-head">
+        <span className="mono advice-tool">{item.label}</span>
+        {item.alternative && item.alternative !== item.label && <span className="hint">→ <span className="mono">{item.alternative}</span></span>}
+      </span>
+      {item.advice && <span className="advice-text">{item.advice}</span>}
+      <span className="advice-figures">
+        <span><strong className="num">{compact(item.calls)}</strong> {item.calls === 1 ? 'call' : 'calls'}</span>
+        {item.measured ? (
+          <>
+            <span><strong className="num">{compact(item.tokens)}</strong> tokens</span>
+            <span className={item.avoidableTokens > 0 ? 'ok-text' : 'hint'}><strong className="num">{compact(item.avoidableTokens)}</strong> avoidable{item.reductionPercent > 0 ? ` (${Math.round(item.reductionPercent)}%)` : ''}</span>
+          </>
+        ) : <span className="hint">size not measured</span>}
+      </span>
+    </li>
   );
 }
 
