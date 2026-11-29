@@ -104,6 +104,7 @@ CREATE TABLE IF NOT EXISTS orch_runs (
     error TEXT,
     output TEXT,
     cost_usd REAL,
+    reserved_usd REAL,
     cost_kind TEXT NOT NULL DEFAULT 'unknown',
     created_at INTEGER NOT NULL,
     started_at INTEGER,

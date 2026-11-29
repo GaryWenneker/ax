@@ -661,10 +661,31 @@ enum Commands {
         #[command(subcommand)]
         action: Option<BudgetAction>,
     },
-    /// Pi agent economics and optimization advice
+    /// Agent definitions, sync and runs; Pi agent economics and optimization advice
     Agent {
         #[command(subcommand)]
         action: AgentAction,
+    },
+    /// Schedules: when an agent runs
+    Schedule {
+        #[command(subcommand)]
+        action: commands::orch::ScheduleCommand,
+    },
+    /// Runs of agents: list, inspect, logs, cancel, retry, kill switch
+    #[command(name = "run")]
+    AgentRuns {
+        #[command(subcommand)]
+        action: commands::orch::RunCommand,
+    },
+    /// Vendors and what ax can do with each
+    Vendor {
+        #[command(subcommand)]
+        action: commands::orch::VendorCommand,
+    },
+    /// Workers that execute runs
+    Worker {
+        #[command(subcommand)]
+        action: commands::orch::WorkerCommand,
     },
     /// Apply the versioned Ax and Pi architecture seed
     Bootstrap {
@@ -1033,9 +1054,15 @@ enum BudgetAction {
     },
     /// Store budget fields in ~/.ax/config.json (or the project's ax.json with --project)
     Set {
-        #[arg(long, help = "Write to this project's ax.json instead of ~/.ax/config.json")]
+        #[arg(
+            long,
+            help = "Write to this project's ax.json instead of ~/.ax/config.json"
+        )]
         project: bool,
-        #[arg(long, help = "true | false: check spend against the budget (saving switches it on)")]
+        #[arg(
+            long,
+            help = "true | false: check spend against the budget (saving switches it on)"
+        )]
         enabled: Option<bool>,
         #[arg(long)]
         monthly: Option<f64>,
@@ -1062,6 +1089,8 @@ enum BudgetAction {
 
 #[derive(Subcommand)]
 enum AgentAction {
+    #[command(flatten)]
+    Registry(commands::orch::AgentCommand),
     /// Session, turn, model, and tool token economics
     Economics {
         path: Option<String>,
@@ -3117,7 +3146,12 @@ async fn async_main() {
             verify,
             json,
         }) => commands::bootstrap::run(path, dry_run, verify, json),
+        Some(Commands::Schedule { action }) => commands::orch::run_schedule(action).await,
+        Some(Commands::AgentRuns { action }) => commands::orch::run_run(action).await,
+        Some(Commands::Vendor { action }) => commands::orch::run_vendor(action).await,
+        Some(Commands::Worker { action }) => commands::orch::run_worker(action).await,
         Some(Commands::Agent { action }) => match action {
+            AgentAction::Registry(command) => commands::orch::run_agent(command).await,
             AgentAction::Economics {
                 path,
                 session,
@@ -3489,6 +3523,10 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Costs { .. }) => Some("costs".into()),
         Some(Commands::Budget { .. }) => Some("budget".into()),
         Some(Commands::Agent { .. }) => Some("agent".into()),
+        Some(Commands::Schedule { .. }) => Some("schedule".into()),
+        Some(Commands::AgentRuns { .. }) => Some("run".into()),
+        Some(Commands::Vendor { .. }) => Some("vendor".into()),
+        Some(Commands::Worker { .. }) => Some("worker".into()),
         Some(Commands::Bootstrap { .. }) => Some("bootstrap".into()),
         Some(Commands::DocsCatalog { .. }) => Some("docs-catalog".into()),
         Some(Commands::Plugins { .. }) => Some("plugins".into()),

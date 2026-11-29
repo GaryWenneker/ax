@@ -38,4 +38,5 @@ pub use resolve::{LayerKind, LayerRef, ResolvedAgent};
 pub use schema::ensure_schema;
 pub use settings::{orchestration_enabled, orchestration_enabled_from};
 pub use store::{AgentRecord, Dependent, RefKind, Registry};
+pub use validate::definition as validate_definition;
 pub use validate::{MAX_DESCRIPTION, MAX_INSTRUCTIONS, MAX_NAME, MAX_RETRIES};

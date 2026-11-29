@@ -283,7 +283,7 @@ pub async fn execute(
     };
     let missing = unenforced(&agent, runtime.enforced());
     if !missing.is_empty() && !run.accept_unenforced {
-        let message = format!("blocked: {}", Error::Blocked(missing));
+        let message = Error::Blocked(missing).to_string();
         return fail(registry, &run, &message).await;
     }
     let command = match runtime.command(&agent, &run.prompt) {

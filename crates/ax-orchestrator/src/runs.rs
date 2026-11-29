@@ -333,6 +333,130 @@ async fn add_event(
     Ok(())
 }
 
+/// Period limits of this project. An absent limit does not bind.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PeriodLimits {
+    /// Most runs started per UTC day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs_per_day: Option<i64>,
+    /// Most money per UTC day: reported cost of finished runs plus what running ones reserved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_per_day_usd: Option<f64>,
+    /// The same over the last 30 days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_per_30_days_usd: Option<f64>,
+}
+
+/// The stored period limits.
+pub async fn period_limits(pool: &SqlitePool) -> Result<PeriodLimits> {
+    ensure_schema(pool).await?;
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = 'period_limits'")
+            .fetch_optional(pool)
+            .await?;
+    match value {
+        Some(text) => serde_json::from_str(&text).map_err(|e| Error::Invalid(e.to_string())),
+        None => Ok(PeriodLimits::default()),
+    }
+}
+
+/// Store the period limits.
+pub async fn set_period_limits(pool: &SqlitePool, limits: PeriodLimits, actor: &str) -> Result<()> {
+    ensure_schema(pool).await?;
+    let positive = |value: Option<f64>| value.is_none_or(|v| v.is_finite() && v > 0.0);
+    if limits.max_runs_per_day.is_some_and(|runs| runs <= 0)
+        || !positive(limits.max_cost_per_day_usd)
+        || !positive(limits.max_cost_per_30_days_usd)
+    {
+        return Err(Error::Invalid("a limit is above 0".into()));
+    }
+    let text = serde_json::to_string(&limits).map_err(|e| Error::Invalid(e.to_string()))?;
+    sqlx::query(
+        "INSERT OR REPLACE INTO orch_flags (key, value, updated_at) VALUES ('period_limits', ?1, ?2)",
+    )
+    .bind(&text)
+    .bind(now_ms())
+    .execute(pool)
+    .await?;
+    audit(pool, actor, "budget.set", "project", &text).await
+}
+
+/// What a new run meets when it is checked against the period limits.
+enum BudgetVerdict {
+    Fits,
+    /// A money limit is set and this run's cost cannot be bounded.
+    NeedsApproval(String),
+    Over(String),
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// Runs inside the transaction that inserted the run, so two runs cannot
+/// both take the last of a limit.
+async fn budget_verdict(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    reserve: Option<f64>,
+) -> Result<BudgetVerdict> {
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = 'period_limits'")
+            .fetch_optional(&mut **tx)
+            .await?;
+    let Some(limits) = value.and_then(|text| serde_json::from_str::<PeriodLimits>(&text).ok())
+    else {
+        return Ok(BudgetVerdict::Fits);
+    };
+    let now = now_ms();
+    let day_start = now - now.rem_euclid(DAY_MS);
+    if let Some(max) = limits.max_runs_per_day {
+        let started: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM orch_runs WHERE created_at >= ?1 AND id != ?2
+             AND state NOT IN ('skipped', 'budget_exceeded')",
+        )
+        .bind(day_start)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if started >= max {
+            return Ok(BudgetVerdict::Over(format!(
+                "{started} runs today; the limit is {max}"
+            )));
+        }
+    }
+    for (limit, since, label) in [
+        (limits.max_cost_per_day_usd, day_start, "today"),
+        (
+            limits.max_cost_per_30_days_usd,
+            now - 30 * DAY_MS,
+            "in 30 days",
+        ),
+    ] {
+        let Some(limit) = limit else { continue };
+        let Some(reserve) = reserve else {
+            return Ok(BudgetVerdict::NeedsApproval(
+                "a cost limit is set and this agent has no budget.maxCostUsd, so its cost cannot be bounded".into(),
+            ));
+        };
+        // A finished run counts its reported cost, or its reservation when the
+        // runtime reported none: unknown is never counted as zero.
+        let used: f64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(COALESCE(cost_usd, reserved_usd, 0)), 0.0) FROM orch_runs
+             WHERE created_at >= ?1 AND id != ?2 AND state NOT IN ('skipped', 'budget_exceeded')",
+        )
+        .bind(since)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if used + reserve > limit {
+            return Ok(BudgetVerdict::Over(format!(
+                "${used:.2} used or reserved {label} plus ${reserve:.2} for this run passes the limit of ${limit:.2}"
+            )));
+        }
+    }
+    Ok(BudgetVerdict::Fits)
+}
+
 /// Read one run.
 pub async fn get_run(pool: &SqlitePool, id: &str) -> Result<Run> {
     ensure_schema(pool).await?;
@@ -484,9 +608,31 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
         &format!("trigger: {}", new.trigger_kind),
     )
     .await?;
+    let reserve = resolved.merged.budget.max_cost_usd;
+    let verdict = if new.skip_reason.is_some() {
+        BudgetVerdict::Fits
+    } else {
+        budget_verdict(&mut tx, &id, reserve).await?
+    };
+    if matches!(verdict, BudgetVerdict::Fits) && new.skip_reason.is_none() {
+        sqlx::query("UPDATE orch_runs SET reserved_usd = ?1 WHERE id = ?2")
+            .bind(reserve)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     if let Some(reason) = &new.skip_reason {
         return transition(pool, &id, Skipped, reason, None).await;
+    }
+    match verdict {
+        BudgetVerdict::Over(reason) => {
+            return transition(pool, &id, BudgetExceeded, &reason, None).await;
+        }
+        BudgetVerdict::NeedsApproval(reason) => {
+            return transition(pool, &id, WaitingForApproval, &reason, None).await;
+        }
+        BudgetVerdict::Fits => {}
     }
     if resolved.merged.execution_policy.requires_approval {
         transition(
@@ -573,6 +719,43 @@ pub async fn claim_next(pool: &SqlitePool, worker: &str, lease_ms: i64) -> Resul
     .await?;
     tx.commit().await?;
     get_run(pool, &id).await.map(Some)
+}
+
+/// Claim one specific queued run, for a caller that starts it and waits.
+pub async fn claim(pool: &SqlitePool, id: &str, worker: &str, lease_ms: i64) -> Result<Run> {
+    if kill_switch(pool).await? {
+        return Err(Error::Disabled("the kill switch is on".into()));
+    }
+    let mut tx = pool.begin().await?;
+    let claimed = sqlx::query(
+        "UPDATE orch_runs
+         SET state = 'preparing', lease_owner = ?1, lease_expires_at = ?2, fencing = fencing + 1
+         WHERE id = ?3 AND state = 'queued'",
+    )
+    .bind(worker)
+    .bind(now_ms() + lease_ms)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if claimed == 0 {
+        drop(tx);
+        let run = get_run(pool, id).await?;
+        return Err(Error::InvalidTransition {
+            from: run.state.as_str().into(),
+            to: Preparing.as_str().into(),
+        });
+    }
+    add_event(
+        &mut tx,
+        id,
+        Some(Queued),
+        Preparing,
+        &format!("claimed by {worker}"),
+    )
+    .await?;
+    tx.commit().await?;
+    get_run(pool, id).await
 }
 
 /// Extend the lease of a claimed run. Refused when another claim replaced this one.

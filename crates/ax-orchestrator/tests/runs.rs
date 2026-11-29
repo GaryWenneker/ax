@@ -508,3 +508,96 @@ async fn schedules_are_validated_and_versioned() {
     schedule::delete(&f.pool, "tick", "gary").await.unwrap();
     assert!(schedule::list(&f.pool).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn period_limits_reserve_before_a_run_starts() {
+    let mut agent = open_agent();
+    agent["budget"] = json!({ "maxCostUsd": 4 });
+    let f = fixture(agent).await;
+    let limits = runs::PeriodLimits {
+        max_cost_per_day_usd: Some(10.0),
+        ..Default::default()
+    };
+    runs::set_period_limits(&f.pool, limits, "gary")
+        .await
+        .unwrap();
+    assert_eq!(runs::period_limits(&f.pool).await.unwrap(), limits);
+    // 4 + 4 fits in 10; the third reservation would make 12.
+    for _ in 0..2 {
+        let run = runs::create_run(&f.registry, manual("worker"))
+            .await
+            .unwrap();
+        assert_eq!(run.state, RunState::Queued);
+    }
+    let third = runs::create_run(&f.registry, manual("worker"))
+        .await
+        .unwrap();
+    assert_eq!(third.state, RunState::BudgetExceeded);
+    let events = runs::events(&f.pool, &third.id).await.unwrap();
+    assert!(events.last().unwrap().message.contains("limit of $10.00"));
+    // A count limit binds too.
+    let count = runs::PeriodLimits {
+        max_runs_per_day: Some(2),
+        ..Default::default()
+    };
+    runs::set_period_limits(&f.pool, count, "gary")
+        .await
+        .unwrap();
+    let fourth = runs::create_run(&f.registry, manual("worker"))
+        .await
+        .unwrap();
+    assert_eq!(fourth.state, RunState::BudgetExceeded);
+    let zero = runs::PeriodLimits {
+        max_runs_per_day: Some(0),
+        ..Default::default()
+    };
+    assert!(runs::set_period_limits(&f.pool, zero, "gary")
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn an_agent_whose_cost_cannot_be_bounded_waits_for_approval_under_a_cost_limit() {
+    let f = fixture(open_agent()).await;
+    let limits = runs::PeriodLimits {
+        max_cost_per_30_days_usd: Some(100.0),
+        ..Default::default()
+    };
+    runs::set_period_limits(&f.pool, limits, "gary")
+        .await
+        .unwrap();
+    let run = runs::create_run(&f.registry, manual("worker"))
+        .await
+        .unwrap();
+    assert_eq!(run.state, RunState::WaitingForApproval);
+    let approved = runs::approve(&f.pool, &run.id, "gary").await.unwrap();
+    assert_eq!(approved.state, RunState::Queued);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_runs_cannot_together_pass_a_limit() {
+    let mut agent = open_agent();
+    agent["budget"] = json!({ "maxCostUsd": 4 });
+    let f = fixture(agent).await;
+    let limits = runs::PeriodLimits {
+        max_cost_per_day_usd: Some(10.0),
+        ..Default::default()
+    };
+    runs::set_period_limits(&f.pool, limits, "gary")
+        .await
+        .unwrap();
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let registry = f.registry.clone();
+        tasks.push(tokio::spawn(async move {
+            runs::create_run(&registry, manual("worker")).await
+        }));
+    }
+    let mut queued = 0;
+    for task in tasks {
+        if task.await.unwrap().unwrap().state == RunState::Queued {
+            queued += 1;
+        }
+    }
+    assert_eq!(queued, 2);
+}
