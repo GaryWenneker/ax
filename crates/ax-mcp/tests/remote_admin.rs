@@ -3142,6 +3142,11 @@ async fn knowledge_export_is_for_the_admin_grant_and_names_no_server_path() {
     answers.push(body.to_string());
     let (_, body) = ask(json!({"action":"export"})).await;
     assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    // The refusal is Ax's own sentence, not an error text of the export code.
+    assert_eq!(
+        text(&body),
+        "The export folder in ax.json (okf.outDir) is not inside the project"
+    );
     assert!(!dir.path().join("outside").exists());
     answers.push(body.to_string());
     // Switched off in the project: said in status, refused on export.

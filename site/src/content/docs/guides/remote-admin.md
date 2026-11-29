@@ -232,8 +232,10 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Reviews | Language of the comments an agent posts on a pull request |
 | Ship | Target branch, test runner, index scope |
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
+| Policy | Policy sync, review required, the default storage for new rules and skills, and (read-only) the name of the rules folder |
 | Command Center | The dashboard port of the Command Center on that machine, and (read-only) the git repositories it found in the project |
-| Status | Read-only: the environment, its embeddings model, and what the server reports about itself: public address, project address, how people sign in, and whether replication can run there |
+| Knowledge export | Write the Open Knowledge Format bundle of the project on the server, and check it |
+| Status | Read-only: the environment, its embeddings model, what the server reports about itself (public address, project address, how people sign in, whether replication can run there), and the state of Neural Intelligence |
 | Users & roles | Members, their roles, add, disable, enable, remove |
 | Clients & tokens | Applications per member, their permissions, issue, rotate and revoke tokens |
 | Replication | This node: set up as Primary or Replica, start, stop, credential, remove. Trusted nodes: block, allow re-enrollment, remove |
@@ -242,6 +244,14 @@ The **Settings** page changes the settings of the project on the server. They ap
 | This browser | The theme, the accent color and the experience mode. All three are kept in the browser; nothing is sent to the server |
 
 An edited row is marked as modified and a bar shows how many changes are unsaved. **Save changes** sends them in one call. If the server refuses a value, nothing is saved and the row says why. **Discard** drops the edits, and the arrow on a row sets it back to its default. Leaving the page with unsaved changes asks first; choosing **Leave** drops them.
+
+### Policy
+
+**Review required** makes a new or changed rule or skill wait for approval before agents receive it. **Default storage** decides where a new rule or skill is kept; existing ones stay where they are. The name of the rules folder is shown but not changed here: changing it moves that folder, which is done on the machine itself.
+
+### Knowledge export
+
+**Settings → Knowledge export** shows the export folder of the project and whether a bundle is there. **Export** asks first, then writes the bundle on the server; **Check the bundle** reports the number of pages and any links that lead nowhere. The folder is the one in the project's `ax.json` (`okf.outDir`) and cannot be chosen in the admin. The bundle is not downloaded through the admin, and publishing it to a wiki is done on the machine itself.
 
 ### Command Center port
 
@@ -287,7 +297,7 @@ At the top of **Replication**, the card **This node** sets the Ax behind the env
 
 The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
 
-Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installers, plugins, the vault mount, passkeys and member passwords, sharing, policy sharing and policy sync. The server is not started or stopped from the admin: stopping it would cut the admin's own connection.
+Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installers, plugins, the vault mount, passkeys and member passwords, sharing and policy sharing, publishing knowledge to a wiki, and moving the rules folder. The server is not started or stopped from the admin: stopping it would cut the admin's own connection.
 
 ## Give a key the admin grant
 

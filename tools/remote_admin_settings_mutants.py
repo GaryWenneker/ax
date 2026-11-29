@@ -33,6 +33,9 @@ REPL_MODEL = f"{UI}/src/replicationModel.ts"
 THEME_MODEL = f"{UI}/src/themeModel.ts"
 CONNECT_MODEL = f"{UI}/src/connectModel.ts"
 DESIGN_CSS = f"{UI}/src/styles/design.css"
+EXPORT = "crates/ax-mcp/src/remote/knowledge_export.rs"
+KNOWLEDGE_MODEL = f"{UI}/src/knowledgeModel.ts"
+NEURAL_MODEL = f"{UI}/src/neuralModel.ts"
 
 LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "settings_tool"]
 REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin"]
@@ -43,6 +46,9 @@ REPL = ["cargo", "test", "-p", "ax-replication-setup", "--features", "test-fake-
 REPL_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--test", "remote_admin", "replication"]
 D_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--test", "remote_admin", "settings_report"]
 D_NODE = ["node", "--experimental-strip-types", "--test", "src/settingsModel.test.ts", "src/themeModel.test.ts", "src/connectModel.test.ts"]
+E_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "--", "knowledge_export", "neural_status"]
+E_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::knowledge_export"]
+E_NODE = ["node", "--experimental-strip-types", "--test", "src/knowledgeModel.test.ts", "src/neuralModel.test.ts"]
 REPL_LIB = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--lib", "remote::replication"]
 
 # (name, file, original text, mutated text, command, working directory)
@@ -148,6 +154,31 @@ MUTANTS = [
     ("D: an IDE entry carries a credential header", CONNECT_MODEL, "return { mcpServers: { [name]: { url } } };", "return { mcpServers: { [name]: { url, headers: { Authorization: 'Bearer KEY' } } } };", D_NODE, UI),
     ("D: the VS Code entry uses the Cursor shape", CONNECT_MODEL, "return { servers: { [name]: { type: 'http', url } } };", "return { mcpServers: { [name]: { url } } };", D_NODE, UI),
     ("D: any text from the server is shown as the address", CONNECT_MODEL, " && /^https?:\\/\\//i.test(reported)", "", D_NODE, UI),
+    # The remaining settings, slice E (docs/specs/remote-admin-settings-rest/SPEC-E.md)
+    ("E: the rules folder can be renamed from outside", TOOL, 'GIT_ROOTS | POLICY_DIR => return Err(format!("{key} is read-only")),', 'GIT_ROOTS => return Err(format!("{key} is read-only")),\n        POLICY_DIR => {}', LIB, "."),
+    ("E: any text is saved as the policy storage", TOOL, "let mode = one_of(key, value, STORAGES)?;", "let mode = value.as_str().unwrap_or_default().to_string();", LIB, "."),
+    ("E: policy sync is filed under the policy section", TOOL, '.insert("policySync".into(), json!(on));', '.insert("sync".into(), json!(on));', LIB, "."),
+    ("E: policy settings are written to ship.toml", TOOL, ' && !key.starts_with("policy.")', "", LIB, "."),
+    ("E: the global config beats the project", TOOL, "let layers = [ax_json.get(\"policy\"), global_policy.as_ref()];", "let layers = [global_policy.as_ref(), ax_json.get(\"policy\")];", LIB, "."),
+    ("E: a refused folder name is shown as stored", TOOL, ".and_then(|name| ax_policy::validate_agents_dir_name(name).ok())", ".map(str::to_string)", LIB, "."),
+    ("E: any credential exports the knowledge", SERVER, "    client.is_none() && admin\n", "    client.is_none()\n", E_REMOTE, "."),
+    ("E: a refused export is not recorded", SERVER, '                    "knowledge.denied",', '                    "knowledge.checked",', E_REMOTE, "."),
+    ("E: an export is not recorded", EXPORT, 'event: "knowledge.exported",', 'event: "knowledge.checked",', E_REMOTE, "."),
+    ("E: a call may carry more than an action", EXPORT, 'arguments.keys().find(|key| key.as_str() != "action")', "arguments.keys().find(|_| false)", E_REMOTE, "."),
+    ("E: an export goes ahead with a folder outside the project", EXPORT, "            checked_dir(&config, root)?;\n", "", E_REMOTE, "."),
+    ("E: the neural status is offered to every credential", SERVER, 'const CONTEXT_TOOLS: &[&str] = &[', 'const CONTEXT_TOOLS: &[&str] = &[\n    "ax_neural_status",', E_REMOTE, "."),
+    ("E: two exports of one project run at once", EXPORT, ".insert(project.to_string())\n", ".insert(project.to_string())\n            .max(true)\n", E_LIB, "."),
+    ("E: a finished export keeps the project locked", EXPORT, "            .remove(&self.project);", "            .len();", E_LIB, "."),
+    ("E: an error names the project folder", EXPORT, 'clean = clean.replace(&text, "<project>");', "let _ = &text;", E_LIB, "."),
+    ("E: a folder outside the project counts as usable", EXPORT, '"usable": dir.is_ok(),', '"usable": true,', E_LIB, "."),
+    ("E: a folder named index.md counts as a bundle", EXPORT, "let bundle = index.is_some_and(|index| index.is_file());", "let bundle = index.is_some_and(|index| index.exists());", E_LIB, "."),
+    ("E: export is offered while it is switched off", KNOWLEDGE_MODEL, "if (!status.enabled) return { tone: 'warn', label: 'switched off in ax.json', canExport: false,", "if (!status.enabled) return { tone: 'warn', label: 'switched off in ax.json', canExport: true,", E_NODE, UI),
+    ("E: the check is offered without a bundle", KNOWLEDGE_MODEL, "label: 'no bundle yet', canExport: true, canValidate: false", "label: 'no bundle yet', canExport: true, canValidate: true", E_NODE, UI),
+    ("E: anything truthy counts as a bundle", KNOWLEDGE_MODEL, "bundle: raw.bundle === true,", "bundle: Boolean(raw.bundle),", E_NODE, UI),
+    ("E: the dangling link count hides links beyond the list", KNOWLEDGE_MODEL, "danglingLinkCount: Math.max(count(raw.danglingLinkCount) ?? 0, danglingLinks.length),", "danglingLinkCount: danglingLinks.length,", E_NODE, UI),
+    ("E: the question does not say a bundle is replaced", KNOWLEDGE_MODEL, "message: bundle ? `The bundle in ${outDir} on that machine is replaced.` :", "message: false ? `The bundle in ${outDir} on that machine is replaced.` :", E_NODE, UI),
+    ("E: anything truthy means ranking is active", NEURAL_MODEL, "ranking: raw.rankingActive === true,", "ranking: Boolean(raw.rankingActive),", E_NODE, UI),
+    ("E: a capability is active whatever its status", NEURAL_MODEL, "active: value.status === 'active',", "active: Boolean(value.status),", E_NODE, UI),
 ]
 
 RAN_AND_FAILED = re.compile(r"test result: FAILED|^ℹ fail [1-9]", re.M)

@@ -780,7 +780,10 @@ async fn knowledge_export_call(
         (result, audit)
     };
     let Ok((result, audit)) = tokio::spawn(work).await else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "Knowledge export unavailable");
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Knowledge export unavailable",
+        );
     };
     for row in audit {
         knowledge_audit(principal, None, &project.id, row.event, row.details).await;
@@ -1248,7 +1251,10 @@ async fn post(
         }
         if name == "ax_knowledge_export" {
             if !knowledge_export_allowed(client.as_ref(), admin) {
-                let action = args.get("action").and_then(Value::as_str).unwrap_or("status");
+                let action = args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("status");
                 // Only a known action name is recorded, never the caller's own text.
                 let action = ["status", "export", "validate"]
                     .into_iter()
