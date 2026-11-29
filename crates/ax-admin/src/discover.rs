@@ -537,6 +537,16 @@ mod tests {
 
     const ID: &str = "abc123";
 
+    /// An absolute path on this system for a Unix-style test path: Windows needs a
+    /// drive letter before it counts a path as absolute.
+    fn abs(unix: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{}", unix.replace('/', "\\"))
+        } else {
+            unix.to_string()
+        }
+    }
+
     fn file(local: &str, project_url: &str) -> Vec<u8> {
         serde_json::to_vec(&json!({
             "version": 1, "pid": 1, "label": "https://ax.example.com", "localUrl": local,
@@ -635,29 +645,29 @@ mod tests {
                 .is_some()
         };
         assert!(ok(
-            "/usr/local/bin/ax",
-            "/etc/ax/remote.json",
+            &abs("/usr/local/bin/ax"),
+            &abs("/etc/ax/remote.json"),
             "127.0.0.1",
             7081
         ));
         assert!(ok(
-            "/usr/local/bin/ax-slim",
-            "/etc/ax/remote.json",
+            &abs("/usr/local/bin/ax-slim"),
+            &abs("/etc/ax/remote.json"),
             "0.0.0.0",
             7081
         ));
-        assert!(!ok("ax", "/etc/ax/remote.json", "127.0.0.1", 7081));
-        assert!(!ok("/bin/sh", "/etc/ax/remote.json", "127.0.0.1", 7081));
-        assert!(!ok("/usr/local/bin/ax", "remote.json", "127.0.0.1", 7081));
+        assert!(!ok("ax", &abs("/etc/ax/remote.json"), "127.0.0.1", 7081));
+        assert!(!ok(&abs("/bin/sh"), &abs("/etc/ax/remote.json"), "127.0.0.1", 7081));
+        assert!(!ok(&abs("/usr/local/bin/ax"), "remote.json", "127.0.0.1", 7081));
         assert!(!ok(
-            "/usr/local/bin/ax",
-            "/etc/ax/remote.json",
+            &abs("/usr/local/bin/ax"),
+            &abs("/etc/ax/remote.json"),
             "10.0.0.5",
             7081
         ));
         assert!(!ok(
-            "/usr/local/bin/ax",
-            "/etc/ax/remote.json",
+            &abs("/usr/local/bin/ax"),
+            &abs("/etc/ax/remote.json"),
             "127.0.0.1",
             7082
         ));
@@ -702,8 +712,8 @@ mod tests {
             with_start(
                 &origin,
                 startable,
-                Path::new("/usr/local/bin/ax"),
-                Path::new("/etc/ax.json"),
+                Path::new(&abs("/usr/local/bin/ax")),
+                Path::new(&abs("/etc/ax.json")),
             ),
         )
         .unwrap();
@@ -827,8 +837,8 @@ mod tests {
         let mut value: serde_json::Value = serde_json::from_slice(&with_start(
             &origin,
             live,
-            Path::new("/usr/local/bin/ax"),
-            Path::new("/tmp/remote-mcp.json"),
+            Path::new(&abs("/usr/local/bin/ax")),
+            Path::new(&abs("/tmp/remote-mcp.json")),
         ))
         .unwrap();
         value["pid"] = json!(std::process::id());

@@ -174,14 +174,20 @@ fn write_saved(root: &Path, saved: &SavedNode) -> Result<(), String> {
         .map_err(|_| "Cannot save node settings")?;
     Ok(())
 }
+/// The checks of a request that need nothing from this machine. They run before the
+/// credential store is consulted, so bad input gets the same answer on every machine.
+pub fn check_request(request: &SetupRequest) -> Result<(), String> {
+    if request.port != 0 && request.port < 1024 {
+        return Err("Choose a service port between 1024 and 65535".into());
+    }
+    Ok(())
+}
 fn validate_request(
     request: &SetupRequest,
     root: &Path,
     node_id: String,
 ) -> Result<SavedNode, String> {
-    if request.port != 0 && request.port < 1024 {
-        return Err("Choose a service port between 1024 and 65535".into());
-    }
+    check_request(request)?;
     let config = ServerConfig {
         schema_version: 1,
         cluster_id: setup_id(&request.cluster_id, request.role, "cluster"),
