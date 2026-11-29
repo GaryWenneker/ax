@@ -85,6 +85,7 @@ Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror hig
 | `ax_plugins` | Remote MCP only. The extractor plugins of the project of the connection: list them with what each runs, and trust or untrust one (see [Plugins](#plugins-ax_plugins)) |
 | `ax_policy_review` | Remote MCP only. The rules and skills received from a replication Primary or a policy pack that wait for a decision: list, show, approve, reject (see [Policy review](#policy-review-ax_policy_review)) |
 | `ax_policy_pack` | Remote MCP only. The policy pack of the project (export, import) and zip packages of rules and skills (create, preview, compare, restore) (see [Policy pack](#policy-pack-ax_policy_pack)) |
+| `ax_policy_share` | Remote MCP only. Sharing policy through OneDrive or a git repository: settings, sync, and the Microsoft sign-in of the server (see [Policy sharing](#policy-sharing-ax_policy_share)) |
 | `ax_server` | Remote MCP only. The server process itself: whether it can be stopped from here, and stop it (see [Stop the server](#stop-the-server-ax_server)) |
 
 `ax_sync` is **not** in this list — it is advertised by default, because `prefer-mcp-ops` requires agents to call it after edits rather than running `ax sync` in a shell.
@@ -105,7 +106,7 @@ ax_settings({ "action": "set", "values": { "ship.target_branch": "main", "review
 
 ### Management tools over remote MCP
 
-The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins`, `ax_vault_folders`, `ax_server`, `ax_policy_review` and `ax_policy_pack`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
+The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins`, `ax_vault_folders`, `ax_server`, `ax_policy_review`, `ax_policy_pack` and `ax_policy_share`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
 
 ## Policy tools
 
@@ -263,6 +264,23 @@ Remote MCP only, for a credential with the admin grant.
 
 - A package is sent inside the call as base64, so the request limit of the server (128 KiB) bounds an upload to about 88 kB of zip. A created package comes back in the answer, up to the package limit of 8 MB.
 - No answer holds an absolute path. Every export, import, creation and restore is written to the audit table with who asked; never the text of a rule or skill.
+
+### Policy sharing: `ax_policy_share`
+
+Remote MCP only, for a credential with the admin grant.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `status` (default) | | `config` (the share settings, never a token), `sync` (the last sync) and `microsoft` (the sign-in state of the server) |
+| `set_config` | `config` | Saves the settings. A token in `config.github.token` is stored in the credential store of the server; `clearToken: true` removes it |
+| `sync` | optional `direction`: `pull` (default), `push` or `both` | Runs a sync now |
+| `ms_start` | | Begins a Microsoft device sign-in: the code to type and the address to open |
+| `ms_poll` | | Whether that sign-in finished |
+| `ms_set_client` | `client_id` | Saves the Microsoft application id |
+| `ms_sign_out` | | Removes the stored Microsoft sign-in |
+
+- The Microsoft sign-in belongs to the server machine and is used for every project on it. In the Command Center only the browser on the machine may change it; over remote MCP the admin grant may.
+- No answer holds a token, the device code the server polls with, or an absolute path. Every change is written to the audit table with who asked.
 
 ### Stop the server: `ax_server`
 

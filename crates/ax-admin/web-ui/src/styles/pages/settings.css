@@ -437,3 +437,9 @@ section[aria-label='Knowledge export'] .acc-actions { margin-top: 14px; }
 .stg .stg-names { height: auto; min-height: 0; padding: 8px 10px; line-height: 1.5; resize: vertical; }
 .stg-file { margin-top: 10px; color: var(--stg-text); }
 .stg-file::file-selector-button { margin-right: 12px; padding: 6px 12px; border: 1px solid var(--stg-line-hi); border-radius: var(--stg-radius); background: var(--stg-panel); color: var(--stg-hi); font: inherit; cursor: pointer; }
+
+/* ---------- Slice K: policy sharing ---------- */
+.stg-vault-form > .stg-form-note, .stg-vault-form > .stg-checks { grid-column: 2; margin: 0; }
+.stg-form-label { color: var(--stg-dim); }
+.stg-checks { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+@media (max-width: 640px) { .stg-vault-form > .stg-form-note, .stg-vault-form > .stg-checks { grid-column: 1; } }

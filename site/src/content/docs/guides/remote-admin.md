@@ -236,6 +236,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Command Center | The dashboard port of the Command Center on that machine, and (read-only) the git repositories it found in the project |
 | Review | Rules and skills received from a replication Primary or a policy pack: see both versions, approve or reject |
 | Policy pack | Export and import the policy pack of the project, and create or restore a zip package of rules and skills |
+| Policy sharing | Share rules, skills and memories through OneDrive or a git repository: settings, sync now, and the Microsoft sign-in of the server |
 | Knowledge export | Write the Open Knowledge Format bundle of the project on the server, check it, and publish it to the project's wiki |
 | Plugins | The extractor plugins of the project, what each runs, and trusting or untrusting one |
 | Vault folders | Folders of the server machine that the project lists and can import into memory: add, sync, switch importing, remove |
@@ -264,6 +265,12 @@ A Replica does not hand received rules and skills to agents at once: they wait u
 **Settings → Policy pack** shares rules and skills in two ways. The **pack** is a folder in the project that travels with the repository: **Export to the pack** writes the shared rules and skills there, **Import from the pack** reads them in. Imported items that differ from active ones wait under Review, unless you tick the box to overwrite them, which the admin asks you to confirm.
 
 A **package** is a zip file. Name the rules and skills (or fill in all of them) and **Create and download**. To bring one in, choose the file under **Restore a package**: you see every item and how it compares with the project, choose per item to add or overwrite it or leave it, and confirm. A package of more than about 88 kB cannot be sent through the admin; restore it in the Command Center on the machine.
+
+### Policy sharing
+
+**Settings → Policy sharing** sets where the project shares its rules, skills and memories: a OneDrive share link, or a git repository with its branch, folder and an optional access token. The token goes to the credential store of the server and is never shown again; the page only says whether one is stored. **Bring in**, **Send** and **Both ways** run a sync now and ask first.
+
+OneDrive needs the server to be signed in at Microsoft. **Sign in at Microsoft** shows a code and an address: open the address, type the code and sign in with the account that owns the share, then press **I have signed in**. That sign-in is kept on the server machine and serves every project on it, so **Sign out** asks first.
 
 ### Knowledge export
 
@@ -329,7 +336,7 @@ The token variable is the name of an environment variable on the server. The tok
 
 **Settings → Status → Stop this server** shuts the server down, for every project it serves and every connected agent, after running index operations finished. The admin asks first. It then loses its connection and cannot start the server again: somebody at the machine, or its service manager, does that.
 
-Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installers, the vault drive, passkeys and member passwords, sharing the Command Center on the local network, and policy sharing. Starting a stopped server is done on the machine as well.
+Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installers, the vault drive, passkeys and member passwords, and sharing the Command Center on the local network. Starting a stopped server is done on the machine as well.
 
 ## Give a key the admin grant
 

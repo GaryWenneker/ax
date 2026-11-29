@@ -162,7 +162,13 @@ pub async fn tool(
                 event: "policy_share.microsoft_sign_in_started",
                 details: json!({}),
             });
-            let value = serde_json::to_value(&start).map_err(|e| e.to_string())?;
+            let mut value = serde_json::to_value(&start).map_err(|e| e.to_string())?;
+            // The device code is what the server polls with; only the code a
+            // person types at Microsoft leaves the server.
+            if let Some(device) = value.as_object_mut() {
+                device.remove("deviceCode");
+                device.remove("device_code");
+            }
             Ok(with_text(json!({ "device": value }), "Enter the code at Microsoft to sign the server in"))
         }
         "ms_poll" => {
