@@ -89,6 +89,8 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_sessions",
     "ax_specs",
     "ax_settings",
+    // Read-only: what Neural Intelligence reports about itself.
+    "ax_neural_status",
 ];
 /// Admin tools that change the project. They run alone on the project and take
 /// an index slot. `ax_policy_manage` reads with `action=get` and is then not one;
@@ -183,6 +185,8 @@ pub struct RemoteState {
     admin_running: Arc<tokio::sync::RwLock<()>>,
     control: Option<String>,
     shutdown: Option<tokio::sync::watch::Sender<bool>>,
+    /// The projects a knowledge export is running for.
+    exports: super::knowledge_export::Running,
     /// Set when this process can run the replication service; `ax_replication`
     /// exists only then.
     #[cfg(feature = "replication")]
@@ -208,6 +212,7 @@ impl RemoteState {
             admin_running: Arc::new(tokio::sync::RwLock::new(())),
             control: None,
             shutdown: None,
+            exports: super::knowledge_export::Running::default(),
             #[cfg(feature = "replication")]
             replication: None,
             client_db: Arc::new(tokio::sync::OnceCell::new()),
@@ -552,6 +557,41 @@ fn access_actor(
 /// Runs `ax_access` against the machine's access database. It does not go
 /// through the project engine, so its answer (which may hold a new token) is
 /// never written to a trace or the call log.
+/// Adds what this server may say about itself to an `ax_settings` answer:
+/// its public address, the project, how people sign in and whether
+/// replication can run here. Never a key, a key hash, a signing key or a path.
+fn add_remote_status(value: &mut Value, state: &RemoteState, project: &str) {
+    let Some(status) = value
+        .pointer_mut("/structuredContent/status")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let config = &state.config;
+    let sign_in = if config.oauth.built_in {
+        json!({ "built_in": true })
+    } else {
+        let provider = reqwest::Url::parse(&config.oauth.issuer)
+            .ok()
+            .and_then(|issuer| issuer.host_str().map(str::to_owned));
+        json!({ "built_in": false, "provider": provider })
+    };
+    #[cfg(feature = "replication")]
+    let replication = state.replication.is_some();
+    #[cfg(not(feature = "replication"))]
+    let replication = false;
+    status.insert(
+        "remote".into(),
+        json!({
+            "public_url": config.public_url,
+            "project": project,
+            "project_url": format!("{}/projects/{project}/mcp", config.public_url),
+            "sign_in": sign_in,
+            "replication": replication,
+        }),
+    );
+}
+
 async fn access_call(
     id: Option<Value>,
     actor: &crate::access_tool::Actor,
@@ -645,6 +685,108 @@ async fn api_keys_call(
                 .await;
             }
         }
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
+/// Who may use `ax_knowledge_export`: a credential with the project admin
+/// grant. A client token never holds that grant.
+fn knowledge_export_allowed(
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> bool {
+    client.is_none() && admin
+}
+
+/// One audit row for `ax_knowledge_export`. Best effort: the answer stands
+/// without its row.
+async fn knowledge_audit(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    project: &str,
+    event: &str,
+    mut details: Value,
+) {
+    let Ok(path) = ax_global_db::global_db_path() else {
+        return;
+    };
+    let Ok(pool) = ax_global_db::open_and_init(&path).await else {
+        return;
+    };
+    details["actor"] = json!(principal.id);
+    details["via"] = json!("remote-mcp");
+    let _ = ax_global_db::access::audit(
+        &pool,
+        client.map(|c| c.member_id.as_str()),
+        client.map(|c| c.client_id.as_str()),
+        event,
+        "knowledge_export",
+        project,
+        &details,
+    )
+    .await;
+}
+
+/// Runs `ax_knowledge_export`. An export runs to its end also when this
+/// request is cancelled or times out: half a bundle is never left behind
+/// because nobody waited.
+async fn knowledge_export_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let running = state.exports.clone();
+    let root = project.root.clone();
+    let project_id = project.id.clone();
+    let work = async move {
+        let graph = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.join(".ax/ax.db"))
+                    .read_only(true),
+            )
+            .await;
+        let mut audit = Vec::new();
+        let result = match graph {
+            Ok(graph) => {
+                let result = super::knowledge_export::tool(
+                    &running,
+                    &project_id,
+                    &root,
+                    &graph,
+                    &args,
+                    &mut audit,
+                )
+                .await;
+                graph.close().await;
+                result
+            }
+            Err(_) => Err("Cannot open the project database".to_string()),
+        };
+        (result, audit)
+    };
+    let Ok((result, audit)) = tokio::spawn(work).await else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Knowledge export unavailable",
+        );
+    };
+    for row in audit {
+        knowledge_audit(principal, None, &project.id, row.event, row.details).await;
     }
     let result = match result {
         Ok(mut value) => {
@@ -844,6 +986,8 @@ fn client_tool_permitted(
         "ax_api_keys" => return true,
         // Decided by `replication_caller`.
         "ax_replication" => return true,
+        // Decided by `knowledge_export_allowed`.
+        "ax_knowledge_export" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -1046,6 +1190,7 @@ async fn post(
         }
     };
     let owner: HandleOwner = (principal.id.clone(), project.id.clone());
+    let mut settings_call = false;
     if request.method == "tools/call" {
         let params = request.params.get_or_insert_with(|| json!({}));
         let name = params
@@ -1053,6 +1198,7 @@ async fn post(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        settings_call = name == "ax_settings";
         let args = params
             .get("arguments")
             .cloned()
@@ -1102,6 +1248,44 @@ async fn post(
             }
             return api_keys_call(&state, request.id, &principal, client.as_ref(), caller, args)
                 .await;
+        }
+        if name == "ax_knowledge_export" {
+            if !knowledge_export_allowed(client.as_ref(), admin) {
+                let action = args
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("status");
+                // Only a known action name is recorded, never the caller's own text.
+                let action = ["status", "export", "validate"]
+                    .into_iter()
+                    .find(|known| *known == action)
+                    .unwrap_or("other");
+                knowledge_audit(
+                    &principal,
+                    client.as_ref(),
+                    &project.id,
+                    "knowledge.denied",
+                    json!({ "action": action }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if !args.is_object() {
+                return rpc(
+                    request.id,
+                    Err(("Tool arguments must be an object", -32602)),
+                );
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return knowledge_export_call(&state, request.id, &principal, &project, args).await;
         }
         if name == "ax_replication" {
             #[cfg(feature = "replication")]
@@ -1396,6 +1580,9 @@ async fn post(
             return rpc(request.id, Err(("Ax request failed", outcome.error_code)));
         }
     };
+    if settings_call {
+        add_remote_status(&mut value, &state, &project.id);
+    }
     if request.method == "tools/list" {
         if let Some(tools) = value.get_mut("tools").and_then(Value::as_array_mut) {
             tools.retain(|t| {
@@ -1430,12 +1617,15 @@ async fn post(
             if replication_caller(&state, client.as_ref(), admin).is_some() {
                 tools.push(super::replication::definition());
             }
+            if knowledge_export_allowed(client.as_ref(), admin) {
+                tools.push(super::knowledge_export::definition());
+            }
             for tool in tools {
                 let name = tool["name"].as_str().unwrap_or("").to_owned();
                 let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
                     || matches!(
                         name.as_str(),
-                        "ax_access" | "ax_api_keys" | "ax_replication"
+                        "ax_access" | "ax_api_keys" | "ax_replication" | "ax_knowledge_export"
                     );
                 let requires_write = WRITE_TOOLS.contains(&name.as_str())
                     || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
@@ -1462,6 +1652,7 @@ async fn post(
                             | "ax_access"
                             | "ax_api_keys"
                             | "ax_replication"
+                            | "ax_knowledge_export"
                     );
                 // ax_remember action=purge deletes a memory permanently.
                 let destructive = name == "ax_remember";

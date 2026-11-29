@@ -80,6 +80,39 @@
 :root[data-accent='steel'] { --accent: #b7c6d9; --accent-dim: #8b99ab; --accent-ink: #0a0f16; }
 :root[data-accent='sand'] { --accent: #d9cfb8; --accent-dim: #a89f8a; --accent-ink: #14100a; }
 
+/*
+ * The light theme, chosen under Settings > This browser. The same tokens with
+ * other values; the accent is a darker shade, so text in the accent color and
+ * white text on an accent fill both stay readable (themeModel.test.ts checks
+ * every pair).
+ */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f4f6f2;
+  --bg-side: #eceee9;
+  --bg-panel: #ffffff;
+  --bg-raised: #f7f9f5;
+  --bg-input: #ffffff;
+  --bg-hover: #e6ebe3;
+  --border: #d5dcd2;
+  --border-hi: #b4beaf;
+  --text-hi: #0f1410;
+  --text: #2b332c;
+  --text-dim: #566156;
+  --accent: #3a6b00;
+  --accent-dim: #47800a;
+  --accent-ink: #ffffff;
+  --ok: #146c3c;
+  --warn: #805200;
+  --danger: #b3261e;
+  --info: #0b5c96;
+}
+:root[data-theme='light'][data-accent='vscode'] { --accent: #0b5cad; --accent-dim: #2a73c0; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='cursor'] { --accent: #1f6578; --accent-dim: #33798c; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='graphite'] { --accent: #4a544d; --accent-dim: #5d6860; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='steel'] { --accent: #3f546f; --accent-dim: #52698a; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='sand'] { --accent: #6b5a2e; --accent-dim: #7d6b3a; --accent-ink: #ffffff; }
+
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; }
 body {
@@ -110,6 +143,8 @@ a { color: var(--accent-text); }
 /* The mark keeps its own lime under the lime accent and takes any other accent. */
 .ax-mark-accent { fill: #a2f50f; }
 :root[data-accent]:not([data-accent='lime']) .ax-mark-accent { fill: var(--accent); }
+/* On a light ground the mark takes the accent too: its own lime would fade. */
+:root[data-theme='light'] .ax-mark-accent { fill: var(--accent); }
 .eyebrow {
   font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.18em;
   text-transform: uppercase; color: var(--accent);
@@ -376,6 +411,18 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 }
 
 /* ---------- Accent picker (Settings > This browser, gear dialog) ---------- */
+.theme-picker { display: flex; flex-wrap: wrap; gap: 8px; }
+.theme-choice {
+  display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: center; text-align: left;
+  min-width: 220px; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--bg-panel); color: var(--text); cursor: pointer;
+  transition: border-color var(--t-fast) var(--ease-out), background var(--t-fast) var(--ease-out);
+}
+.theme-choice:hover { border-color: var(--border-hi); background: var(--bg-hover); }
+.theme-choice[aria-checked='true'] { border-color: var(--accent); color: var(--text-hi); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+.theme-choice-preview { grid-row: span 2; display: grid; place-items: center; width: 34px; height: 34px; border-radius: var(--radius-sm); border: 1px solid var(--border-hi); font-size: 16px; }
+.theme-choice-name { font-weight: 600; }
+.theme-choice-about { font-size: var(--fs-xs); color: var(--text-dim); }
 .accent-picker { display: flex; flex-wrap: wrap; gap: 8px; }
 .accent-swatch {
   display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 6px;

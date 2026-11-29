@@ -158,6 +158,7 @@
   --arch-hue-6: #ffb27a;
   --arch-hue-7: #8fe3e3;
 }
+:root[data-theme='light'] .arch-page { --arch-hue-3: #7a4fd0; --arch-hue-5: #c23a80; --arch-hue-6: #b65014; --arch-hue-7: #147d7d; }
 .arch-page [data-hue='0'] { --hue: var(--arch-hue-0); }
 .arch-page [data-hue='1'] { --hue: var(--arch-hue-1); }
 .arch-page [data-hue='2'] { --hue: var(--arch-hue-2); }

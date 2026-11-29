@@ -4,6 +4,8 @@ import { createContext, useContext } from 'react';
 export interface ActiveConnection {
   id: string;
   name: string;
+  /** The MCP address the connection was made with. */
+  url: string;
   /**
    * Another environment became active elsewhere and a call was refused: load
    * the application again and show `message` so the user knows why.

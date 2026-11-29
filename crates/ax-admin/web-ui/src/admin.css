@@ -25,8 +25,8 @@
 .admin-backdrop-vignette {
   position: absolute; inset: 0;
   background:
-    radial-gradient(ellipse at 50% 45%, rgb(8 10 9 / 0.7) 0%, rgb(8 10 9 / 0.35) 45%, rgb(8 10 9 / 0.08) 100%),
-    linear-gradient(to bottom, rgb(8 10 9 / 0.7), transparent 18%, transparent 82%, rgb(8 10 9 / 0.8));
+    radial-gradient(ellipse at 50% 45%, color-mix(in srgb, var(--bg) 70%, transparent) 0%, color-mix(in srgb, var(--bg) 35%, transparent) 45%, color-mix(in srgb, var(--bg) 8%, transparent) 100%),
+    linear-gradient(to bottom, color-mix(in srgb, var(--bg) 70%, transparent), transparent 18%, transparent 82%, color-mix(in srgb, var(--bg) 80%, transparent));
 }
 .admin-saved { display: flex; flex-direction: column; gap: 10px; padding: var(--card-pad-y) var(--card-pad-x); }
 .admin-saved .admin-list { max-height: min(36vh, 320px); }

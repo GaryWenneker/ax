@@ -236,7 +236,7 @@ export default function Shell(props: Props) {
   };
 
   const active = useMemo<ActiveConnection | null>(
-    () => (ready ? { id: ready.connection.id, name: ready.connection.name, changed } : null),
+    () => (ready ? { id: ready.connection.id, name: ready.connection.name, url: ready.connection.url, changed } : null),
     [ready, changed],
   );
   // Admin access follows the server's own marking of its tools (ax:admin scope), not names.
