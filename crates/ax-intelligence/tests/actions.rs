@@ -564,3 +564,82 @@ async fn every_capability_action_is_listed_once_and_handled() {
         "no project database"
     );
 }
+
+/// `provider_test` and `model_list` call the provider: here an Ollama
+/// stand-in on this machine. Nothing leaves it.
+#[tokio::test]
+async fn provider_test_and_model_list_reach_the_provider_and_report_the_outcome() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            let mut stream = stream.unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let body = r#"{"models":[{"name":"small:latest"},{"name":"big:latest"}]}"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let home = Home::new().await;
+    std::fs::create_dir_all(home.paths.user_config.parent().unwrap()).unwrap();
+    std::fs::write(&home.paths.user_config, json!({"intelligence": {"enabled": true, "level": 1, "security": {"allowLoopback": true},
+        "providers": {"local": {"type": "ollama", "endpoint": format!("http://127.0.0.1:{port}")}}}}).to_string()).unwrap();
+    let health = home
+        .run("provider_test", json!({"name": "local"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            health["provider"].clone(),
+            health["reachable"].clone(),
+            health["errorCode"].clone()
+        ),
+        (json!("local"), json!(true), Value::Null)
+    );
+    let models = home
+        .run("model_list", json!({"name": "local"}))
+        .await
+        .unwrap();
+    let names: Vec<&str> = models["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["big:latest", "small:latest"]);
+
+    assert_eq!(
+        home.run("provider_test", json!({"name": "ghost"}))
+            .await
+            .unwrap_err(),
+        "config_invalid"
+    );
+    // A provider on this machine needs the loopback switch, even for a test.
+    std::fs::write(&home.paths.user_config, json!({"intelligence": {"enabled": true, "level": 1,
+        "providers": {"local": {"type": "ollama", "endpoint": format!("http://127.0.0.1:{port}")}}}}).to_string()).unwrap();
+    assert_eq!(
+        home.run("provider_test", json!({"name": "local"}))
+            .await
+            .unwrap_err(),
+        "config_invalid"
+    );
+    // Offline: no test leaves the machine at all.
+    std::fs::write(&home.paths.user_config, json!({"intelligence": {"enabled": true, "level": 1, "offline": true, "security": {"allowLoopback": true},
+        "providers": {"local": {"type": "ollama", "endpoint": format!("http://127.0.0.1:{port}")}}}}).to_string()).unwrap();
+    assert_eq!(
+        home.run("provider_test", json!({"name": "local"}))
+            .await
+            .unwrap_err(),
+        "offline_mode"
+    );
+    // A provider whose credential is missing reports it without a request.
+    std::fs::write(&home.paths.user_config, json!({"intelligence": {"enabled": true, "level": 2, "security": {"externalProcessing": true},
+        "providers": {"primary": {"type": "openai", "credentialRef": "env:NOT_SET"}}}}).to_string()).unwrap();
+    assert_eq!(
+        home.run("provider_test", json!({"name": "primary"}))
+            .await
+            .unwrap_err(),
+        "credential_missing"
+    );
+}

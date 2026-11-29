@@ -25,6 +25,8 @@ use crate::shared::{self, Actor};
 use crate::storage::{self, Scope};
 
 pub const READ_ACTIONS: &[&str] = &[
+    "provider_test",
+    "model_list",
     "context_analyse",
     "memory_analyse",
     "spec_validate",
@@ -545,6 +547,75 @@ pub async fn handle(
     Some(run(context, action, args).await)
 }
 
+/// One configured provider, built for a test call. The credential is read
+/// now, the endpoint is checked as for any request, and redirects are not
+/// followed.
+fn provider_for(
+    context: &Context<'_>,
+    name: &str,
+) -> Result<crate::provider::remote::RemoteProvider, IntelligenceError> {
+    use crate::credentials::{CredentialRef, Credentials, Secret};
+    use crate::provider::dialect::Dialect;
+    let loaded = crate::config::load(Some(&context.paths.user_config), context.root);
+    if let Some(error) = loaded.config_error {
+        return Err(error);
+    }
+    let config = loaded.config;
+    if config.offline {
+        return Err(IntelligenceError::OfflineMode);
+    }
+    let provider = config
+        .providers
+        .get(name)
+        .ok_or_else(|| bad("name", "is not a configured provider"))?;
+    let dialect = Dialect::from_kind(&provider.kind)
+        .ok_or_else(|| bad("type", "this provider type cannot be tested"))?;
+    let url = provider
+        .endpoint
+        .as_deref()
+        .or(dialect.default_endpoint())
+        .ok_or_else(|| bad("endpoint", "is required for this provider type"))?;
+    let pinned = crate::endpoint::validate(
+        url,
+        provider.local,
+        config.security.allow_loopback,
+        &crate::endpoint::SystemResolver,
+    )?;
+    let key = match provider.credential_ref.as_deref() {
+        None => None,
+        Some(reference) => {
+            let credentials = Credentials {
+                store: context.store,
+                env: context.env,
+                project_root: Some(context.root),
+                project_id: None,
+            };
+            Some(zeroize::Zeroizing::new(
+                credentials
+                    .resolve(&CredentialRef::parse(reference)?)?
+                    .expose()
+                    .to_string(),
+            ))
+        }
+    };
+    let key = std::sync::Arc::new(key);
+    Ok(crate::provider::remote::RemoteProvider {
+        id: name.to_string(),
+        dialect,
+        pinned,
+        local: provider.local,
+        transport: std::sync::Arc::new(crate::provider::http::ReqwestTransport),
+        key: std::sync::Arc::new(move || {
+            Ok(key
+                .as_ref()
+                .as_ref()
+                .map(|value| Secret::new(value.as_str())))
+        }),
+        overrides: Vec::new(),
+        max_response_bytes: config.limits.max_response_bytes,
+    })
+}
+
 async fn run(
     context: &Context<'_>,
     action: &str,
@@ -552,6 +623,28 @@ async fn run(
 ) -> Result<Value, IntelligenceError> {
     let project = project_id(context);
     match action {
+        "provider_test" => {
+            use crate::provider::IntelligenceProvider;
+            let provider = provider_for(context, text(args, "name")?)?;
+            let health = provider.health().await?;
+            Ok(
+                json!({"provider": health.provider_id, "reachable": health.reachable, "latencyMs": health.latency_ms, "errorCode": health.error_code}),
+            )
+        }
+        "model_list" => {
+            use crate::provider::IntelligenceProvider;
+            let provider = provider_for(context, text(args, "name")?)?;
+            let models = provider.models().await?;
+            Ok(json!({
+                "models": models.iter().map(|m| json!({
+                    "model": m.model_id,
+                    "contextWindow": m.capabilities.context_window,
+                    "maxOutputTokens": m.capabilities.max_output_tokens,
+                    "jsonSchema": m.capabilities.json_schema,
+                })).collect::<Vec<_>>(),
+                "note": "A listed model is used only after it is added under \"models\" in the configuration, with a price.",
+            }))
+        }
         "context_analyse" => {
             let blocks = candidates(args)?;
             let budget = args

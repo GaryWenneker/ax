@@ -77,9 +77,13 @@ ax compiles in no model name and no price. A model is used only when you list it
 ```bash
 ax intelligence provider add --set name=primary --set type=openai --set credentialRef=keychain:work --set enabled=true
 ax intelligence provider list
+ax intelligence provider test --set name=primary
+ax intelligence model list --set name=primary
 ax intelligence provider disable --set name=primary
 ax intelligence provider remove --set name=primary
 ```
+
+`provider test` makes one model-listing request, the cheapest call that shows the endpoint answers and the key is accepted; it reports the error code only. `model list` shows what the provider lists. A listed model is used only after you add it under `models` with a price.
 
 An endpoint must be `https`, and must not point at a private or reserved address. `http` and a loopback address are accepted only for a provider on this machine, with `security.allowLoopback` on. ax follows no redirect.
 

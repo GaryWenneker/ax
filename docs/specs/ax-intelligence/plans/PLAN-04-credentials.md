@@ -24,7 +24,7 @@ A box is checked only with a reference to the test or evidence line that shows i
 - [ ] D1 file permission rule against container mounts: open question in SPEC.md
 - [ ] D5: canary scan over every artifact of the whole suite, with a negative control that plants the canary
 - [x] D7, D8 — evidence: `crates/ax-intelligence/tests/credentials.rs` (11 tests), mutants 63/63
-- [ ] D6 `credential test` (plan 03)
+- [x] D6 `provider test`: one listing call, reports valid, invalid or unreachable by code — evidence: `tests/actions.rs` `provider_test_and_model_list_...`, `tests/providers.rs` `d6_...`
 - [x] Rotation: replacing a credential takes effect on the next call with no restart — evidence: `crates/ax-intelligence/tests/credentials.rs` (11 tests), mutants 63/63
 
 ## Deferred, with reason
