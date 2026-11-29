@@ -1,6 +1,6 @@
 # AX Intelligence: where the work stands
 
-Updated 2026-11-29, commit `f99d6595` on `feat/ax-intelligence` (worktree `/Users/gary/io/ax-wt/intelligence`). Nothing is pushed. A new session reads this file, then SPEC.md and the plan it continues.
+Updated 2026-11-29, the latest commit on `feat/ax-intelligence` (worktree `/Users/gary/io/ax-wt/intelligence`). Nothing is pushed. A new session reads this file, then SPEC.md and the plan it continues.
 
 ## Standing instructions from the owner
 
@@ -10,7 +10,7 @@ Updated 2026-11-29, commit `f99d6595` on `feat/ax-intelligence` (worktree `/User
 - Leave the deleted `.agents/skills/old-coder*` folders of the main tree alone.
 - Old ax (`crates/ax-web`, `crates/ax-desktop-client`, `web`/`desktop`-gated code) is never written.
 
-## Built and tested (crate `crates/ax-intelligence`, 139 tests, clippy clean)
+## Built and tested (crate `crates/ax-intelligence`, 156 tests, clippy clean)
 
 | Module | Plan | What it does |
 |---|---|---|
@@ -25,14 +25,17 @@ Updated 2026-11-29, commit `f99d6595` on `feat/ax-intelligence` (worktree `/User
 | `engine` | 05, 06, 07 | One request end to end with audit |
 | `provider::http`, `dialect`, `remote` | 03 | Transport and six provider dialects |
 | `dispatch` | 22 | Action table for CLI, MCP and REST |
+| `config` (`models`, lists, limits), `assemble` | 03, 05 | Model records and prices from configuration; providers, policy and rules built from it |
+| `capability::context` | 09 | Deterministic plan, model selection among optional blocks, cache-only path for preflight |
+| `evaluation` | 20 | Datasets with hash and split, metrics, paired bootstrap comparison, stored results |
 
 Run: `CARGO_TARGET_DIR=target-intelligence cargo test -p ax-intelligence --offline`, then delete `target-intelligence`.
 Mutants: `python3 docs/specs/ax-intelligence/mutants.py` (87 mutants for plans 02, 04, 07, 08, all killed at commit `3d70fb0b`; mutants for 03, 05, 06, engine and dispatch are still to be written and run with the final gauntlet).
 
 ## Next, in order
 
-1. `config`: a `models` key (per provider and model: limits, structured output, prices, quality rank) and prices from the `ax-usage` catalog; `assemble`: build providers, model entries and the engine from configuration.
-2. Plan 20 evaluation engine; plan 09 context capability with its preflight hook; plan 10 neural.
+1. Done: `models` in configuration and `assemble`. Still open from it: prices from the `ax-usage` catalog (today only prices the user states are used).
+2. Plan 09 leftovers: the preflight hook in `crates/ax-mcp/src/tools.rs` (with plan 22), a context dataset under `crates/ax-intelligence/fixtures/eval/` and the measured token reduction. Plan 10 neural: reranker behind `ax_neural::recovery::select_context`, benchmark arms. Dispatch actions `context_analyse`, `evaluate`.
 3. Plans 11, 12, 13: memory, spec and plan, replay. Proposals table and approval.
 4. Plan 17 jobs and schedules; 16 code; 15 predictive; 14 agent matching.
 5. Plans 18, 19, 23.

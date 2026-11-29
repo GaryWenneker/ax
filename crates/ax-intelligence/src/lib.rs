@@ -15,6 +15,7 @@ pub mod dispatch;
 pub mod endpoint;
 pub mod engine;
 pub mod error;
+pub mod evaluation;
 pub mod policy;
 pub mod privacy;
 pub mod provider;
