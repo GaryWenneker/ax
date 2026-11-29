@@ -143,6 +143,18 @@ export function logStats(entries: readonly LogEntry[]): LogStats {
   };
 }
 
+/**
+ * The calls that arrived since the previous answer for the same list: ids that
+ * answer did not hold. `previous` is null when there was no such answer (first
+ * load, another filter, another page); nothing has arrived then.
+ */
+export function arrivedIds(previous: ReadonlySet<number> | null, entries: readonly { id: number }[]): ReadonlySet<number> {
+  const arrived = new Set<number>();
+  if (previous === null) return arrived;
+  for (const e of entries) if (!previous.has(e.id)) arrived.add(e.id);
+  return arrived;
+}
+
 /** Tokens one call saved: the server's figure, else what reading the files would have cost minus what was sent. */
 export function savedBy(e: LogEntry): number {
   if (e.tokensSaved !== null) return Math.max(0, e.tokensSaved);
