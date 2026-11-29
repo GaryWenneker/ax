@@ -51,6 +51,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_neural_status",
     "ax_plugins",
     "ax_vault_folders",
+    "ax_server",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -4029,4 +4030,130 @@ async fn knowledge_is_published_to_the_wiki_by_the_admin_grant_only() {
         .await
         .unwrap();
     assert!(denied.len() >= 2, "{denied:?}");
+}
+
+// Slice L, L4: the admin grant stops the server, on purpose and on the record.
+#[tokio::test]
+async fn the_server_is_stopped_by_the_admin_grant_and_only_when_confirmed() {
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    let (_dir, app) = fixture_with(move |state| state.with_shutdown(stop)).await;
+
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_server".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        let (status, body) = call(
+            &app,
+            "alpha",
+            secret,
+            &session,
+            "ax_server",
+            json!({"action":"stop","confirm":true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    assert!(!*stopping.borrow(), "a refused call stopped nothing");
+
+    // Another identity than the API key, so this test's audit rows stand apart.
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let session = open(&app, "alpha", &admin).await;
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        let admin = admin.clone();
+        async move {
+            call(&app, "alpha", &admin, &session, "ax_server", arguments)
+                .await
+                .1
+        }
+    };
+
+    let body = ask(json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["canStop"],
+        json!(true),
+        "{body}"
+    );
+    assert_eq!(
+        body["result"]["structuredContent"]["projects"],
+        json!(2),
+        "it serves both projects: {body}"
+    );
+    assert!(!*stopping.borrow());
+
+    // Without the confirmation it explains and stops nothing.
+    for arguments in [
+        json!({"action":"stop"}),
+        json!({"action":"stop","confirm":false}),
+        json!({"action":"stop","confirm":"true"}),
+        json!({"action":"stop","confirm":1}),
+        json!({"action":"restart","confirm":true}),
+        json!({"action":"stop","confirm":true,"force":true}),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(!*stopping.borrow(), "{arguments}");
+    }
+    let body = ask(json!({"action":"stop"})).await;
+    assert!(text(&body).contains("confirm: true"), "{}", text(&body));
+    assert!(
+        text(&body).contains("cannot be started again"),
+        "{}",
+        text(&body)
+    );
+
+    let body = ask(json!({"action":"stop","confirm":true})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(body["result"]["structuredContent"]["stopping"], json!(true));
+    assert!(*stopping.borrow(), "the shutdown was asked for");
+
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT event_type, details FROM security_audit_log WHERE subject_type = 'server' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().filter(|r| r.0 == "server.stopped").count(),
+        1,
+        "{rows:?}"
+    );
+    let stopped = rows.iter().find(|r| r.0 == "server.stopped").unwrap();
+    assert!(
+        stopped.1.contains("\"via\":\"remote-mcp\"") && stopped.1.contains("\"project\":\"alpha\""),
+        "{}",
+        stopped.1
+    );
+    assert!(
+        rows.iter().filter(|r| r.0 == "server.denied").count() >= 2,
+        "{rows:?}"
+    );
+
+    // A server that was not started with a way to stop says so.
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_server", json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["canStop"],
+        json!(false),
+        "{body}"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_server",
+        json!({"action":"stop","confirm":true}),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert_eq!(text(&body), "This server cannot be stopped from here");
 }
