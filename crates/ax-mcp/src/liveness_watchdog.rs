@@ -374,7 +374,13 @@ mod tests {
             Arc::clone(&stop),
             None,
         );
-        thread::sleep(Duration::from_millis(120));
+        // Three beats at 20 ms take about 60 ms; a busy CI machine can oversleep a
+        // fixed 120 ms window (macOS runners gave 2 beats), so wait for them with a
+        // generous deadline instead. A heartbeat that stopped still fails.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while beats.count() < 3 && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         stop.store(true, Ordering::SeqCst);
         handle.join().unwrap();
         assert!(beats.count() >= 3, "beats: {}", beats.count());
