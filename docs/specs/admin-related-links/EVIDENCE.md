@@ -95,6 +95,14 @@ One independent reviewer (fresh context, read-only), same reviewer resumed each 
 - I stopped a slow mutation run midway and it left one mutated line in `linkModel.ts`. The unit tests failed at once, the line was restored, and the next full mutation run confirmed every original line is present exactly once.
 - Not caused by this change: the browser step `focus lap: a light laps the border of every text box on every page` fails with and without the links scenario (it expects `rgb(185, 255, 106)` in a gradient the browser now reports in `color(srgb …)`). The gauntlet leaves that one step out so the rest of the serial story runs.
 
+## After the first run on the owner's own admin
+
+- With the owner's real rules the Link dialog opened partly off screen: one-line descriptions that do not fit widened the column the dialog is centered in (measured 2685 px in a 1024 px window). The sandbox rules had short descriptions, so the story did not show it.
+- RED: the links scenario now gives rule A a long description and checks, in a 600 px window, that the dialog stays on screen. Against the unfixed build it failed (right edge at 978 px).
+- Fix: `contain: inline-size` on `.link-pick-list` in `shell.css`.
+- GREEN: browser story 18 passed (the story has gained steps from other work since the 16 above). The other gauntlet layers were not rerun for this one CSS line.
+- Checked by hand on the owner's admin before the fix: `[[wcag-contrast]]` in `outline-badges` is a link and opens that rule; the Link button and its list are there. No link was made in the owner's rules.
+
 ## Not done here
 
 - The owner's own ax-admin on port 58784 still runs the previous build.
