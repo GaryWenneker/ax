@@ -234,6 +234,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
 | Policy | Policy sync, review required, the default storage for new rules and skills, and the name of the rules folder |
 | Command Center | The dashboard port of the Command Center on that machine, and (read-only) the git repositories it found in the project |
+| Review | Rules and skills received from a replication Primary or a policy pack: see both versions, approve or reject |
 | Knowledge export | Write the Open Knowledge Format bundle of the project on the server, check it, and publish it to the project's wiki |
 | Plugins | The extractor plugins of the project, what each runs, and trusting or untrusting one |
 | Vault folders | Folders of the server machine that the project lists and can import into memory: add, sync, switch importing, remove |
@@ -250,6 +251,12 @@ An edited row is marked as modified and a bar shows how many changes are unsaved
 ### Policy
 
 **Review required** makes a new or changed rule or skill wait for approval before agents receive it. **Default storage** decides where a new rule or skill is kept; existing ones stay where they are. Saving another name for the **Rules folder** moves that folder on the server machine, with every rule and skill in it; the admin asks before it does. A name that is already a folder there is refused and nothing moves.
+
+### Review
+
+A Replica does not hand received rules and skills to agents at once: they wait under **Settings → Review**, and so does what a policy pack brought in. The queue says for each item where it came from and what approving would do: add something new, replace the active version, or nothing because the active version already says the same.
+
+**Review** opens one item with the active text and the received text side by side and the fields that differ. **Approve** makes the received version active for every agent; **Reject** removes it and leaves the active version alone. Both ask first. The decision is sent together with the texts you were shown: when either changed on the server in the meantime, the server refuses it and you look again. A received file that is not a valid rule or skill is listed with the reason; it cannot be approved.
 
 ### Knowledge export
 

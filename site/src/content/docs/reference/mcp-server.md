@@ -83,6 +83,7 @@ Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror hig
 | `ax_knowledge_export` | Remote MCP only. The Open Knowledge Format bundle of the project of the connection: status, export, validate (see [Knowledge export](#knowledge-export-ax_knowledge_export)) |
 | `ax_vault_folders` | Remote MCP only. The vault folders of the project of the connection: list, add, sync, switch importing, remove (see [Vault folders](#vault-folders-ax_vault_folders)) |
 | `ax_plugins` | Remote MCP only. The extractor plugins of the project of the connection: list them with what each runs, and trust or untrust one (see [Plugins](#plugins-ax_plugins)) |
+| `ax_policy_review` | Remote MCP only. The rules and skills received from a replication Primary or a policy pack that wait for a decision: list, show, approve, reject (see [Policy review](#policy-review-ax_policy_review)) |
 | `ax_server` | Remote MCP only. The server process itself: whether it can be stopped from here, and stop it (see [Stop the server](#stop-the-server-ax_server)) |
 
 `ax_sync` is **not** in this list — it is advertised by default, because `prefer-mcp-ops` requires agents to call it after edits rather than running `ax sync` in a shell.
@@ -103,7 +104,7 @@ ax_settings({ "action": "set", "values": { "ship.target_branch": "main", "review
 
 ### Management tools over remote MCP
 
-The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins`, `ax_vault_folders` and `ax_server`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
+The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins`, `ax_vault_folders`, `ax_server` and `ax_policy_review`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
 
 ## Policy tools
 
@@ -221,6 +222,28 @@ Remote MCP only, for a credential with the admin grant.
 ax_plugins({})
 ax_plugins({ "action": "trust", "name": "proto" })
 ax_plugins({ "action": "untrust", "name": "proto" })
+```
+
+### Policy review: `ax_policy_review`
+
+Remote MCP only, for a credential with the admin grant. Rules and skills that a Replica received from its Primary, or that came from a policy pack, wait in a queue. They reach agents only after somebody approves them.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `list` (default) | | `items`: per waiting item `kind`, `id`, `scope`, `origin`, `effect` (`new`, `duplicate` or `replacement`) and `changedFields`; `invalid`: staged files that are not a valid rule or skill, with the reason |
+| `show` | `id`, optional `kind` | One item with `incomingContent` (the received text) and `currentContent` (the active text, or null) |
+| `approve` | `id`, optional `kind`, `expected_incoming`, and `expected_current` when something is active | Makes the received version active |
+| `reject` | `id`, optional `kind`, `expected_incoming` | Removes the received version; the active one stays |
+
+- **A decision names the text it was taken on.** `expected_incoming` is required: pass `incomingContent` as `show` returned it. `approve` of a replacement also needs `expected_current`. When the staged item or the active version changed since it was shown, the call is refused with "Policy changed since inspection" and nothing changes.
+- `kind` is needed only when a rule and a skill share an id.
+- No answer holds the path of a staged file.
+- Every decision is written to the audit table with the kind, the id, the effect and who decided, never the text. A call refused for a missing grant is recorded too.
+
+```json
+ax_policy_review({})
+ax_policy_review({ "action": "show", "id": "launch-rule" })
+ax_policy_review({ "action": "approve", "id": "launch-rule", "expected_incoming": "<incomingContent from show>" })
 ```
 
 ### Stop the server: `ax_server`
