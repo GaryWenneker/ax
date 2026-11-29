@@ -1493,16 +1493,11 @@ async fn ensure_schema_is_idempotent_and_writes_nothing_when_complete() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        tables,
-        vec![
-            "orch_agent_overrides",
-            "orch_agent_revisions",
-            "orch_agents",
-            "orch_references",
-            "orch_tombstones"
-        ]
+    assert_eq!(tables.len(), 13);
+    assert!(
+        tables.contains(&"orch_agents".to_string()) && tables.contains(&"orch_runs".to_string())
     );
+
     pool.close().await;
     let read_only = SqlitePoolOptions::new()
         .connect_with(SqliteConnectOptions::new().filename(&path).read_only(true))
@@ -2114,7 +2109,7 @@ async fn a_partly_created_schema_is_completed() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(tables, 5);
+    assert_eq!(tables, 13);
 }
 
 #[tokio::test]

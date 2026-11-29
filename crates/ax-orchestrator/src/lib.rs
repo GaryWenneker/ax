@@ -1,21 +1,36 @@
 //! Agent registry: the definition of an agent, its revisions, and how layers
 //! (parents, a project override, a vendor override) resolve into one agent.
 //!
-//! Every operation is a function over a pool. Nothing here starts a task,
-//! a process or a schedule.
+//! Every operation is a function over a pool. Nothing runs by itself: a run
+//! starts only when a caller claims it and calls [`exec::execute`], and only
+//! with `orchestration.enabled` set.
 
 #![forbid(unsafe_code)]
 
+/// Five-field cron expressions in a timezone.
+pub mod cron;
 mod error;
+/// Execution of a claimed run through a runtime.
+pub mod exec;
 mod model;
 /// Limits and the rule that a higher layer only narrows them.
 pub mod narrow;
 /// Layers and how they merge into one agent.
 pub mod resolve;
+/// Runs: state machine, queue, leases, kill switch, audit.
+pub mod runs;
+/// Schedules and the scheduler tick.
+pub mod schedule;
 mod schema;
 mod settings;
 mod store;
+/// Vendor file generation with ownership tracking.
+pub mod sync;
 mod validate;
+/// Vendor adapters and the capability matrix.
+pub mod vendor;
+/// YAML import and export of definitions.
+pub mod yaml;
 
 pub use error::{Error, Result};
 pub use model::*;

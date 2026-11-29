@@ -82,12 +82,7 @@ enum Write<'a> {
     Update { based_on: i64 },
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as i64)
-        .unwrap_or(0)
-}
+use crate::runs::now_ms;
 
 fn record(row: &SqliteRow, scope: Scope) -> Result<AgentRecord> {
     let body: String = row.try_get("body")?;
@@ -239,6 +234,28 @@ impl Registry {
     /// A registry over the machine store and, when given, one project store.
     pub fn new(global: SqlitePool, project: Option<SqlitePool>) -> Self {
         Self { global, project }
+    }
+
+    /// The project store, when one is open.
+    pub fn project(&self) -> Option<&SqlitePool> {
+        self.project.as_ref()
+    }
+
+    /// The machine store.
+    pub fn global(&self) -> &SqlitePool {
+        &self.global
+    }
+
+    /// Store a new agent with a source other than `create`, such as `import`.
+    pub async fn create_with_source(
+        &self,
+        scope: Scope,
+        definition: AgentDefinition,
+        actor: &str,
+        source: &str,
+    ) -> Result<AgentRecord> {
+        self.create_from(scope, definition, actor, source, None)
+            .await
     }
 
     fn pool(&self, scope: Scope) -> Result<&SqlitePool> {

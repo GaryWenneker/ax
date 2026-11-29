@@ -30,6 +30,16 @@ pub enum Error {
     Referenced { id: String, dependents: Vec<String> },
     #[error("storage: {0}")]
     Storage(String),
+    #[error("a run cannot go from {from} to {to}")]
+    InvalidTransition { from: String, to: String },
+    #[error("run {0} is owned by another worker or a newer claim")]
+    StaleWorker(String),
+    #[error("orchestration is off: {0}")]
+    Disabled(String),
+    #[error("blocked: this runtime cannot enforce {}", .0.join(", "))]
+    Blocked(Vec<String>),
+    #[error("{0} is not supported: {1}")]
+    Unsupported(String, String),
 }
 
 impl From<sqlx::Error> for Error {
