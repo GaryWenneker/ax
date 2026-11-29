@@ -4,6 +4,7 @@
 //! configuration. A model receives text and a JSON schema, and returns data
 //! that is validated and never executed.
 
+pub mod assemble;
 pub mod budget;
 pub mod cache;
 pub mod config;

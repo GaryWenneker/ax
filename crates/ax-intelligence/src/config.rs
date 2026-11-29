@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::contract::DataClass;
 use crate::error::IntelligenceError;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
@@ -51,6 +52,40 @@ pub struct SecurityConfig {
     pub redaction: bool,
     pub audit_enabled: bool,
     pub cross_project_access: bool,
+    /// Capabilities that may send `confidential` content to an external model.
+    pub allow_confidential: Vec<String>,
+    /// Empty means every configured provider.
+    pub provider_allowlist: Vec<String>,
+    /// Empty means every model.
+    pub model_allowlist: Vec<String>,
+    /// Paths that are never sent anywhere.
+    pub exclude: Vec<String>,
+    /// Path prefix to class.
+    pub classification: BTreeMap<String, DataClass>,
+}
+
+/// What the user states about one model. Anything left out is unknown.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ModelConfig {
+    pub context_window: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+    pub structured_output: Option<bool>,
+    pub json_schema: Option<bool>,
+    pub reasoning: Option<bool>,
+    pub embeddings: Option<bool>,
+    /// Per million tokens, in `price_currency`. Both or neither.
+    pub input_price: Option<f64>,
+    pub output_price: Option<f64>,
+    pub price_currency: String,
+    /// Lower is better. 100 when not given.
+    pub quality_rank: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Limits {
+    pub max_request_bytes: u64,
+    pub max_response_bytes: u64,
+    pub max_concurrency: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +124,9 @@ pub struct IntelligenceConfig {
     pub providers: BTreeMap<String, ProviderConfig>,
     pub profiles: BTreeMap<String, ProfileConfig>,
     pub capabilities: BTreeMap<String, CapabilityConfig>,
+    /// Provider name to model id to what the user states about that model.
+    pub models: BTreeMap<String, BTreeMap<String, ModelConfig>>,
+    pub limits: Limits,
 }
 
 impl Default for IntelligenceConfig {
@@ -115,10 +153,21 @@ impl Default for IntelligenceConfig {
                 redaction: true,
                 audit_enabled: true,
                 cross_project_access: false,
+                allow_confidential: Vec::new(),
+                provider_allowlist: Vec::new(),
+                model_allowlist: Vec::new(),
+                exclude: Vec::new(),
+                classification: BTreeMap::new(),
             },
             providers: BTreeMap::new(),
             profiles: BTreeMap::new(),
             capabilities: BTreeMap::new(),
+            models: BTreeMap::new(),
+            limits: Limits {
+                max_request_bytes: 256 * 1024,
+                max_response_bytes: 1024 * 1024,
+                max_concurrency: 4,
+            },
         }
     }
 }
@@ -238,6 +287,106 @@ fn number(
         return Err(invalid(path, reason));
     }
     Ok(Some(number))
+}
+
+fn set_list(
+    parent: &Object,
+    name: &str,
+    path: &str,
+    target: &mut Vec<String>,
+) -> Result<(), IntelligenceError> {
+    let Some(value) = parent.get(name) else {
+        return Ok(());
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| invalid(path, "must be a list of strings"))?;
+    let mut out = Vec::new();
+    for item in items {
+        let text = item
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| invalid(path, "must be a list of strings"))?;
+        if !out.iter().any(|seen: &String| seen == text) {
+            out.push(text.to_string());
+        }
+    }
+    *target = out;
+    Ok(())
+}
+
+fn flag(parent: &Object, name: &str, path: &str) -> Result<Option<bool>, IntelligenceError> {
+    match parent.get(name) {
+        None => Ok(None),
+        Some(value) => value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| invalid(format!("{path}.{name}"), "must be true or false")),
+    }
+}
+
+fn model_config(path: &str, value: &Value) -> Result<ModelConfig, IntelligenceError> {
+    const KEYS: &[&str] = &[
+        "contextWindow",
+        "maxOutputTokens",
+        "structuredOutput",
+        "jsonSchema",
+        "reasoning",
+        "embeddings",
+        "inputPrice",
+        "outputPrice",
+        "priceCurrency",
+        "qualityRank",
+    ];
+    let settings = object(value, path)?;
+    if let Some(unknown) = settings.keys().find(|key| !KEYS.contains(&key.as_str())) {
+        return Err(invalid(
+            format!("{path}.{unknown}"),
+            "is not a model setting",
+        ));
+    }
+    let whole = |name: &str| -> Result<Option<u64>, IntelligenceError> {
+        Ok(number(settings, name, &format!("{path}.{name}"), true)?.map(|n| n as u64))
+    };
+    let input_price = number(settings, "inputPrice", &format!("{path}.inputPrice"), false)?;
+    let output_price = number(
+        settings,
+        "outputPrice",
+        &format!("{path}.outputPrice"),
+        false,
+    )?;
+    if input_price.is_some() != output_price.is_some() {
+        let missing = if input_price.is_some() {
+            "outputPrice"
+        } else {
+            "inputPrice"
+        };
+        return Err(invalid(
+            format!("{path}.{missing}"),
+            "a price needs both inputPrice and outputPrice",
+        ));
+    }
+    let price_currency =
+        text(settings, "priceCurrency", &format!("{path}.priceCurrency"))?.unwrap_or("USD");
+    if !matches!(price_currency, "EUR" | "USD") {
+        return Err(invalid(
+            format!("{path}.priceCurrency"),
+            "must be EUR or USD",
+        ));
+    }
+    Ok(ModelConfig {
+        context_window: whole("contextWindow")?,
+        max_output_tokens: whole("maxOutputTokens")?,
+        structured_output: flag(settings, "structuredOutput", path)?,
+        json_schema: flag(settings, "jsonSchema", path)?,
+        reasoning: flag(settings, "reasoning", path)?,
+        embeddings: flag(settings, "embeddings", path)?,
+        input_price,
+        output_price,
+        price_currency: price_currency.to_string(),
+        quality_rank: whole("qualityRank")?
+            .map_or(100, |rank| rank.min(u64::from(u32::MAX)) as u32),
+    })
 }
 
 /// The reference is checked for its form only. The text is never put into an
@@ -468,6 +617,46 @@ fn apply(
             "security.crossProjectAccess",
             &mut s.cross_project_access,
         )?;
+        set_list(
+            security,
+            "allowConfidential",
+            "security.allowConfidential",
+            &mut s.allow_confidential,
+        )?;
+        set_list(
+            security,
+            "providerAllowlist",
+            "security.providerAllowlist",
+            &mut s.provider_allowlist,
+        )?;
+        set_list(
+            security,
+            "modelAllowlist",
+            "security.modelAllowlist",
+            &mut s.model_allowlist,
+        )?;
+        set_list(security, "exclude", "security.exclude", &mut s.exclude)?;
+        if let Some(map) = child(security, "classification", "security.classification")? {
+            for (prefix, class) in map {
+                let class = serde_json::from_value::<DataClass>(class.clone()).map_err(|_| {
+                    invalid(
+                        format!("security.classification.{prefix}"),
+                        "must be public, internal, confidential, restricted or secret",
+                    )
+                })?;
+                s.classification.insert(prefix.clone(), class);
+            }
+        }
+        if let Some(unknown) = s
+            .allow_confidential
+            .iter()
+            .find(|name| !CAPABILITIES.contains(&name.as_str()))
+        {
+            return Err(invalid(
+                "security.allowConfidential",
+                &format!("`{unknown}` is not a capability"),
+            ));
+        }
     }
     if let Some(providers) = child(root, "providers", "providers")? {
         for (name, value) in providers {
@@ -496,6 +685,33 @@ fn apply(
                     model: model.to_string(),
                 },
             );
+        }
+    }
+    if let Some(limits) = child(root, "limits", "limits")? {
+        if let Some(bytes) = number(limits, "maxRequestBytes", "limits.maxRequestBytes", true)? {
+            config.limits.max_request_bytes = bytes as u64;
+        }
+        if let Some(bytes) = number(limits, "maxResponseBytes", "limits.maxResponseBytes", true)? {
+            config.limits.max_response_bytes = bytes as u64;
+        }
+        if let Some(count) = number(limits, "maxConcurrency", "limits.maxConcurrency", true)? {
+            config.limits.max_concurrency = (count as u32).max(1);
+        }
+    }
+    if let Some(models) = child(root, "models", "models")? {
+        for (provider, value) in models {
+            let path = format!("models.{provider}");
+            if !config.providers.contains_key(provider) {
+                return Err(invalid(path, "names a provider that is not configured"));
+            }
+            for (model, value) in object(value, &path)? {
+                let parsed = model_config(&format!("{path}.{model}"), value)?;
+                config
+                    .models
+                    .entry(provider.clone())
+                    .or_default()
+                    .insert(model.clone(), parsed);
+            }
         }
     }
     if let Some(capabilities) = child(root, "capabilities", "capabilities")? {
@@ -555,6 +771,63 @@ fn escalation(user: &IntelligenceConfig, project: &IntelligenceConfig) -> Option
         ),
     ];
     if let Some((_, key)) = checks.iter().find(|(hit, _)| *hit) {
+        return Some((*key).to_string());
+    }
+    let subset = |inner: &[String], outer: &[String]| inner.iter().all(|item| outer.contains(item));
+    let lists = [
+        // A project may forbid more, never less.
+        (!subset(&u.exclude, &p.exclude), "security.exclude"),
+        (
+            !subset(&p.allow_confidential, &u.allow_confidential),
+            "security.allowConfidential",
+        ),
+        // An empty allowlist means "all": a project may narrow it, and may
+        // narrow a non-empty one only to a subset.
+        (
+            if u.provider_allowlist.is_empty() {
+                false
+            } else {
+                p.provider_allowlist.is_empty()
+                    || !subset(&p.provider_allowlist, &u.provider_allowlist)
+            },
+            "security.providerAllowlist",
+        ),
+        (
+            if u.model_allowlist.is_empty() {
+                false
+            } else {
+                p.model_allowlist.is_empty() || !subset(&p.model_allowlist, &u.model_allowlist)
+            },
+            "security.modelAllowlist",
+        ),
+        (
+            // A project may raise the class of a path. It may not lower one
+            // the user set, and it may not declare a new path public.
+            u.classification.iter().any(|(prefix, class)| {
+                p.classification
+                    .get(prefix)
+                    .is_none_or(|theirs| theirs < class)
+            }) || p.classification.iter().any(|(prefix, class)| {
+                !u.classification.contains_key(prefix) && *class < DataClass::Internal
+            }),
+            "security.classification",
+        ),
+        (
+            project.limits.max_request_bytes > user.limits.max_request_bytes,
+            "limits.maxRequestBytes",
+        ),
+        (
+            project.limits.max_response_bytes > user.limits.max_response_bytes,
+            "limits.maxResponseBytes",
+        ),
+        (
+            project.limits.max_concurrency > user.limits.max_concurrency,
+            "limits.maxConcurrency",
+        ),
+        // Prices and capabilities decide what a call costs; only the user states them.
+        (project.models != user.models, "models"),
+    ];
+    if let Some((_, key)) = lists.iter().find(|(hit, _)| *hit) {
         return Some((*key).to_string());
     }
     // A project may switch a provider off. It may not add one, point one
