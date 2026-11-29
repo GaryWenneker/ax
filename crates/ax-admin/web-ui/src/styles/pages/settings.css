@@ -397,3 +397,10 @@ li.acc-empty { padding: 24px 4px; }
 .stg-links { margin: 8px 0 0; padding-left: 18px; max-height: 240px; overflow: auto; color: var(--stg-text); }
 .stg-cap-detail { color: var(--stg-dim); }
 section[aria-label='Knowledge export'] .acc-actions { margin-top: 14px; }
+
+/* ---------- Slice F: the plugins list ---------- */
+.stg-table { width: 100%; margin: 12px 0; border-collapse: collapse; }
+.stg-table th, .stg-table td { padding: 10px 12px 10px 0; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--stg-line); }
+.stg-table thead th { font-family: var(--stg-mono); font-size: 11px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stg-dim); }
+.stg-table tbody th { font-weight: 600; color: var(--stg-hi); }
+.stg-table td .chip + .chip { margin-left: 6px; }
