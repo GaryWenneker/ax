@@ -158,6 +158,8 @@ ax intelligence code analyse --input facts.json
 | Action | What it finds |
 |---|---|
 | `context analyse` | Which context blocks a task needs: duplicates, irrelevant blocks, conflicts between rules, missing context. A mandatory block is always kept. |
+
+With the `context` capability enabled, preflight applies the same plan to the blocks it is about to deliver: it removes optional blocks that repeat another block or have nothing to do with the prompt, and adds an `intelligence` field saying what it removed, what context looks missing, and which rules contradict each other. A required rule or a high-value block is never removed. No model is called on this path. With the capability off, preflight is unchanged.
 | `memory analyse` | Duplicate, near-duplicate, contradicting and obsolete memories, with an importance score. `memory propose` stores the suggested changes as proposals. |
 | `spec validate`, `plan validate` | A checked box without evidence, evidence that points nowhere, a plan written against an older spec revision, a named file that changed after approval, a requirement no plan or test mentions. |
 | `replay validate` | A replay package for a new chat or another agent, with an exact check that every identifier, revision, hash and mandatory rule text was preserved, and the statements of a summary that cite nothing. |

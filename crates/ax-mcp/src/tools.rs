@@ -1607,6 +1607,9 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     {
         blocks.push(block);
     }
+    #[cfg(feature = "intelligence")]
+    let intelligence_note =
+        crate::intelligence_hook::apply(ax.project_root(), &prompt, &mut blocks);
     let ranked = crate::neural_tool::maybe_reorder(ax.project_root(), &prompt, &mut blocks);
     out = match &ranked {
         Some(outcome) => crate::context_budget::finish_with_neural(
@@ -1620,6 +1623,10 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     };
     if let Some(outcome) = &ranked {
         crate::neural_tool::record_totals(ax.db_pool(), ax.project_root(), outcome).await;
+    }
+    #[cfg(feature = "intelligence")]
+    if let (Some(note), Some(object)) = (intelligence_note, out.as_object_mut()) {
+        object.insert("intelligence".to_string(), note);
     }
     let included: Vec<String> = out["contextBudget"]["included"]
         .as_array()
