@@ -1547,14 +1547,15 @@ pub async fn list_filtered(
         format!(" WHERE {}", clauses.join(" AND "))
     };
     let count_sql = format!("SELECT COUNT(*) FROM memories{condition}");
-    let mut count = sqlx::query_scalar::<_, i64>(&count_sql);
+    // Every clause is a fixed string with `?` placeholders; values are bound below.
+    let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
     for value in &binds {
         count = count.bind(value);
     }
     let total = count.fetch_one(pool).await.map_err(|e| db_err(pool, e))?;
     let rows_sql =
         format!("{MEMORY_SELECT}{condition} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?");
-    let mut rows = sqlx::query_as::<_, MemoryDbRow>(&rows_sql);
+    let mut rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(rows_sql));
     for value in &binds {
         rows = rows.bind(value);
     }

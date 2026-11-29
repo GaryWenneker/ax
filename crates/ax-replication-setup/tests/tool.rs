@@ -57,7 +57,7 @@ impl Fixture {
             .await
             .unwrap();
         for table in ["memories", "policy_rules", "policy_skills"] {
-            sqlx::query(&format!("CREATE TABLE {table} (id TEXT)"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE {table} (id TEXT)")))
                 .execute(&graph)
                 .await
                 .unwrap();

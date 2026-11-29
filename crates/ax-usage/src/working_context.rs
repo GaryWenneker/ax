@@ -724,6 +724,8 @@ fn stored_from_row(suffix: &str, row: StoredRow) -> Option<StoredWorkingContext>
     })
 }
 
+// STORED_SELECT and PROJECT_ROWS are fixed SQL; the queries built from them bind every
+// value, so they are wrapped in AssertSqlSafe.
 const STORED_SELECT: &str = "SELECT scope, objective, facts, files, symbols, decisions, open_questions, index_fingerprint, updated_at
      FROM mcp_working_context";
 
@@ -740,16 +742,16 @@ pub(crate) async fn list_project_with(
     offset: usize,
 ) -> Result<(Vec<StoredWorkingContext>, i64), String> {
     let suffix = format!("\u{1f}{}", root.display());
-    let total: i64 = sqlx::query_scalar(&format!(
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM mcp_working_context WHERE {PROJECT_ROWS}"
-    ))
+    )))
     .bind(&suffix)
     .fetch_one(pool)
     .await
     .map_err(|e| e.to_string())?;
-    let rows: Vec<StoredRow> = sqlx::query_as(&format!(
+    let rows: Vec<StoredRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{STORED_SELECT} WHERE {PROJECT_ROWS} ORDER BY updated_at DESC, scope DESC LIMIT ?2 OFFSET ?3"
-    ))
+    )))
     .bind(&suffix)
     .bind(i64::try_from(limit).unwrap_or(i64::MAX))
     .bind(i64::try_from(offset).unwrap_or(i64::MAX))
@@ -770,7 +772,7 @@ pub(crate) async fn project_context_with(
     chat: &str,
 ) -> Result<Option<StoredWorkingContext>, String> {
     let suffix = format!("\u{1f}{}", root.display());
-    let row: Option<StoredRow> = sqlx::query_as(&format!("{STORED_SELECT} WHERE scope = ?"))
+    let row: Option<StoredRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("{STORED_SELECT} WHERE scope = ?")))
         .bind(scope(chat, root))
         .fetch_optional(pool)
         .await
