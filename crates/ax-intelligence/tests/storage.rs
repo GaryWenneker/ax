@@ -85,7 +85,6 @@ fn key() -> CacheKey {
         model_id: "mock-1".into(),
         model_version: "1".into(),
         prompt_version: "context/1".into(),
-        model: String::new(),
         policy_version: "p1".into(),
         context_hash: "c0ffee".into(),
         source_revision_hash: "5116d8f1".into(),
