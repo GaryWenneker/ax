@@ -50,7 +50,7 @@ A command given a `path` uses that path. Without one, a command that reads or up
 | `AX_FORCE_COLOR=1` | Force ANSI colors |
 | `AX_UNICODE=1` | Force Unicode spinners/glyphs on Windows |
 | `AX_ASCII=1` | Force ASCII glyphs everywhere |
-| `NO_COLOR` | Disable ANSI colors |
+| `NO_COLOR` | Disable ANSI colors. Without it, output to a pipe or file is not colored either. Ax's own styled messages (status lines, warnings and errors) are colored only when both stdout and stderr are terminals, so `ax status 2>/dev/null` and `ax status \| less` print them plain. Progress bars and clap's help and usage errors follow each stream on its own: they are colored when the stream they go to is a terminal |
 | `AX_NO_UPDATE_CHECK=1` | Skip background upgrade notices after commands |
 | `AX_NO_POLICY=1` | Skip policy injection in prompt-hook |
 | `AX_NO_POLICY_CAPTURE=1` | Skip directive capture hints in prompt-hook |
@@ -118,7 +118,7 @@ ax uninstall
 
 ### `ax init [path]`
 
-`ax init --all` is what the full ax installer and `ax upgrade` (full ax only) run after the binary is in place. It walks four levels under your home directory, skips hidden folders and dependency folders, and refreshes every directory that already has `.ax/ax.db`. A git repository or other software project without that database is left untouched. It does not prompt. A nested package inside an existing ax project is left to that project. `AX_SKIP_PROJECT_INIT=1` skips the scan. After `ax install`, run `ax init` in each directory where you want to use ax. `--all` does not do that.
+`ax init --all` is what the full ax installer and `ax upgrade` (full ax only) run after the binary is in place. It walks four levels under your home directory, skips hidden folders and dependency folders, and refreshes every directory that already has `.ax/ax.db`. A git repository or other software project without that database is left untouched. It does not prompt. A nested package inside an existing ax project is left to that project. `AX_SKIP_PROJECT_INIT=1` skips the scan. When a project cannot be refreshed, the others are still refreshed and the command ends with exit status 1 and the number of failed projects. A setup step that `ax init` cannot do (for example seeding the default policy into a folder it cannot write) is reported as "skipped" with the reason. After `ax install`, run `ax init` in each directory where you want to use ax. `--all` does not do that.
 
 Initialize a project: create `.ax/` (database, lock, `ship.toml`), index the project, install git hooks, install the Cursor savings hook (`ax savings hook install`), import Claude and Cursor savings logs (`ax savings import --all`), then offer the agent installer. A workspace init runs the savings steps once, after every member.
 
@@ -191,7 +191,6 @@ Full re-index from scratch (scan → extract → resolve). Use when the watcher 
 | `path` | optional | Project root |
 | `--force` | flag | Clear the database before indexing |
 | `--quiet` | flag | No progress bar or summary |
-| `--verbose` | flag | Reserved for extra diagnostics |
 | `--all` | flag | Index every workspace member listed in root `ax.json` |
 
 ```bash
@@ -291,7 +290,7 @@ Full-text symbol search (FTS5). For natural-language questions use `ax explore`.
 | Argument / flag | Type | Description |
 |---|---|---|
 | `text` | required | Search string |
-| `--kind` | string | Filter by node kind (`function`, `class`, `file`, …) |
+| `--kind` | string | Only nodes of this kind (`function`, `method`, `class`, `struct`, `file`, …); an unknown kind is an error |
 | `--limit` | number | Max results |
 | `--json` | flag | JSON array output |
 
@@ -334,12 +333,11 @@ List indexed files and detected languages.
 
 | Flag | Type | Description |
 |---|---|---|
-| `--format` | string | Output format (e.g. `tree` when supported) |
 | `--json` | flag | JSON with paths and languages |
 
 ```bash
 ax files
-ax files --format tree --json
+ax files --json
 ```
 
 ### `ax context <task>`
@@ -1111,7 +1109,7 @@ To upgrade headless ax, run its installer again or pull a newer image; see [Head
 
 Self-update from GitHub Releases, with [getax.wenneker.io/releases](https://getax.wenneker.io/releases/latest.txt) as the fallback. Non-interactive — no confirmation prompt.
 
-For private repositories and higher rate limits, `ax upgrade` and `ax upgrade --check` send a GitHub token from `AX_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN`, or else from `gh auth token`. The `gh` call runs with stdin closed and is stopped after 3 seconds. The background update notice after other commands uses only the environment variables and never runs `gh`.
+For private repositories and higher rate limits, `ax upgrade` and `ax upgrade --check` send a GitHub token from `AX_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN`, or else from `gh auth token`. The `gh` call runs with stdin closed and is stopped after 3 seconds. The background update notice after other commands uses only the environment variables and never runs `gh`. The notice adds at most 3 seconds to a command: the whole check stops after that deadline. When a check fails (offline, firewall, timeout), Ax remembers it in `~/.ax/update-check.json` and the notice does not try the network again for one hour. `ax upgrade --check` always checks.
 
 Versions compare as semver: `2.1.0-rc.1` is lower than `2.1.0`, so a pre-release build is offered the final release. A release tag or `latest.txt` value that is not a `major.minor.patch` version (with an optional `-pre` suffix), such as `nightly` or an HTML error page, is ignored and never shown as an update.
 
@@ -1169,7 +1167,7 @@ Estimated context-token savings from graph queries. Stored locally in `~/.ax/usa
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--period` | string | `month_to_date` | `week` \| `month_to_date` \| `month` \| `year` \| `custom` |
+| `--period` | string | `month_to_date` | `week` \| `month_to_date` \| `month` \| `year` \| `custom`. Any other value is an error (also for `ax costs`) |
 | `--from` | `YYYY-MM-DD` | — | Start date (required for `custom`) |
 | `--to` | `YYYY-MM-DD` | — | End date (optional for `custom`); a `--to` before `--from` is rejected |
 | `--json` | flag | — | JSON summary with per-tool and daily breakdown |
@@ -1261,7 +1259,7 @@ Plan, simulate, and store a local monthly budget. Decisions are allow, warn, or 
 | Subcommand | Description |
 |---|---|
 | `plan` | Monthly, daily, and hourly allowance (`--json`) |
-| `simulate` | Scale recorded cycle cost (`--cycles`, `--days`, `--model`, `--strategy`, `--cost-per-cycle`, `--json`) |
+| `simulate` | Scale recorded cycle cost (`--cycles`, `--days`, `--model`, `--strategy`, `--cost-per-cycle`, `--json`). `--strategy` takes `cheap`, `balanced` or `quality`; any other value is an error |
 | `set` | Write `~/.ax/config.json`, or the project's `ax.json` with `--project` (`--monthly`, `--currency`, `--usd-per-eur`, `--working-days`, `--hours`, `--warning`, `--critical`, `--hard`, `--enabled true\|false`). Amounts must be positive, the currency USD or EUR, working days 1 to 23; saving switches the budget on unless `--enabled false` |
 
 ```bash
@@ -1294,7 +1292,7 @@ ax mcp remote logout --url https://ax.example.com/projects/my-project/mcp
 
 ### `ax mcp audit`
 
-Correlate `<project>/.ax/mcp-verbose-*.log` (daily files) with a Cursor agent transcript and score MCP quality (preflight, enrichment, explore-before-grep, correlation). Persists a snapshot to `.ax/audit/latest.json`. Exit code `2` when critical findings are present.
+Correlate `<project>/.ax/mcp-verbose-*.log` (daily files) with a Cursor agent transcript and score MCP quality (preflight, enrichment, explore-before-grep, correlation). Persists a snapshot to `.ax/audit/latest.json`. Exit code `2` when critical findings are present, with or without `--json`.
 
 CLI graph and policy commands (`ax explore`, `ax node`, `ax query`, `ax remember` / `ax recall`, `ax preflight`, `ax policy match|index|guard|skill`, …) append the same inbound/outbound shapes as MCP (branded `[ax]`) from **ax 8.4.4**, plus Internal domain lines. See [MCP Logging & Quality — Directions](/guides/mcp-quality/#directions-inbound-outbound-internal).
 
@@ -1651,6 +1649,8 @@ Pre-write CRITICAL guard check. Built-in: UTF-8/BOM encoding, secrets paths. Gen
 | `-p`, `--path` | string | Project root (default: cwd) |
 | `--delete` | flag | Run delete guard instead of write (default: write) |
 | `--json` | flag | JSON output |
+
+Exit code `1` when the operation is blocked, with or without `--json`.
 
 ```bash
 ax policy guard README.md
@@ -2225,6 +2225,8 @@ Full ax only. Not in headless ax. The full ax is being phased out; see [Headless
 An enrolled Replica contributes native and locally edited knowledge to the configured Primary and receives the combined cluster snapshot. Empty peers and omitted records cannot delete existing local data. Conflicting origins use separate IDs; prior accepted revisions remain retained. Both nodes must support protocol 3. Full graph, indexed source, logs and project-scoped conversation history travel in verified chunks alongside the knowledge exchange.
 
 ```bash
+# Pair once: stores this node's own credential under ~/.ax/server/.
+ax server enroll --config ./ax-replica.json
 ax server sync --config ./ax-replica.json
 ax server status --config ./ax-replica.json
 # Also make received memories available in this node's vault.

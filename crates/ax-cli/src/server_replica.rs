@@ -273,23 +273,35 @@ pub(crate) fn peer_warning(headers: &reqwest::header::HeaderMap) -> Result<Optio
     Ok((version != env!("CARGO_PKG_VERSION")).then(|| format!("Peer Ax {version}; local Ax {}. Complete replication protocol 3 is compatible, but versions differ or are unknown. Update and restart the older node for matching features.",env!("CARGO_PKG_VERSION"))))
 }
 
+/// This replica's own credential for its primary. Data routes refuse the
+/// shared project key, so a node that never paired cannot synchronize.
+pub(crate) fn node_credential(config: &ServerConfig) -> Result<String, String> {
+    let primary = config
+        .primary_url
+        .as_deref()
+        .ok_or("replica requires primary_url")?;
+    ax_web::server_node_credential::require(primary, &config.node_id)
+}
+
+/// The error for a refused replication request. 401 means the primary does
+/// not accept this node's credential, so the operator must pair again.
+pub(crate) fn refused(what: &str, status: reqwest::StatusCode) -> String {
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        format!(
+            "{what} returned HTTP 401: the primary does not accept this node's credential. {}",
+            ax_web::server_node_credential::REPAIR_HINT
+        )
+    } else {
+        format!("{what} returned HTTP {status}")
+    }
+}
+
 pub(crate) async fn fetch_snapshot(
     client: &reqwest::Client,
     config: &ServerConfig,
     project: &ProjectRegistration,
 ) -> Result<(Snapshot, usize, Option<String>), String> {
-    let token = std::env::var(&project.token_env).map_err(|_| {
-        format!(
-            "missing project token in environment variable {}",
-            project.token_env
-        )
-    })?;
-    if token.len() < 32 || !token.is_ascii() || token.bytes().any(|b| b.is_ascii_whitespace()) {
-        return Err(format!(
-            "{} must contain at least 32 non-whitespace ASCII characters",
-            project.token_env
-        ));
-    }
+    let token = node_credential(config)?;
     let base = config
         .primary_url
         .as_deref()
@@ -308,10 +320,7 @@ pub(crate) async fn fetch_snapshot(
         .await
         .map_err(|e| e.to_string())?;
     if !response.status().is_success() {
-        return Err(format!(
-            "snapshot request returned HTTP {}",
-            response.status()
-        ));
+        return Err(refused("snapshot request", response.status()));
     }
     if response
         .content_length()
@@ -347,8 +356,8 @@ pub(crate) async fn fetch_snapshot(
     }
     if !response.status().is_success() {
         return Err(format!(
-            "node exchange returned HTTP {}; local data was preserved",
-            response.status()
+            "{}; local data was preserved",
+            refused("node exchange", response.status())
         ));
     }
     let exchange_warning = peer_warning(response.headers())?;

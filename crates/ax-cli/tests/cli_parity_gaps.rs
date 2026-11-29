@@ -230,7 +230,8 @@ fn cli_and_mcp_preflight_share_matched_policy_ids() {
         let cli: Value = serde_json::from_str(&cli_out)
             .unwrap_or_else(|e| panic!("cli preflight is not JSON ({e}): {cli_out}"));
 
-        // The in-process engine reads AX_USAGE_DB from this process.
+        // The in-process engine reads the home and AX_USAGE_DB from this process.
+        common::isolated_home();
         let _env = ScopedEnv::set("AX_USAGE_DB", &project.usage_db);
         let mut engine = ax_mcp::McpEngine::with_project_root(root.clone());
         let mcp = ax_mcp::call_tool(

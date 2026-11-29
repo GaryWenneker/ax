@@ -1,6 +1,6 @@
 use ax_policy::{GuardOp, ImportMode, MatchInput, PolicyStorage};
 
-use owo_colors::OwoColorize;
+use crate::ui::Tint;
 
 use crate::commands::resolve_project_root;
 use crate::ui::{dim, info_line, ok_line, warn_line};
@@ -451,7 +451,10 @@ pub async fn run_guard(
         for v in &result.violations {
             eprintln!("{}: {}", v.rule_id, v.message);
         }
-        std::process::exit(1);
+    }
+    // The exit status does not depend on the output format.
+    if !result.allowed {
+        super::exit_with_status(1);
     }
     Ok(())
 }
@@ -504,7 +507,8 @@ pub async fn run_sync(path: Option<String>, fix: bool, force: bool) -> Result<()
         }
     }
     if fail_count > 0 {
-        std::process::exit(1);
+        super::exit_with_status(1);
+        return Ok(());
     }
     let dupes = ax_policy::check_cursor_rule_duplicates(&root);
     for w in &dupes {

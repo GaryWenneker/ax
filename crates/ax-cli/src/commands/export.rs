@@ -194,10 +194,6 @@ async fn load_export_data(
     });
     ranked.truncate(limit);
 
-    let god_cutoff = ranked
-        .first()
-        .and_then(|n| degree.get(n.id.as_str()).copied())
-        .unwrap_or(0);
     // Top 5% by degree (min 1) count as god-nodes in the export payload.
     let god_threshold = ((ranked.len() as f64) * 0.05).ceil().max(1.0) as usize;
     let god_ids: std::collections::HashSet<&str> = ranked
@@ -206,7 +202,6 @@ async fn load_export_data(
         .filter(|n| degree.get(n.id.as_str()).copied().unwrap_or(0) > 0)
         .map(|n| n.id.as_str())
         .collect();
-    let _ = god_cutoff;
 
     let selected: std::collections::HashSet<&str> = ranked.iter().map(|n| n.id.as_str()).collect();
 
@@ -403,7 +398,7 @@ fn render_cypher(data: &GraphExportData) -> String {
     }
     for e in &data.edges {
         out.push_str(&format!(
-            "MATCH (a:AxNode {{id: {}}}), (b:AxNode {{id: {}}}) MERGE (a)-[r:AX_EDGE {{kind: {}, confidence: {}}}]-(b);\n",
+            "MATCH (a:AxNode {{id: {}}}), (b:AxNode {{id: {}}}) MERGE (a)-[r:AX_EDGE {{kind: {}, confidence: {}}}]->(b);\n",
             cypher_str(&e.source),
             cypher_str(&e.target),
             cypher_str(&e.kind),
@@ -438,20 +433,23 @@ fn render_mermaid(data: &GraphExportData) -> String {
 
 fn render_plantuml(data: &GraphExportData) -> String {
     let mut out = String::from("@startuml\nleft to right direction\n");
-    for n in &data.nodes {
+    // Index-based aliases, like the Mermaid renderer: node ids such as `a.b`
+    // and `a_b` must not share one alias.
+    let mut id_map = HashMap::new();
+    for (i, n) in data.nodes.iter().enumerate() {
+        let alias = format!("N{i}");
         out.push_str(&format!(
-            "rectangle \"{}\" as {}\n",
+            "rectangle \"{}\" as {alias}\n",
             plantuml_escape(&format!("{}\\n{}", n.name, n.kind)),
-            plantuml_id(&n.id),
         ));
+        id_map.insert(n.id.as_str(), alias);
     }
     for e in &data.edges {
-        out.push_str(&format!(
-            "{} --> {} : {}\n",
-            plantuml_id(&e.source),
-            plantuml_id(&e.target),
-            plantuml_escape(&e.kind),
-        ));
+        let (Some(s), Some(t)) = (id_map.get(e.source.as_str()), id_map.get(e.target.as_str()))
+        else {
+            continue;
+        };
+        out.push_str(&format!("{s} --> {t} : {}\n", plantuml_escape(&e.kind)));
     }
     out.push_str("@enduml\n");
     out
@@ -486,14 +484,60 @@ fn plantuml_escape(s: &str) -> String {
     s.replace('"', "'")
 }
 
-fn plantuml_id(s: &str) -> String {
-    let mut out = String::from("N_");
-    for c in s.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else {
-            out.push('_');
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str) -> ExportNode {
+        ExportNode {
+            id: id.into(),
+            name: id.into(),
+            kind: "function".into(),
+            file: "src/lib.rs".into(),
+            community: 0,
+            label: None,
+            degree: 1,
+            god_node: false,
         }
     }
-    out
+
+    fn edge(source: &str, target: &str) -> ExportEdge {
+        ExportEdge {
+            source: source.into(),
+            target: target.into(),
+            kind: "calls".into(),
+            confidence: "extracted".into(),
+        }
+    }
+
+    /// parse() and visit() call each other: both directed edges must survive.
+    fn mutual_calls(a: &str, b: &str) -> GraphExportData {
+        GraphExportData {
+            project_name: "demo".into(),
+            total_nodes: 2,
+            nodes: vec![node(a), node(b)],
+            edges: vec![edge(a, b), edge(b, a)],
+        }
+    }
+
+    #[test]
+    fn cypher_keeps_both_directions_of_a_mutual_call() {
+        let cypher = render_cypher(&mutual_calls("parse", "visit"));
+        let merges: Vec<&str> = cypher.lines().filter(|l| l.contains("AX_EDGE")).collect();
+        assert_eq!(merges.len(), 2);
+        for line in merges {
+            assert!(line.contains("]->(b)"), "undirected MERGE: {line}");
+        }
+    }
+
+    #[test]
+    fn plantuml_ids_of_different_nodes_never_collide() {
+        let uml = render_plantuml(&mutual_calls("a.b", "a_b"));
+        let aliases: std::collections::HashSet<&str> = uml
+            .lines()
+            .filter_map(|l| l.strip_prefix("rectangle "))
+            .filter_map(|l| l.rsplit(" as ").next())
+            .collect();
+        assert_eq!(aliases.len(), 2, "{uml}");
+    }
 }

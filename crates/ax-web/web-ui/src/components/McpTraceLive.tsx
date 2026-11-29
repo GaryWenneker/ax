@@ -821,9 +821,14 @@ export default function McpTraceLive({ variant = 'embedded', rowOpensBlade = tru
 
   /** `retry` is true only for an explicit user action after a failed chunk. */
   const loadOlderDayRef = useRef<(retry?: boolean) => void>(() => {});
+  // The auto-load effect and the scroll sentinel can both call in before
+  // `loadingHistory` re-renders; this ref keeps it to one request at a time.
+  const historyInFlightRef = useRef(false);
   loadOlderDayRef.current = (retry = false) => {
+    if (historyInFlightRef.current) return;
     if (loadingHistory || historyExhausted || historyTrimmed || !oldestLoadedDay) return;
     if (historyError && !retry) return;
+    historyInFlightRef.current = true;
     setLoadingHistory(true);
     setHistoryError(null);
     // Server walks back past gaps (a day with no verbose activity, or a
@@ -853,7 +858,10 @@ export default function McpTraceLive({ variant = 'embedded', rowOpensBlade = tru
         if (!res.hasOlder) setHistoryExhausted(true);
       })
       .catch(() => setHistoryError('the server did not answer'))
-      .finally(() => setLoadingHistory(false));
+      .finally(() => {
+        historyInFlightRef.current = false;
+        setLoadingHistory(false);
+      });
   };
 
   // Today's dated log file is often empty (nothing run yet today, or the

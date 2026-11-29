@@ -17,10 +17,7 @@ pub async fn run(
     let period = match action {
         "today" => UsagePeriod::Custom,
         "month" => UsagePeriod::MonthToDate,
-        _ => period
-            .as_deref()
-            .and_then(UsagePeriod::parse)
-            .unwrap_or(UsagePeriod::MonthToDate),
+        _ => parse_period(period.as_deref())?,
     };
     let (from, to) = if action == "today" {
         let today = ax_usage::today_iso();
@@ -64,15 +61,9 @@ pub async fn run(
         );
         return Ok(());
     }
-    let label = match action {
-        "today" => "Today".to_string(),
-        "session" => "Sessions".to_string(),
-        "model" => "Models".to_string(),
-        "project" => "Projects".to_string(),
-        _ => format!("{} to {}", query_label(&query), ""),
-    };
+    let label = header_label(action, &query);
     let mut text = color_cost_banner(
-        &format_summary(&report, &snapshot, &settings, label.trim()),
+        &format_summary(&report, &snapshot, &settings, &label),
         std::io::IsTerminal::is_terminal(&std::io::stdout()),
     );
     if action == "session" || action == "project" || action == "model" {
@@ -98,6 +89,30 @@ pub async fn run(
     Ok(())
 }
 
+/// `--period` for `ax costs` and `ax savings`; month to date when absent.
+pub(crate) fn parse_period(raw: Option<&str>) -> Result<UsagePeriod, String> {
+    match raw {
+        None => Ok(UsagePeriod::MonthToDate),
+        Some(value) => UsagePeriod::parse(value).ok_or_else(|| {
+            format!("unknown period '{value}'; use week, month, mtd, year or custom")
+        }),
+    }
+}
+
+/// The banner title of `ax costs <action>`.
+fn header_label(action: &str, query: &SavingsQuery) -> String {
+    match action {
+        "today" => "Today".to_string(),
+        "session" => "Sessions".to_string(),
+        "model" => "Models".to_string(),
+        "project" => "Projects".to_string(),
+        _ => match (&query.period, &query.to) {
+            (UsagePeriod::Custom, Some(to)) => format!("{} to {to}", query_label(query)),
+            _ => query_label(query),
+        },
+    }
+}
+
 fn query_label(query: &SavingsQuery) -> String {
     match query.period {
         UsagePeriod::MonthToDate => "Month to date".into(),
@@ -110,8 +125,39 @@ fn query_label(query: &SavingsQuery) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::run;
+    use super::{header_label, parse_period, run};
     use ax_usage::{collect_report, SavingsQuery, UsagePeriod};
+
+    #[test]
+    fn the_summary_title_has_no_dangling_to() {
+        let query = |from: Option<&str>, to: Option<&str>| SavingsQuery {
+            period: if from.is_some() {
+                UsagePeriod::Custom
+            } else {
+                UsagePeriod::MonthToDate
+            },
+            from: from.map(str::to_owned),
+            to: to.map(str::to_owned),
+        };
+        assert_eq!(header_label("summary", &query(None, None)), "Month to date");
+        assert_eq!(
+            header_label("summary", &query(Some("2026-01-01"), Some("2026-01-31"))),
+            "2026-01-01 to 2026-01-31"
+        );
+        assert_eq!(
+            header_label("summary", &query(Some("2026-01-01"), None)),
+            "2026-01-01"
+        );
+    }
+
+    #[test]
+    fn an_unknown_period_is_refused_not_replaced() {
+        assert_eq!(parse_period(None).unwrap(), UsagePeriod::MonthToDate);
+        assert_eq!(parse_period(Some("week")).unwrap(), UsagePeriod::Week);
+        let error = parse_period(Some("quarter")).unwrap_err();
+        assert!(error.contains("quarter"), "{error}");
+        assert!(error.contains("week"), "{error}");
+    }
 
     #[tokio::test]
     async fn run_imports_a_cursor_transcript_before_the_report() {

@@ -937,6 +937,28 @@ pub async fn issue_node_credential(
     node_id: &str,
     expires_at: Option<&str>,
 ) -> Result<IssuedNodeCredential> {
+    issue_node_credential_inner(pool, node_id, expires_at, false)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("node credential was not issued"))
+}
+
+/// Issue a node's first credential, or `None` when it already holds a live one.
+///
+/// The check and the insert are one statement in one write transaction, so
+/// two pairings racing under the same node id cannot both get a credential.
+pub async fn issue_first_node_credential(
+    pool: &SqlitePool,
+    node_id: &str,
+) -> Result<Option<IssuedNodeCredential>> {
+    issue_node_credential_inner(pool, node_id, None, true).await
+}
+
+async fn issue_node_credential_inner(
+    pool: &SqlitePool,
+    node_id: &str,
+    expires_at: Option<&str>,
+    only_if_unpaired: bool,
+) -> Result<Option<IssuedNodeCredential>> {
     let trust: Option<(String,)> =
         sqlx::query_as("SELECT trust_state FROM replication_nodes WHERE id = ?")
             .bind(node_id)
@@ -953,20 +975,34 @@ pub async fn issue_node_credential(
     let token = format!("axn_{secret}");
     let token_prefix = token.chars().take(12).collect::<String>();
     let verifier = token_verifier(&token);
+    let push_key = node_push_key(&token);
 
+    // The insert is the transaction's first statement, so it takes the write
+    // lock before it evaluates the "no live credential" condition: a
+    // concurrent first pairing sees the row this one commits.
     let mut tx = pool.begin().await?;
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO node_credentials
-            (id, node_id, token_prefix, verifier, expires_at)
-         VALUES (?, ?, ?, ?, ?)",
+            (id, node_id, token_prefix, verifier, push_key, expires_at)
+         SELECT ?, ?, ?, ?, ?, ?
+         WHERE NOT ? OR NOT EXISTS(
+             SELECT 1 FROM node_credentials
+             WHERE node_id = ? AND revoked_at IS NULL
+               AND (expires_at IS NULL OR datetime(expires_at) > CURRENT_TIMESTAMP))",
     )
     .bind(&credential_id)
     .bind(node_id)
     .bind(&token_prefix)
     .bind(&verifier)
+    .bind(&push_key)
     .bind(expires_at)
+    .bind(only_if_unpaired)
+    .bind(node_id)
     .execute(&mut *tx)
     .await?;
+    if inserted.rows_affected() == 0 {
+        return Ok(None);
+    }
     let result = sqlx::query(
         "UPDATE replication_nodes
          SET trust_state = 'trusted', credential_id = ?, approved_at = CURRENT_TIMESTAMP,
@@ -992,11 +1028,11 @@ pub async fn issue_node_credential(
     .await?;
     tx.commit().await?;
 
-    Ok(IssuedNodeCredential {
+    Ok(Some(IssuedNodeCredential {
         credential_id,
         token,
         token_prefix,
-    })
+    }))
 }
 
 pub async fn grant_node_project(pool: &SqlitePool, node_id: &str, project_id: &str) -> Result<()> {
@@ -1124,6 +1160,75 @@ pub async fn authenticate_node_token_for_project(
         return Ok(None);
     }
     Ok(Some(principal))
+}
+
+/// Key that signs UDP push datagrams between a primary and one replica.
+///
+/// The replica computes it from its node credential; the primary stores it
+/// in `node_credentials.push_key` when it issues that credential. It is a
+/// keyed derivation of the token, separate from the stored verifier, so the
+/// verifier alone does not give out the push key. The `push_key` column does:
+/// whoever can read the access database can sign UDP hints, so it is kept as
+/// secret as the database itself. A holder of only the shared project key
+/// cannot compute it.
+pub fn node_push_key(token: &str) -> String {
+    blake3::derive_key("ax udp push v1", token.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Whether the node holds a credential that is not revoked and not expired.
+pub async fn node_has_live_credential(pool: &SqlitePool, node_id: &str) -> Result<bool> {
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM node_credentials
+         WHERE node_id = ? AND revoked_at IS NULL
+           AND (expires_at IS NULL OR datetime(expires_at) > CURRENT_TIMESTAMP))",
+    )
+    .bind(node_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(live)
+}
+
+/// The push keys ([`node_push_key`]) of a trusted node's live credentials,
+/// when the node may read `project_id`. Empty when it may not.
+pub async fn node_push_keys_for_project(
+    pool: &SqlitePool,
+    node_id: &str,
+    project_id: &str,
+) -> Result<Vec<String>> {
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT nc.push_key FROM node_credentials nc
+         JOIN replication_nodes rn ON rn.id = nc.node_id
+         JOIN node_project_access a ON a.node_id = nc.node_id
+         WHERE nc.push_key IS NOT NULL AND nc.node_id = ? AND a.project_id = ? AND a.revoked_at IS NULL
+           AND rn.trust_state = 'trusted' AND nc.revoked_at IS NULL
+           AND (nc.expires_at IS NULL OR datetime(nc.expires_at) > CURRENT_TIMESTAMP)
+         ORDER BY nc.created_at DESC, nc.rowid DESC",
+    )
+    .bind(node_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(keys)
+}
+
+/// Every (node, project, push key) that [`node_push_keys_for_project`] would
+/// return, in one query: newest credential first per node.
+pub async fn all_node_push_keys(pool: &SqlitePool) -> Result<Vec<(String, String, String)>> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT nc.node_id, a.project_id, nc.push_key FROM node_credentials nc
+         JOIN replication_nodes rn ON rn.id = nc.node_id
+         JOIN node_project_access a ON a.node_id = nc.node_id
+         WHERE nc.push_key IS NOT NULL AND a.revoked_at IS NULL
+           AND rn.trust_state = 'trusted' AND nc.revoked_at IS NULL
+           AND (nc.expires_at IS NULL OR datetime(nc.expires_at) > CURRENT_TIMESTAMP)
+         ORDER BY nc.node_id, nc.created_at DESC, nc.rowid DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }
 
 pub async fn revoke_node(pool: &SqlitePool, node_id: &str) -> Result<bool> {
@@ -1609,6 +1714,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_stored_verifier_does_not_give_out_the_push_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open_and_init(&dir.path().join("global.db")).await.unwrap();
+        discover_replica(&pool, "n1", "Replica", None)
+            .await
+            .unwrap();
+        let issued = issue_node_credential(&pool, "n1", None).await.unwrap();
+        grant_node_project(&pool, "n1", "p1").await.unwrap();
+        let (verifier,): (String,) =
+            sqlx::query_as("SELECT verifier FROM node_credentials WHERE id = ?")
+                .bind(&issued.credential_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let key = node_push_key(&issued.token);
+        assert_ne!(key, verifier, "the stored verifier signs UDP pushes");
+        assert_ne!(
+            node_push_key(&verifier),
+            key,
+            "the push key can be derived from the stored verifier"
+        );
+        assert_eq!(
+            node_push_keys_for_project(&pool, "n1", "p1").await.unwrap(),
+            vec![key.clone()]
+        );
+        assert_eq!(
+            all_node_push_keys(&pool).await.unwrap(),
+            vec![("n1".to_string(), "p1".to_string(), key)]
+        );
+    }
+
+    #[tokio::test]
     async fn node_auth_survives_a_failed_touch() {
         let dir = tempfile::tempdir().unwrap();
         let pool = open_and_init(&dir.path().join("global.db")).await.unwrap();
@@ -1760,6 +1897,42 @@ mod tests {
         register_trusted_replica(&pool, "n1", "Replica", None, "p1")
             .await
             .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_first_pairings_issue_one_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open_and_init(&dir.path().join("global.db")).await.unwrap();
+        for round in 0..20 {
+            let node = format!("n{round}");
+            register_trusted_replica(&pool, &node, "Replica", None, "p1")
+                .await
+                .unwrap();
+            let attempts: Vec<_> = (0..6)
+                .map(|_| {
+                    let pool = pool.clone();
+                    let node = node.clone();
+                    tokio::spawn(async move { issue_first_node_credential(&pool, &node).await })
+                })
+                .collect();
+            let mut issued = Vec::new();
+            for attempt in attempts {
+                if let Some(credential) = attempt.await.unwrap().unwrap() {
+                    issued.push(credential);
+                }
+            }
+            // Exactly one racer pairs; the others see a paired node.
+            assert_eq!(
+                issued.len(),
+                1,
+                "round {round}: {} credentials",
+                issued.len()
+            );
+            assert!(authenticate_node_token(&pool, &issued[0].token)
+                .await
+                .unwrap()
+                .is_some());
+        }
     }
 
     #[tokio::test]

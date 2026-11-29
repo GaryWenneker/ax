@@ -64,7 +64,6 @@ blake3 = { workspace = true }
 sqlx = { workspace = true }
 console = { workspace = true }
 indicatif = { workspace = true }
-owo-colors = { version = "4", features = ["supports-colors"] }
 dialoguer = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
