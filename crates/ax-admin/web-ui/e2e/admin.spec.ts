@@ -1319,6 +1319,82 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
   }
 });
 
+test('slice E: policy settings, a knowledge export with its check, and the neural status', async ({ page }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-E.md.
+  const axJson = () => JSON.parse(readFileSync(join(ALPHA_DIR, 'ax.json'), 'utf8'));
+  const bundle = join(ALPHA_DIR, '.ax', 'knowledge', 'index.md');
+  await page.goto('/#/system/settings');
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  const bar = page.getByRole('region', { name: 'Unsaved changes' });
+
+  // E1: two policy settings are saved with one request, where the policy engine reads them.
+  await sections.getByRole('button', { name: 'Policy', exact: true }).click();
+  const review = page.getByRole('switch', { name: 'Review required' });
+  const storage = page.getByRole('combobox', { name: 'Default storage' });
+  await expect(review).toHaveAttribute('aria-checked', 'false');
+  await expect(storage).toHaveValue('files');
+  await review.click();
+  await storage.selectOption('database');
+  await expect(bar).toContainText('2 unsaved changes');
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await expect(bar).toHaveCount(0);
+  expect(axJson().policy.requireReview).toBe(true);
+  expect(axJson().policy.storage).toBe('database');
+  // The rules folder is shown and cannot be edited.
+  const folder = page.locator('[data-setting="policy.agentsDir"]');
+  await expect(folder.getByRole('textbox')).toHaveValue('.agents');
+  await expect(folder.getByRole('textbox')).toHaveAttribute('readonly', '');
+  await expect(folder).toContainText('read-only');
+  // Back to how it was, so the rest of the story is not affected.
+  await review.click();
+  await storage.selectOption('files');
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await expect(bar).toHaveCount(0);
+  expect(axJson().policy.requireReview).toBe(false);
+  expect(axJson().policy.storage).toBe('files');
+
+  // E2: nothing is exported yet; the check waits for a bundle.
+  expect(existsSync(bundle)).toBe(false);
+  await sections.getByRole('button', { name: 'Knowledge export' }).click();
+  const panel = page.getByRole('region', { name: 'Knowledge export' });
+  const status = panel.getByTestId('knowledge-status');
+  await expect(status).toContainText('.ax/knowledge');
+  await expect(status).toContainText('no bundle yet');
+  await expect(panel.getByRole('button', { name: 'Check the bundle' })).toBeDisabled();
+
+  // The export asks first, names the environment and the folder, and Cancel writes nothing.
+  await panel.getByRole('button', { name: 'Export', exact: true }).click();
+  const ask = page.getByRole('dialog', { name: 'Export the knowledge of Alpha admin?' });
+  await expect(ask).toContainText('A bundle is written to .ax/knowledge on that machine.');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(ask).toHaveCount(0);
+  expect(existsSync(bundle)).toBe(false);
+
+  await panel.getByRole('button', { name: 'Export', exact: true }).click();
+  await ask.getByRole('button', { name: 'Export', exact: true }).click();
+  await expect(panel.getByTestId('knowledge-exported')).toContainText(/Exported \d+ pages? to \.ax\/knowledge\./);
+  expect(existsSync(bundle)).toBe(true);
+  await expect(status).toContainText('bundle written just now');
+
+  // The check reads the bundle that was just written.
+  await panel.getByRole('button', { name: 'Check the bundle' }).click();
+  await expect(panel.getByTestId('knowledge-checked')).toContainText(/\d+ pages?/);
+  // No answer showed a path of the server machine.
+  await expect(panel).not.toContainText(ALPHA_DIR);
+  // A second export says the bundle is replaced.
+  await panel.getByRole('button', { name: 'Export', exact: true }).click();
+  await expect(ask).toContainText('The bundle in .ax/knowledge on that machine is replaced.');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+
+  // E3: the neural status is shown, read-only.
+  await sections.getByRole('button', { name: 'Status' }).click();
+  const neural = page.getByTestId('neural-facts');
+  await expect(neural).toContainText('Model');
+  await expect(neural).toContainText('Ranking');
+  await expect(neural.getByRole('button')).toHaveCount(0);
+  await expect(neural.getByRole('textbox')).toHaveCount(0);
+});
+
 test('E6, E9: every operation asks first, runs on the environment, and its new code is found there only', async ({ page }) => {
   // New code appears in the alpha project on the server.
   writeFileSync(join(ALPHA_DIR, 'added.rs'), 'pub fn added_while_testing() -> u32 { 7 }\n');

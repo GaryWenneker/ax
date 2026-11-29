@@ -89,6 +89,8 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_sessions",
     "ax_specs",
     "ax_settings",
+    // Read-only: what Neural Intelligence reports about itself.
+    "ax_neural_status",
 ];
 /// Admin tools that change the project. They run alone on the project and take
 /// an index slot. `ax_policy_manage` reads with `action=get` and is then not one;

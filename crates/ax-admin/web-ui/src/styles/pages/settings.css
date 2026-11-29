@@ -389,3 +389,11 @@ li.acc-empty { padding: 24px 4px; }
 .stg-entry-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--stg-hi); }
 .stg-entry-file { font-weight: 400; color: var(--stg-dim); }
 .stg-entry .stg-readonly { margin-top: 8px; }
+
+/* ---------- Slice E: knowledge export results, neural facts ---------- */
+.stg-result { margin-top: 16px; padding: 12px 14px; border: 1px solid var(--stg-line); border-left: 3px solid var(--stg-ok); border-radius: var(--stg-radius); background: var(--stg-side); color: var(--stg-hi); }
+.stg-result--warn { border-left-color: var(--stg-warn); }
+.stg-kinds { display: flex; flex-wrap: wrap; gap: 6px 14px; list-style: none; padding: 0; margin: 8px 0 0; color: var(--stg-text); }
+.stg-links { margin: 8px 0 0; padding-left: 18px; max-height: 240px; overflow: auto; color: var(--stg-text); }
+.stg-cap-detail { color: var(--stg-dim); }
+section[aria-label='Knowledge export'] .acc-actions { margin-top: 14px; }

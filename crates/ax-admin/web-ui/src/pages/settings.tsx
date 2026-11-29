@@ -18,6 +18,8 @@ import Icon from '../ui/Icon';
 import { PageHero, PageShell } from '../ui/Layout';
 import { AccessPanel, accessSections, type AccessSection } from './settingsAccess';
 import { API_KEYS_SECTION, ApiKeysPanel } from './settingsApiKeys';
+import { KNOWLEDGE_SECTION, KnowledgePanel } from './settingsKnowledge';
+import { parseNeural, type NeuralFacts } from '../neuralModel';
 import '../styles/pages/settings.css';
 
 const STATUS = 'status';
@@ -35,6 +37,7 @@ type Load =
 /** Settings that stay on the machine itself, so nobody looks for them here. */
 const LOCAL_ONLY: readonly { icon: string; label: string; why: string }[] = [
   { icon: 'device-desktop', label: 'IDE installers, plugins and the vault mount', why: 'They install or mount things on that machine.' },
+  { icon: 'export', label: 'Publishing knowledge to a wiki, and moving the rules folder', why: 'They send data outward or move a folder on that machine.' },
   { icon: 'shield', label: 'Passkeys and member passwords', why: 'They protect the Command Center login.' },
   { icon: 'broadcast', label: 'Sharing, policy sharing and policy sync', why: 'They start and stop services on that machine.' },
   { icon: 'remote', label: 'Starting and stopping this server', why: 'Stopping it from here would cut this connection.' },
@@ -154,7 +157,7 @@ function Row({ def, value, saved, problem, onChange }: {
   );
 }
 
-function StatusPanel({ data, connection }: { data: SettingsData; connection: string }) {
+function StatusPanel({ data, connection, neural }: { data: SettingsData; connection: string; neural: NeuralFacts | null }) {
   return (
     <>
       <div className="stg-facts">
@@ -185,6 +188,23 @@ function StatusPanel({ data, connection }: { data: SettingsData; connection: str
             <div><dt>Sign-in</dt><dd>{data.remote.signIn}</dd></div>
             <div><dt>Replication</dt><dd>{data.remote.replication ? 'Can run on this server' : 'Not available on this server'}</dd></div>
           </dl>
+        </>
+      )}
+      {neural && (
+        <>
+          <h3 className="stg-sub">Neural Intelligence</h3>
+          <p className="stg-panel-about">What the environment reports about ranking and prediction. Read-only.</p>
+          <dl className="stg-server" data-testid="neural-facts">
+            <div><dt>State</dt><dd>{neural.enabled ? `On, ${neural.mode} mode` : 'Off'}</dd></div>
+            <div><dt>Model</dt><dd><code>{neural.model}</code></dd></div>
+            <div><dt>Ranking</dt><dd>{neural.ranking ? 'Active' : 'Not active'}</dd></div>
+            <div><dt>Prediction</dt><dd>{neural.prediction ? 'Active' : 'Not active'}</dd></div>
+            <div><dt>Learning</dt><dd>{neural.learning ? 'On' : 'Off'}</dd></div>
+            {neural.capabilities.map((capability) => (
+              <div key={capability.name}><dt>{capability.name}</dt><dd><Badge icon={capability.active ? 'check' : 'circle-outline'} label={capability.status} tone={capability.active ? 'ok' : undefined} /> <span className="stg-cap-detail">{capability.detail}</span></dd></div>
+            ))}
+          </dl>
+          {neural.problem && <div className="stg-banner stg-banner--warn" role="alert"><Icon name="warning" /><span>{neural.problem}</span></div>}
         </>
       )}
       <h3 className="stg-sub">Managed on the machine itself</h3>
@@ -281,6 +301,9 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const hasAccess = tools.some((tool) => tool.name === 'ax_access');
   const hasKeys = tools.some((tool) => tool.name === 'ax_api_keys');
   const hasReplication = tools.some((tool) => tool.name === 'ax_replication');
+  const hasKnowledge = tools.some((tool) => tool.name === 'ax_knowledge_export');
+  const hasNeural = tools.some((tool) => tool.name === 'ax_neural_status');
+  const [neural, setNeural] = useState<NeuralFacts | null>(null);
   const connection = useActiveConnection();
   const { id: connectionId, changed: connectionChanged } = connection;
   const [load, setLoad] = useState<Load>({ state: 'loading' });
@@ -346,6 +369,19 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
       .catch(() => { if (current) setAccess(null); });
     return () => { current = false; };
   }, [hasAccess, connectionId]);
+
+  // Read-only facts for the Status section; a failure simply shows none.
+  useEffect(() => {
+    if (!hasNeural) {
+      setNeural(null);
+      return undefined;
+    }
+    let current = true;
+    callTool(connectionId, 'ax_neural_status', {})
+      .then((result) => { if (current) setNeural(result.isError ? null : parseNeural(result.structuredContent)); })
+      .catch(() => { if (current) setNeural(null); });
+    return () => { current = false; };
+  }, [hasNeural, connectionId]);
 
   useEffect(() => {
     void fetchSettings();
@@ -470,6 +506,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   ];
   const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
+    ...(hasKnowledge ? [{ id: KNOWLEDGE_SECTION, label: 'Knowledge export', icon: 'export', count: 0 }] : []),
     ...(hasSettings ? [{ id: STATUS, label: 'Status', icon: 'pulse', count: 0 }] : []),
     ...accessItems.map((item, index) => ({ ...item, count: 0, ...(index === 0 ? { group: 'Access' } : {}) })),
     { id: CONNECT, label: 'Connect an IDE', icon: 'plug', count: 0, group: 'Interface' },
@@ -532,6 +569,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
                 <div className="stg-rows">{rows(s.defs)}</div>
               </section>
             ))
+          ) : shownSection === KNOWLEDGE_SECTION ? (
+            <KnowledgePanel />
           ) : shownSection === API_KEYS_SECTION ? (
             <ApiKeysPanel />
           ) : accessSection && access ? (
@@ -552,7 +591,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <section aria-label="Status">
               <h2 className="stg-panel-title"><Icon name="pulse" /> Status</h2>
               <p className="stg-panel-about">What this environment reports. Nothing here can be changed.</p>
-              <StatusPanel data={data} connection={connection.name} />
+              <StatusPanel data={data} connection={connection.name} neural={neural} />
             </section>
           ) : (
             <section aria-label={current.section.label}>

@@ -41,6 +41,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_access",
     "ax_api_keys",
     "ax_knowledge_export",
+    "ax_neural_status",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -3198,4 +3199,60 @@ async fn knowledge_export_is_for_the_admin_grant_and_names_no_server_path() {
     assert!(rows
         .iter()
         .any(|r| r.0 == "knowledge.exported" && r.2.contains("key:adm")));
+}
+
+// Slice E, E3: the neural status is read by the admin grant and names no path.
+#[tokio::test]
+async fn neural_status_is_read_by_the_admin_grant_only() {
+    let (dir, app) = fixture().await;
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        let session = open(&app, "alpha", secret).await;
+        let (status, body) = call(
+            &app,
+            "alpha",
+            secret,
+            &session,
+            "ax_neural_status",
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_neural_status",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let got = &body["result"]["structuredContent"];
+    assert!(got["enabled"].is_boolean(), "{body}");
+    assert!(got["model"].is_string(), "{body}");
+    assert!(got["capabilities"].is_object(), "{body}");
+    assert!(
+        !body.to_string().contains(dir.path().to_str().unwrap()),
+        "{body}"
+    );
+    // It is described as a tool that changes nothing.
+    let (_, _, list) = send(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "ax_neural_status")
+        .unwrap()
+        .clone();
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(true), "{tool}");
 }
