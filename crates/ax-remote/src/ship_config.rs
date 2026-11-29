@@ -131,18 +131,30 @@ impl Default for QualityGateSection {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TestRunnerSection {
+    /// Command for tests no built-in runner claims. A `{filter}` argument is
+    /// replaced by the impacted test names joined with `|`; without it the
+    /// names are appended as separate arguments.
     #[serde(default = "default_runner")]
     pub runner: String,
+    /// The impacted-test step is stopped (with its whole process group) when
+    /// one runner takes longer than this. 0 means no limit.
+    #[serde(default = "default_test_timeout_secs")]
+    pub timeout_secs: u64,
 }
 
 fn default_runner() -> String {
     "cargo test".into()
 }
 
+fn default_test_timeout_secs() -> u64 {
+    1800
+}
+
 impl Default for TestRunnerSection {
     fn default() -> Self {
         Self {
             runner: default_runner(),
+            timeout_secs: default_test_timeout_secs(),
         }
     }
 }

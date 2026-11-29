@@ -10,7 +10,7 @@ use ax_types::{Language, Node, NodeKind, ReferenceKind, UnresolvedReference};
 use crate::strip_comments::strip_comments_for_regex;
 use crate::types::UnresolvedRef;
 
-use super::extract::{now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{now_ms, stable_node_id, static_regex, FrameworkExtractResult, LineIndex};
 
 const HANDLER_DIRS: &[&str] = &[
     "/handlers/",
@@ -43,19 +43,20 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
     }
 
     let safe = strip_comments_for_regex(content, Language::Rust);
+
+    let safe_lines = LineIndex::new(&safe);
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
 
-    let attr_re = Regex::new(
-        r#"#\[(get|post|put|patch|delete|head|options)\s*\(\s*['"]([^'"]+)['"][^\]]*\)\]"#,
-    )
-    .expect("rust attr route");
+    let attr_re = static_regex!(
+        r#"#\[(get|post|put|patch|delete|head|options)\s*\(\s*['"]([^'"]+)['"][^\]]*\)\]"#
+    );
 
     for cap in attr_re.captures_iter(&safe) {
         let method = cap.get(1).map(|m| m.as_str()).unwrap_or("get");
         let route_path = cap.get(2).map(|m| m.as_str()).unwrap_or("");
         let match_start = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let line = safe[..match_start].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(match_start);
         let upper = method.to_uppercase();
         push_route(
             &mut out,
@@ -80,7 +81,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         }
     }
 
-    let route_open = Regex::new(r"\.route\s*\(").expect("axum route open");
+    let route_open = static_regex!(r"\.route\s*\(");
     for m in route_open.find_iter(&safe) {
         let open_idx = m.end() - 1;
         let close_idx = find_matching_paren(&safe, open_idx);
@@ -93,7 +94,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         let path_match = path_re.captures(args);
         if let Some(pm) = path_match {
             let route_path = pm.get(1).map(|p| p.as_str()).unwrap_or("");
-            let line = safe[..m.start()].matches('\n').count() as i32 + 1;
+            let line = safe_lines.line_of(m.start());
             let prefix_len = pm.get(0).map(|p| p.as_str()).unwrap_or("").len();
             let method_body = &args[prefix_len..];
             let mh_re = axum_method_re();
@@ -118,11 +119,11 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         }
     }
 
-    let resource_re = Regex::new(r#"web::resource\s*\(\s*"([^"]+)"\s*\)"#).expect("actix resource");
+    let resource_re = static_regex!(r#"web::resource\s*\(\s*"([^"]+)"\s*\)"#);
     for cap in resource_re.captures_iter(&safe) {
         let route_path = cap.get(1).map(|m| m.as_str()).unwrap_or("");
         let match_start = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let start_line = safe[..match_start].matches('\n').count() as i32 + 1;
+        let start_line = safe_lines.line_of(match_start);
         let after = match_start + cap.get(0).map(|m| m.len()).unwrap_or(0);
         let next_res = safe[after..].find("web::resource");
         let end = if let Some(n) = next_res {
@@ -163,15 +164,14 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
             }
         }
     }
-    let app_route = Regex::new(
-        r#"\.route\s*\(\s*"([^"]+)"\s*,\s*web::(get|post|put|patch|delete|head)\s*\(\s*\)\s*\.to\s*\(\s*([A-Za-z_][\w:]*)"#,
-    )
-    .expect("actix app route");
+    let app_route = static_regex!(
+        r#"\.route\s*\(\s*"([^"]+)"\s*,\s*web::(get|post|put|patch|delete|head)\s*\(\s*\)\s*\.to\s*\(\s*([A-Za-z_][\w:]*)"#
+    );
     for cap in app_route.captures_iter(&safe) {
         let route_path = cap.get(1).map(|m| m.as_str()).unwrap_or("");
         let method = cap.get(2).map(|m| m.as_str()).unwrap_or("ANY");
         let handler_expr = cap.get(3).map(|m| m.as_str()).unwrap_or("");
-        let line = safe[..cap.get(0).unwrap().start()].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(cap.get(0).unwrap().start());
         let handler = handler_expr.split("::").last().unwrap_or(handler_expr);
         if handler.is_empty() {
             continue;
@@ -204,7 +204,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
                 continue;
             }
             let at = lit_start + cap.get(0).map(|m| m.start()).unwrap_or(0);
-            let line = safe[..at].matches('\n').count() as i32 + 1;
+            let line = safe_lines.line_of(at);
             push_table(&mut out, file_path, table, line, now);
         }
     }
@@ -242,11 +242,7 @@ fn sql_statement_re() -> &'static Regex {
 /// The table after `FROM`, `INTO`, `JOIN` or `UPDATE`; an `UPDATE OR <action>`
 /// conflict clause is skipped so the action word is not taken as the table.
 fn sql_table_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:FROM|INTO|UPDATE(?:\s+OR\s+[a-z]+)?|JOIN)\s+([a-z_][a-z0-9_]*)\b")
-            .expect("sql table")
-    })
+    static_regex!(r"(?i)\b(?:FROM|INTO|UPDATE(?:\s+OR\s+[a-z]+)?|JOIN)\s+([a-z_][a-z0-9_]*)\b")
 }
 
 /// The string literals of Rust source as (byte offset of the text, text).
@@ -549,38 +545,29 @@ fn is_pascal_case(name: &str) -> bool {
 }
 
 fn fn_after_attr_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"\n\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)").expect("fn after attr")
-    })
+    static_regex!(r"\n\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)")
 }
 
 fn route_path_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"^\s*"([^"]+)"\s*,"#).expect("route path"))
+    RE.get_or_init(|| regex::Regex::new(r#"^\s*"([^"]+)"\s*,"#).expect("valid static regex"))
 }
 
 fn axum_method_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"\b(get|post|put|patch|delete|head|options|trace)\s*\(\s*([A-Za-z_][\w:]*)")
-            .expect("axum method handler")
-    })
+    static_regex!(r"\b(get|post|put|patch|delete|head|options|trace)\s*\(\s*([A-Za-z_][\w:]*)")
 }
 
 fn actix_method_to_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r#"web::(get|post|put|patch|delete|head)\s*\(\s*\)\s*\.to\s*\(\s*([A-Za-z_][\w:]*)"#,
-        )
-        .expect("actix method to")
-    })
+    static_regex!(
+        r#"web::(get|post|put|patch|delete|head)\s*\(\s*\)\s*\.to\s*\(\s*([A-Za-z_][\w:]*)"#
+    )
 }
 
 fn direct_to_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#"^\s*\.to\s*\(\s*([A-Za-z_][\w:]*)"#).expect("direct to"))
+    RE.get_or_init(|| {
+        regex::Regex::new(r#"^\s*\.to\s*\(\s*([A-Za-z_][\w:]*)"#).expect("valid static regex")
+    })
 }
 
 #[cfg(test)]

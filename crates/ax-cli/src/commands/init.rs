@@ -4,14 +4,14 @@ use owo_colors::OwoColorize;
 
 use ax_context::directory::is_initialized;
 use ax_extraction::orchestrator::IndexOptions;
-use ax_sync::git_hooks::install_git_sync_hooks;
+use ax_sync::git_hooks::{install_git_sync_hooks, HookInstall};
 
 use crate::commands::{check_unsafe_root, resolve_target_dir};
 use crate::installer::{run_installer, InstallOptions};
 use crate::ui::install_log::tildify;
 use crate::ui::{
     dim, finish_progress_bar, format_duration_ms, index_progress_bar, index_progress_callback,
-    info_line, ok_line,
+    info_line, ok_line, warn_line,
 };
 
 pub async fn run(path: Option<String>, workspace: bool, all: bool) -> Result<(), String> {
@@ -375,7 +375,19 @@ async fn run_inner(
         }
     }
 
-    install_git_sync_hooks(&root).map_err(|e| e.to_string())?;
+    if let HookInstall::ManagedElsewhere(dir) =
+        install_git_sync_hooks(&root).map_err(|e| e.to_string())?
+    {
+        eprintln!(
+            "{}",
+            warn_line(format!(
+                "Git hooks are managed in {} (core.hooksPath); ax did not add its sync hooks. \
+                 Add `ax sync --quiet` to that tool's post-commit, post-merge and post-checkout hooks, \
+                 or run `ax sync --watch`.",
+                dir.display()
+            ))
+        );
+    }
     if let Ok(mut t) = ax_telemetry::telemetry().lock() {
         t.record_lifecycle(
             "index",

@@ -1,0 +1,33 @@
+# Stricter NetworkPolicy for the ax headless remote MCP server (ax-mcp), enterprise overlay:
+# ingress on 8080 only from the ingress controller's namespace; egress only to cluster DNS
+# (kube-system) and HTTPS (git clone). Narrow the 443 ipBlock to your git server's range
+# where you can. https://getax.wenneker.io/deploy/
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ax-mcp
+spec:
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443

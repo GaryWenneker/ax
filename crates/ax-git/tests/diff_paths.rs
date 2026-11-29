@@ -119,3 +119,23 @@ fn deleted_file_hunks_are_not_given_to_the_previous_file() {
         .iter()
         .all(|h| h.path != "src/z.rs" || h.new_lines == 0));
 }
+
+/// A base ref or file path that starts with `-` must never reach git as an
+/// option: `--output=<path>` would make git write the diff there.
+#[test]
+fn option_like_refs_and_paths_are_never_git_options() {
+    let r = repo("options");
+    write(&r.0, "a.txt", "one\n");
+    git(&r.0, &["add", "a.txt"]);
+    git(&r.0, &["commit", "-q", "-m", "one"]);
+    let target = r.0.join("written-by-git.txt");
+    let base = format!("--output={}", target.display());
+    assert!(ax_git::diff_vs_base(&r.0, &base).is_err());
+    assert!(!target.exists(), "git took the base ref as --output");
+
+    let contents = r.0.join("secret.txt");
+    std::fs::write(&contents, "alice\n").unwrap();
+    let lines =
+        ax_git::blame_authors(&r.0, &format!("--contents={}", contents.display()), 1, 1).unwrap();
+    assert!(lines.is_empty(), "blame read another file: {lines:?}");
+}

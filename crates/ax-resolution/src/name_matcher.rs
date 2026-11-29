@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use lru::LruCache;
 
 use ax_db::queries::QueryBuilder;
-use ax_types::{EdgeKind, Node, ReferenceKind};
+use ax_types::{EdgeKind, Node, NodeKind, ReferenceKind};
 
 use crate::types::{ResolvedBy, ResolvedRef, UnresolvedRef};
 
@@ -26,6 +26,12 @@ impl NameMatcher {
         }
     }
 
+    /// The global name fallback. Only nodes whose kind fits the reference
+    /// count; the same file wins, then the candidates whose directory shares
+    /// the most leading segments with the referencing file. One survivor is
+    /// an exact match. Several are a guess: the edge is marked ambiguous
+    /// (`Fuzzy`, confidence `1 / n`), and above
+    /// [`MAX_FUZZY_CANDIDATES`] the reference stays unresolved.
     pub async fn resolve_ref(
         &mut self,
         queries: &QueryBuilder,
@@ -34,27 +40,37 @@ impl NameMatcher {
         let nodes = self
             .cached_nodes_by_name(queries, &ref_.reference_name)
             .await;
-        if nodes.is_empty() {
+        let mut candidates: Vec<Node> = nodes
+            .into_iter()
+            .filter(|n| kind_fits_reference(n.kind, ref_.reference_kind))
+            .collect();
+        if candidates.is_empty() {
             return None;
         }
-
-        let candidates = if !ref_.file_path.is_empty() {
-            let in_file: Vec<Node> = nodes
-                .into_iter()
-                .filter(|n| n.file_path == ref_.file_path)
-                .collect();
-            if !in_file.is_empty() {
-                in_file
-            } else {
-                self.cached_nodes_by_name(queries, &ref_.reference_name)
-                    .await
-            }
-        } else {
-            nodes
-        };
-
-        self.commit_resolution(ref_, &candidates[0], ResolvedBy::ExactMatch)
-            .await
+        // Database order is not meaningful; keep the pick reproducible.
+        candidates.sort_by(|a, b| {
+            (a.file_path.as_str(), a.start_line, a.id.as_str()).cmp(&(
+                b.file_path.as_str(),
+                b.start_line,
+                b.id.as_str(),
+            ))
+        });
+        let nearest = nearest_candidates(candidates, &ref_.file_path);
+        let target = nearest.first()?.clone();
+        if nearest.len() == 1 {
+            return self
+                .commit_resolution(ref_, &target, ResolvedBy::ExactMatch)
+                .await;
+        }
+        if nearest.len() > MAX_FUZZY_CANDIDATES {
+            return None;
+        }
+        Some(ResolvedRef {
+            original: ref_.clone(),
+            target_node_id: target.id,
+            confidence: 1.0 / nearest.len() as f64,
+            resolved_by: ResolvedBy::Fuzzy,
+        })
     }
 
     async fn cached_nodes_by_name(&mut self, queries: &QueryBuilder, name: &str) -> Vec<Node> {
@@ -248,6 +264,85 @@ impl NameMatcher {
             resolved_by,
         })
     }
+}
+
+/// Above this many equally near candidates a name match is a coin toss, so
+/// the reference is left unresolved instead of guessed.
+pub const MAX_FUZZY_CANDIDATES: usize = 8;
+
+/// Whether a node of `kind` can be the target of a reference of `reference`.
+fn kind_fits_reference(kind: NodeKind, reference: ReferenceKind) -> bool {
+    use NodeKind as K;
+    let type_like = matches!(
+        kind,
+        K::Class | K::Struct | K::Interface | K::Trait | K::Protocol
+    );
+    match reference {
+        // A call may go through a variable that holds a closure.
+        ReferenceKind::Calls | ReferenceKind::FunctionRef => matches!(
+            kind,
+            K::Function
+                | K::Method
+                | K::Class
+                | K::Struct
+                | K::Component
+                | K::Variable
+                | K::Constant
+        ),
+        ReferenceKind::Instantiates => matches!(kind, K::Class | K::Struct | K::Component),
+        ReferenceKind::Extends | ReferenceKind::Implements => type_like,
+        ReferenceKind::TypeOf | ReferenceKind::Returns => {
+            type_like || matches!(kind, K::Enum | K::TypeAlias)
+        }
+        ReferenceKind::Decorates | ReferenceKind::Overrides => {
+            matches!(kind, K::Function | K::Method | K::Class)
+        }
+        ReferenceKind::Imports
+        | ReferenceKind::References
+        | ReferenceKind::Contains
+        | ReferenceKind::Exports => !matches!(
+            kind,
+            K::File | K::Doc | K::Route | K::Import | K::Export | K::Parameter | K::Table
+        ),
+    }
+}
+
+/// The candidates closest to `from_file`: the ones in that file, else the
+/// ones whose directory shares the most leading segments with it.
+fn nearest_candidates(candidates: Vec<Node>, from_file: &str) -> Vec<Node> {
+    if from_file.is_empty() {
+        return candidates;
+    }
+    let same_file: Vec<Node> = candidates
+        .iter()
+        .filter(|n| n.file_path == from_file)
+        .cloned()
+        .collect();
+    if !same_file.is_empty() {
+        return same_file;
+    }
+    let from_dirs = dir_segments(from_file);
+    let shared = |n: &Node| {
+        dir_segments(&n.file_path)
+            .iter()
+            .zip(&from_dirs)
+            .take_while(|(a, b)| a == b)
+            .count()
+    };
+    let best = candidates.iter().map(shared).max().unwrap_or(0);
+    if best == 0 {
+        return candidates;
+    }
+    candidates
+        .into_iter()
+        .filter(|n| shared(n) == best)
+        .collect()
+}
+
+fn dir_segments(path: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    parts.pop();
+    parts
 }
 
 pub(crate) fn reference_kind_to_edge(kind: ReferenceKind) -> EdgeKind {

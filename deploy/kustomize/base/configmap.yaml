@@ -1,0 +1,23 @@
+# Settings for the ax headless remote MCP server (ax-mcp) that are not secret.
+# AX_REPO_URL and AX_API_KEY come from the Secret "ax-mcp", which you create yourself.
+# https://getax.wenneker.io/deploy/
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ax-mcp-config
+  labels:
+    app.kubernetes.io/name: ax-mcp
+    app.kubernetes.io/part-of: ax
+data:
+  # Public HTTPS origin of the ingress (no path). Agents connect to
+  # <AX_PUBLIC_URL>/projects/<AX_PROJECT_ID>/mcp. Must start with https://.
+  AX_PUBLIC_URL: "https://ax.example.com"
+  # Project ID in the MCP URL.
+  AX_PROJECT_ID: "project"
+  # "1" lets the key write memories and policy; "0" keeps it read-only.
+  AX_API_KEY_WRITE: "0"
+  # Branch or tag to check out; empty means the default branch.
+  AX_REPO_REF: ""
+  # Checkout, index and user state live on the volume mounted at /home/ax.
+  HOME: "/home/ax"
+  AX_WORKDIR: "/home/ax/project"

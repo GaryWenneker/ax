@@ -1,5 +1,5 @@
 use ax_utils::errors::{AxError, DatabaseError};
-use sqlx::SqlitePool;
+use sqlx::{Connection, SqlitePool};
 
 pub struct GraphNodeVersion {
     pub node_key: String,
@@ -29,8 +29,52 @@ fn db_err(e: sqlx::Error) -> AxError {
     AxError::Database(DatabaseError::new(e.to_string()))
 }
 
+/// Record one node version. The version number is allocated, the previous
+/// version closed and the new one inserted in one `BEGIN IMMEDIATE`
+/// transaction, so concurrent writers never pick the same number and a
+/// failure never leaves a closed version without a successor.
 pub async fn record_node_version(
     pool: &SqlitePool,
+    version: &GraphNodeVersion,
+) -> Result<bool, AxError> {
+    Ok(record_node_versions(pool, std::slice::from_ref(version)).await? == 1)
+}
+
+/// Record many node versions in one transaction (one commit, not three or
+/// four per version). Returns how many were written.
+pub async fn record_node_versions(
+    pool: &SqlitePool,
+    versions: &[GraphNodeVersion],
+) -> Result<usize, AxError> {
+    if versions.is_empty() {
+        return Ok(0);
+    }
+    let mut conn = pool.acquire().await.map_err(db_err)?;
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+    let mut written = 0;
+    for version in versions {
+        if record_node_version_in(&mut tx, version).await? {
+            written += 1;
+        }
+    }
+    tx.commit().await.map_err(db_err)?;
+    Ok(written)
+}
+
+/// Record one edge version; see [`record_node_version`].
+pub async fn record_edge_version(
+    pool: &SqlitePool,
+    version: &GraphEdgeVersion,
+) -> Result<bool, AxError> {
+    let mut conn = pool.acquire().await.map_err(db_err)?;
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+    let written = record_edge_version_in(&mut tx, version).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(written)
+}
+
+async fn record_node_version_in(
+    conn: &mut sqlx::SqliteConnection,
     version: &GraphNodeVersion,
 ) -> Result<bool, AxError> {
     let node_key = version.node_key.trim();
@@ -41,14 +85,14 @@ pub async fn record_node_version(
     sqlx::query("INSERT OR IGNORE INTO graph_body_blobs (body_hash, body) VALUES (?, ?)")
         .bind(&body_hash)
         .bind(version.body.as_bytes())
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(db_err)?;
     let next: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(version), 0) + 1 FROM graph_node_versions WHERE node_key = ?",
     )
     .bind(node_key)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await
     .map_err(db_err)?;
     if next > 1 {
@@ -58,7 +102,7 @@ pub async fn record_node_version(
         .bind(version.valid_from)
         .bind(node_key)
         .bind(next - 1)
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(db_err)?;
     }
@@ -80,14 +124,14 @@ pub async fn record_node_version(
     .bind(&version.commit_id)
     .bind(&version.session_id)
     .bind(&version.turn_id)
-    .execute(pool)
+    .execute(&mut *conn)
     .await
     .map_err(db_err)?;
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn record_edge_version(
-    pool: &SqlitePool,
+async fn record_edge_version_in(
+    conn: &mut sqlx::SqliteConnection,
     version: &GraphEdgeVersion,
 ) -> Result<bool, AxError> {
     let source_key = version.source_key.trim();
@@ -103,7 +147,7 @@ pub async fn record_edge_version(
     .bind(source_key)
     .bind(target_key)
     .bind(kind)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await
     .map_err(db_err)?;
     if next > 1 {
@@ -116,7 +160,7 @@ pub async fn record_edge_version(
         .bind(target_key)
         .bind(kind)
         .bind(next - 1)
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(db_err)?;
     }
@@ -133,7 +177,7 @@ pub async fn record_edge_version(
     .bind(&version.commit_id)
     .bind(&version.session_id)
     .bind(&version.turn_id)
-    .execute(pool)
+    .execute(&mut *conn)
     .await
     .map_err(db_err)?;
     Ok(result.rows_affected() == 1)

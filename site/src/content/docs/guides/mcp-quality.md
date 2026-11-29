@@ -49,7 +49,7 @@ MCP brands those lines `[ax-mcp]`. CLI brands the same body with `[ax]` so prove
 
 Domain lines (`cli`, `policy`, `memory`) still appear for the same runs. A CLI-only session can therefore write all three directions after a single `ax explore` or `ax policy match`.
 
-If the log holds no inbound or outbound lines and only domain lines while you use the CLI, the build is older than **ax 8.4.4**. Older builds wrote domain/activity lines only. Install a current build: the headless build is upgraded by running its installer again (see [Headless Linux build](/guides/headless-linux/#install)).
+If the log holds no inbound or outbound lines and only domain lines while you use the CLI, the build is older than **ax 8.4.4**. Older builds wrote domain/activity lines only. Install a current build: headless ax is upgraded by running its installer again (see [Headless ax](/guides/headless-ax/#install)).
 
 ## Domain events
 

@@ -404,7 +404,9 @@ pub async fn delete_policy_item_from(
     source: &str,
 ) -> Result<bool> {
     let table = table_for(kind);
-    let mut tx = global.begin().await?;
+    // Reserve the writer before reading, as the upsert does: a deferred read
+    // transaction cannot upgrade once another writer has committed.
+    let mut tx = global.begin_with("BEGIN IMMEDIATE").await?;
     let current: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT payload FROM {table} WHERE project_id = ? AND item_id = ?"
     )))

@@ -1287,10 +1287,40 @@ async fn apply(
     Ok(())
 }
 
+/// How many repair backups `.ax/backups/db` keeps; each is a full copy of
+/// the database, so older ones are deleted after a new one is written.
+pub const KEPT_BACKUPS: usize = 5;
+
 async fn backup_database(path: &Path, backup_dir: &Path) -> Result<PathBuf, String> {
-    match vacuum_into(path, backup_dir).await {
-        Ok(dest) => Ok(dest),
-        Err(_) => copy_bytes(path, backup_dir),
+    let dest = match vacuum_into(path, backup_dir).await {
+        Ok(dest) => dest,
+        Err(_) => copy_bytes(path, backup_dir)?,
+    };
+    prune_backups(backup_dir, KEPT_BACKUPS);
+    Ok(dest)
+}
+
+/// Delete all but the newest `keep` backups (`ax-<nanos>-<seq>.db`) and
+/// their `-wal`, `-shm` and `.blake3` files. Other files are left alone.
+fn prune_backups(backup_dir: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(backup_dir) else {
+        return;
+    };
+    let mut backups: Vec<((u128, u64), PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let stem = name.strip_prefix("ax-")?.strip_suffix(".db")?;
+            let (nanos, seq) = stem.split_once('-')?;
+            Some(((nanos.parse().ok()?, seq.parse().ok()?), e.path()))
+        })
+        .collect();
+    backups.sort_by_key(|b| std::cmp::Reverse(b.0));
+    for (_, db) in backups.into_iter().skip(keep) {
+        for suffix in ["-wal", "-shm", ".blake3"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+        }
+        let _ = std::fs::remove_file(&db);
     }
 }
 
@@ -1345,9 +1375,13 @@ fn backup_destination(backup_dir: &Path) -> Result<PathBuf, String> {
     Ok(backup_dir.join(format!("ax-{nanos}-{seq}.db")))
 }
 
+/// Write `<dest>.blake3`, hashing the file as a stream so a multi-GB
+/// database is never held in memory.
 fn write_blake3(dest: &Path) -> Result<(), String> {
-    let bytes = std::fs::read(dest).map_err(|err| err.to_string())?;
-    let hash = blake3::hash(&bytes);
+    let mut file = std::fs::File::open(dest).map_err(|err| err.to_string())?;
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut file, &mut hasher).map_err(|err| err.to_string())?;
+    let hash = hasher.finalize();
     let sidecar = PathBuf::from(format!("{}.blake3", dest.display()));
     std::fs::write(&sidecar, hash.to_hex().as_bytes()).map_err(|err| err.to_string())
 }
@@ -1368,10 +1402,7 @@ fn copy_bytes(source: &Path, backup_dir: &Path) -> Result<PathBuf, String> {
             std::fs::copy(&from, &to).map_err(|err| err.to_string())?;
         }
     }
-    let bytes = std::fs::read(&dest).map_err(|err| err.to_string())?;
-    let hash = blake3::hash(&bytes);
-    let sidecar = PathBuf::from(format!("{}.blake3", dest.display()));
-    std::fs::write(&sidecar, hash.to_hex().as_bytes()).map_err(|err| err.to_string())?;
+    write_blake3(&dest)?;
     Ok(dest)
 }
 
@@ -1433,5 +1464,49 @@ mod tests {
             "integrity"
         ])));
         assert!(worth_checking_again(&findings(&["wal_uncheckpointed"])));
+    }
+
+    #[test]
+    fn only_the_newest_backups_are_kept_with_their_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 1..=8u64 {
+            let db = dir.path().join(format!("ax-{n}-0.db"));
+            std::fs::write(&db, b"x").unwrap();
+            std::fs::write(format!("{}.blake3", db.display()), b"h").unwrap();
+            std::fs::write(format!("{}-wal", db.display()), b"w").unwrap();
+        }
+        std::fs::write(dir.path().join("keep-me.txt"), b"other").unwrap();
+        prune_backups(dir.path(), 3);
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![
+                "ax-6-0.db",
+                "ax-6-0.db-wal",
+                "ax-6-0.db.blake3",
+                "ax-7-0.db",
+                "ax-7-0.db-wal",
+                "ax-7-0.db.blake3",
+                "ax-8-0.db",
+                "ax-8-0.db-wal",
+                "ax-8-0.db.blake3",
+                "keep-me.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_streamed_checksum_equals_the_whole_file_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ax-1-0.db");
+        let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&file, &bytes).unwrap();
+        write_blake3(&file).unwrap();
+        let sidecar = std::fs::read_to_string(format!("{}.blake3", file.display())).unwrap();
+        assert_eq!(sidecar, blake3::hash(&bytes).to_hex().to_string());
     }
 }

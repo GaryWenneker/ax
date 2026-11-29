@@ -1,6 +1,6 @@
 [package]
 name = "ax-utils"
-version = "10.1.2"
+version = "10.1.4"
 edition = "2021"
 
 [dependencies]
@@ -10,6 +10,7 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 fs2 = { workspace = true }
+blake3 = { workspace = true }
 dirs = { workspace = true }
 tempfile = "3"
 

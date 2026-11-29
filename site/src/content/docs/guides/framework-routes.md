@@ -29,4 +29,4 @@ Route resolution is automatic — there's nothing to configure. If a framework f
 
 Query them with `ax callers <handler>` or `ax explore`, or look a handler up on the **Nodes** page of [ax-admin](/guides/remote-admin/).
 
-The default headless build links only the core grammars. Files in C#, Swift and Scala get no symbols there, so ASP.NET and Vapor routes need a build with every language. See [Headless Linux build — Languages](/guides/headless-linux/#languages).
+Headless ax links by default only the core grammars. Files in C#, Swift and Scala get no symbols there, so ASP.NET and Vapor routes need a build with every language. See [Headless ax — Languages](/guides/headless-ax/#languages).

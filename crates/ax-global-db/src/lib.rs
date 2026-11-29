@@ -253,6 +253,49 @@ mod tests {
         assert!(msg.contains("ax.db"), "{msg}");
     }
 
+    /// With more projects than `limit`, the per-project share rounds up to
+    /// one node and the slice used to grow past `limit`.
+    #[tokio::test]
+    async fn g6b_graph_slice_never_exceeds_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let global = dir.path().join("global.db");
+        let g = open_and_init(&global).await.unwrap();
+        for name in ["a", "b", "c", "d", "e"] {
+            let project = dir.path().join(name);
+            std::fs::create_dir_all(&project).unwrap();
+            let p = project_pool(&project).await;
+            for i in 0..3 {
+                sqlx::query(
+                    "INSERT INTO nodes (id, kind, name, qualified_name, file_path, language, start_line, end_line, start_column, end_column, updated_at)
+                     VALUES (?, 'function', 'Foo', 'Foo', 'src/x.rs', 'rust', 1, 2, 0, 1, 0)",
+                )
+                .bind(format!("n{i}"))
+                .execute(&p)
+                .await
+                .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO files (path, content_hash, language, size, modified_at, indexed_at)
+                 VALUES ('src/x.rs', ?, 'rust', 10, 0, 0)",
+            )
+            .bind(name)
+            .execute(&p)
+            .await
+            .unwrap();
+            p.close().await;
+            sync::sync_project(&g, &project).await.unwrap();
+        }
+        let slice = graph::graph_slice(&g, 3, &dir.path().join("a"))
+            .await
+            .unwrap();
+        assert_eq!(slice.nodes.len(), 3, "{:?}", slice.nodes.len());
+        assert!(slice.truncated);
+        let full = graph::graph_slice(&g, 100, &dir.path().join("a"))
+            .await
+            .unwrap();
+        assert_eq!(full.nodes.len(), 15);
+    }
+
     #[tokio::test]
     async fn g6_graph_slice_marks_selected_and_shared() {
         let dir = tempfile::tempdir().unwrap();

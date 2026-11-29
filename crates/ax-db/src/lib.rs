@@ -3,6 +3,7 @@
 pub mod builds;
 pub mod graph_history;
 pub mod hook_turns;
+pub mod index_state;
 pub mod integrity;
 pub mod migrations;
 pub mod queries;
@@ -123,25 +124,24 @@ pub const WAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 /// writer are active, SQLite falls back to a PASSIVE checkpoint instead of
 /// waiting for them, so MCP readers are never stalled. A plain TRUNCATE would
 /// wait up to the full busy timeout.
+///
+/// The connection is detached from the pool and closed afterwards, so a
+/// cancelled or failed call can never hand a connection with a zero busy
+/// timeout back to the pool (`after_connect` does not run again on reuse).
 pub async fn checkpoint_truncate_nowait(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    let mut conn = pool.acquire().await?;
+    use sqlx::Connection;
+    let mut conn = pool.acquire().await?.detach();
     sqlx::query("PRAGMA busy_timeout = 0")
-        .execute(&mut *conn)
+        .execute(&mut conn)
         .await?;
     let checkpoint = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-        .execute(&mut *conn)
+        .execute(&mut conn)
         .await;
-    // Safe: the only interpolated value is an integer from `busy_timeout()`.
-    let restore = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "PRAGMA busy_timeout = {}",
-        busy_timeout().as_millis()
-    )))
-    .execute(&mut *conn)
-    .await;
+    let _ = conn.close().await;
     match checkpoint {
-        Ok(_) => restore.map(|_| ()),
         // Busy only means the checkpoint stopped early (PASSIVE result).
-        Err(e) if is_sqlite_busy(&e) => restore.map(|_| ()),
+        Ok(_) => Ok(()),
+        Err(e) if is_sqlite_busy(&e) => Ok(()),
         Err(e) => Err(e),
     }
 }

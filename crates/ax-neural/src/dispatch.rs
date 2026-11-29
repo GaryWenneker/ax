@@ -373,13 +373,12 @@ pub async fn handle(
             let Some(pool) = pool else {
                 return Err("no database".into());
             };
-            // The gate reads the evidence registered with the model. A caller
-            // claim that it beats the baseline is refused rather than ignored,
-            // so nobody relies on a check that does not exist.
+            // ax measures the installed model itself. The removed caller
+            // claims are refused rather than ignored, so nobody relies on them.
             for claim in ["beatsBaseline", "regressionsClear"] {
-                if args.get(claim).and_then(|v| v.as_bool()) == Some(true) {
+                if args.get(claim).is_some() {
                     return Err(format!(
-                        "{claim} is not accepted: promotion checks the bake-off evidence registered with the model (metrics.bakeoff.families)"
+                        "{claim} is not accepted: ax measures the installed ONNX model itself during promote"
                     ));
                 }
             }
@@ -865,21 +864,65 @@ mod tests {
         assert!(graph > 0, "graph ran on the runtime thread");
         let bakeoff = ticks_while(dir.path(), "embed_bakeoff", json!({})).await;
         assert!(bakeoff > 0, "embed bake-off ran on the runtime thread");
+    }
+
+    /// Promote measures the installed ONNX model through the embed bake-off.
+    /// The registered checksum is not the file's, so the promote is refused
+    /// after the measurement, with the checksum the measurement read. Without
+    /// an installed model nothing is measured, so the test skips.
+    #[cfg(feature = "neural-ort")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn promote_measures_the_installed_model_off_the_runtime_thread() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let Ok((path, tokenizer)) = crate::onnx_embed::model_paths() else {
+            eprintln!("skip: no home directory");
+            return;
+        };
+        if !path.is_file() || !tokenizer.is_file() {
+            eprintln!("skip: model not present at {}", path.display());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
         let database = open(dir.path()).await;
         let pool = database.pool();
-        let evidence: Value = serde_json::from_str(crate::learning::PASSING_EVIDENCE).unwrap();
-        let model = json!({ "modelId": "x", "version": "1", "checksum": "c", "metrics": evidence });
+        let model = json!({
+            "modelId": crate::learning::MEASURABLE_MODEL_ID,
+            "version": "1",
+            "checksum": "blake3:not-the-installed-file"
+        });
         handle(dir.path(), "register", &model, Some(pool))
             .await
             .unwrap();
-        let args = json!({ "modelId": "x", "version": "1", "explicit": true });
-        crate::bakeoff::SCORED_ON_THIS_THREAD.with(|count| count.set(0));
-        let promote = ticks_while_on(dir.path(), "promote", args, Some(pool)).await;
-        assert!(promote > 0, "promote held the runtime thread");
-        let scored_here = crate::bakeoff::SCORED_ON_THIS_THREAD.with(|count| count.get());
+        crate::embed_bakeoff::RAN_ON_THIS_THREAD.with(|count| count.set(0));
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let counter = ticks.clone();
+        let ticker = tokio::spawn(async move {
+            loop {
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+            }
+        });
+        let args = json!({
+            "modelId": crate::learning::MEASURABLE_MODEL_ID,
+            "version": "1",
+            "explicit": true
+        });
+        let result = handle(dir.path(), "promote", &args, Some(pool)).await;
+        let seen = ticks.load(Ordering::SeqCst);
+        ticker.abort();
+        // This refusal comes from comparing the measured file's checksum, so
+        // the measurement (and its bake-off) ran.
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("registered with blake3:not-the-installed-file"),
+            "{error}"
+        );
+        assert!(seen > 0, "promote held the runtime thread");
         assert_eq!(
-            scored_here, 0,
-            "promotion scored the baseline on the runtime thread"
+            crate::embed_bakeoff::RAN_ON_THIS_THREAD.with(|count| count.get()),
+            0,
+            "promote ran the bake-off on the runtime thread"
         );
     }
 
@@ -983,10 +1026,10 @@ mod tests {
             dataset_version: "ds",
             checksum: "abc",
             platforms: "macos-arm64",
-            metrics_json: crate::learning::PASSING_EVIDENCE,
+            metrics_json: "{}",
         };
         register(pool, &model).await.unwrap();
-        crate::store::promote(pool, &project, "candidate", "1", true)
+        crate::store::promote_admitted(pool, &project, "candidate", "1")
             .await
             .unwrap();
 
@@ -1010,7 +1053,7 @@ mod tests {
         );
         assert_eq!(
             status["promotedModels"],
-            json!([{ "modelId": "candidate", "version": "1", "checksum": "abc" }])
+            json!([{ "modelId": "candidate", "version": "1", "checksum": "abc", "measured": true }])
         );
     }
 
@@ -1080,13 +1123,14 @@ mod tests {
         let value = handle(dir.path(), "benchmark", &json!({}), Some(database.pool()))
             .await
             .unwrap();
-        if crate::runtime_built() {
-            assert_eq!(value["winner"], crate::lexical::CHALLENGER_ID);
-            assert_eq!(value["challengerAdmitted"], true);
-        } else {
-            assert_eq!(value["winner"], "hash-v1");
-            assert_eq!(value["challengerAdmitted"], false);
-        }
+        // The challenger is admitted only on the held-out paraphrase set,
+        // where it does not beat hash-v1, so hash-v1 wins in every build.
+        assert_eq!(value["winner"], "hash-v1");
+        assert_eq!(value["challengerAdmitted"], false);
+        assert_eq!(
+            value["challengerAdmitted"],
+            crate::bakeoff::challenger_admitted()
+        );
         assert_eq!(value["database"], "temporary");
         assert_eq!(value["openedLiveDatabase"], false);
         assert_eq!(value["families"]["named_trigger"]["hits"], 1);
@@ -1433,40 +1477,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn promote_reads_the_registered_evidence_and_refuses_caller_claims() {
+    async fn promote_refuses_a_model_ax_cannot_measure_and_the_removed_claims() {
         let dir = tempfile::tempdir().unwrap();
         let database = open(dir.path()).await;
         let pool = database.pool();
-        let register = |version: &str, metrics: Value| json!({ "modelId": "x", "version": version, "checksum": "c", "metrics": metrics });
-        handle(
-            dir.path(),
-            "register",
-            &register("1", json!({})),
-            Some(pool),
-        )
-        .await
-        .unwrap();
-        let evidence: Value = serde_json::from_str(crate::learning::PASSING_EVIDENCE).unwrap();
-        handle(dir.path(), "register", &register("2", evidence), Some(pool))
+        let claimed = json!({ "bakeoff": { "families": {
+            "named_trigger": { "scored": 1, "hits": 1 },
+            "paraphrase": { "scored": 1, "hits": 1 },
+            "abstention": { "scored": 1, "hits": 1 },
+            "delivery_budget": { "scored": 1, "hits": 1 }
+        } } });
+        let model =
+            json!({ "modelId": "x", "version": "1", "checksum": "anything", "metrics": claimed });
+        handle(dir.path(), "register", &model, Some(pool))
             .await
             .unwrap();
-        let promote = |version: &str, extra: Value| {
-            let mut args = json!({ "modelId": "x", "version": version, "explicit": true });
+        let promote = |model_id: &str, extra: Value| {
+            let mut args = json!({ "modelId": model_id, "version": "1", "explicit": true });
             args.as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             args
         };
-        let bare = handle(dir.path(), "promote", &promote("1", json!({})), Some(pool)).await;
-        assert!(bare.unwrap_err().contains("no bake-off evidence"));
-        let claimed = json!({ "beatsBaseline": true, "regressionsClear": true });
-        let claim = handle(dir.path(), "promote", &promote("1", claimed), Some(pool)).await;
-        assert!(claim.unwrap_err().contains("beatsBaseline is not accepted"));
-        let unset = json!({ "beatsBaseline": false, "regressionsClear": false });
-        let done = handle(dir.path(), "promote", &promote("2", unset), Some(pool))
+        let error = handle(dir.path(), "promote", &promote("x", json!({})), Some(pool))
+            .await
+            .unwrap_err();
+        assert!(error.contains("cannot be run by ax"), "{error}");
+        for claim in [
+            json!({ "beatsBaseline": true }),
+            json!({ "regressionsClear": false }),
+        ] {
+            let error = handle(
+                dir.path(),
+                "promote",
+                &promote("x", claim.clone()),
+                Some(pool),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("is not accepted"), "{claim}: {error}");
+        }
+        let installed = promote(crate::learning::MEASURABLE_MODEL_ID, json!({}));
+        let error = handle(dir.path(), "promote", &installed, Some(pool))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "model version is not registered");
+        let status = handle(dir.path(), "status", &json!({}), Some(pool))
             .await
             .unwrap();
-        assert_eq!(done["promoted"], true);
+        assert_eq!(status["promotedModels"], json!([]));
     }
 
     #[tokio::test]
@@ -1794,9 +1853,7 @@ mod tests {
     }
 
     fn evidence_with_precision() -> Value {
-        let mut metrics: Value = serde_json::from_str(crate::learning::PASSING_EVIDENCE).unwrap();
-        metrics["precision"] = json!(0.8);
-        metrics
+        json!({ "precision": 0.8 })
     }
 
     fn promote_args(version: &str) -> Value {
@@ -1897,12 +1954,20 @@ mod tests {
         )
         .await;
         assert!(unasked.is_err(), "promotion without explicit must fail");
+        let unmeasurable = handle(root, "promote", &promote_args("1"), Some(pool))
+            .await
+            .unwrap_err();
+        assert!(
+            unmeasurable.contains("cannot be run by ax"),
+            "{unmeasurable}"
+        );
 
+        // Activation and rollback do not depend on the model id: promote as if
+        // ax had measured and admitted each registered file.
         for version in ["1", "2"] {
-            let value = handle(root, "promote", &promote_args(version), Some(pool))
+            crate::store::promote_admitted(pool, &project_id(root), "candidate", version)
                 .await
                 .unwrap();
-            assert_eq!(value, json!({ "promoted": true }));
         }
         let model = json!({ "modelId": "candidate" });
         let status = handle(root, "model_status", &model, Some(pool))

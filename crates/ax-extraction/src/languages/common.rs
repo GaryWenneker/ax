@@ -1,8 +1,5 @@
 //! Shared extraction helpers.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-
 use ax_types::{Edge, EdgeKind, ExtractionResult, Language, Node, NodeKind, Provenance};
 use tree_sitter::{Node as TsNode, Tree};
 
@@ -13,11 +10,9 @@ pub struct SymbolSpan {
     pub end_line: i32,
 }
 
+/// The persisted id of a node; see [`ax_utils::stable_node_id`].
 pub fn make_node_id(file_path: &str, qualified_name: &str) -> String {
-    let mut hasher = DefaultHasher::new();
-    file_path.hash(&mut hasher);
-    qualified_name.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    ax_utils::stable_node_id(file_path, qualified_name)
 }
 
 pub fn file_node_id(file_path: &str) -> String {
@@ -442,6 +437,22 @@ mod tests {
         assert_eq!(
             docs,
             vec![("a".into(), None), ("b".into(), Some("b docs".into()))]
+        );
+    }
+}
+
+#[cfg(test)]
+mod node_id_tests {
+    /// Extraction and framework passes share one fixed id function.
+    #[test]
+    fn node_ids_come_from_the_pinned_hash() {
+        assert_eq!(
+            super::make_node_id("src/a.rs", "src/a.rs::f"),
+            "884313ef7658bdc9"
+        );
+        assert_eq!(
+            super::make_node_id("src/a.rs", "src/a.rs::f"),
+            ax_utils::stable_node_id("src/a.rs", "src/a.rs::f")
         );
     }
 }

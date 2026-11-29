@@ -2,7 +2,6 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::paths::{device_flow_path, ensure_auth_dir, microsoft_auth_path};
@@ -163,7 +162,7 @@ pub fn clear_tokens() -> Result<(), String> {
 pub async fn start_device_flow() -> Result<DeviceFlowStart, String> {
     ensure_auth_dir()?;
     let client_id = ms_client_id()?;
-    let client = Client::new();
+    let client = crate::providers::http_client();
     let resp: DeviceCodeResponse = client
         .post(DEVICE_CODE_URL)
         .form(&[("client_id", client_id.as_str()), ("scope", GRAPH_SCOPE)])
@@ -204,7 +203,7 @@ pub async fn poll_device_flow_once() -> Result<Option<MicrosoftTokenStore>, Stri
         serde_json::from_str(&content).map_err(|e| e.to_string())?
     };
     let client_id = ms_client_id()?;
-    let client = Client::new();
+    let client = crate::providers::http_client();
     let resp: TokenResponse = client
         .post(TOKEN_URL)
         .form(&[
@@ -259,7 +258,7 @@ pub async fn get_access_token() -> Result<String, String> {
 
 async fn refresh_tokens(refresh_token: &str) -> Result<MicrosoftTokenStore, String> {
     let client_id = ms_client_id()?;
-    let client = Client::new();
+    let client = crate::providers::http_client();
     let resp: TokenResponse = client
         .post(TOKEN_URL)
         .form(&[
@@ -293,7 +292,7 @@ async fn refresh_tokens(refresh_token: &str) -> Result<MicrosoftTokenStore, Stri
 }
 
 async fn fetch_profile(access_token: &str) -> Result<String, String> {
-    let client = Client::new();
+    let client = crate::providers::http_client();
     #[derive(Deserialize)]
     struct Profile {
         #[serde(rename = "displayName")]

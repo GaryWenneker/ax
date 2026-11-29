@@ -1,0 +1,4 @@
+# Podman Quadlet: the volume for the checkout, the index and user state of ax-mcp.container.
+# Keep it on a local disk: SQLite's WAL is not safe on a network filesystem.
+[Volume]
+VolumeName=ax-data

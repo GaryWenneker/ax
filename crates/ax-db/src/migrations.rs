@@ -4,7 +4,7 @@ use sqlx::{Connection, SqlitePool};
 
 use ax_utils::errors::{AxError, DatabaseError};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 46;
+pub const CURRENT_SCHEMA_VERSION: i32 = 47;
 
 struct Migration {
     version: i32,
@@ -685,6 +685,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 46,
         description: "Neural rank totals per project: preflights, duplicate tokens, ranking time",
         sql: include_str!("../../ax-neural/schema_rank.sql"),
+    },
+    Migration {
+        version: 47,
+        description: "Index generation: one counter bumped by every write to files",
+        sql: include_str!("index_state.sql"),
     },
 ];
 

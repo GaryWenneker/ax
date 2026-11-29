@@ -1,0 +1,13 @@
+{
+  "name": "ax-deploy-tools",
+  "private": true,
+  "description": "Checks for the ax deployment registry and templates (deploy/README.md).",
+  "type": "module",
+  "scripts": {
+    "check": "node scripts/check-registry.mjs",
+    "check:online": "node scripts/check-registry.mjs --online"
+  },
+  "devDependencies": {
+    "ajv": "8.17.1"
+  }
+}
