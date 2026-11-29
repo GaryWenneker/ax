@@ -1,0 +1,49 @@
+# AX Intelligence: where the work stands
+
+Updated 2026-11-29, commit `f99d6595` on `feat/ax-intelligence` (worktree `/Users/gary/io/ax-wt/intelligence`). Nothing is pushed. A new session reads this file, then SPEC.md and the plan it continues.
+
+## Standing instructions from the owner
+
+- Build everything through to the end; no approval stops for plans, spec decisions or local builds of this work; one test by the owner at the end (SPEC.md R5).
+- Skip ax tooling: no `ax_*` tool and no `ax` command; spec and plans are files (D1).
+- Work only in the worktree; the main tree at `/Users/gary/io/ax` has other uncommitted work and gets only a synced copy of `docs/specs/ax-intelligence/`.
+- Leave the deleted `.agents/skills/old-coder*` folders of the main tree alone.
+- Old ax (`crates/ax-web`, `crates/ax-desktop-client`, `web`/`desktop`-gated code) is never written.
+
+## Built and tested (crate `crates/ax-intelligence`, 139 tests, clippy clean)
+
+| Module | Plan | What it does |
+|---|---|---|
+| `contract`, `error` | 02 | Versioned contracts, stable error codes |
+| `config` | 02 | `"intelligence"` key, levels, project may only restrict |
+| `provider::mock`, `runtime` | 02 | Deterministic mock, deadline and cancel |
+| `storage`, `cache` | 08 | Schema versions with down scripts, result cache |
+| `credentials` | 04 | References, secret store, masked secret |
+| `budget` | 07 | Estimate, atomic reservation, reconcile, recovery, export, simulation |
+| `privacy`, `endpoint`, `policy` | 05 | Classification, secrets, PII, fencing, SSRF checks, gate, response validation |
+| `router` | 06 | Selection per profile, breaker, backoff |
+| `engine` | 05, 06, 07 | One request end to end with audit |
+| `provider::http`, `dialect`, `remote` | 03 | Transport and six provider dialects |
+| `dispatch` | 22 | Action table for CLI, MCP and REST |
+
+Run: `CARGO_TARGET_DIR=target-intelligence cargo test -p ax-intelligence --offline`, then delete `target-intelligence`.
+Mutants: `python3 docs/specs/ax-intelligence/mutants.py` (87 mutants for plans 02, 04, 07, 08, all killed at commit `3d70fb0b`; mutants for 03, 05, 06, engine and dispatch are still to be written and run with the final gauntlet).
+
+## Next, in order
+
+1. `config`: a `models` key (per provider and model: limits, structured output, prices, quality rank) and prices from the `ax-usage` catalog; `assemble`: build providers, model entries and the engine from configuration.
+2. Plan 20 evaluation engine; plan 09 context capability with its preflight hook; plan 10 neural.
+3. Plans 11, 12, 13: memory, spec and plan, replay. Proposals table and approval.
+4. Plan 17 jobs and schedules; 16 code; 15 predictive; 14 agent matching.
+5. Plans 18, 19, 23.
+6. Plan 22 wiring: cargo feature `intelligence` in `ax-cli` and `ax-mcp`, `ax intelligence` command group, `ax_intelligence` tool, REST routes with OpenAPI, tool classes in `remote/server.rs`. Scenarios A1, A3, K1 to K3.
+7. Plan 21 admin section.
+8. Plan 24 gauntlet (`gauntlet.sh`, canary scan, full mutants, existing suites, latency against the plan 01 baseline, which still has to be measured), plan 25 docs and the final report.
+9. Rebuild the headless ax and ax-admin for the owner's test.
+
+## Open points for the owner to read (none blocks the work)
+
+- Credential files must not be group or world readable, which refuses default Docker and Kubernetes secret mounts (SPEC.md, "Open question").
+- A credential is set only with the CLI on the machine that stores it; the MCP tool, REST and the admin can list and remove, not set (dispatch `credential_set`).
+- `ax-reasoning` offload still sends text without secret redaction (audit S1); not changed by this work.
+- No real provider has been called. Adapters are checked against documented shapes only.
