@@ -38,7 +38,9 @@ step "clippy, warnings are errors"
 cargo clippy "${CRATES[@]}" --all-targets -- -D warnings
 
 step "rust tests"
-cargo test "${CRATES[@]}"
+# Four test threads: these crates have wall-clock tests (daemon stop, preflight
+# comparison) that fail on a machine that is busy with other builds.
+cargo test "${CRATES[@]}" -- --test-threads=4
 
 step "rust tests again, shuffled order is not available on stable: second run for flakes"
 cargo test -p ax-usage -p ax-pi --lib -- reset_tests usage_tests advice
