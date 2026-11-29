@@ -748,7 +748,10 @@ pub fn publish_okf_wiki(
         });
     }
 
-    let wiki_action = sync_wiki_repo(&cfg.azdo_wiki.remote, &wiki_local)?;
+    // Git for Windows cannot create or work in a `\\?\` path, which a
+    // canonicalized project root carries; git gets the plain form.
+    let git_dir = for_git(&wiki_local);
+    let wiki_action = sync_wiki_repo(&cfg.azdo_wiki.remote, &git_dir)?;
     // The clone now exists; check again so a link inside it cannot redirect
     // the delete below.
     let dest = cfg.wiki_subdir_checked(&wiki_local)?;
@@ -759,7 +762,7 @@ pub fn publish_okf_wiki(
     let files_copied = copy_dir_md(bundle_dir, &dest)?;
 
     let status = git()
-        .current_dir(&wiki_local)
+        .current_dir(&git_dir)
         .args(["add", "-A", "--"])
         .arg(dest.strip_prefix(&wiki_local).map_err(|e| e.to_string())?)
         .status()
@@ -769,7 +772,7 @@ pub fn publish_okf_wiki(
     }
 
     let diff = git()
-        .current_dir(&wiki_local)
+        .current_dir(&git_dir)
         .args(["diff", "--cached", "--quiet"])
         .status()
         .map_err(|e| format!("git diff failed: {e}"))?;
@@ -778,7 +781,7 @@ pub fn publish_okf_wiki(
     let mut committed = false;
     if has_changes {
         let status = git()
-            .current_dir(&wiki_local)
+            .current_dir(&git_dir)
             .args(["commit", "-m", &cfg.azdo_wiki.commit_message])
             .status()
             .map_err(|e| format!("git commit failed: {e}"))?;
@@ -791,7 +794,7 @@ pub fn publish_okf_wiki(
     let mut pushed = false;
     if committed && !opts.no_push {
         let status = git()
-            .current_dir(&wiki_local)
+            .current_dir(&git_dir)
             .args(["push"])
             .status()
             .map_err(|e| format!("git push failed: {e}"))?;
@@ -812,6 +815,19 @@ pub fn publish_okf_wiki(
         pushed,
         dry_run: false,
     })
+}
+
+/// `path` without the Windows verbatim prefix (`\\?\C:\…` becomes `C:\…`,
+/// `\\?\UNC\server\share` becomes `\\server\share`). Other paths are unchanged.
+fn for_git(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
 }
 
 /// `git` with credential prompts off, so a missing login fails instead of
@@ -911,6 +927,22 @@ fn walkdir_simple(root: &Path) -> Result<Vec<PathBuf>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_gets_paths_without_the_windows_verbatim_prefix() {
+        assert_eq!(
+            for_git(Path::new(r"\\?\C:\proj\.ax\wiki-okf")),
+            PathBuf::from(r"C:\proj\.ax\wiki-okf")
+        );
+        assert_eq!(
+            for_git(Path::new(r"\\?\UNC\server\share\wiki")),
+            PathBuf::from(r"\\server\share\wiki")
+        );
+        assert_eq!(
+            for_git(Path::new("/home/me/proj/.ax/wiki-okf")),
+            PathBuf::from("/home/me/proj/.ax/wiki-okf")
+        );
+    }
     use ax_types::Language;
 
     fn sample_node(id: &str, name: &str, kind: NodeKind) -> Node {
