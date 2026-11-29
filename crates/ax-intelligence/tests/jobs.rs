@@ -705,3 +705,38 @@ async fn i10_the_same_node_restarted_cannot_finish_with_its_old_lease() {
         .await
         .unwrap());
 }
+
+/// Giving a job up is held to the same lease as finishing it.
+#[tokio::test]
+async fn i10_an_old_lease_cannot_give_a_job_up_either() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = db(&dir).await;
+    jobs::enqueue(&pool, "proj-a", "memory", "k1", &json!({}), 3, NOON)
+        .await
+        .unwrap();
+    let old = jobs::claim(&pool, "node-1", 60_000, NOON)
+        .await
+        .unwrap()
+        .unwrap();
+    let current = jobs::claim(&pool, "node-1", 60_000, NOON + 60_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!jobs::give_up(&pool, &old, NOON + 61_000).await.unwrap());
+    assert_eq!(
+        jobs::jobs(&pool, "proj-a", 10).await.unwrap()[0].state,
+        "running"
+    );
+    assert!(jobs::give_up(&pool, &current, NOON + 62_000).await.unwrap());
+    assert_eq!(
+        jobs::jobs(&pool, "proj-a", 10).await.unwrap()[0].state,
+        "failed"
+    );
+    assert!(
+        jobs::claim(&pool, "node-2", 60_000, NOON + 999_999)
+            .await
+            .unwrap()
+            .is_none(),
+        "a job given up is not retried"
+    );
+}

@@ -49,7 +49,7 @@ MUTANTS = [
     ("rollback keeps the version row", "src/storage.rs", "\"DELETE FROM intelligence_schema_versions WHERE scope = ? AND version = ?\"", "\"DELETE FROM intelligence_schema_versions WHERE scope = ? AND version = ? AND 0\""),
     ("version table never dropped", "src/storage.rs", "if left.get::<i64, _>(\"n\") == 0 {", "if false {"),
     ("rollback above the current version accepted", "src/storage.rs", "    if to > at {", "    if false {"),
-    ("migrate reapplies a version", "src/storage.rs", "        if step.version <= at {", "        if false {"),
+    ('a version applied by another process is applied again', 'src/storage.rs', '        if applied.get::<i64, _>("n") > 0 {', '        if false {'),
     ("a down script forgets a table", "src/storage.rs", "            \"DROP TABLE IF EXISTS intelligence_profiles\",\n", ""),
     ("failure injected after commit is not atomic", "src/storage.rs", "            if fail_at == Some(index) {\n                return Err(IntelligenceError::Storage(\"injected failure\".into()));\n            }", "            if fail_at == Some(index) {\n                tx.commit().await.map_err(storage)?;\n                return Err(IntelligenceError::Storage(\"injected failure\".into()));\n            }"),
     ("cache ignores the project", "src/cache.rs", "WHERE identity = ? AND project_id = ? AND expires_at_ms > ?", "WHERE identity = ? AND ? IS NOT NULL AND expires_at_ms > ?"),
@@ -140,11 +140,12 @@ MUTANTS = [
     ('replay ignores revision and hash', 'src/capability/replay.rs', 'found.version == reference.version && found.hash == reference.hash', 'true'),
     ('strategy activates without a better verdict', 'src/learning.rs', 'if basis.comparison.verdict != "better"', 'if false'),
     ('a model judges itself', 'src/learning.rs', 'if !basis.judge.is_empty() && basis.judge == basis.generator', 'if false'),
-    ('a stale worker finishes a job', 'src/jobs.rs', "WHERE job_id = ? AND state = 'running' AND owner = ? AND fencing = ?", "WHERE job_id = ? AND state = 'running' AND owner = ? AND ? IS NOT NULL"),
+    ('a stale worker finishes a job', 'src/jobs.rs', "lease_until_ms = ?, finished_at_ms = ?\n         WHERE job_id = ? AND state = 'running' AND owner = ? AND fencing = ?", "lease_until_ms = ?, finished_at_ms = ?\n         WHERE job_id = ? AND state = 'running' AND owner = ? AND ? IS NOT NULL"),
     ('sharing without admin', 'src/shared.rs', '        || !actor.scopes.iter().any(|scope| scope == REQUIRES)\n', '        || actor.scopes.is_empty()\n'),
     ('a non-member reads a collection', 'src/shared.rs', 'if !cross_project_access || !is_member(pool, collection, reader_project).await? {', 'if !cross_project_access {'),
     ('concurrent migration not serialised', 'src/storage.rs', 'pool.begin_with("BEGIN IMMEDIATE")', 'pool.begin()'),
     ('opening a new file is not retried', 'src/storage.rs', '    ax_db::with_busy_retry(|| {\n        SqlitePoolOptions::new()', '    ax_db::with_busy_retry_for(std::time::Duration::ZERO, || {\n        SqlitePoolOptions::new()'),
+    ('a stale worker gives a job up', 'src/jobs.rs', "lease_until_ms = 0, finished_at_ms = ?\n         WHERE job_id = ? AND state = 'running' AND owner = ? AND fencing = ?", "lease_until_ms = 0, finished_at_ms = ?\n         WHERE job_id = ? AND state = 'running' AND owner = ? AND ? IS NOT NULL"),
 ]
 
 
