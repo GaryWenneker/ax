@@ -35,3 +35,4 @@ A box is checked only with a reference to the test or evidence line that shows i
 | Revision | Date | Change |
 |---|---|---|
 | 1 | 2026-11-29 | First draft |
+| 2 | 2026-11-29 | Gauntlet, canary scan, mutants and latency done; see EVIDENCE.md. Not done: real-provider tests, long-running stability, admin rendering |

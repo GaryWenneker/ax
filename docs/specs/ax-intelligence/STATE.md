@@ -10,6 +10,10 @@ Updated 2026-11-29, the latest commit on `feat/ax-intelligence` (worktree `/User
 - Leave the deleted `.agents/skills/old-coder*` folders of the main tree alone.
 - Old ax (`crates/ax-web`, `crates/ax-desktop-client`, `web`/`desktop`-gated code) is never written.
 
+## Where it stands now
+
+The final gauntlet passed at `ac089b8d`: 296 tests, 123 of 123 mutants, canary scan clean. See [EVIDENCE.md](EVIDENCE.md) for the numbers and for what is not done, and [BASELINE.md](BASELINE.md) for the measurements. The branch is rebased onto the owner's committed work (`9969e024`). Left: the release build of headless ax and ax-admin for the owner's test, and the items under "Not done" in EVIDENCE.md.
+
 ## Built and tested (crate `crates/ax-intelligence`, 200 tests, clippy clean)
 
 | Module | Plan | What it does |
