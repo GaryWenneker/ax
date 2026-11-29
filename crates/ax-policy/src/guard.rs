@@ -77,7 +77,7 @@ pub async fn guard_operation_with_extra_skills(
             || tags.iter().any(|t| t == "secret" || t == "secrets");
 
         if encoding_rule {
-            if let Some(bytes) = content {
+            if let Some(bytes) = content.filter(|b| !is_binary_file(&rel_lc, b)) {
                 if has_utf8_bom(bytes) {
                     violations.push(GuardViolation {
                         rule_id: rule.id.clone(),
@@ -525,6 +525,35 @@ fn is_sensitive_path(rel_lc: &str) -> bool {
         .any(|word| SECRET_WORDS.contains(&word))
 }
 
+/// Binary files (images, archives, fonts, media, compiled code) are not text,
+/// so text-encoding checks do not apply: zero bytes are normal in them.
+/// Recognised by extension, or by the file's signature when it has another name.
+fn is_binary_file(rel_lc: &str, bytes: &[u8]) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "ico", "icns", "bmp", "tif", "tiff", "avif", "heic",
+        "pdf", "zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "jar", "war", "woff", "woff2",
+        "ttf", "otf", "eot", "wasm", "mp3", "mp4", "m4a", "mov", "webm", "wav", "ogg", "flac",
+        "db", "sqlite", "sqlite3", "exe", "dll", "so", "dylib", "a", "o", "class", "pyc", "bin",
+    ];
+    let ext = rel_lc.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    if EXTENSIONS.contains(&ext) {
+        return true;
+    }
+    const SIGNATURES: &[&[u8]] = &[
+        b"\x89PNG\r\n\x1a\n",
+        b"\xFF\xD8\xFF",
+        b"GIF8",
+        b"%PDF-",
+        b"PK\x03\x04",
+        b"\x1F\x8B",
+        b"\0asm",
+        b"wOFF",
+        b"wOF2",
+        b"SQLite format 3\0",
+    ];
+    SIGNATURES.iter().any(|sig| bytes.starts_with(sig))
+}
+
 fn has_utf8_bom(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xEF, 0xBB, 0xBF])
 }
@@ -567,6 +596,51 @@ mod tests {
         .await
         .unwrap();
         (dir, pool)
+    }
+
+    /// Images, archives and fonts contain zero bytes by nature; the text
+    /// encoding rule must not flag them. UTF-16 text stays flagged.
+    #[tokio::test]
+    async fn the_encoding_rule_skips_binary_files_but_still_flags_utf16_text() {
+        let (dir, pool) = pool_with_utf8_rule().await;
+        let root = dir.path();
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&[
+            0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 5, 16, 0, 0, 3, 32,
+        ]);
+        png.extend(std::iter::repeat_n(0u8, 48));
+        for (name, bytes) in [
+            ("assets/logo.png", png.clone()),
+            ("assets/renamed.bin", png.clone()),
+            ("fonts/a.woff2", b"wOF2\0\0\0\0a\0b\0c\0d\0e\0f\0".to_vec()),
+        ] {
+            let result =
+                guard_operation(&pool, root, &root.join(name), GuardOp::Write, Some(&bytes))
+                    .await
+                    .unwrap();
+            assert!(
+                result.violations.is_empty(),
+                "{name}: {:?}",
+                result.violations
+            );
+        }
+        let utf16: Vec<u8> = "hello world, plain text"
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        let result = guard_operation(
+            &pool,
+            root,
+            &root.join("notes.txt"),
+            GuardOp::Write,
+            Some(&utf16),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !result.violations.is_empty(),
+            "UTF-16 text without BOM must still be flagged"
+        );
     }
 
     #[tokio::test]

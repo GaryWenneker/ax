@@ -33,6 +33,6 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- fail (printf "publicUrl must be an https:// origin (got %q)" (.Values.publicUrl | default "")) -}}
 {{- end -}}
 {{- if hasPrefix "latest" .Values.image.tag -}}
-{{- fail "image.tag must be a published ax release such as 10.1.2-server, never latest" -}}
+{{- fail "image.tag must be a published ax release such as 10.1.4-server, never latest" -}}
 {{- end -}}
 {{- end -}}

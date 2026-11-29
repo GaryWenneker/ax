@@ -278,6 +278,10 @@ These controls require the local writable Owner session with CSRF protection. Re
 
 These controls ship in v8.1.0.
 
+### From another computer, with ax-admin
+
+The same setup is available without sitting at the machine: in [`ax-admin`](/guides/remote-admin/#this-node), **Settings → Replication → This node** sets the project up as a Primary or a Replica, starts, stops and removes the service, and shows its credential. It uses the `ax_replication` tool of the remote MCP server, needs the admin grant (or a client token with `admin:nodes` for everything except the credential and connecting as a replica), and works when that server is a full build of `ax`. A service set up there is the same service this page controls. When `ax mcp remote serve` starts, it starts the saved replication service of its projects again.
+
 ## Replication access and connection status
 
 Open **Settings → Replication** for the local node ID, Primary/Replica role, the Replica's configured Primary URL, and its last sync state. Use the setup controls above, or start/synchronize a separately configured CLI server, to populate this status. Primary lists authenticated replicas with endpoint, last seen and last successful snapshot. Online means seen within two minutes; older records are marked not seen recently.

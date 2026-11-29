@@ -1,0 +1,382 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import Badge from '../components/Badge';
+import {
+  NO_HIT_FILTER, baseName, facetsOf, filterHits, groupHits, isCodeKind, kindIcon, kindLabel, matchParts, pushRecent, searchFrom, toggled,
+  type Facet, type GroupBy, type HitFilter, type SymbolHit,
+} from '../searchModel';
+import { useNavigation, usePersistentState, useQuery } from '../store/hooks';
+import { Segmented } from '../ui/Controls';
+import CountUp from '../ui/CountUp';
+import Icon from '../ui/Icon';
+import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import '../styles/pages/code.css';
+
+const DEBOUNCE_MS = 320;
+const MIN_CHARS = 2;
+const GROUPS: readonly GroupBy[] = ['none', 'kind', 'file'];
+
+/** The name with the part that matches the query marked. */
+export function Marked({ text, query }: { text: string; query: string }) {
+  return <>{matchParts(text, query).map((part, i) => (part.match ? <mark key={i} className="code-mark">{part.text}</mark> : <span key={i}>{part.text}</span>))}</>;
+}
+
+/** A small tile with the icon of a symbol kind. */
+export function KindTile({ kind, size = 'md' }: { kind: string; size?: 'md' | 'lg' }) {
+  return (
+    <span className={`code-kind code-kind--${size}`} data-kind={kind} aria-hidden="true">
+      <Icon name={kindIcon(kind)} />
+    </span>
+  );
+}
+
+/** Find any symbol in the index; choosing one opens it on the Symbol page. */
+export function SearchPage() {
+  const nav = useNavigation();
+  const [draft, setDraft] = usePersistentState('search:draft', '');
+  const [term, setTerm] = useState(() => draft.trim());
+  const [recent, setRecent] = usePersistentState<string[]>('search:recent', []);
+  const [filter, setFilter] = usePersistentState<HitFilter>('search:filter', NO_HIT_FILTER);
+  const [group, setGroup] = usePersistentState<GroupBy>('search:group', 'none');
+  const [at, setAt] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+
+  // Search as you type, once the words settle.
+  useEffect(() => {
+    const next = draft.trim();
+    if (next === term) return undefined;
+    if (next.length > 0 && next.length < MIN_CHARS) return undefined;
+    const timer = window.setTimeout(() => setTerm(next), next ? DEBOUNCE_MS : 0);
+    return () => window.clearTimeout(timer);
+  }, [draft, term]);
+
+  // "/" jumps to the search field, as in most code tools.
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+      const field = input.current;
+      if (!field || field.offsetParent === null) return; // This page is not the one on screen.
+      event.preventDefault();
+      field.focus();
+      field.select();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  const query = useQuery('ax_search', term ? { query: term } : null, { maxAgeMs: 60_000 });
+  const answer = useMemo(() => (query.result ? searchFrom(query.result.structuredContent, query.result.text) : null), [query.result]);
+  const hits = useMemo(() => answer?.hits ?? [], [answer]);
+  const facets = useMemo(() => facetsOf(hits), [hits]);
+  // A remembered filter only counts for values these results have.
+  const effective = useMemo<HitFilter>(() => ({
+    kinds: filter.kinds.filter((k) => facets.kinds.some((f) => f.value === k)),
+    languages: filter.languages.filter((l) => facets.languages.some((f) => f.value === l)),
+  }), [filter, facets]);
+  const shown = useMemo(() => filterHits(hits, effective), [hits, effective]);
+  const groups = useMemo(() => groupHits(shown, group), [shown, group]);
+  const ordered = useMemo(() => groups.flatMap((g) => g.hits), [groups]);
+  const current = ordered[Math.min(at, ordered.length - 1)] ?? null;
+  const filtered = effective.kinds.length + effective.languages.length > 0;
+
+  useEffect(() => setAt(0), [term, effective, group]);
+
+  const remember = (q: string) => setRecent((list) => pushRecent(list, q));
+  const run = (q: string) => {
+    const next = q.trim();
+    setDraft(q);
+    if (!next) { setTerm(''); return; }
+    remember(next);
+    if (next === term) void query.refetch();
+    else setTerm(next);
+  };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    run(draft);
+  };
+  const open = (hit: SymbolHit) => {
+    if (term) remember(term);
+    nav.go('code-symbol', hit.qualifiedName);
+  };
+
+  const focusRow = (index: number) => {
+    const next = Math.max(0, Math.min(ordered.length - 1, index));
+    setAt(next);
+    list.current?.querySelector<HTMLElement>(`[data-index="${next}"]`)?.focus();
+  };
+  const onRowKey = (event: KeyboardEvent<HTMLLIElement>, index: number, hit: SymbolHit) => {
+    switch (event.key) {
+      case 'ArrowDown': focusRow(index + 1); break;
+      case 'ArrowUp': if (index === 0) input.current?.focus(); else focusRow(index - 1); break;
+      case 'Home': focusRow(0); break;
+      case 'End': focusRow(ordered.length - 1); break;
+      case 'Enter': case ' ': open(hit); break;
+      case 'Escape': input.current?.focus(); break;
+      default: return;
+    }
+    event.preventDefault();
+  };
+
+  const searching = query.loading || (draft.trim().length >= MIN_CHARS && draft.trim() !== term);
+  const failed = query.result?.isError === true || (query.error !== null && !query.result);
+  const noMatchText = answer && hits.length === 0 && !answer.structured && query.result && !/\(no matches\)/.test(query.result.text) ? query.result.text.trim() : '';
+
+  return (
+    <PageShell className="page--wide page--fill code-page">
+      <PageHero eyebrow="Code Intelligence" title="Search" subtitle="Find any function, type or file in the index. Choose a result to open its source, callers and impact." />
+
+      <form className="code-search" role="search" aria-label="Symbols" onSubmit={submit}>
+        <span className="code-search-icon">{searching ? <span className="spinner" aria-hidden="true" /> : <Icon name="search" />}</span>
+        <input
+          ref={input}
+          type="search"
+          className="code-search-input"
+          aria-label="Symbol search"
+          placeholder="Search symbols, for example parse_config"
+          autoComplete="off"
+          spellCheck={false}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown' && ordered.length > 0) { e.preventDefault(); focusRow(at); }
+            else if (e.key === 'Escape' && draft) { e.preventDefault(); setDraft(''); }
+          }}
+        />
+        <kbd className="code-search-kbd" aria-hidden="true">/</kbd>
+        <button type="submit" className="btn" disabled={!draft.trim()}>Run</button>
+      </form>
+
+      {recent.length > 0 && (
+        <div className="code-recent" aria-label="Recent searches" role="group">
+          <span className="code-recent-label"><Icon name="history" /> Recent</span>
+          <ul className="chip-list">
+            {recent.map((q) => (
+              <li key={q}><button type="button" className="chip chip--button mono" onClick={() => run(q)} aria-pressed={q === term}>{q}</button></li>
+            ))}
+          </ul>
+          <button type="button" className="btn btn-subtle btn-sm" onClick={() => setRecent([])}>Clear</button>
+        </div>
+      )}
+
+      {term && answer && !failed && (
+        <div className="stat-strip" aria-label="Results in numbers">
+          <span className="stat"><span className="stat-value num"><CountUp value={hits.length} /></span><span className="stat-label">results</span></span>
+          <span className="stat"><span className="stat-value num">{facets.kinds.length}</span><span className="stat-label">kinds</span></span>
+          <span className="stat"><span className="stat-value num">{facets.languages.length}</span><span className="stat-label">languages</span></span>
+          <span className="stat"><span className="stat-value num">{facets.files}</span><span className="stat-label">files</span></span>
+          {query.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
+        </div>
+      )}
+
+      {!term ? (
+        <Idle recent={recent} onPick={run} />
+      ) : (
+        <div className="master-detail code-results-layout">
+          <PageCard
+            className="master"
+            title={filtered ? `${shown.length} of ${hits.length} results` : 'Results'}
+            description={`For “${term}”, best match first.`}
+            actions={<Segmented label="Group" value={group} options={GROUPS} onChange={setGroup} render={(v) => (v === 'none' ? 'Ranked' : v === 'kind' ? 'By kind' : 'By file')} />}
+          >
+            <div className="log-body code-results" aria-busy={query.loading || query.refreshing}>
+              {query.loading ? (
+                <ResultSkeleton />
+              ) : failed ? (
+                <div data-testid="tool-result" data-outcome="error">
+                  <PageEmpty title="The search failed">
+                    <span className="hint">{query.result?.text || query.error}</span>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => void query.refetch()}>Try again</button>
+                  </PageEmpty>
+                </div>
+              ) : (
+                <div data-testid="tool-result" data-outcome="ok" className="code-results-body">
+                  {hits.length === 0 ? (
+                    <PageEmpty title={`Nothing found for “${term}”`}>
+                      {noMatchText ? <pre className="code-fallback">{noMatchText}</pre> : <span className="hint">Try a shorter name, or part of it.</span>}
+                    </PageEmpty>
+                  ) : shown.length === 0 ? (
+                    <PageEmpty title="No results with these filters">
+                      <button type="button" className="btn btn-subtle btn-sm" onClick={() => setFilter(NO_HIT_FILTER)}>Clear filters</button>
+                    </PageEmpty>
+                  ) : (
+                    <ul ref={list} className="policy-list code-hit-list" role="listbox" aria-label="Search results" key={`${term}|${group}`}>
+                      {groups.map((g) => {
+                        const offset = ordered.indexOf(g.hits[0] as SymbolHit);
+                        return [
+                          g.label ? (
+                            <li key={`group-${g.key}`} role="presentation" className="code-group-head">
+                              {group === 'kind' ? <KindTile kind={g.key} /> : <Icon name="file-code" />}
+                              <span className="mono">{g.label}</span>
+                              <span className="code-group-count num">{g.hits.length}</span>
+                            </li>
+                          ) : null,
+                          ...g.hits.map((hit, i) => {
+                            const index = offset + i;
+                            return (
+                              <li
+                                key={hit.id}
+                                data-index={index}
+                                role="option"
+                                aria-selected={index === at}
+                                tabIndex={index === at ? 0 : -1}
+                                className="policy-row code-hit"
+                                style={{ animationDelay: `${Math.min(index, 16) * 18}ms` }}
+                                onClick={() => open(hit)}
+                                onMouseEnter={() => setAt(index)}
+                                onFocus={() => setAt(index)}
+                                onKeyDown={(e) => onRowKey(e, index, hit)}
+                              >
+                                <KindTile kind={hit.kind} />
+                                <span className="code-hit-main">
+                                  <span className="code-hit-name mono"><Marked text={hit.name} query={term} /></span>
+                                  <span className="code-hit-loc mono" title={hit.file}>{hit.file}:{hit.startLine}</span>
+                                  {hit.snippet && <span className="code-hit-snippet mono">{hit.snippet}</span>}
+                                </span>
+                                <span className="code-hit-badges">
+                                  <Badge icon={kindIcon(hit.kind)} label={kindLabel(hit.kind)} />
+                                  {hit.language !== 'unknown' && <Badge icon="code" label={hit.language} />}
+                                </span>
+                                <Icon name="chevron-right" className="code-hit-go" />
+                              </li>
+                            );
+                          }),
+                        ];
+                      })}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          </PageCard>
+
+          <div className="detail">
+            {current && <Preview key={current.id} hit={current} best={hits[0]?.score ?? null} onOpen={() => open(current)} />}
+            {hits.length > 0 && (
+              <PageCard title="Refine" description="Show only some kinds or languages.">
+                <div className="card-body code-facets">
+                  <FacetGroup label="Kind" facets={facets.kinds} chosen={effective.kinds} icon={kindIcon} render={kindLabel} onToggle={(v) => setFilter({ ...filter, kinds: toggled(effective.kinds, v) })} />
+                  {facets.languages.length > 0 && (
+                    <FacetGroup label="Language" facets={facets.languages} chosen={effective.languages} icon={() => 'code'} render={(v) => v} onToggle={(v) => setFilter({ ...filter, languages: toggled(effective.languages, v) })} />
+                  )}
+                  {filtered && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setFilter(NO_HIT_FILTER)}><Icon name="clear-all" /> Clear filters</button>}
+                </div>
+              </PageCard>
+            )}
+          </div>
+        </div>
+      )}
+    </PageShell>
+  );
+}
+
+function ResultSkeleton() {
+  return (
+    <div className="code-skeleton" aria-hidden="true">
+      {Array.from({ length: 7 }, (_, i) => (
+        <span key={i} className="code-skeleton-row" style={{ animationDelay: `${i * 60}ms` }}>
+          <span className="skeleton code-skeleton-tile" />
+          <span className="code-skeleton-lines">
+            <span className="skeleton" style={{ width: `${62 - (i % 3) * 12}%`, height: 11 }} />
+            <span className="skeleton" style={{ width: `${40 + (i % 2) * 16}%`, height: 9 }} />
+          </span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function FacetGroup({ label, facets, chosen, icon, render, onToggle }: {
+  label: string;
+  facets: readonly Facet[];
+  chosen: readonly string[];
+  icon: (value: string) => string;
+  render: (value: string) => string;
+  onToggle: (value: string) => void;
+}) {
+  const max = Math.max(1, ...facets.map((f) => f.count));
+  return (
+    <div className="code-facet" role="group" aria-label={label}>
+      <span className="code-facet-label">{label}</span>
+      <ul className="code-facet-list">
+        {facets.map((f, i) => {
+          const on = chosen.includes(f.value);
+          return (
+            <li key={f.value} style={{ animationDelay: `${i * 30}ms` }}>
+              <button type="button" className={`code-facet-item${on ? ' code-facet-item--on' : ''}`} aria-pressed={on} onClick={() => onToggle(f.value)}>
+                <Icon name={icon(f.value)} />
+                <span className="code-facet-name">{render(f.value)}</span>
+                <span className="code-facet-track"><span style={{ width: `${Math.round((f.count / max) * 100)}%` }} /></span>
+                <span className="code-facet-count num">{f.count}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function Preview({ hit, best, onOpen }: { hit: SymbolHit; best: number | null; onOpen: () => void }) {
+  const folders = hit.file.split(/[\\/]/).slice(0, -1);
+  const lines = hit.endLine >= hit.startLine && hit.startLine > 0 ? hit.endLine - hit.startLine + 1 : null;
+  const relevance = hit.score !== null && best ? Math.max(4, Math.round((hit.score / best) * 100)) : null;
+  return (
+    <PageCard className="detail-card code-preview">
+      <div className="detail-head">
+        <div className="code-preview-title">
+          <KindTile kind={hit.kind} size="lg" />
+          <div className="code-preview-name">
+            <h2 className="detail-title mono">{hit.name}</h2>
+            <span className="code-qualified mono" title={hit.qualifiedName}>{hit.qualifiedName}</span>
+          </div>
+        </div>
+        <div className="detail-badges">
+          <Badge icon={kindIcon(hit.kind)} label={kindLabel(hit.kind)} />
+          {hit.language !== 'unknown' && <Badge icon="code" label={hit.language} />}
+          {lines !== null && <Badge icon="list-ordered" label={`${lines} ${lines === 1 ? 'line' : 'lines'}`} />}
+        </div>
+        <dl className="detail-meta">
+          <dt>Folder</dt>
+          <dd className="code-folders mono">{folders.length ? folders.map((f, i) => <span key={i}>{f}</span>) : <span>/</span>}</dd>
+          <dt>File</dt>
+          <dd className="mono">{baseName(hit.file)}:{hit.startLine}{hit.endLine > hit.startLine ? `–${hit.endLine}` : ''}</dd>
+          {relevance !== null && (
+            <>
+              <dt>Match</dt>
+              <dd className="code-relevance"><span className="code-relevance-track"><span style={{ width: `${relevance}%` }} /></span><span className="num hint">{hit.score?.toFixed(2)}</span></dd>
+            </>
+          )}
+        </dl>
+        {hit.snippet && <pre className="code-snippet mono">{hit.snippet}</pre>}
+        <div className="detail-actions">
+          {isCodeKind(hit.kind) ? (
+            <button type="button" className="btn btn-sm" onClick={onOpen}><Icon name="go-to-file" /> Open symbol</button>
+          ) : (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onOpen}><Icon name="go-to-file" /> Open</button>
+          )}
+          <span className="hint"><kbd>↵</kbd> opens · <kbd>↑</kbd> <kbd>↓</kbd> move</span>
+        </div>
+      </div>
+    </PageCard>
+  );
+}
+
+function Idle({ recent, onPick }: { recent: readonly string[]; onPick: (q: string) => void }) {
+  return (
+    <PageCard className="code-idle">
+      <div className="detail-placeholder">
+        <Icon name="search" />
+        <p>Type at least {MIN_CHARS} characters. Results come in as you type.</p>
+        <p className="hint"><kbd>/</kbd> focus search · <kbd>↓</kbd> into the results · <kbd>↵</kbd> open</p>
+        {recent.length === 0 && (
+          <div className="code-idle-try">
+            <span className="hint">Try</span>
+            {['main', 'config', 'handler'].map((q) => <button key={q} type="button" className="chip chip--button mono" onClick={() => onPick(q)}>{q}</button>)}
+          </div>
+        )}
+      </div>
+    </PageCard>
+  );
+}

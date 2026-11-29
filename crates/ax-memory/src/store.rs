@@ -1488,6 +1488,85 @@ pub async fn list_for_session(
     Ok((rows.into_iter().map(row_from_db).collect(), total))
 }
 
+/// Filters for [`list_filtered`]. Every field that is set must match.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryListFilter {
+    /// Exact kind, for example `decision`.
+    pub kind: Option<String>,
+    /// Case-insensitive substring of the title, the body or the tags.
+    pub text: Option<String>,
+    /// Session id stored on the memory.
+    pub session: Option<String>,
+    /// Only enabled (`true`) or only disabled (`false`) memories.
+    pub enabled: Option<bool>,
+}
+
+/// `LIKE … ESCAPE '\'` pattern for a lower-cased substring.
+fn contains_pattern(text: &str) -> String {
+    let escaped = text
+        .to_lowercase()
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
+/// Memories matching `filter`, newest first, with the number of matches.
+pub async fn list_filtered(
+    pool: &SqlitePool,
+    filter: &MemoryListFilter,
+    limit: usize,
+    offset: usize,
+) -> Result<(Vec<MemoryRow>, i64), AxError> {
+    let mut clauses: Vec<&str> = Vec::new();
+    let mut binds: Vec<String> = Vec::new();
+    if let Some(kind) = filter.kind.as_deref() {
+        clauses.push("kind = ?");
+        binds.push(kind.to_string());
+    }
+    if let Some(session) = filter.session.as_deref() {
+        clauses.push("session_id = ?");
+        binds.push(session.to_string());
+    }
+    match filter.enabled {
+        Some(true) => clauses.push("enabled = 1"),
+        Some(false) => clauses.push("enabled = 0"),
+        None => {}
+    }
+    if let Some(text) = filter.text.as_deref().filter(|t| !t.is_empty()) {
+        clauses.push(
+            "(lower(title) LIKE ? ESCAPE '\\' OR lower(body) LIKE ? ESCAPE '\\' \
+             OR lower(tags) LIKE ? ESCAPE '\\')",
+        );
+        let pattern = contains_pattern(text);
+        binds.extend(std::iter::repeat_n(pattern, 3));
+    }
+    let condition = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    let count_sql = format!("SELECT COUNT(*) FROM memories{condition}");
+    let mut count = sqlx::query_scalar::<_, i64>(&count_sql);
+    for value in &binds {
+        count = count.bind(value);
+    }
+    let total = count.fetch_one(pool).await.map_err(|e| db_err(pool, e))?;
+    let rows_sql =
+        format!("{MEMORY_SELECT}{condition} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?");
+    let mut rows = sqlx::query_as::<_, MemoryDbRow>(&rows_sql);
+    for value in &binds {
+        rows = rows.bind(value);
+    }
+    let rows = rows
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| db_err(pool, e))?;
+    Ok((rows.into_iter().map(row_from_db).collect(), total))
+}
+
 /// Session id stored on each memory. Missing ids are omitted.
 pub async fn session_ids(
     pool: &SqlitePool,

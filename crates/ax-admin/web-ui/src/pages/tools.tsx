@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { PageCard, PageEmpty } from '@cc/components/ui/PageLayout';
+import { PageCard, PageEmpty } from '../ui/Layout';
 import type { Tool } from '../api';
 import Badge from '../components/Badge';
 import { Frame, SchemaForm } from '../components/cards';

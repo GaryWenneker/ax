@@ -842,9 +842,152 @@ fn should_skip_path(rel: &str, exclude: Option<&Gitignore>) -> bool {
     false
 }
 
+// ---------------------------------------------------------------------------
+// Read-only report of what the scan leaves out (status pages, ax_files).
+// ---------------------------------------------------------------------------
+
+/// Folder names the scan always skips, at any depth.
+pub fn builtin_skip_dirs() -> &'static [&'static str] {
+    BUILTIN_SKIP_DIRS
+}
+
+/// Dot-folders that are still indexed; every other name starting with `.` is skipped.
+pub fn indexed_dot_dirs() -> &'static [&'static str] {
+    INDEXED_DOT_DIRS
+}
+
+/// Most patterns read from one ignore file; the rest is counted, not returned.
+const MAX_IGNORE_PATTERNS: usize = 200;
+
+/// One ignore file the scan's walker reads, with its patterns (comments and blank lines left out).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IgnoreFileReport {
+    pub path: String,
+    /// `gitignore`, `ignore` (a `.ignore` file), `git-exclude` (`.git/info/exclude`) or `git-global`.
+    pub kind: &'static str,
+    pub patterns: Vec<String>,
+    pub truncated: bool,
+}
+
+/// The ignore files that apply to a scan of `project_root`.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IgnoreReport {
+    /// The walker applies git ignore rules only inside a git repository.
+    pub in_git_repo: bool,
+    pub git_root: Option<String>,
+    pub files: Vec<IgnoreFileReport>,
+}
+
+fn read_ignore_file(path: &Path, kind: &'static str) -> Option<IgnoreFileReport> {
+    if !path.is_file() {
+        return None;
+    }
+    let content = std::fs::read_to_string(path).ok()?;
+    let lines: Vec<String> = content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect();
+    let truncated = lines.len() > MAX_IGNORE_PATTERNS;
+    Some(IgnoreFileReport {
+        path: path.to_string_lossy().into_owned(),
+        kind,
+        patterns: lines.into_iter().take(MAX_IGNORE_PATTERNS).collect(),
+        truncated,
+    })
+}
+
+/// The global git excludes file at its default place (`$XDG_CONFIG_HOME/git/ignore`
+/// or `~/.config/git/ignore`). A custom `core.excludesFile` is not resolved here.
+fn default_global_git_ignore() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg).join("git").join("ignore"));
+    }
+    ax_utils::paths::home_dir().map(|h| h.join(".config").join("git").join("ignore"))
+}
+
+/// Lists the ignore files the scan honours: `.gitignore` and `.ignore` in the
+/// project root and its parents up to the git root, `.git/info/exclude`, and the
+/// global git ignore file. Nested ignore files below the root are not listed.
+pub fn ignore_report(project_root: &Path) -> IgnoreReport {
+    let mut files = Vec::new();
+    let mut git_root = None;
+    for dir in project_root.ancestors() {
+        if let Some(f) = read_ignore_file(&dir.join(".gitignore"), "gitignore") {
+            files.push(f);
+        }
+        if let Some(f) = read_ignore_file(&dir.join(".ignore"), "ignore") {
+            files.push(f);
+        }
+        if dir.join(".git").exists() {
+            git_root = Some(dir.to_path_buf());
+            break;
+        }
+    }
+    if let Some(root) = &git_root {
+        if let Some(f) = read_ignore_file(
+            &root.join(".git").join("info").join("exclude"),
+            "git-exclude",
+        ) {
+            files.push(f);
+        }
+        if let Some(f) =
+            default_global_git_ignore().and_then(|p| read_ignore_file(&p, "git-global"))
+        {
+            files.push(f);
+        }
+    } else {
+        // Outside a repository only `.ignore` files apply.
+        files.retain(|f| f.kind == "ignore");
+    }
+    IgnoreReport {
+        in_git_repo: git_root.is_some(),
+        git_root: git_root.map(|p| p.to_string_lossy().into_owned()),
+        files,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignore_report_lists_root_files_and_patterns_only() {
+        let dir = std::env::temp_dir().join(format!("ax-ignore-report-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git/info")).unwrap();
+        std::fs::write(
+            dir.join(".gitignore"),
+            "# build output\n\ntarget-dev/\n*.log\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join(".git/info/exclude"), "scratch/\n").unwrap();
+        let report = ignore_report(&dir);
+        assert!(report.in_git_repo);
+        let gi = report.files.iter().find(|f| f.kind == "gitignore").unwrap();
+        assert_eq!(gi.patterns, vec!["target-dev/", "*.log"]);
+        assert!(!gi.truncated);
+        let ex = report
+            .files
+            .iter()
+            .find(|f| f.kind == "git-exclude")
+            .unwrap();
+        assert_eq!(ex.patterns, vec!["scratch/"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exclusion_lists_match_the_scan() {
+        assert!(builtin_skip_dirs().contains(&"node_modules"));
+        assert!(indexed_dot_dirs().contains(&".scripts"));
+        assert!(keep_scan_entry_name(indexed_dot_dirs()[0]));
+        for dir in builtin_skip_dirs() {
+            assert!(!keep_scan_entry_name(dir), "{dir}");
+        }
+    }
 
     #[test]
     fn manifest_allowlist_excludes_sensitive_json() {

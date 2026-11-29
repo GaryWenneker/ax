@@ -10,6 +10,7 @@ fn main() {
     let dist = web_ui.join("dist");
     for path in [
         "src",
+        "public",
         "index.html",
         "package.json",
         "package-lock.json",

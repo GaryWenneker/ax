@@ -528,6 +528,18 @@ pub struct McpCallLogEntry {
     pub duration_ms: Option<i64>,
     pub response_chars: i64,
     pub response_tokens: i64,
+    /// Whether this call counts toward the savings estimate (graph answers that replace file reads).
+    pub savings_eligible: bool,
+    /// Estimated tokens saved compared with reading the files themselves.
+    pub tokens_saved: Option<i64>,
+    /// Files an agent would have read without this answer, and their estimated tokens.
+    pub counterfactual_files: Option<i64>,
+    pub counterfactual_tokens: Option<i64>,
+    /// Of those files, how many were named exactly by the answer.
+    pub counterfactual_exact_files: Option<i64>,
+    /// Set when the row was copied in from another machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replica_origin: Option<String>,
 }
 
 pub const MCP_CALL_LOG_DEFAULT_LIMIT: i64 = 100;
@@ -549,9 +561,26 @@ pub async fn recent_mcp_calls(
     tool: Option<&str>,
 ) -> Result<Vec<McpCallLogEntry>, String> {
     let pool = open_pool().await.map_err(|e| e.to_string())?;
-    type Row = (i64, i64, String, String, i64, Option<i64>, i64, i64);
+    type Row = (
+        i64,
+        i64,
+        String,
+        String,
+        i64,
+        Option<i64>,
+        i64,
+        i64,
+        i64,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+    );
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, created_at, tool, transport, ok, duration_ms, response_chars, response_tokens_est
+        "SELECT id, created_at, tool, transport, ok, duration_ms, response_chars, response_tokens_est,
+                savings_eligible, tokens_saved_est, counterfactual_files, counterfactual_tokens_est,
+                counterfactual_exact_files, replica_origin
          FROM mcp_call_log
          WHERE project = ?1 AND (?2 IS NULL OR id < ?2) AND (?3 IS NULL OR tool = ?3)
          ORDER BY id DESC LIMIT ?4",
@@ -566,17 +595,36 @@ pub async fn recent_mcp_calls(
     Ok(rows
         .into_iter()
         .map(
-            |(id, at, tool, transport, ok, duration_ms, response_chars, response_tokens)| {
-                McpCallLogEntry {
-                    id,
-                    at,
-                    tool,
-                    transport,
-                    ok: ok != 0,
-                    duration_ms,
-                    response_chars,
-                    response_tokens,
-                }
+            |(
+                id,
+                at,
+                tool,
+                transport,
+                ok,
+                duration_ms,
+                response_chars,
+                response_tokens,
+                eligible,
+                tokens_saved,
+                counterfactual_files,
+                counterfactual_tokens,
+                counterfactual_exact_files,
+                replica_origin,
+            )| McpCallLogEntry {
+                id,
+                at,
+                tool,
+                transport,
+                ok: ok != 0,
+                duration_ms,
+                response_chars,
+                response_tokens,
+                savings_eligible: eligible != 0,
+                tokens_saved,
+                counterfactual_files,
+                counterfactual_tokens,
+                counterfactual_exact_files,
+                replica_origin,
             },
         )
         .collect())
