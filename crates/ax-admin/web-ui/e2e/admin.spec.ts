@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -1393,6 +1393,41 @@ test('slice E: policy settings, a knowledge export with its check, and the neura
   await expect(neural).toContainText('Ranking');
   await expect(neural.getByRole('button')).toHaveCount(0);
   await expect(neural.getByRole('textbox')).toHaveCount(0);
+});
+
+test('slice F: the plugins of the project are listed and cannot be changed', async ({ page }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-F.md.
+  const folder = join(ALPHA_DIR, '.ax', 'plugins', 'proto');
+  await page.goto('/#/system/settings');
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  await sections.getByRole('button', { name: 'Plugins' }).click();
+  const panel = page.getByRole('region', { name: 'Plugins' });
+  await expect(panel.getByTestId('plugins-summary')).toHaveText('This project has no plugins.');
+  await expect(panel.getByTestId('plugins')).toHaveCount(0);
+  // No Sharing section exists: that belongs to the Command Center.
+  await expect(sections.getByRole('button', { name: /Sharing/ })).toHaveCount(0);
+
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'plugin.toml'), 'name = "proto"\nextensions = [".proto", ".pb"]\ncommand = "/opt/secret-tools/extract"\nargs = ["--token", "hunter2"]\n');
+  try {
+    await sections.getByRole('button', { name: 'Status' }).click();
+    await sections.getByRole('button', { name: 'Plugins' }).click();
+    await expect(panel.getByTestId('plugins-summary')).toHaveText('1 plugin, not trusted to run.');
+    const row = panel.getByRole('row', { name: /proto/ });
+    await expect(row).toContainText('.proto');
+    await expect(row).toContainText('.pb');
+    await expect(row).toContainText('Program');
+    await expect(row).toContainText('not trusted');
+    // Nothing about the server machine, and nothing to press or edit.
+    await expect(panel).not.toContainText('secret-tools');
+    await expect(panel).not.toContainText('hunter2');
+    await expect(panel).not.toContainText(ALPHA_DIR);
+    await expect(panel.getByRole('button')).toHaveCount(0);
+    await expect(panel.getByRole('switch')).toHaveCount(0);
+    await expect(panel).toContainText('ax plugins trust');
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test('E6, E9: every operation asks first, runs on the environment, and its new code is found there only', async ({ page }) => {

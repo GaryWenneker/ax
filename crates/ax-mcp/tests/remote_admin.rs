@@ -49,6 +49,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_api_keys",
     "ax_knowledge_export",
     "ax_neural_status",
+    "ax_plugins",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -3269,4 +3270,150 @@ async fn neural_status_is_read_by_the_admin_grant_only() {
         .unwrap()
         .clone();
     assert_eq!(tool["annotations"]["readOnlyHint"], json!(true), "{tool}");
+}
+
+// Slice F: the plugins of the project are listed for the admin grant, read-only,
+// without a command line or a path of the server machine.
+#[tokio::test]
+async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
+    let (dir, app) = fixture().await;
+    let plugins = dir.path().join("alpha/.ax/plugins");
+    std::fs::create_dir_all(plugins.join("proto")).unwrap();
+    std::fs::write(
+        plugins.join("proto/plugin.toml"),
+        "name = \"proto\"\nextensions = [\".proto\", \".pb\"]\ncommand = \"/opt/secret-tools/extract\"\nargs = [\"--token\", \"hunter2\"]\ncwd = \"work\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(plugins.join("shader")).unwrap();
+    std::fs::write(
+        plugins.join("shader/plugin.toml"),
+        "name = \"shader\"\nextensions = [\".glsl\"]\nwasm = \"build/shader.wasm\"\n",
+    )
+    .unwrap();
+    // Not a plugin: no manifest, and a manifest that does not parse.
+    std::fs::create_dir_all(plugins.join("empty")).unwrap();
+    std::fs::create_dir_all(plugins.join("broken")).unwrap();
+    std::fs::write(plugins.join("broken/plugin.toml"), "name = 7").unwrap();
+
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_plugins".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        let (status, body) = call(&app, "alpha", secret, &session, "ax_plugins", json!({})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"], "Tool is unavailable remotely");
+    }
+
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_plugins", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"],
+        json!({
+            "count": 2,
+            "trustedCount": 0,
+            "plugins": [
+                {"name": "proto", "extensions": [".proto", ".pb"], "mode": "process", "trusted": false},
+                {"name": "shader", "extensions": [".glsl"], "mode": "wasm", "trusted": false},
+            ],
+        }),
+        "{body}"
+    );
+    let whole = body.to_string();
+    for hidden in [
+        "secret-tools",
+        "hunter2",
+        "--token",
+        "shader.wasm",
+        "work",
+        dir.path().to_str().unwrap(),
+    ] {
+        assert!(!whole.contains(hidden), "{hidden} in {whole}");
+    }
+
+    // It takes no argument: nothing can be asked of it but the list.
+    for arguments in [
+        json!({"action":"trust","name":"proto"}),
+        json!({"trust":"proto"}),
+        json!({"name":"proto"}),
+    ] {
+        let (_, body) = call(
+            &app,
+            "alpha",
+            ADMIN_KEY,
+            &session,
+            "ax_plugins",
+            arguments.clone(),
+        )
+        .await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert_eq!(text(&body), "ax_plugins takes no arguments: it only lists");
+    }
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_plugins",
+        json!({"projectPath":"/tmp"}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+
+    // Another project has none, and it is described as changing nothing.
+    let beta = open(&app, "beta", BETA_KEY).await;
+    let (status, _) = call(&app, "beta", BETA_KEY, &beta, "ax_plugins", json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, _, list) = send(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "ax_plugins")
+        .unwrap()
+        .clone();
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(true), "{tool}");
+    // Only the chat id the server adds to every tool: nothing of its own.
+    assert_eq!(
+        tool["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["session"],
+        "{tool}"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_plugins",
+        json!({"session": session}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_knowledge_export",
+        json!({"session": session}),
+    )
+    .await;
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
 }

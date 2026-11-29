@@ -235,6 +235,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Policy | Policy sync, review required, the default storage for new rules and skills, and (read-only) the name of the rules folder |
 | Command Center | The dashboard port of the Command Center on that machine, and (read-only) the git repositories it found in the project |
 | Knowledge export | Write the Open Knowledge Format bundle of the project on the server, and check it |
+| Plugins | Read-only: the extractor plugins of the project and whether each is trusted to run |
 | Status | Read-only: the environment, its embeddings model, what the server reports about itself (public address, project address, how people sign in, whether replication can run there), and the state of Neural Intelligence |
 | Users & roles | Members, their roles, add, disable, enable, remove |
 | Clients & tokens | Applications per member, their permissions, issue, rotate and revoke tokens |
@@ -252,6 +253,10 @@ An edited row is marked as modified and a bar shows how many changes are unsaved
 ### Knowledge export
 
 **Settings → Knowledge export** shows the export folder of the project and whether a bundle is there. **Export** asks first, then writes the bundle on the server; **Check the bundle** reports the number of pages and any links that lead nowhere. The folder is the one in the project's `ax.json` (`okf.outDir`) and cannot be chosen in the admin. The bundle is not downloaded through the admin, and publishing it to a wiki is done on the machine itself.
+
+### Plugins
+
+**Settings → Plugins** lists the extractor plugins in the project's `.ax/plugins` folder: the name, the file types each handles, whether it is a program or a WebAssembly module, and whether it may run. The list cannot be changed in the admin. A plugin runs code on the server, so it is trusted on that machine: `ax plugins trust <name>`.
 
 ### Command Center port
 
@@ -297,7 +302,7 @@ At the top of **Replication**, the card **This node** sets the Ax behind the env
 
 The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
 
-Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installers, plugins, the vault mount, passkeys and member passwords, sharing and policy sharing, publishing knowledge to a wiki, and moving the rules folder. The server is not started or stopped from the admin: stopping it would cut the admin's own connection.
+Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installers, trusting a plugin, the vault mount, passkeys and member passwords, sharing the Command Center on the local network, policy sharing, publishing knowledge to a wiki, and moving the rules folder. The server is not started or stopped from the admin: stopping it would cut the admin's own connection.
 
 ## Give a key the admin grant
 
