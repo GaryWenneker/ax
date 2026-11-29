@@ -117,6 +117,14 @@ fn b1_a_document_without_a_version_or_with_a_non_number_is_malformed() {
     );
 }
 
+#[test]
+fn b1_schema_version_zero_is_malformed() {
+    let mut value = serde_json::to_value(request(1000)).unwrap();
+    value["schemaVersion"] = json!(0);
+    let error = parse_versioned::<IntelligenceRequest>(&value.to_string()).unwrap_err();
+    assert_eq!(error.code(), "malformed_response");
+}
+
 /// Property: any version above this build's is refused and any at or below it
 /// passes the version check, for 500 generated versions.
 #[test]
