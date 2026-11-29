@@ -663,7 +663,9 @@ jobs:
 
   deploy-pages:
     needs: [prepare, build-docs]
-    if: needs.build-docs.result == 'success'
+    # always(): on a docs-only run (the release already published) the build jobs are
+    # skipped, and without it GitHub skips this job too although the docs built.
+    if: always() && needs.build-docs.result == 'success'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
