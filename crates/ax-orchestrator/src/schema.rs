@@ -3,7 +3,7 @@
 use crate::error::Result;
 use sqlx::SqlitePool;
 
-const TABLES: [&str; 13] = [
+const TABLES: [&str; 17] = [
     "orch_agents",
     "orch_agent_revisions",
     "orch_agent_overrides",
@@ -17,6 +17,10 @@ const TABLES: [&str; 13] = [
     "orch_schedule_revisions",
     "orch_flags",
     "orch_audit",
+    "orch_workflows",
+    "orch_workflow_revisions",
+    "orch_workflow_runs",
+    "orch_workflow_nodes",
 ];
 
 const SCHEMA: &str = "
@@ -158,6 +162,41 @@ CREATE TABLE IF NOT EXISTS orch_audit (
     action TEXT NOT NULL,
     subject TEXT NOT NULL,
     detail TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS orch_workflows (
+    id TEXT PRIMARY KEY,
+    body TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS orch_workflow_revisions (
+    workflow_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (workflow_id, version)
+);
+CREATE TABLE IF NOT EXISTS orch_workflow_runs (
+    id TEXT PRIMARY KEY,
+    workflow_id TEXT NOT NULL,
+    workflow_version INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    state TEXT NOT NULL,
+    input TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    ended_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS orch_workflow_nodes (
+    workflow_run_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    run_id TEXT,
+    iteration INTEGER NOT NULL DEFAULT 0,
+    ready_at INTEGER,
+    message TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (workflow_run_id, node_id)
 )";
 
 /// Create the tables that are missing. A complete schema is only read, so a

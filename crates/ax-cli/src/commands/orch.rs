@@ -6,7 +6,8 @@ use ax_orchestrator::exec::{self, ExecOptions};
 use ax_orchestrator::runs::{self, NewRun};
 use ax_orchestrator::schedule::{self, Schedule};
 use ax_orchestrator::sync::{self, SyncOptions};
-use ax_orchestrator::{vendor, yaml, AgentDefinition, Patch, Registry, Scope};
+use ax_orchestrator::workflow::{self, Workflow};
+use ax_orchestrator::{templates, vendor, yaml, AgentDefinition, Patch, Registry, Scope};
 use clap::Subcommand;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -127,6 +128,24 @@ pub enum AgentCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
+    /// The built-in templates
+    Templates {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Install a built-in template as a new, disabled agent with no permissions
+    Install {
+        template: String,
+        #[arg(long, help = "The id of the new agent (default: the template's id)")]
+        id: Option<String>,
+        #[arg(long)]
+        global: bool,
+        #[arg(
+            long,
+            help = "Also store the reference schedule (every 30 minutes), paused"
+        )]
+        with_schedule: bool,
+    },
     /// Run an agent now and wait for the result
     Run {
         id: String,
@@ -241,6 +260,60 @@ pub enum RunCommand {
     Snapshot { id: String },
     /// Stop everything: on, off or status
     KillSwitch { state: String },
+    /// Show or set this project's period limits
+    Budget {
+        #[arg(long)]
+        max_runs_per_day: Option<i64>,
+        #[arg(long)]
+        max_cost_per_day: Option<f64>,
+        #[arg(long)]
+        max_cost_per_30_days: Option<f64>,
+        #[arg(long, help = "Remove every period limit")]
+        clear: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum WorkflowCommand {
+    /// Every workflow of this project
+    List {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Store a workflow from a JSON or YAML file (a change is a new version)
+    Create { file: String },
+    /// Check a workflow file without storing it
+    Validate { file: String },
+    /// Start a run of a workflow
+    Run {
+        id: String,
+        #[arg(
+            long,
+            default_value = "",
+            help = "Text that replaces {{input}} in prompts"
+        )]
+        input: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The state of one workflow run and its nodes
+    Status {
+        run: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Approve an approval node of a workflow run
+    Approve { run: String, node: String },
+    /// Cancel a workflow run
+    Cancel { run: String },
+    /// Workflow runs, newest first
+    History {
+        id: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -648,6 +721,37 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             }
             Ok(())
         }
+        AgentCommand::Templates { json } => {
+            let all = templates::templates();
+            if json {
+                return print_json(&all);
+            }
+            for template in all {
+                println!("{:<24} {}", template.id, template.description);
+            }
+            Ok(())
+        }
+        AgentCommand::Install {
+            template,
+            id,
+            global,
+            with_schedule,
+        } => {
+            let installed =
+                templates::install(registry, &template, id.as_deref(), scope(global), &who)
+                    .await
+                    .map_err(err)?;
+            let agent = installed.definition.id;
+            println!("Installed {agent}: disabled, no vendor, no permissions, no budget. Edit it with `ax agent update`.");
+            if with_schedule {
+                let reference = templates::website_maintainer_schedule(&agent);
+                let saved = schedule::save(registry, reference, &who)
+                    .await
+                    .map_err(err)?;
+                println!("Stored schedule {} (paused).", saved.schedule.id);
+            }
+            Ok(())
+        }
         AgentCommand::Run {
             id,
             prompt,
@@ -837,11 +941,17 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                 {
                     println!("scheduled: run {} is {}", run.id, run.state.as_str());
                 }
+                workflow::advance_all(registry).await.map_err(err)?;
                 while let Some(run) = exec::work_once(registry, &options, None)
                     .await
                     .map_err(err)?
                 {
                     println!("finished: run {} is {}", run.id, run.state.as_str());
+                    for flow in workflow::advance_all(registry).await.map_err(err)? {
+                        if flow.state != "running" {
+                            println!("workflow run {} is {}", flow.id, flow.state);
+                        }
+                    }
                 }
                 if once {
                     return Ok(());
@@ -950,6 +1060,31 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
                 snapshot.ok_or_else(|| format!("run {id} has no snapshot"))?
             );
             Ok(())
+        }
+        RunCommand::Budget {
+            max_runs_per_day,
+            max_cost_per_day,
+            max_cost_per_30_days,
+            clear,
+        } => {
+            let mut limits = runs::period_limits(pool).await.map_err(err)?;
+            let change = clear
+                || max_runs_per_day.is_some()
+                || max_cost_per_day.is_some()
+                || max_cost_per_30_days.is_some();
+            if clear {
+                limits = runs::PeriodLimits::default();
+            }
+            limits.max_runs_per_day = max_runs_per_day.or(limits.max_runs_per_day);
+            limits.max_cost_per_day_usd = max_cost_per_day.or(limits.max_cost_per_day_usd);
+            limits.max_cost_per_30_days_usd =
+                max_cost_per_30_days.or(limits.max_cost_per_30_days_usd);
+            if change {
+                runs::set_period_limits(pool, limits, &who)
+                    .await
+                    .map_err(err)?;
+            }
+            print_json(&limits)
         }
         RunCommand::KillSwitch { state } => {
             match state.as_str() {
@@ -1077,4 +1212,99 @@ pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
     );
     println!("Remote workers are not available yet.");
     Ok(())
+}
+
+pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
+    let session = open().await?;
+    let registry = &session.registry;
+    let pool = project(&session)?;
+    let who = actor();
+    let show = |run: &workflow::WorkflowRun| {
+        println!(
+            "workflow run {} of {} v{} is {}",
+            run.id, run.workflow_id, run.workflow_version, run.state
+        );
+        for node in &run.nodes {
+            println!("  {:<24} {:<22} {}", node.node, node.state, node.message);
+        }
+    };
+    match command {
+        WorkflowCommand::List { json } => {
+            let all = workflow::list(pool).await.map_err(err)?;
+            if json {
+                let rows: Vec<_> = all
+                    .iter()
+                    .map(|(flow, version)| serde_json::json!({ "workflow": flow, "version": version }))
+                    .collect();
+                return print_json(&rows);
+            }
+            for (flow, version) in all {
+                println!(
+                    "{:<24} v{:<4} {} nodes  {}",
+                    flow.id,
+                    version,
+                    flow.nodes.len(),
+                    flow.name
+                );
+            }
+            Ok(())
+        }
+        WorkflowCommand::Create { file } => {
+            let flow: Workflow = parse(&file)?;
+            let id = flow.id.clone();
+            let version = workflow::save(registry, flow, &who).await.map_err(err)?;
+            println!("{id} is at v{version}.");
+            Ok(())
+        }
+        WorkflowCommand::Validate { file } => {
+            let flow: Workflow = parse(&file)?;
+            let order = workflow::validate(&flow).map_err(err)?;
+            println!("{} is valid. Order: {}", flow.id, order.join(", "));
+            Ok(())
+        }
+        WorkflowCommand::Run { id, input, json } => {
+            if !enabled(&session.root) {
+                return Err(OFF.into());
+            }
+            let run = workflow::start(registry, &id, &input, &who)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&run);
+            }
+            show(&run);
+            println!("`ax schedule serve` runs its agents and moves it on.");
+            Ok(())
+        }
+        WorkflowCommand::Status { run, json } => {
+            let run = workflow::advance(registry, &run).await.map_err(err)?;
+            if json {
+                return print_json(&run);
+            }
+            show(&run);
+            Ok(())
+        }
+        WorkflowCommand::Approve { run, node } => {
+            let run = workflow::approve_node(registry, &run, &node, &who)
+                .await
+                .map_err(err)?;
+            show(&run);
+            Ok(())
+        }
+        WorkflowCommand::Cancel { run } => {
+            let run = workflow::cancel(registry, &run, &who).await.map_err(err)?;
+            show(&run);
+            Ok(())
+        }
+        WorkflowCommand::History { id, limit, json } => {
+            let runs = workflow::history(pool, id.as_deref(), limit)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&runs);
+            }
+            runs.iter().for_each(show);
+            Ok(())
+        }
+    }
 }

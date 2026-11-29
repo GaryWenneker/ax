@@ -26,9 +26,13 @@ mod settings;
 mod store;
 /// Vendor file generation with ownership tracking.
 pub mod sync;
+/// Built-in agent templates.
+pub mod templates;
 mod validate;
 /// Vendor adapters and the capability matrix.
 pub mod vendor;
+/// Workflows: several agents in a validated graph.
+pub mod workflow;
 /// YAML import and export of definitions.
 pub mod yaml;
 

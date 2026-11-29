@@ -671,6 +671,11 @@ enum Commands {
         #[command(subcommand)]
         action: commands::orch::ScheduleCommand,
     },
+    /// Workflows: several agents in a validated graph
+    Workflow {
+        #[command(subcommand)]
+        action: commands::orch::WorkflowCommand,
+    },
     /// Runs of agents: list, inspect, logs, cancel, retry, kill switch
     #[command(name = "run")]
     AgentRuns {
@@ -3148,6 +3153,7 @@ async fn async_main() {
         }) => commands::bootstrap::run(path, dry_run, verify, json),
         Some(Commands::Schedule { action }) => commands::orch::run_schedule(action).await,
         Some(Commands::AgentRuns { action }) => commands::orch::run_run(action).await,
+        Some(Commands::Workflow { action }) => commands::orch::run_workflow(action).await,
         Some(Commands::Vendor { action }) => commands::orch::run_vendor(action).await,
         Some(Commands::Worker { action }) => commands::orch::run_worker(action).await,
         Some(Commands::Agent { action }) => match action {
@@ -3525,6 +3531,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Agent { .. }) => Some("agent".into()),
         Some(Commands::Schedule { .. }) => Some("schedule".into()),
         Some(Commands::AgentRuns { .. }) => Some("run".into()),
+        Some(Commands::Workflow { .. }) => Some("workflow".into()),
         Some(Commands::Vendor { .. }) => Some("vendor".into()),
         Some(Commands::Worker { .. }) => Some("worker".into()),
         Some(Commands::Bootstrap { .. }) => Some("bootstrap".into()),
