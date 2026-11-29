@@ -1,0 +1,18 @@
+[package]
+name = "ax-orchestrator"
+version = "10.1.4"
+edition = "2021"
+description = "Agent registry for ax: definitions, revisions, inheritance and overrides. Runs nothing."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.11"
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+ax-db = { workspace = true }
+proptest = "1"
+tempfile = "3"
+tokio = { workspace = true }
