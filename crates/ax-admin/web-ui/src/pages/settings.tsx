@@ -102,7 +102,8 @@ function Control({ def, value, onChange, id, describedBy, invalid }: {
               onChange={(e) => onChange(e.target.value === '' ? Number.NaN : Number(e.target.value))}
             />
           )}
-          {limited && <span className="stg-unit">tokens</span>}
+          {/* Only the context budget, the one number that can be switched off, counts tokens. */}
+          {limited && def.nullable && <span className="stg-unit">tokens</span>}
         </div>
       );
     }

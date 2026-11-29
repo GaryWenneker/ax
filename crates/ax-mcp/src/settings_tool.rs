@@ -866,7 +866,11 @@ mod tests {
     fn with_port(port: u16) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
-        std::fs::write(ship_path(dir.path()), format!("[ship]\nweb_port = {port}\n")).unwrap();
+        std::fs::write(
+            ship_path(dir.path()),
+            format!("[ship]\nweb_port = {port}\n"),
+        )
+        .unwrap();
         dir
     }
 
@@ -878,9 +882,14 @@ mod tests {
         let out = set_one(dir.path(), WEB_PORT, json!(next)).unwrap();
         assert_eq!(out["settings"][WEB_PORT], json!(next));
         assert_eq!(out["changed"], json!([WEB_PORT]));
-        assert!(ship_text(dir.path()).unwrap().contains(&format!("web_port = {next}")));
+        assert!(ship_text(dir.path())
+            .unwrap()
+            .contains(&format!("web_port = {next}")));
         for edge in [1u16, 65535] {
-            assert_eq!(set_one(dir.path(), WEB_PORT, json!(edge)).unwrap()["settings"][WEB_PORT], json!(edge));
+            assert_eq!(
+                set_one(dir.path(), WEB_PORT, json!(edge)).unwrap()["settings"][WEB_PORT],
+                json!(edge)
+            );
         }
     }
 
@@ -897,8 +906,14 @@ mod tests {
         );
         assert_eq!(ship_text(dir.path()), before);
         // Saving the same port, or another setting, is not a change of the port.
-        assert_eq!(set_one(dir.path(), WEB_PORT, json!(current)).unwrap()["changed"], json!([]));
-        assert_eq!(set_one(dir.path(), VERBOSE, json!(false)).unwrap()["changed"], json!([VERBOSE]));
+        assert_eq!(
+            set_one(dir.path(), WEB_PORT, json!(current)).unwrap()["changed"],
+            json!([])
+        );
+        assert_eq!(
+            set_one(dir.path(), VERBOSE, json!(false)).unwrap()["changed"],
+            json!([VERBOSE])
+        );
         drop(listener);
         set_one(dir.path(), WEB_PORT, json!(free_port())).unwrap();
     }
@@ -907,7 +922,15 @@ mod tests {
     fn a_bad_dashboard_port_names_the_key_and_writes_nothing() {
         let dir = with_port(free_port());
         let before = ship_text(dir.path());
-        for bad in [json!(0), json!(65536), json!(-1), json!(7070.5), json!("7070"), Value::Null, json!(true)] {
+        for bad in [
+            json!(0),
+            json!(65536),
+            json!(-1),
+            json!(7070.5),
+            json!("7070"),
+            Value::Null,
+            json!(true),
+        ] {
             assert_eq!(
                 set_one(dir.path(), WEB_PORT, bad.clone()).unwrap_err(),
                 "ship.web_port must be a whole number from 1 to 65535",
@@ -921,7 +944,11 @@ mod tests {
     fn the_git_repositories_are_shown_one_per_line_and_cannot_be_written() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
-        std::fs::write(ship_path(dir.path()), "[ship]\ngit_roots = [\"api\", \"web ui\"]\n").unwrap();
+        std::fs::write(
+            ship_path(dir.path()),
+            "[ship]\ngit_roots = [\"api\", \"web ui\"]\n",
+        )
+        .unwrap();
         let before = ship_text(dir.path());
         let out = run(dir.path(), json!({})).unwrap();
         assert_eq!(out["settings"][GIT_ROOTS], json!("api\nweb ui"));
@@ -932,7 +959,11 @@ mod tests {
             );
         }
         // Also when a valid change comes with it: nothing is saved.
-        let err = run(dir.path(), json!({ "action": "set", "values": { VERBOSE: false, GIT_ROOTS: "x" } })).unwrap_err();
+        let err = run(
+            dir.path(),
+            json!({ "action": "set", "values": { VERBOSE: false, GIT_ROOTS: "x" } }),
+        )
+        .unwrap_err();
         assert_eq!(err, "ship.git_roots is read-only");
         assert_eq!(ship_text(dir.path()), before);
     }
@@ -940,17 +971,36 @@ mod tests {
     #[test]
     fn the_schema_describes_the_command_center_rows() {
         let schema = schema_json();
-        let def = |key: &str| schema.as_array().unwrap().iter().find(|d| d["key"] == key).unwrap().clone();
+        let def = |key: &str| {
+            schema
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["key"] == key)
+                .unwrap()
+                .clone()
+        };
         let port = def(WEB_PORT);
         assert_eq!(port["group"], "command-center");
         assert_eq!(port["type"], "integer");
-        assert_eq!((port["min"].clone(), port["max"].clone()), (json!(1), json!(65535)));
+        assert_eq!(
+            (port["min"].clone(), port["max"].clone()),
+            (json!(1), json!(65535))
+        );
         assert!(port.get("nullable").is_none());
         let roots = def(GIT_ROOTS);
         assert_eq!(roots["group"], "command-center");
         assert_eq!(roots["type"], "text");
         assert_eq!(roots["readOnly"], json!(true));
         // Only this row is read-only.
-        assert_eq!(schema.as_array().unwrap().iter().filter(|d| d.get("readOnly").is_some()).count(), 1);
+        assert_eq!(
+            schema
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|d| d.get("readOnly").is_some())
+                .count(),
+            1
+        );
     }
 }

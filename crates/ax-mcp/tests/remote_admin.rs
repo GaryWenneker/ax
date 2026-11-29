@@ -2966,7 +2966,8 @@ async fn settings_report_what_the_server_says_about_itself_and_no_secret() {
         json!({}),
         json!({"action":"set","values":{"ui.verbose_mcp":false}}),
     ] {
-        let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_settings", arguments).await;
+        let (status, body) =
+            call(&app, "alpha", ADMIN_KEY, &session, "ax_settings", arguments).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let remote = &body["result"]["structuredContent"]["status"]["remote"];
         assert_eq!(remote["public_url"], json!(common::AUDIENCE), "{body}");
@@ -2992,7 +2993,10 @@ async fn settings_report_what_the_server_says_about_itself_and_no_secret() {
         }
         assert!(!whole.contains(dir.path().to_str().unwrap()), "{whole}");
         assert!(!whole.contains("jwks"), "{whole}");
-        assert!(!whole.contains("beta"), "another project is not named: {whole}");
+        assert!(
+            !whole.contains("beta"),
+            "another project is not named: {whole}"
+        );
     }
 
     #[cfg(feature = "replication")]
@@ -3008,4 +3012,3 @@ async fn settings_report_what_the_server_says_about_itself_and_no_secret() {
         );
     }
 }
-
