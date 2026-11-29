@@ -101,3 +101,51 @@ async fn exact_name_supplement_respects_kind_language_and_path_filters() {
     );
     db.close().await;
 }
+
+/// Path filters run in SQL, before LIMIT: a match outside the first page of
+/// unfiltered rows is still found.
+#[tokio::test]
+async fn path_filters_apply_before_the_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Database::open(&root.path().join("ax.db")).await.unwrap();
+    let q = QueryBuilder::new(db.pool().clone());
+    let mut nodes: Vec<Node> = (0..300)
+        .map(|i| {
+            node(
+                &format!("n{i}"),
+                NodeKind::Function,
+                "run",
+                &format!("crates/other{i}/src/lib.rs"),
+                Language::Rust,
+            )
+        })
+        .collect();
+    nodes.push(node(
+        "wanted",
+        NodeKind::Function,
+        "run",
+        "crates/ax-db/src/lib.rs",
+        Language::Rust,
+    ));
+    q.upsert_nodes(&nodes).await.unwrap();
+
+    for query in ["run", ""] {
+        let opts = SearchOptions {
+            include_patterns: Some(vec!["crates/ax-db/".to_string()]),
+            limit: Some(5),
+            ..Default::default()
+        };
+        let got = q.search_nodes(query, &opts).await.unwrap();
+        let ids: Vec<&str> = got.iter().map(|r| r.node.id.as_str()).collect();
+        assert_eq!(ids, vec!["wanted"], "query {query:?}");
+    }
+
+    let opts = SearchOptions {
+        exclude_patterns: Some(vec!["crates/other".to_string()]),
+        limit: Some(5),
+        ..Default::default()
+    };
+    let got = q.search_nodes("", &opts).await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].node.id, "wanted");
+}

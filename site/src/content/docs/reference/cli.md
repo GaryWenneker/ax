@@ -122,6 +122,8 @@ ax uninstall
 
 Initialize a project: create `.ax/` (database, lock, `ship.toml`), index the project, install git hooks, install the Cursor savings hook (`ax savings hook install`), import Claude and Cursor savings logs (`ax savings import --all`), then offer the agent installer. A workspace init runs the savings steps once, after every member.
 
+The git hooks (`post-commit`, `post-merge`, `post-checkout`) go where Git reads them: `.git/hooks` in a normal checkout, the shared hooks folder of the main repository in a linked `git worktree` or submodule. Lines you already have in a hook stay; ax adds its own lines below them, with the path to the ax binary in single quotes so any character in that path is safe for the shell. A hook that cannot be read as UTF-8 text is never rewritten: init reports it and leaves the file as it is. When `core.hooksPath` points at another folder (husky, lefthook and similar tools), ax writes no hooks and prints a warning; a leading `~` in that value is expanded the way Git does, and a value that names the default hooks folder (for example `.git/hooks`) is treated as unset, so ax installs its hooks there as usual; add `ax sync --quiet` to that tool's hooks yourself, or rely on the [file watcher](/guides/indexing/#stay-fresh-automatically).
+
 On **first init**, runs a full index. If `.ax/ax.db` already exists, runs an incremental `ax sync` instead — use `ax index` when you need a full rebuild.
 
 `ax init` also writes `.ax/.gitignore`, so only `.ax/.gitignore` and the team policy in `.ax/policy/` can be committed. The database, logs, backups and `ship.toml` stay local. Lines you add yourself are kept and take precedence: add `!ship.toml` to share the quality-gate config. Your project's own `.gitignore` is not touched.
@@ -165,7 +167,9 @@ ax bootstrap --json
 
 ### `ax uninit [path]`
 
-Remove the git sync hooks, then delete the `.ax/` directory. This permanently removes everything in `.ax/`: the index and stored memories (`ax.db`), project rules and skills (`policy/`), shared memories (`memory/`) and backups. The command lists what `.ax/` holds and asks before deleting. Without a terminal (a script or CI) it deletes nothing unless `--yes` is given. When a git hook cannot be cleaned, the command stops before `.ax/` is touched.
+Remove the git sync hooks, then delete the `.ax/` directory. This permanently removes everything in `.ax/`: the index and stored memories (`ax.db`), project rules and skills (`policy/`), shared memories (`memory/`) and backups. The command lists what `.ax/` holds and asks before deleting. Without a terminal (a script or CI) it deletes nothing unless `--yes` is given. Only lines that run an ax binary (`ax`, or a path to a program named `ax`, `ax-…` or `ax_…`) with exactly the arguments ax writes are removed; your own lines, including your own `ax …` commands with other flags and other programs with the same arguments, stay, and a hook without ax lines is not rewritten. When a git hook cannot be cleaned (for example a hook that is not UTF-8 text), the command stops before `.ax/` is touched.
+
+All worktrees of one repository (the main checkout and every linked `git worktree`) share a single hooks folder. When another worktree of the repository still has `.ax/`, uninit leaves the ax lines in those shared hooks, prints which checkout still uses ax, and only deletes this checkout's `.ax/`. In the checkout you uninitialized the hooks then exit silently. Running uninit in the last initialized worktree removes the ax lines.
 
 | Argument | Type | Description |
 |---|---|---|
@@ -822,7 +826,7 @@ ax db repair --dry-run
 ax db repair
 ```
 
-`ax db check` exits non-zero when it finds a problem. `ax db repair` writes a `VACUUM INTO` snapshot into `.ax/backups/db/` before it changes a readable database. A file that cannot be vacuumed is copied as bytes, including its write-ahead log. Repair rebuilds indexes and full-text search, removes cues, links, edges, file contents, and unresolved refs that point at a missing parent, extracts again any project file that still has a node on a dangling edge, checkpoints the write-ahead log, and applies migrations that have not run. An embedding that is not 1024 bytes is reported and left for a later re-embed. It does not delete a memory to make a check pass. A file that is not a database is copied aside and left in place.
+`ax db check` exits non-zero when it finds a problem. `ax db repair` writes a `VACUUM INTO` snapshot into `.ax/backups/db/` before it changes a readable database. A file that cannot be vacuumed is copied as bytes, including its write-ahead log. Each backup gets a `.blake3` checksum, computed as a stream so a large database is not loaded into memory, and only the five newest backups are kept. Repair rebuilds indexes and full-text search, removes cues, links, edges, file contents, and unresolved refs that point at a missing parent, extracts again any project file that still has a node on a dangling edge, checkpoints the write-ahead log, and applies migrations that have not run. An embedding that is not 1024 bytes is reported and left for a later re-embed. It does not delete a memory to make a check pass. A file that is not a database is copied aside and left in place.
 
 `--stop-writers` stops the project daemon and retries. A file that is still locked is left unchanged. The lock finding names the process id and command when `lsof` can see who has the file open. It does not stop MCP, or `ax web` in the full ax.
 
@@ -876,7 +880,9 @@ ax diff --base origin/main --json
 
 ### `ax test-impact`
 
-Test-function impact analysis (git diff + TIA graph). When git cannot diff against the base (an unknown ref, a shallow clone without it, or no git repository), the command fails with the git error instead of reporting zero changed files.
+Test-function impact analysis (git diff + TIA graph). Every symbol in a changed source file counts as changed (functions, methods, types, constants and variables), and the graph is walked backwards along calls, references, imports, instantiations and `Covers` edges. An edited test file always selects its own tests. Each test comes with a command that runs it, with the name quoted for the shell: for a Rust test in `tests/<name>.rs` that is `cargo test --test <name> <test>`, for other Rust tests `cargo test <test>` (both are name filters, which may run a few more tests but never none).
+
+When git cannot diff against the base (an unknown ref, a shallow clone without it, or no git repository), the command fails with the git error instead of reporting zero changed files.
 
 | Flag | Type | Default | Description |
 |---|---|---|---|

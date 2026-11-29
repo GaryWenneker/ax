@@ -24,6 +24,8 @@ ax sync            # incremental — only changed files
 
 The project-wide passes are scoped too. An incremental sync rescans Markdown and other docs only when a changed file is a doc, and API contracts only when a changed file is a `.proto`, `.graphql`/`.gql`, YAML or JSON file. Links from docs to code in a re-parsed file are kept. A new symbol that an unchanged doc already mentions is linked when that doc changes or on the next full `ax index`. An incremental sync runs SQLite `PRAGMA optimize` instead of a full `ANALYZE`, and the resolution totals in `ax status` come from the last full index.
 
+When an ax upgrade changes how files are extracted, the first `ax sync` after it runs a full index instead, so old and new rows never mix. Node ids are a fixed BLAKE3 hash of the file path and the symbol's qualified name, so the same symbol keeps its id across ax builds and Rust toolchains; the upgrade that introduced this hash re-indexes once and gives every node a new id.
+
 ## Stay fresh automatically
 
 **You don't need to run `ax sync` by hand during an agent session.** When your agent (Claude Code, Cursor, Codex, opencode, Hermes, Gemini, Antigravity, Kiro) launches `ax serve --mcp`, three layers cooperate to keep the index in step with your code — and to never give the agent a quiet wrong answer in the small window between an edit and the next sync.
@@ -43,6 +45,10 @@ agent writes src/Widget.ts
 ```
 
 **Tunable**: `AX_WATCH_DEBOUNCE_MS` overrides the default 2000ms, clamped to `[100ms, 60s]`. Useful when a build step or formatter writes many files in a tight burst — bump it to `5000` or `10000` so the watcher coalesces them into one sync.
+
+The watcher skips the paths Git ignores: every `.gitignore` from the project root down to the file's folder (a deeper file wins, `!pattern` re-includes, but like Git it never brings back a file inside an ignored folder), `.git/info/exclude` and your global excludes file. Each `.gitignore` is read once and read again only after it changes.
+
+When the operating system drops events (an inotify queue overflow, a low `fs.inotify.max_user_watches`, or FSEvents asking for a rescan), the pending list can no longer name every changed file. The watcher then marks itself degraded, logs the reason, and runs one full `ax sync`, which compares content hashes and so finds whatever was missed. A successful catch-up clears the degraded state. A failed one is retried after a wait: the watch debounce window (`AX_WATCH_DEBOUNCE_MS`, 2 seconds by default), doubled after each failure in a row, at most 5 minutes.
 
 If an auto-sync fails, for example because another process holds the index lock, its files stay pending and are retried after one more debounce window. A file saved again while its sync is running stays pending and is synced again.
 

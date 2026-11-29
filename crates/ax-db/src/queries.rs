@@ -843,6 +843,31 @@ impl QueryBuilder {
         Ok(v)
     }
 
+    /// Append the include/exclude path predicates of `opts` (substring
+    /// matches on `{col}`) so they apply before `LIMIT`.
+    fn push_path_filters(
+        sql: &mut String,
+        binds: &mut Vec<String>,
+        col: &str,
+        opts: &SearchOptions,
+    ) {
+        if let Some(patterns) = opts.include_patterns.as_ref().filter(|p| !p.is_empty()) {
+            let any = patterns
+                .iter()
+                .map(|_| format!("instr({col}, ?) > 0"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            sql.push_str(&format!(" AND ({any})"));
+            binds.extend(patterns.iter().cloned());
+        }
+        if let Some(patterns) = &opts.exclude_patterns {
+            for p in patterns {
+                sql.push_str(&format!(" AND instr({col}, ?) = 0"));
+                binds.push(p.clone());
+            }
+        }
+    }
+
     pub async fn search_nodes(
         &self,
         query: &str,
@@ -872,6 +897,7 @@ impl QueryBuilder {
                 sql.push_str(&format!(" AND language IN ({})", ph));
                 binds.extend(langs.clone());
             }
+            Self::push_path_filters(&mut sql, &mut binds, "file_path", opts);
             sql.push_str(" LIMIT ? OFFSET ?");
             let mut q = sqlx::query_as::<_, NodeRow>(&sql);
             for b in &binds {
@@ -900,6 +926,7 @@ impl QueryBuilder {
                     sql.push_str(&format!(" AND n.language IN ({})", ph));
                     binds.extend(langs.clone());
                 }
+                Self::push_path_filters(&mut sql, &mut binds, "n.file_path", opts);
                 sql.push_str(" ORDER BY rank LIMIT ? OFFSET ?");
                 let mut q = sqlx::query_as::<_, NodeRow>(&sql);
                 for b in &binds {
@@ -917,7 +944,7 @@ impl QueryBuilder {
             if rows.is_empty() && query.trim().len() >= 2 {
                 let like = format!("%{}%", query.trim().to_lowercase());
                 let mut sql = String::from(
-                    "SELECT * FROM nodes WHERE lower(name) LIKE ? OR lower(qualified_name) LIKE ?",
+                    "SELECT * FROM nodes WHERE (lower(name) LIKE ? OR lower(qualified_name) LIKE ?)",
                 );
                 let mut binds: Vec<String> = vec![like.clone(), like];
                 if let Some(kinds) = &kind_filter {
@@ -930,6 +957,7 @@ impl QueryBuilder {
                     sql.push_str(&format!(" AND language IN ({})", ph));
                     binds.extend(langs.clone());
                 }
+                Self::push_path_filters(&mut sql, &mut binds, "file_path", opts);
                 sql.push_str(" LIMIT ? OFFSET ?");
                 let mut q = sqlx::query_as::<_, NodeRow>(&sql);
                 for b in &binds {
@@ -1356,18 +1384,25 @@ impl QueryBuilder {
         Ok(rows.into_iter().collect())
     }
 
-    /// Doc nodes grouped by lowercase file extension (`md`, `pdf`, `docx`, …).
+    /// Doc nodes per lower-cased extension, taken from the last dot of the
+    /// file name (not of the whole path); `(no ext)` when the name has none
+    /// or is a dotfile such as `.env`.
     pub async fn count_doc_extensions(&self) -> Result<HashMap<String, i64>, AxError> {
         let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT LOWER(CASE \
-             WHEN instr(file_path, '.') > 0 THEN substr(file_path, instr(file_path, '.') + 1) \
-             ELSE '(no ext)' END) AS ext, COUNT(*) AS cnt \
-             FROM nodes WHERE kind = 'doc' GROUP BY ext",
+            "SELECT file_path, COUNT(*) FROM nodes WHERE kind = 'doc' GROUP BY file_path",
         )
         .fetch_all(&self.pool)
         .await
         .map_err(|e| self.sql_err(e))?;
-        Ok(rows.into_iter().collect())
+        let mut out: HashMap<String, i64> = HashMap::new();
+        for (path, count) in rows {
+            let ext = std::path::Path::new(&path)
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_else(|| "(no ext)".to_string());
+            *out.entry(ext).or_default() += count;
+        }
+        Ok(out)
     }
 
     pub async fn get_last_indexed_at(&self) -> Result<i64, AxError> {
@@ -1432,27 +1467,24 @@ impl QueryBuilder {
         Ok(rows.into_iter().map(|r| r.into_file()).collect())
     }
 
+    /// Delete the local graph (replicated rows stay) in one transaction, so
+    /// a failure or an interrupted run never leaves `files` rows, with their
+    /// content hashes, next to an emptied graph.
     pub async fn clear_all(&self) -> Result<(), AxError> {
-        sqlx::query("DELETE FROM edges WHERE source NOT GLOB 'ax-replica/*'")
-            .execute(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
-        sqlx::query("DELETE FROM unresolved_refs WHERE from_node_id NOT GLOB 'ax-replica/*'")
-            .execute(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
-        sqlx::query("DELETE FROM nodes WHERE id NOT GLOB 'ax-replica/*'")
-            .execute(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
-        sqlx::query("DELETE FROM files WHERE path NOT GLOB 'ax-replica/*'")
-            .execute(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
-        sqlx::query("DELETE FROM file_contents WHERE path NOT GLOB 'ax-replica/*'")
-            .execute(&self.pool)
-            .await
-            .map_err(|e| self.sql_err(e))?;
+        let mut tx = self.pool.begin().await.map_err(|e| self.sql_err(e))?;
+        for sql in [
+            "DELETE FROM edges WHERE source NOT GLOB 'ax-replica/*'",
+            "DELETE FROM unresolved_refs WHERE from_node_id NOT GLOB 'ax-replica/*'",
+            "DELETE FROM nodes WHERE id NOT GLOB 'ax-replica/*'",
+            "DELETE FROM files WHERE path NOT GLOB 'ax-replica/*'",
+            "DELETE FROM file_contents WHERE path NOT GLOB 'ax-replica/*'",
+        ] {
+            sqlx::query(sql)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| self.sql_err(e))?;
+        }
+        tx.commit().await.map_err(|e| self.sql_err(e))?;
         Ok(())
     }
 

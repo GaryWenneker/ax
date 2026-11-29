@@ -1166,7 +1166,11 @@ enum RemoteMcpAction {
             help = "Remote MCP configuration to add the key to; without it the key is only printed"
         )]
         config: Option<std::path::PathBuf>,
-        #[arg(long, default_value = "admin", help = "Name of the key in the configuration")]
+        #[arg(
+            long,
+            default_value = "admin",
+            help = "Name of the key in the configuration"
+        )]
         id: String,
         #[arg(
             long,

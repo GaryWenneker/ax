@@ -374,7 +374,12 @@ mod tests {
             Arc::clone(&stop),
             None,
         );
-        thread::sleep(Duration::from_millis(120));
+        // A loaded machine can run the thread late, so wait on the count with a
+        // generous limit instead of a fixed sleep.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while beats.count() < 3 && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         stop.store(true, Ordering::SeqCst);
         handle.join().unwrap();
         assert!(beats.count() >= 3, "beats: {}", beats.count());
