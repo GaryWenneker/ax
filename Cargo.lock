@@ -859,7 +859,9 @@ dependencies = [
  "ax-pi",
  "ax-policy",
  "ax-reasoning",
+ "ax-remote",
  "ax-remote-client",
+ "ax-replication-setup",
  "ax-ship",
  "ax-skill-catalog",
  "ax-sync",
@@ -1054,6 +1056,28 @@ dependencies = [
  "tokio",
  "tower",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "ax-replication-setup"
+version = "10.1.2"
+dependencies = [
+ "ax-db",
+ "ax-global-db",
+ "clap",
+ "fs2",
+ "hex",
+ "if-addrs",
+ "keyring",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -1272,6 +1296,7 @@ dependencies = [
  "ax-quality",
  "ax-reasoning",
  "ax-remote",
+ "ax-replication-setup",
  "ax-resolution",
  "ax-share",
  "ax-ship",

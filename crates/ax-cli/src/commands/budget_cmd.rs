@@ -215,8 +215,14 @@ fn filter_cycles(
         .collect()
 }
 
-pub fn run_set(patch: BudgetSectionPatch) -> Result<(), String> {
-    let path = save_global_budget(&patch)?;
+pub fn run_set(project: bool, patch: BudgetSectionPatch) -> Result<(), String> {
+    ax_usage::validate_budget_patch(&patch)?;
+    let path = if project {
+        let root = crate::commands::neural::project_root(None)?;
+        ax_usage::save_project_budget(&root, &patch)?
+    } else {
+        save_global_budget(&patch)?
+    };
     println!("Saved budget settings in {}", path.display());
     Ok(())
 }

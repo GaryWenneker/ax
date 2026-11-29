@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS mcp_session_index (
   summary TEXT NOT NULL,
   original_tokens INTEGER NOT NULL,
   cache_id TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  project TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_session_index_created ON mcp_session_index(created_at);
 CREATE INDEX IF NOT EXISTS idx_mcp_session_index_session ON mcp_session_index(session_id, created_at);
@@ -220,6 +221,11 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     "ALTER TABLE mcp_call_log ADD COLUMN replica_origin TEXT",
     "ALTER TABLE agent_usage_event ADD COLUMN replica_origin TEXT",
     "ALTER TABLE mcp_call_log ADD COLUMN transport TEXT NOT NULL DEFAULT 'mcp'",
+    // Which project a session event belongs to, so a project lists its sessions by activity.
+    "ALTER TABLE mcp_session_index ADD COLUMN project TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_mcp_session_index_project ON mcp_session_index(project, session_id)",
+    // Linking older session events to a project looks up calls by tool and time.
+    "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_tool_time ON mcp_call_log(tool, created_at)",
 ];
 
 const PRICING_SCHEMA: &str = "

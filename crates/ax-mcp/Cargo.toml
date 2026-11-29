@@ -9,6 +9,8 @@ ax-types = { workspace = true }
 ax-utils = { workspace = true }
 ax-global-db = { workspace = true }
 ax-remote-client = { workspace = true }
+ax-remote = { workspace = true }
+ax-replication-setup = { workspace = true, optional = true }
 ax-core = { workspace = true }
 ax-policy = { workspace = true }
 ax-skill-catalog = { workspace = true }
@@ -43,6 +45,11 @@ url = "2"
 subtle = "2"
 fs2 = { workspace = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+
+[features]
+## The `ax_replication` tool of the remote server. On in a full build of ax
+## (through ax-web); off in the headless build, which has no replication.
+replication = ["dep:ax-replication-setup"]
 
 [dev-dependencies]
 tempfile = "3"

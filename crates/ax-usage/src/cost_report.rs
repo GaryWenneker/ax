@@ -754,6 +754,14 @@ pub async fn collect_report(
 }
 
 pub async fn budget_check(project: Option<&std::path::Path>) -> Result<(String, String), String> {
+    let (decision, text, _, _) = budget_status(project).await?;
+    Ok((decision, text))
+}
+
+/// The month-to-date budget decision, its banner text, and the numbers behind them.
+pub async fn budget_status(
+    project: Option<&std::path::Path>,
+) -> Result<(String, String, BudgetSnapshot, BudgetSettings), String> {
     let query = SavingsQuery {
         period: UsagePeriod::MonthToDate,
         from: None,
@@ -769,7 +777,7 @@ pub async fn budget_check(project: Option<&std::path::Path>) -> Result<(String, 
         "AX BUDGET\n\nWithin the configured budget.\n\nAx does not block a provider API call."
             .into()
     });
-    Ok((decision.to_string(), text))
+    Ok((decision.to_string(), text, snapshot, settings))
 }
 
 pub async fn load_events(from_ms: i64, to_ms: i64) -> Result<Vec<RecordedUsage>, String> {

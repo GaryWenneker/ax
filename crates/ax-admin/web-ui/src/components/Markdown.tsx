@@ -1,41 +1,62 @@
 import { Fragment, memo, useMemo, type ReactNode } from 'react';
+import { linkLabel } from '../linkModel';
 import { parseMarkdown, type Block, type Inline } from '../markdownModel';
 
-function inline(parts: Inline[]): ReactNode {
+/** Turns `[[name]]` in the text into links. Keep the object stable between renders. */
+export interface MarkdownLinks {
+  /** The address a link target opens, or null when it names nothing. */
+  hrefFor: (target: string) => string | null;
+  /** Open links in a new tab, for text shown next to unsaved work. */
+  newTab?: boolean;
+}
+
+function inline(parts: Inline[], links: MarkdownLinks | undefined): ReactNode {
   return parts.map((part, i) => {
+    if (part.kind === 'link') {
+      const href = links?.hrefFor(part.link.target) ?? null;
+      const label = linkLabel(part.link);
+      if (href === null) {
+        return (
+          <span key={i} className="md-link md-link--missing" title="No rule or skill with this name">
+            {label}<span className="sr-only"> (no rule or skill with this name)</span>
+          </span>
+        );
+      }
+      return <a key={i} className="md-link" href={href} {...(links?.newTab ? { target: '_blank', rel: 'noopener' } : {})}>{label}</a>;
+    }
     if (part.kind === 'code') return <code key={i}>{part.text}</code>;
-    if (part.kind === 'strong') return <strong key={i}>{part.text}</strong>;
+    if (part.kind === 'strong') return <strong key={i}>{part.inline ? inline(part.inline, links) : part.text}</strong>;
     return <Fragment key={i}>{part.text}</Fragment>;
   });
 }
 
-function BlockView({ block }: { block: Block }) {
+function BlockView({ block, links }: { block: Block; links: MarkdownLinks | undefined }) {
   switch (block.type) {
     case 'heading': {
       const Tag = block.level <= 1 ? 'h2' : block.level === 2 ? 'h3' : 'h4';
-      return <Tag>{inline(block.inline)}</Tag>;
+      return <Tag>{inline(block.inline, links)}</Tag>;
     }
     case 'code':
       return <pre tabIndex={0}><code>{block.text}</code></pre>;
     case 'list': {
       const Tag = block.ordered ? 'ol' : 'ul';
-      return <Tag>{block.items.map((item, j) => <li key={j}>{inline(item)}</li>)}</Tag>;
+      return <Tag>{block.items.map((item, j) => <li key={j}>{inline(item, links)}</li>)}</Tag>;
     }
     case 'table':
       return (
         <div className="admin-table-wrap" tabIndex={0}>
           <table className="admin-table">
-            <thead><tr>{block.header.map((cell, j) => <th key={j} scope="col">{inline(cell)}</th>)}</tr></thead>
+            <thead><tr>{block.header.map((cell, j) => <th key={j} scope="col">{inline(cell, links)}</th>)}</tr></thead>
             <tbody>
               {block.rows.map((row, j) => (
-                <tr key={j}>{row.map((cell, k) => <td key={k}>{inline(cell)}</td>)}</tr>
+                <tr key={j}>{row.map((cell, k) => <td key={k}>{inline(cell, links)}</td>)}</tr>
               ))}
             </tbody>
           </table>
         </div>
       );
     case 'text':
-      return <p>{inline(block.inline)}</p>;
+      return <p>{inline(block.inline, links)}</p>;
     default: {
       const unknown: never = block;
       return unknown;
@@ -43,10 +64,13 @@ function BlockView({ block }: { block: Block }) {
   }
 }
 
-/** Renders tool text. Everything is a React text node; nothing is injected as HTML. */
-function Markdown({ text }: { text: string }) {
-  const blocks = useMemo(() => parseMarkdown(text), [text]);
-  return <div className="admin-md">{blocks.map((block, i) => <BlockView key={i} block={block} />)}</div>;
+/**
+ * Renders tool text. Everything is a React text node; nothing is injected as
+ * HTML. With `links`, `[[name]]` becomes a link to that rule or skill.
+ */
+function Markdown({ text, links }: { text: string; links?: MarkdownLinks | undefined }) {
+  const blocks = useMemo(() => parseMarkdown(text, { wikilinks: links !== undefined }), [text, links !== undefined]);
+  return <div className="admin-md">{blocks.map((block, i) => <BlockView key={i} block={block} links={links} />)}</div>;
 }
 
 export default memo(Markdown);

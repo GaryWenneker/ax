@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import ModalShell from '@cc/components/ModalShell';
-import Codicon from '@cc/components/Codicon';
-import { PageLoading } from '@cc/components/ui/PageLayout';
+import ModalShell from '../ui/Dialog';
+import Codicon from '../ui/Icon';
+import { PageLoading } from '../ui/Layout';
 import { activateConnection, removeConnection, testConnection, type Connection } from '../api';
 import Badge from './Badge';
 import ConfirmDialog from './ConfirmDialog';

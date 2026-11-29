@@ -87,6 +87,9 @@ struct RefreshState {
 #[derive(Clone)]
 pub struct TokenVerifier {
     config: Arc<RemoteConfig>,
+    /// The API keys in use. They can change while the server runs (`ax_api_keys`);
+    /// the rest of the configuration cannot.
+    api_keys: super::api_keys::ApiKeyStore,
     keys: Arc<RwLock<KeyCache>>,
     refresh: Arc<tokio::sync::Mutex<RefreshState>>,
     client: reqwest::Client,
@@ -119,6 +122,7 @@ impl TokenVerifier {
     }
     pub fn with_keys(config: Arc<RemoteConfig>, keys: JwkSet, client: reqwest::Client) -> Self {
         Self {
+            api_keys: super::api_keys::ApiKeyStore::fixed(config.api_keys.clone()),
             config,
             keys: Arc::new(RwLock::new(KeyCache {
                 set: keys,
@@ -129,6 +133,15 @@ impl TokenVerifier {
             built_in: None,
         }
     }
+    /// Names the file the configuration was loaded from, so API key changes
+    /// can be saved to it. Without it the keys are fixed.
+    pub fn with_api_key_file(mut self, path: std::path::PathBuf) -> Self {
+        self.api_keys = super::api_keys::ApiKeyStore::from_file(self.config.api_keys.clone(), path);
+        self
+    }
+    pub fn api_keys(&self) -> &super::api_keys::ApiKeyStore {
+        &self.api_keys
+    }
     pub fn oauth_store(&self) -> Option<super::oauth::OAuthStore> {
         self.built_in.clone()
     }
@@ -137,7 +150,7 @@ impl TokenVerifier {
             return Err("Invalid access token".into());
         }
         let hash = Sha256::digest(token.as_bytes());
-        for key in &self.config.api_keys {
+        for key in self.api_keys.current().iter() {
             let expected = hex::decode(&key.sha256).map_err(|_| "Invalid API key configuration")?;
             if bool::from(hash.as_slice().ct_eq(&expected)) {
                 let mut scopes = HashSet::from([CONTEXT_SCOPE.to_string()]);

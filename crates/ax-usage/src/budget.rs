@@ -479,6 +479,51 @@ where
     result.map(|_| ()).map_err(|e| format!("{shown}: {e}"))
 }
 
+/// Refuse a budget change that would store an unusable value. Shared by
+/// `ax budget set` and the `ax_budget` tool so both accept the same input.
+pub fn validate_budget_patch(patch: &BudgetSectionPatch) -> Result<(), String> {
+    let positive = |name: &str, v: Option<f64>| match v {
+        Some(v) if !(v.is_finite() && v > 0.0) => Err(format!("{name} must be a positive number")),
+        _ => Ok(()),
+    };
+    positive("monthly", patch.monthly)?;
+    positive("usdPerEur", patch.usd_per_eur)?;
+    positive("hoursPerDay", patch.hours_per_day)?;
+    if patch.hours_per_day.is_some_and(|h| h > 24.0) {
+        return Err("hoursPerDay must be at most 24".into());
+    }
+    if let Some(raw) = patch.currency.as_deref() {
+        if parse_currency(raw).is_none() {
+            return Err(format!("unknown currency {raw:?}: use USD or EUR"));
+        }
+    }
+    if patch.working_days.is_some_and(|d| d == 0 || d > 23) {
+        return Err("workingDays must be between 1 and 23".into());
+    }
+    for (name, v) in [
+        ("warningPercent", patch.warning_percent),
+        ("criticalPercent", patch.critical_percent),
+        ("hardLimitPercent", patch.hard_limit_percent),
+    ] {
+        positive(name, v)?;
+    }
+    if let Some(raw) = patch.mode.as_deref() {
+        if parse_mode(raw).is_none() {
+            return Err(format!("unknown mode {raw:?}: use cheap, balanced or quality"));
+        }
+    }
+    Ok(())
+}
+
+/// Write budget fields into the project's `ax.json` without dropping other keys.
+/// Project settings override `~/.ax/config.json` for this project only.
+pub fn save_project_budget(
+    project_root: &std::path::Path,
+    patch: &BudgetSectionPatch,
+) -> Result<std::path::PathBuf, String> {
+    save_budget_to(&project_root.join("ax.json"), patch)
+}
+
 fn apply_budget_patch(
     obj: &mut serde_json::Map<String, Value>,
     patch: &BudgetSectionPatch,
@@ -514,7 +559,7 @@ fn apply_budget_patch(
         if let Some(v) = patch.hard_limit_percent {
             budget.insert("hardLimitPercent".into(), serde_json::json!(v));
         }
-        budget.insert("enabled".into(), Value::Bool(true));
+        budget.insert("enabled".into(), Value::Bool(patch.enabled.unwrap_or(true)));
         check_threshold_order(budget)?;
     }
     if let Some(v) = patch.mode.clone() {
@@ -580,6 +625,8 @@ pub fn save_project_context_budget(
 
 #[derive(Debug, Clone, Default)]
 pub struct BudgetSectionPatch {
+    /// `None` keeps the old behaviour: saving a budget switches it on.
+    pub enabled: Option<bool>,
     pub monthly: Option<f64>,
     pub currency: Option<String>,
     pub usd_per_eur: Option<f64>,
@@ -1279,5 +1326,40 @@ mod tests {
         assert!(!settings.enabled);
         assert!(text.contains("\"name\": \"keep\"") || text.contains("\"name\":\"keep\""));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn project_budget_save_keeps_other_keys_and_can_switch_off() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"name":"keep","budget":{"warningPercent":60},"context":{"budgetTokens":900}}"#,
+        )
+        .unwrap();
+        let patch = BudgetSectionPatch {
+            monthly: Some(120.0),
+            currency: Some("EUR".into()),
+            usd_per_eur: Some(1.1),
+            ..Default::default()
+        };
+        save_project_budget(dir.path(), &patch).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        let settings = parse_settings(None, Some(&text));
+        assert!(settings.enabled);
+        assert_eq!(settings.monthly, 120.0);
+        assert_eq!(settings.currency, Currency::Eur);
+        assert_eq!(settings.warning_percent, 60.0);
+        assert_eq!(settings.context_budget_tokens, Some(900));
+        assert!(text.contains("\"keep\""));
+
+        let off = BudgetSectionPatch {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        save_project_budget(dir.path(), &off).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        let settings = parse_settings(None, Some(&text));
+        assert!(!settings.enabled);
+        assert_eq!(settings.monthly, 120.0);
     }
 }
