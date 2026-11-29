@@ -546,9 +546,9 @@ impl Registry {
         self.check_references(current.scope, &definition).await?;
         view.agents.insert(
             id.to_string(),
+            // Only the body matters to the checks; the version is assigned by the write.
             AgentRecord {
                 definition: definition.clone(),
-                version: based_on + 1,
                 ..current.clone()
             },
         );

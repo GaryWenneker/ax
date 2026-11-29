@@ -167,3 +167,204 @@ pub fn apply(below: &Limits, patch: &Patch, root: bool) -> Result<Limits, &'stat
     }
     Ok(next)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{BudgetPatch, ExecutionPolicyPatch, PermissionsPatch, ToolsPatch};
+
+    fn granted() -> Limits {
+        Limits {
+            permissions: Permissions {
+                filesystem: Filesystem::Read,
+                network: Network::None,
+                git_commit: false,
+                git_push: false,
+                git_branches: ["main".to_string()].into(),
+                deploy: false,
+            },
+            budget: Budget {
+                max_cost_usd: Some(5.0),
+                max_turns: Some(10),
+                ..Budget::default()
+            },
+            execution_policy: ExecutionPolicy {
+                timeout_secs: Some(60),
+                max_retries: Some(1),
+                requires_approval: true,
+            },
+            tools: Tools {
+                allow: Some(["read".to_string()].into()),
+                deny: ["rm".to_string()].into(),
+            },
+        }
+    }
+
+    fn asks_for_more() -> Patch {
+        Patch {
+            permissions: Some(PermissionsPatch {
+                filesystem: Some(Filesystem::Write),
+                network: Some(Network::Any),
+                git_commit: Some(true),
+                git_push: Some(true),
+                git_branches: Some(["main".to_string(), "dev".to_string()].into()),
+                deploy: Some(true),
+            }),
+            budget: Some(BudgetPatch {
+                max_cost_usd: Some(Some(50.0)),
+                max_turns: Some(None),
+                ..BudgetPatch::default()
+            }),
+            execution_policy: Some(ExecutionPolicyPatch {
+                timeout_secs: Some(Some(600)),
+                max_retries: Some(None),
+                requires_approval: Some(false),
+            }),
+            tools: Some(ToolsPatch {
+                allow: Some(["read".to_string(), "bash".to_string()].into()),
+                deny: Some(Default::default()),
+            }),
+            ..Patch::default()
+        }
+    }
+
+    #[test]
+    fn a_root_layer_grants_whatever_it_asks_even_over_existing_limits() {
+        let next = apply(&granted(), &asks_for_more(), true).unwrap();
+        assert_eq!(next.permissions.filesystem, Filesystem::Write);
+        assert_eq!(next.permissions.network, Network::Any);
+        assert!(
+            next.permissions.git_commit && next.permissions.git_push && next.permissions.deploy
+        );
+        assert_eq!(next.permissions.git_branches.len(), 2);
+        assert_eq!(next.budget.max_cost_usd, Some(50.0));
+        assert_eq!(next.budget.max_turns, None);
+        assert_eq!(next.execution_policy.timeout_secs, Some(600));
+        assert_eq!(next.execution_policy.max_retries, None);
+        assert!(!next.execution_policy.requires_approval);
+        assert_eq!(next.tools.allow.as_ref().map(|allow| allow.len()), Some(2));
+        assert!(next.tools.deny.is_empty());
+    }
+
+    #[test]
+    fn the_same_layer_above_the_root_is_refused_field_by_field() {
+        let full = asks_for_more();
+        let only = |edit: fn(&mut Patch, &Patch)| {
+            let mut patch = Patch::default();
+            edit(&mut patch, &full);
+            apply(&granted(), &patch, false).unwrap_err()
+        };
+        let permission = |edit: fn(&mut PermissionsPatch, PermissionsPatch)| {
+            let mut permissions = PermissionsPatch::default();
+            edit(&mut permissions, asks_for_more().permissions.unwrap());
+            let patch = Patch {
+                permissions: Some(permissions),
+                ..Patch::default()
+            };
+            apply(&granted(), &patch, false).unwrap_err()
+        };
+        assert_eq!(
+            permission(|p, full| p.filesystem = full.filesystem),
+            "permissions.filesystem"
+        );
+        assert_eq!(
+            permission(|p, full| p.network = full.network),
+            "permissions.network"
+        );
+        assert_eq!(
+            permission(|p, full| p.git_commit = full.git_commit),
+            "permissions.gitCommit"
+        );
+        assert_eq!(
+            permission(|p, full| p.git_push = full.git_push),
+            "permissions.gitPush"
+        );
+        assert_eq!(
+            permission(|p, full| p.git_branches = full.git_branches),
+            "permissions.gitBranches"
+        );
+        assert_eq!(
+            permission(|p, full| p.deploy = full.deploy),
+            "permissions.deploy"
+        );
+        assert_eq!(
+            only(|patch, full| patch.budget = full.budget.clone()),
+            "budget.maxCostUsd"
+        );
+        assert_eq!(
+            only(|patch, full| patch.execution_policy = full.execution_policy.clone()),
+            "executionPolicy.timeoutSecs"
+        );
+        assert_eq!(
+            only(|patch, full| patch.tools = full.tools.clone()),
+            "tools.allow"
+        );
+        let budget = |budget: BudgetPatch| {
+            let patch = Patch {
+                budget: Some(budget),
+                ..Patch::default()
+            };
+            apply(&granted(), &patch, false)
+        };
+        assert_eq!(
+            budget(BudgetPatch {
+                max_turns: Some(None),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "budget.maxTurns"
+        );
+        // A limit where the layers below have none is a narrowing.
+        let next = budget(BudgetPatch {
+            max_input_tokens: Some(Some(100)),
+            max_output_tokens: Some(Some(200)),
+            max_duration_secs: Some(Some(300)),
+            max_cost_usd: Some(Some(5.0)),
+            max_turns: Some(Some(10)),
+        })
+        .unwrap();
+        assert_eq!(next.budget.max_input_tokens, Some(100));
+        assert_eq!(next.budget.max_output_tokens, Some(200));
+        assert_eq!(next.budget.max_duration_secs, Some(300));
+        assert_eq!(
+            next.budget.max_cost_usd,
+            Some(5.0),
+            "equal is not a widening"
+        );
+        let policy = |policy: ExecutionPolicyPatch| {
+            let patch = Patch {
+                execution_policy: Some(policy),
+                ..Patch::default()
+            };
+            apply(&granted(), &patch, false)
+        };
+        assert_eq!(
+            policy(ExecutionPolicyPatch {
+                max_retries: Some(Some(2)),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "executionPolicy.maxRetries"
+        );
+        assert_eq!(
+            policy(ExecutionPolicyPatch {
+                requires_approval: Some(false),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "executionPolicy.requiresApproval"
+        );
+        let tools = Patch {
+            tools: Some(ToolsPatch {
+                allow: None,
+                deny: Some(Default::default()),
+            }),
+            ..Patch::default()
+        };
+        assert_eq!(apply(&granted(), &tools, false).unwrap_err(), "tools.deny");
+        assert_eq!(
+            apply(&granted(), &Patch::default(), false).unwrap(),
+            granted()
+        );
+    }
+}

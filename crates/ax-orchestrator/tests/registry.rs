@@ -1964,3 +1964,203 @@ async fn a_storage_fault_on_the_agent_row_is_reported_as_storage() {
     );
     assert_eq!(revisions(&f.project, "reviewer").await, 1);
 }
+
+// Stored columns and shapes
+
+#[tokio::test]
+async fn the_agent_row_follows_the_kind_and_parent_of_the_current_revision() {
+    let f = fixture().await;
+    f.registry
+        .create(
+            Scope::Project,
+            def(json!({ "id": "base", "name": "Base", "kind": "template" })),
+            "gary",
+        )
+        .await
+        .unwrap();
+    f.registry
+        .create(Scope::Project, agent("kid"), "gary")
+        .await
+        .unwrap();
+    let row = |id: &'static str| {
+        let pool = f.project.clone();
+        async move {
+            sqlx::query_as::<_, (String, Option<String>, String)>(
+                "SELECT kind, parent, review_state FROM orch_agents WHERE id = ?1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        row("base").await,
+        ("template".into(), None, "accepted".into())
+    );
+    assert_eq!(row("kid").await, ("agent".into(), None, "accepted".into()));
+    f.registry
+        .save(
+            "kid",
+            def(json!({ "id": "kid", "name": "kid", "parent": "base", "kind": "template" })),
+            1,
+            "gary",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        row("kid").await,
+        ("template".into(), Some("base".into()), "accepted".into())
+    );
+}
+
+#[tokio::test]
+async fn metadata_is_stored_when_set_and_left_out_when_empty() {
+    let f = fixture().await;
+    assert_eq!(
+        ax_orchestrator::canonical_json(&agent("a")).unwrap(),
+        r#"{"id":"a","kind":"agent","name":"a"}"#
+    );
+    let tagged = def(json!({ "id": "a", "name": "a",
+        "metadata": { "tags": ["site"], "owner": "gary", "extra": { "team": "web" } } }));
+    assert_eq!(
+        ax_orchestrator::canonical_json(&tagged).unwrap(),
+        r#"{"id":"a","kind":"agent","metadata":{"extra":{"team":"web"},"owner":"gary","tags":["site"]},"name":"a"}"#
+    );
+    f.registry
+        .create(Scope::Project, tagged.clone(), "gary")
+        .await
+        .unwrap();
+    assert_eq!(f.registry.get("a").await.unwrap().definition, tagged);
+    let resolved = f.registry.resolve("a", None).await.unwrap();
+    assert_eq!(resolved.metadata.owner.as_deref(), Some("gary"));
+    assert_eq!(resolved.description, "");
+    assert_eq!(resolved.kind, ax_orchestrator::AgentKind::Agent);
+}
+
+#[tokio::test]
+async fn a_vendor_override_narrows_tools_permissions_and_execution_limits() {
+    let f = fixture().await;
+    let base = json!({ "id": "helper", "name": "Helper",
+        "permissions": { "filesystem": "write" },
+        "tools": { "allow": ["read", "edit"] },
+        "executionPolicy": { "timeoutSecs": 900 } });
+    let mut narrowed = base.clone();
+    narrowed["vendorOverrides"] = json!({ "claude": {
+        "permissions": { "filesystem": "read" },
+        "tools": { "allow": ["read"] },
+        "executionPolicy": { "timeoutSecs": 60 } } });
+    f.registry
+        .create(Scope::Project, def(narrowed), "gary")
+        .await
+        .unwrap();
+    let claude = f
+        .registry
+        .resolve("helper", Some("claude"))
+        .await
+        .unwrap()
+        .merged;
+    assert_eq!(claude.permissions.filesystem, Filesystem::Read);
+    assert_eq!(claude.tools.allow, Some(["read".to_string()].into()));
+    assert_eq!(claude.execution_policy.timeout_secs, Some(60));
+    let plain = f.registry.resolve("helper", None).await.unwrap().merged;
+    assert_eq!(plain.permissions.filesystem, Filesystem::Write);
+    assert_eq!(plain.execution_policy.timeout_secs, Some(900));
+    for (field, wider) in [
+        (
+            "permissions.network",
+            json!({ "permissions": { "network": "any" } }),
+        ),
+        (
+            "tools.allow",
+            json!({ "tools": { "allow": ["read", "bash"] } }),
+        ),
+        (
+            "executionPolicy.timeoutSecs",
+            json!({ "executionPolicy": { "timeoutSecs": 1800 } }),
+        ),
+    ] {
+        let mut body = base.clone();
+        body["id"] = json!("wide");
+        body["vendorOverrides"] = json!({ "codex": wider });
+        let error = f
+            .registry
+            .create(Scope::Project, def(body), "gary")
+            .await
+            .unwrap_err();
+        widens(error, field, "wide");
+    }
+}
+
+#[tokio::test]
+async fn a_partly_created_schema_is_completed() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("ax.db")).await;
+    run(
+        &pool,
+        "CREATE TABLE orch_agents (id TEXT PRIMARY KEY, kind TEXT NOT NULL, parent TEXT,
+            current_version INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
+            archived_at INTEGER, cloned_from TEXT,
+            review_state TEXT NOT NULL DEFAULT 'accepted',
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+         CREATE TABLE orch_tombstones (kind TEXT NOT NULL, id TEXT NOT NULL,
+            deleted_at INTEGER NOT NULL, PRIMARY KEY (kind, id))",
+    )
+    .await;
+    ax_orchestrator::ensure_schema(&pool).await.unwrap();
+    let tables: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'orch_%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(tables, 5);
+}
+
+#[tokio::test]
+async fn an_agent_broken_from_another_project_is_refused_at_resolve_and_blocks_nothing_else() {
+    let f = fixture().await;
+    f.registry
+        .create(
+            Scope::Global,
+            def(json!({ "id": "base", "name": "Base", "budget": { "maxCostUsd": 10 } })),
+            "gary",
+        )
+        .await
+        .unwrap();
+    f.registry
+        .create(
+            Scope::Project,
+            def(json!({ "id": "kid", "name": "Kid", "parent": "base",
+                        "budget": { "maxCostUsd": 8 } })),
+            "gary",
+        )
+        .await
+        .unwrap();
+    // Another project cannot see `kid`, so it may lower the shared parent's limit.
+    let elsewhere = Registry::new(
+        f.global.clone(),
+        Some(open(&f.dir.path().join("other.db")).await),
+    );
+    elsewhere
+        .save(
+            "base",
+            def(json!({ "id": "base", "name": "Base", "budget": { "maxCostUsd": 5 } })),
+            1,
+            "gary",
+        )
+        .await
+        .unwrap();
+    widens(
+        f.registry.resolve("kid", None).await.unwrap_err(),
+        "budget.maxCostUsd",
+        "kid",
+    );
+    f.registry
+        .create(Scope::Project, agent("writer"), "gary")
+        .await
+        .unwrap();
+    let mut edit = agent("writer");
+    edit.description = "edit".into();
+    f.registry.save("writer", edit, 1, "gary").await.unwrap();
+}
