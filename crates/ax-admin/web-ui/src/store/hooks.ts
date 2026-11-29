@@ -116,6 +116,10 @@ export interface Navigation {
   go: (page: PageId, item?: string | null) => void;
   /** Changes the item of the current page without a page transition. */
   setItem: (item: string | null) => void;
+  /** Like setItem, but the change is not a step in the browser history: Back still leaves the page. */
+  replaceItem: (item: string | null) => void;
+  /** This page is the visible one. Pages stay mounted while hidden. */
+  active: boolean;
 }
 
 export const NavigationContext = createContext<Navigation | null>(null);

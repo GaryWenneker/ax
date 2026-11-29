@@ -183,6 +183,14 @@ export default function Shell(props: Props) {
     if (window.location.hash !== target) window.location.hash = target;
   }, []);
 
+  // An item the page opens by itself (its first row) replaces the address: no step in the history.
+  const replace = useCallback((page: PageId, item: string | null = null) => {
+    const target = hashFor(page, item);
+    if (window.location.hash === target || routeRef.current.page !== page) return;
+    window.history.replaceState(null, '', target);
+    setHash(target);
+  }, []);
+
   // ---------- Keyboard ----------
   const [palette, setPalette] = useState(false);
   const [settings, setSettings] = useState(false);
@@ -341,7 +349,7 @@ export default function Shell(props: Props) {
                   <ActiveConnectionContext.Provider value={active}>
                     <StoreContext.Provider value={store}>
                       {visitedPages.filter((id) => pageIds.includes(id)).map((id) => (
-                        <PageFrame key={`${active.id}:${id}`} id={id} active={id === route.page} item={id === route.page ? route.item : items[id] ?? null} go={go}>
+                        <PageFrame key={`${active.id}:${id}`} id={id} active={id === route.page} item={id === route.page ? route.item : items[id] ?? null} go={go} replace={replace}>
                           <ErrorBoundary fallbackTitle="This view failed to render">
                             <PageView page={id} tools={tools} pages={pageIds} />
                           </ErrorBoundary>
@@ -405,13 +413,15 @@ function BusyDotInner() {
 }
 
 /** One kept-alive page; hidden pages keep their state and scroll position. */
-function PageFrame({ id, active, item, go, children }: { id: PageId; active: boolean; item: string | null; go: Navigation['go']; children: ReactNode }) {
+function PageFrame({ id, active, item, go, replace, children }: { id: PageId; active: boolean; item: string | null; go: Navigation['go']; replace: (page: PageId, item: string | null) => void; children: ReactNode }) {
   const nav = useMemo<Navigation>(() => ({
     page: id,
     item,
     go,
     setItem: (next) => go(id, next),
-  }), [id, item, go]);
+    replaceItem: (next) => replace(id, next),
+    active,
+  }), [id, item, go, replace, active]);
   return (
     <section className={`page-frame${active ? ' page-frame--active' : ''}`} hidden={!active} aria-hidden={!active}>
       <NavigationContext.Provider value={nav}>{children}</NavigationContext.Provider>

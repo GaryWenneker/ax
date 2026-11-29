@@ -1,15 +1,15 @@
-//! Styled CLI messages; escapes only while colors are on (see `Tint`).
-
-use crate::ui::Tint;
+//! Styled line helpers for CLI messages.
 
 use super::glyphs::glyphs;
+use super::paint::{on_stderr, Paint};
 
 pub fn ok_line(msg: impl AsRef<str>) -> String {
     format!("{} {}", glyphs().ok.green().bold(), msg.as_ref())
 }
 
+/// Errors are printed to stderr, so the style follows that stream.
 pub fn err_line(msg: impl AsRef<str>) -> String {
-    format!("{} {}", glyphs().err.red().bold(), msg.as_ref())
+    on_stderr(|| format!("{} {}", glyphs().err.red().bold(), msg.as_ref()))
 }
 
 pub fn warn_line(msg: impl AsRef<str>) -> String {
@@ -17,7 +17,7 @@ pub fn warn_line(msg: impl AsRef<str>) -> String {
 }
 
 pub fn info_line(msg: impl AsRef<str>) -> String {
-    format!("{} {}", glyphs().info.cyan().bold(), msg.as_ref())
+    format!("{} {}", glyphs().info.brand().bold(), msg.as_ref())
 }
 
 pub fn dim(msg: impl AsRef<str>) -> String {
@@ -29,7 +29,7 @@ pub fn bold(msg: impl AsRef<str>) -> String {
 }
 
 pub fn accent(msg: impl AsRef<str>) -> String {
-    msg.as_ref().cyan().bold().to_string()
+    msg.as_ref().brand().bold().to_string()
 }
 
 pub fn kv_line(label: impl AsRef<str>, value: impl AsRef<str>) -> String {

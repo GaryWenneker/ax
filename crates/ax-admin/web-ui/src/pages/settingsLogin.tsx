@@ -27,8 +27,8 @@ export function LoginPanel() {
   const now = Date.now();
 
   return (
-    <section aria-label="Sign-ins">
-      <Head icon="account" title="Sign-ins" about={`Who is signed in to the Command Center on the machine of ${environment}, and which passkeys exist there.`} />
+    <section aria-label="Command Center sign-ins">
+      <Head icon="account" title="Command Center sign-ins" about={`Who is signed in to the Command Center on the machine of ${environment}, and which passkeys exist there.`} />
       <Problem message={error} />
       {login && (
         <>

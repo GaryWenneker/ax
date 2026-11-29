@@ -1,0 +1,934 @@
+{
+ "web-server": [
+  {
+   "id": "web-server-057",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/policy.rs",
+   "title": "policy.rs is very large, duplicates each handler for rules and skills, and reports wrong details",
+   "note": "The concrete defects are fixed. (1) capture_prompt hard-coded the path .agents/rules/{id}.mdc. It now returns the saved document's source_path relative to the project (for example .team/rules/x.mdc), or null when the rule is stored in the database; storage is now the item's effective storage. (2) put_policy_settings wrote fields one by one. It now validates storage and agentsDir before writing any"
+  },
+  {
+   "id": "web-server-067",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/sonar_proxy.rs",
+   "title": "Command Center cookies are forwarded to the SonarQube host",
+   "note": "Re-checked and it holds: should_skip_request_header (crates/ax-web/src/sonar_proxy.rs:685) drops authorization but not cookie, so ax_share and the web-login session cookie reach the SonarQube host. I did not fix it because free disk was below the 15 GB build limit (see notes). What is left: a unit test that request headers keep only SonarQube's own cookies (JWT-SESSION, XSRF-TOKEN), then rebuild t"
+  },
+  {
+   "id": "web-server-068",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/vault_folders.rs",
+   "title": "Manual sync imports folders that have indexing off, and sync can pair one project's folder with another project's database",
+   "note": "Re-checked and it holds. post_sync (vault_folders.rs:248) calls sync_one without checking folder.index. sync_one reads root and pool under two separate hub.read() guards (lines 120-121). schedule_resync does not check that the hub's root still equals the captured root. save() uses a plain fs::write. I did not fix it because of the disk limit. What is left: return 409 when index is false; take root"
+  },
+  {
+   "id": "web-server-069",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/web_auth.rs",
+   "title": "All database and crypto errors are discarded without logging",
+   "note": "Re-checked and it holds: web_auth.rs has 59 `map_err(|_| ...)` calls that discard the source error, and audit results are ignored. I did not fix it because of the disk limit. What is left: one helper that logs the source with tracing::error! and returns the public message, plus logging when an audit write fails. Splitting the module into separate files would be a pure move with no behavior change."
+  },
+  {
+   "id": "web-server-070",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/web_auth.rs",
+   "title": "trusted_local_mode only accepts http://localhost:, so a valid 127.0.0.1 origin makes login impossible to enable",
+   "note": "Re-checked and it holds. trusted_local_mode (web_auth.rs:116-123) requires AX_WEB_AUTH_ORIGIN to start with `http://localhost:`. parse_origin (line 298) also accepts 127.0.0.1 and ::1, so a 127.0.0.1 origin can never enable login. I did not fix it because of the disk limit. What is left: one shared loopback-host helper used by both functions, and a unit test with http://127.0.0.1:7070 and http://["
+  },
+  {
+   "id": "web-server-071",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/web_auth.rs",
+   "title": "Passkey ceremony store is wiped when it reaches 1000 entries",
+   "note": "Re-checked and it holds: store_challenge (web_auth.rs:491-500) calls map.clear() when 1000 live ceremonies exist, which discards the in-flight passkey ceremonies of real users. I did not fix it because of the disk limit. What is left: evict the oldest entry by created Instant instead of clearing, plus a test that a ceremony stored first is still consumable after 1000 later inserts minus the evicte"
+  },
+  {
+   "id": "web-server-072",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/web_auth.rs",
+   "title": "Login identity matches id, email or display name with LIMIT 1 and no ordering",
+   "note": "Re-checked and it holds. password_login (web_auth.rs:744) and recover_login (line 993) match `id=? OR email=? OR display_name=?` with LIMIT 1 and no ORDER BY. I did not fix it because of the disk limit. What is left: order by exact id, then email, then display name, and reject a display name that matches more than one active member. Test: two members with the same display name, and a display name "
+  },
+  {
+   "id": "web-server-073",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/web_auth.rs",
+   "title": "Gate resolves the session twice and loads all members on every API request",
+   "note": "Not started: the disk had 12 GB free, below the 15 GB limit, so no build was started. The finding still holds in a read-only check. The gate calls member_for_session and then session_member (crates/ax-web/src/web_auth.rs:83-88), which calls member_for_session again and runs access::list_members. Still to do: return id and role from one joined query, call it once, and throttle the last_seen_at UPDA"
+  },
+  {
+   "id": "web-server-074",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/workspace.rs",
+   "title": "Blocking filesystem work inside async handlers, and GET /current writes the config on every call",
+   "note": "Not started because of the disk limit (12 GB free, below 15 GB). The finding still holds. handle_current calls touch_recent_project on every GET (workspace.rs:82). handle_browse runs std::fs::read_dir on the runtime thread (workspace.rs:148). handle_purge runs project_purge::remove_selected inline (workspace.rs:525). Still to do: move the scan and the purge into spawn_blocking, and update the rece"
+  },
+  {
+   "id": "web-server-075",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/workspace.rs",
+   "title": "Init stream can hang: output pump stops on invalid UTF-8, no timeout, child not tied to the request",
+   "note": "Not started because of the disk limit. The finding still holds: both pumps loop on `while let Ok(Some(line)) = lines.next_line()` (workspace.rs:341 and :358), and there is no kill_on_drop or timeout. Still to do: write one generic read_until pump with from_utf8_lossy, set kill_on_drop(true), add an overall timeout and reject a second init of the same path."
+  },
+  {
+   "id": "web-server-076",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/workspace.rs",
+   "title": "forget_global_project_row hard-codes ~/.ax/global.db and builds the SQLite URL by string",
+   "note": "Not started because of the disk limit. The finding still holds: forget_global_project_row builds home/.ax/global.db and `format!(\"sqlite://{}\")` (workspace.rs:561-565), so AX_GLOBAL_DB is ignored. Still to do: use ax_global_db::global_db_path() and open_pool(path, false), with a test that sets AX_GLOBAL_DB."
+  },
+  {
+   "id": "web-server-077",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/src/workspace_state.rs",
+   "title": "Policy dedup test always sleeps five seconds and cannot observe a late mutation",
+   "note": "Not started because of the disk limit. The finding still holds: the tests in workspace_state.rs sleep 300 ms (line 553) and loop with 100 ms sleeps (line 568), and they never check that a dedup report was produced. Still to do: pull out a single dedup step that returns its report, then test that step directly with no sleeps."
+  },
+  {
+   "id": "web-server-078",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/tests/changes_feed.rs",
+   "title": "Change-feed tests depend on fixed wall-clock windows",
+   "note": "Not started because of the disk limit. Not re-checked in detail: a grep of crates/ax-web/tests/changes_feed.rs found no sleep calls, so its fixed time windows probably come from timeouts. Still to do: read that file, then replace the fixed windows with polling up to a long limit, or with the paused tokio clock."
+  },
+  {
+   "id": "web-server-079",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/tests/dav_vault.rs",
+   "title": "Some test files isolate HOME but not AX_GLOBAL_DB",
+   "note": "The finding still holds. In crates/ax-web/tests/dav_vault.rs:21-25 and dav_mount.rs:21-25, isolate_home sets HOME and AX_HOME_DIR but not AX_GLOBAL_DB. dav_share.rs:12-13 does the same. lan_exposure.rs:13-14 sets AX_HOME_DIR and AX_GLOBAL_DB but not HOME. I stopped before editing anything because only 11 GB of disk was free, below the 15 GB limit, so I could not build or run tests. Remaining work:"
+  },
+  {
+   "id": "web-server-080",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/tests/hub_smoke.rs",
+   "title": "Only test of WebHub::switch silently passes when the fixture is missing, and runs against the real home",
+   "note": "The finding still holds for crates/ax-web/tests/hub_smoke.rs. At lines 14-21 it returns early without asserting anything when the gitignored test-smoke/.ax/ax.db is missing. It sets no HOME, AX_HOME_DIR or AX_GLOBAL_DB, and it switches to the same root. Earlier batches already added workspace_switch.rs (two temp projects with isolated HOME, AX_HOME_DIR and AX_GLOBAL_DB, a dropped switch, then a se"
+  }
+ ],
+ "policy": [],
+ "mcp-remote": [
+  {
+   "id": "mcp-remote-050",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-mcp/src/tools.rs",
+   "title": "preflight() is a 630-line function and the remote post() handler is 520 lines",
+   "note": "Partly done. The concrete drift risk is fixed: the five chat-id argument names that remote/server.rs post() listed three times are now one CHAT_ID_KEYS const. This is a pure move, covered by the existing remote_mcp tests (17 pass). Left to do (effort L, pure moves): split tools.rs preflight() into block builders that return Option<ContextBlock> plus delivered keys, split post() into parse/validate"
+  },
+  {
+   "id": "mcp-remote-052",
+   "state": "needs_owner_decision",
+   "severity": "minor",
+   "file": "crates/ax-mcp/src/tools.rs",
+   "title": "Every preflight, ax_session call and cacheable tool call loads the whole files table",
+   "note": "Holds: indexed_hashes (tools.rs) runs SELECT path, content_hash FROM files with no filter. It is called from ax_session, preflight, reuse_store and confirmed_reuse_hit, and server.rs project_index_hashes runs it under lock_ax. Inside ax-mcp, any cheap check (COUNT plus MAX(mtime), PRAGMA data_version on a pool) would miss deletions or writes on the same connection, which would turn stale replies i"
+  },
+  {
+   "id": "mcp-remote-055",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-mcp/tests/remote_admin.rs",
+   "title": "Index-timeout test depends on wall-clock limits that can be exceeded on a loaded machine",
+   "note": "Not started: the disk had only 11 GB free (the limit is 15 GB), so I started no build. The finding still holds. crates/ax-mcp/tests/remote_admin.rs still waits with fixed polling limits. Remaining work: replace the fixed loops with one shared, generous deadline constant or a completion signal."
+  },
+  {
+   "id": "mcp-remote-056",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-mcp/tests/remote_mcp.rs",
+   "title": "remote_mcp tests do not isolate the usage database or AX_MCP_TOOLS",
+   "note": "Partly fixed by an earlier batch (commit 67e5718c). crates/ax-mcp/tests/common/mod.rs isolate_process() sets AX_HOME_DIR and AX_USAGE_DB and removes AX_MCP_TOOLS. remote_mcp.rs fixture calls it (line 20) and remote_admin.rs calls it too. crates/ax-mcp/tests/project_context_isolation.rs still never isolates the usage database. Remaining work: call the same isolation there and add a check that AX_US"
+  },
+  {
+   "id": "mcp-remote-057",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote-client/src/client.rs",
+   "title": "A provider error without `iss` leaves the sign-in pending for five minutes",
+   "note": "Still holds. In crates/ax-remote-client/src/client.rs, the callback checks the issuer (lines 216-225) before it looks at the `error` parameter (line 226). When require_issuer is set, an error redirect without `iss` returns 400 and leaves the sign-in pending until it times out. Planned fix: when state is valid and `error` is present, complete the attempt with the denial before the issuer check, and"
+  },
+  {
+   "id": "mcp-remote-058",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote-client/src/client.rs",
+   "title": "Finished sign-in attempts count against the limit of 16 pending attempts",
+   "note": "Still holds. In crates/ax-remote-client/src/client.rs, line 328 prunes attempts only by age (900 s), and line 329 counts every entry (`all.len() >= 16`), finished ones included. Planned fix: count only entries whose state is pending, and drop finished entries after a short retention. Not done because of low disk (11 GB free)."
+  },
+  {
+   "id": "mcp-remote-059",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote-client/src/client.rs",
+   "title": "logout cannot remove a keychain secret whose metadata entry is missing, and blocks the async runtime",
+   "note": "Still holds. In crates/ax-remote-client/src/client.rs, revoke_locked() calls credentials::connection(&url)? before credentials::remove(), so a missing metadata row skips the keychain delete. It also runs connection, load_tokens and remove directly on the async executor, not in spawn_blocking. Planned fix: treat a missing connection as nothing to revoke remotely, always remove the secret, run these"
+  },
+  {
+   "id": "mcp-remote-060",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote-client/src/client.rs",
+   "title": "Every proxied request takes two file locks, reads the metadata file and reads the OS keychain",
+   "note": "Still holds. In crates/ax-remote-client/src/client.rs, StoredTokens::access calls access_token() for every proxied line, and that takes the file locks and reads the keychain each time. Planned fix: cache the token and its expires_at in proxy_io/StoredTokens, and fetch again only within the 30 s margin or after a 401. A TokenSource counting test would show it. Not done because of low disk (11 GB fr"
+  },
+  {
+   "id": "mcp-remote-061",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote-client/src/client.rs",
+   "title": "The proxy and the access check advertise text/event-stream but can only parse JSON",
+   "note": "Still holds: crates/ax-remote-client/src/client.rs lines 520 (verify_connection) and 921 (proxy) send `accept: application/json, text/event-stream`, and the body goes through bounded_json/bounded_json_limit, whose parse error at line 100 is 'Invalid OAuth response'. Not fixed because disk had 11 GB free (below the 15 GB build limit), so no RED/GREEN build could be run. Left: send only application/"
+  },
+  {
+   "id": "mcp-remote-062",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote-client/src/credentials.rs",
+   "title": "Windows deletes the connection file before the rename, based on a wrong assumption",
+   "note": "Still holds: crates/ax-remote-client/src/credentials.rs lines 153-158 have a cfg(windows) remove_file of remote-connections.json before rename, with a comment that Windows rename cannot replace a file, and the temp file gets chmod 0600 after writing (line 150). Not fixed because of the disk limit (11 GB free). Left: delete the cfg(windows) block, remove the temp file when rename fails, open the te"
+  },
+  {
+   "id": "mcp-remote-063",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote/src/azure_devops.rs",
+   "title": "Azure DevOps client has no timeout and returns the REST URL as the PR link",
+   "note": "Still holds: crates/ax-remote/src/azure_devops.rs AzureDevOpsProvider::new uses reqwest::Client::new() (no timeout), create_draft_pr returns pr.url (the _apis REST URL) and on error reports only the status code. Not fixed because of the disk limit (11 GB free). Left: build the client with a 30 s timeout, return the web URL (https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequest/{id} or _lin"
+  },
+  {
+   "id": "mcp-remote-064",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote/src/azure_devops.rs",
+   "title": "Azure DevOps reviewer requests ignore the HTTP status and use a request shape the API does not have",
+   "note": "Still holds: azure_devops.rs request_reviewers PUTs to .../pullrequests/{id}/reviewers with body {id} per reviewer and discards the response status, returning Ok(()). Latent (no caller), but wrong. Not fixed because of the disk limit (11 GB free). Left: PUT {base}/pullrequests/{id}/reviewers/{reviewer}?api-version=7.1 with {\"vote\":0}, check is_success and return status plus bounded body on failure"
+  },
+  {
+   "id": "mcp-remote-065",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote/src/config.rs",
+   "title": "RemoteConfig::default() has an empty provider, unlike the serde default",
+   "note": "Still holds: crates/ax-remote/src/config.rs RemoteConfig derives Default (provider = \"\") while serde default gives \"azure_devops\". Not fixed because of the disk limit (11 GB free). Left: hand-written Default using default_provider(), plus a test that RemoteConfig::default().provider == \"azure_devops\" and that an empty ShipConfig parse equals ShipConfig::default()."
+  },
+  {
+   "id": "mcp-remote-066",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote/src/github.rs",
+   "title": "GitHub reviewer request reports success for 4xx/5xx replies",
+   "note": "Still holds: crates/ax-remote/src/github.rs request_reviewers calls octocrab `_post` and discards the raw response, so 4xx/5xx become Ok(()). Not fixed because of the disk limit (11 GB free). Left: use the typed pulls().request_reviews(...) call or pass the response through octocrab::map_github_error; test with a local HTTP server as the octocrab base URI returning 422."
+  },
+  {
+   "id": "mcp-remote-067",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote/src/github.rs",
+   "title": "list_comments returns only the first page of conversation comments and never review comments",
+   "note": "Not started because free disk is below the 15 GB build limit (df shows 11 GB). I re-checked the finding against the current code and it still holds. In crates/ax-remote/src/github.rs, list_comments makes one call to issues().list_comments(pr.number).send(), takes only the first page and sets path and line to None. In crates/ax-remote/src/azure_devops.rs, list_comments still returns Ok(vec![]) when"
+  },
+  {
+   "id": "mcp-remote-068",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote/src/provider.rs",
+   "title": "Three of the four provider methods and the reviewers map are unused",
+   "note": "Not started because free disk is below the 15 GB build limit (11 GB available). The finding still holds. A grep of crates outside ax-remote finds no caller of request_reviewers, list_comments or suggest_reviewers. lib.rs does not re-export UiSection or AutoCommitSection, if those types exist in ship_config.rs (I did not check). ship_config_path() only wraps config_path(), and its `use config::conf"
+  },
+  {
+   "id": "mcp-remote-069",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-remote/src/ship_config.rs",
+   "title": "Saving the config rewrites the whole file: comments are lost, key order changes per save, and the write is not atomic",
+   "note": "Not started because free disk is below the 15 GB build limit (11 GB available). Part of the finding is already fixed: save_ship_config in crates/ax-remote/src/ship_config.rs (around line 234) now writes through ax_utils::atomic_write, so the truncated-file part no longer applies. The rest still holds. The function still serializes the whole struct with toml::to_string_pretty, so comments from the "
+  }
+ ],
+ "platform": [
+  {
+   "id": "platform-031",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-ship/src/pipeline.rs",
+   "title": "Impacted tests run synchronously inside the async pipeline with no timeout",
+   "note": "Still holds: pipeline.rs:220 calls run_impacted_tests synchronously inside the async evaluate, and runners.rs run_family uses Command::status() with no spawn_blocking and no timeout (spawn_blocking is used only for the Sonar scan at pipeline.rs:598). Not fixed: free disk was below the 15 GB build threshold, so no build or test was started. Remaining work: wrap the test step in tokio::task::spawn_b"
+  },
+  {
+   "id": "platform-032",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-ship/src/runners.rs",
+   "title": "cargo runner passes several test names as positional args, which cargo rejects",
+   "note": "Still holds: family_command \"cargo\" in crates/ax-ship/src/runners.rs pushes each test name as its own positional arg before `-- --exact`, and configured_command always appends `-- <filter> -- --exact`. Not fixed because of the disk threshold. Remaining work: build `cargo test -- --exact a b`, add a `{filter}` placeholder for the configured runner, and add a unit test that checks family_command(\"ca"
+  },
+  {
+   "id": "platform-033",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-telemetry/src/lib.rs",
+   "title": "Queue truncation slices a String at a byte offset and can panic, poisoning the global telemetry mutex",
+   "note": "Still holds: append_lines in crates/ax-telemetry/src/lib.rs slices `existing[existing.len().saturating_sub(MAX_BUFFER_BYTES)..]` at a raw byte offset, which panics inside a multi-byte character while the global mutex is held. Not fixed because of the disk threshold. Remaining work: use ax_utils::suffix_bytes (or move the cut to a char boundary and then trim to the next newline), recover from a poi"
+  },
+  {
+   "id": "platform-034",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-telemetry/src/lib.rs",
+   "title": "An opt-out made in another process is ignored by running servers, which keep recording and sending",
+   "note": "Still holds: read_config caches config_cache for the life of the process (only cleared by set_enabled at lib.rs:221), and send_batch (lib.rs:460) never checks config.enabled. Not fixed because of the disk threshold. Remaining work: in send_batch, drop the batch without sending when !enabled or when DO_NOT_TRACK/AX_TELEMETRY opts out; re-read the config from disk in begin_flush; add a RED test wher"
+  },
+  {
+   "id": "platform-035",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ratatouille/src/run.rs",
+   "title": "SIGINT is ignored before spawning, so children inherit SIG_IGN and Ctrl+C cannot stop them",
+   "note": "Still holds: crates/ratatouille/src/run.rs calls IgnoreSigint::install() (libc::signal(SIGINT, SIG_IGN)) before Command::spawn, so the child inherits the ignored SIGINT, and the comment says the opposite. Not fixed because of the disk threshold. Remaining work: reset SIGINT to SIG_DFL in the child with CommandExt::pre_exec (or install the ignore only after spawn returns), fix the comment, and add "
+  },
+  {
+   "id": "platform-036",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-agent/src/chat.rs",
+   "title": "chunk_text can panic or loop forever for small chunk sizes",
+   "note": "Holds on reading the code: in chunk_text (crates/ax-agent/src/chat.rs), when walking back reaches start, the fallback sets end = start + chunk_size, which is not a char boundary, so text[start..end] panics (for example chunk_text(\"h\u00e9llo\", 1)). With chunk_size 0 the loop never moves forward. Not fixed because of the disk threshold. Remaining work: treat chunk_size 0 as 1 (or assert it is above 0), "
+  },
+  {
+   "id": "platform-037",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-agent/src/config.rs",
+   "title": "projects_for_switcher walks the home directory four levels deep on every call",
+   "note": "Still holds: projects_for_switcher (crates/ax-agent/src/config.rs:383) calls scan_initialized_projects (line 336) over $HOME on every call with no cache. Not fixed because the disk had less than 15 GB free (12 GB), so no build or test could be started. Left to do: add a TTL cache for the scan and call it through spawn_blocking from async handlers, with a test that a second call within the TTL does"
+  },
+  {
+   "id": "platform-038",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-agent/src/cursor_auth.rs",
+   "title": "Missing vscdb auth keys become empty strings, which defeats the fallbacks and blanks live values on restore",
+   "note": "Still holds: read_vscdb_keys (crates/ax-agent/src/cursor_auth.rs, the QueryReturnedNoRows arm near line 151) stores String::new() for a missing key, and write_vscdb_keys writes every value it is given, empty ones included. Not fixed because only 12 GB of disk was free. Left to do: skip missing keys, treat an empty access token as missing in read_live_snapshot (line 317), and skip empty values in w"
+  },
+  {
+   "id": "platform-039",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-agent/src/cursor_auth.rs",
+   "title": "Switching Cursor profiles writes state.vscdb keys outside a transaction, with no busy timeout",
+   "note": "Still holds: write_vscdb_keys (cursor_auth.rs, about lines 159-172) runs one autocommit UPSERT per key and has no transaction, and write_live_snapshot (line 370) writes auth.json only if every key write succeeded. rusqlite already sets a 5-second busy timeout by default. Not fixed because only 12 GB of disk was free. Left to do: wrap the key writes in conn.transaction(), commit before writing auth"
+  },
+  {
+   "id": "platform-040",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-agent/src/profiles.rs",
+   "title": "Profile, Cursor-auth switching and desktop parsing have no tests for their risky paths",
+   "note": "Partly stale: profiles.rs now has a tests module (line 321). The desktop client has tests only in pages/nodes.rs, none for parse_trace_line or consume_sse_blocking, and cursor_auth has no tests for write_vscdb_keys or use_profile. Not done because only 12 GB of disk was free. Left to do: add the tests the finding lists that are still missing (write_vscdb_keys against a temp SQLite file, parse_trac"
+  },
+  {
+   "id": "platform-041",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-desktop-client/src/lib.rs",
+   "title": "UI startup depends on a fixed 350 ms sleep and blocking bootstrap calls with no retry",
+   "note": "Still holds: crates/ax-desktop-client/src/lib.rs:43 still sleeps a fixed 350 ms, and DesktopApp::bootstrap (app.rs:73) still makes its fetches synchronously. Not fixed because only 12 GB of disk was free. Left to do: poll /api/version until a deadline (or wait on a ready channel) and move the bootstrap fetches into spawn_fetch."
+  },
+  {
+   "id": "platform-042",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-desktop-client/src/pages/logging.rs",
+   "title": "parse_trace_line slices the timestamp by byte index and panics on non-ASCII text",
+   "note": "Still holds: parse_trace_line (crates/ax-desktop-client/src/pages/logging.rs, about line 323) does `time[11..19].to_string()` when time.len() > 19, with no char-boundary check, so it panics on a multibyte character at byte 11 or 19. Not fixed because only 12 GB of disk was free. Left to do: add a RED unit test with a 20-byte first token that has a multibyte character spanning byte 11, then fix it "
+  },
+  {
+   "id": "platform-043",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-desktop-client/src/pages/unresolved.rs",
+   "title": "The 'Enrich with LSP' button makes a blocking HTTP call on the UI thread and fetches LSP status twice",
+   "note": "The finding is still in the code. In crates/ax-desktop-client/src/pages/unresolved.rs, the 'Enrich with LSP\u2026' handler starts spawn_fetch(c.lsp_status()) and then also calls `ctx.client.lsp_status()` synchronously on the UI thread to fill self.lsp. No change was made because there was not enough disk space to build, so no RED/GREEN test could be run. Remaining work: replace the synchronous call wit"
+  },
+  {
+   "id": "platform-044",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-desktop-client/src/server.rs",
+   "title": "A failure to start the embedded server is only printed, and the UI may silently talk to another process on the port",
+   "note": "The finding is still in the code. In crates/ax-desktop-client/src/server.rs, EmbeddedServer::start returns Ok once the thread is spawned, a serve_with error only reaches eprintln, and lib.rs:43 waits a fixed 350 ms. The verifier noted that ax-web's bind_web_listener frees port 7070 first, so the scenario of misrouted requests is narrower than described. No change was made (not enough disk space to"
+  },
+  {
+   "id": "platform-045",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-global-db/src/graph.rs",
+   "title": "graph_slice inserts each sampled node into a temp table with its own statement",
+   "note": "The finding is still in the code. In crates/ax-global-db/src/graph.rs (around lines 90-120), graph_slice runs one INSERT INTO slice_nodes per sampled row and one canonicalize() per project, and it has no overall cap, so per=1 with more projects than `limit` returns more nodes than `limit`. No change was made (not enough disk space to build). Remaining work: one INSERT ... SELECT per project inside"
+  },
+  {
+   "id": "platform-046",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-global-db/src/policy.rs",
+   "title": "delete_policy_item_from uses a deferred transaction, which upsert_policy_item_from already documents as unsafe",
+   "note": "The finding is still in the code. In crates/ax-global-db/src/policy.rs, delete_policy_item_from opens `global.begin()` (line ~403), a deferred transaction, and reads before it writes. upsert_policy_item_from uses BEGIN IMMEDIATE for exactly this reason. No change was made (not enough disk space to build). Remaining work: switch to `begin_with(\"BEGIN IMMEDIATE\")`, plus a two-connection WAL test whe"
+  },
+  {
+   "id": "platform-047",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-share/src/providers/github.rs",
+   "title": "Share sync has no timeouts: git can block on a credential prompt and HTTP clients wait forever",
+   "note": "The finding is still in the code. The git Command calls in crates/ax-share/src/providers/github.rs (lines 40, 194, 261, 273, 298) set no GIT_TERMINAL_PROMPT=0, no null stdin and no timeout. auth/microsoft.rs (166, 207, 262, 296) and providers/onedrive.rs (37, 256) use Client::new(), and gitlab_api.rs:33 builds a client with no timeout. No change was made (not enough disk space to build). Remaining"
+  },
+  {
+   "id": "platform-048",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-share/src/sync.rs",
+   "title": "All projects share one global work/push directory, so concurrent syncs delete each other's files",
+   "note": "The finding is still in the code. crates/ax-share/src/sync.rs uses the global share_cache_dir()/work (line 37-41) and cache/push (109-111) and calls remove_dir_all on both. github.rs uses the shared push-git/<hash> directory and also prunes other entries (line 422-435). The verifier found that only manual CLI and POST /sync callers exist, so a collision is rare. No change was made (not enough disk"
+  },
+  {
+   "id": "platform-049",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ratatouille/src/bump.rs",
+   "title": "Any mention of 'breaking change' in a commit body forces a major release",
+   "note": "The finding still holds. In crates/ratatouille/src/bump.rs:271-278, is_breaking lowercases the subject and body and returns true when either contains the substring \"breaking change\". So a fix commit whose body says \"This is not a breaking change.\" is counted as a major bump. I made no code change because the disk check showed only 12 GB free, under the 15 GB limit, and ratatouille has no existing "
+  }
+ ],
+ "delivery": [],
+ "index-core": [
+  {
+   "id": "index-core-043",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-resolution/src/import_resolver.rs",
+   "title": "Relative imports resolve to non-normalized paths that never match the index",
+   "note": "Not started: free disk was about 12 GB, below the 15 GB floor the task sets, so no build was started. Still to do: in /Users/gary/io/ax-wt/index-core/crates/ax-resolution/src/import_resolver.rs, resolve_to_indexed_file joins candidates onto project_root and passes them to to_indexed_rel_path, which still only strips the root and a leading './'. Add lexical normalization (drop CurDir, pop on Parent"
+  },
+  {
+   "id": "index-core-044",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-resolution/src/name_matcher.rs",
+   "title": "Global name fallback picks an arbitrary candidate with confidence 1.0",
+   "note": "Not started (disk below 15 GB). The finding still holds: name_matcher.rs still calls commit_resolution(ref_, &candidates[0], ResolvedBy::ExactMatch) with no kind filter and no ambiguity check, and repeats cached_nodes_by_name instead of reusing `nodes`. Still to do: filter by kind compatible with the reference, prefer same file, then same directory, then imports, and use ResolvedBy::Fuzzy when mor"
+  },
+  {
+   "id": "index-core-045",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-resolution/src/strip_comments.rs",
+   "title": "Comment stripper never removes line comments and shifts line numbers",
+   "note": "Not started (disk below 15 GB). The finding still holds: strip_comments.rs still uses `//.*?$` and `#.*?$` without (?m), replaces block comments with an empty string (which shifts line numbers), and does not track string literals (so `\"/files/**\"` opens a comment). Still to do: a stateful scanner that skips string literals and blanks comments while keeping every newline, with RED tests for a comme"
+  },
+  {
+   "id": "index-core-046",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-sync/src/git_hooks.rs",
+   "title": "Hooks are installed only in .git/hooks: worktrees and core.hooksPath are skipped",
+   "note": "Not started (disk below 15 GB). The finding still holds: git_hooks.rs lines 263, 295 and 348 hard-code project_root/.git/hooks. Still to do: resolve the hooks directory with `git rev-parse --git-path hooks` (this respects worktrees and core.hooksPath), warn when another tool manages hooks, and add a worktree test."
+  },
+  {
+   "id": "index-core-047",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-sync/src/git_hooks.rs",
+   "title": "An unreadable hook is replaced, destroying the user's script",
+   "note": "Not started (disk below 15 GB). The finding still holds: git_hooks.rs:275 and :355 still use fs::read_to_string(..).unwrap_or_default(). Still to do: when a hook exists but cannot be read as UTF-8, skip it with a warning or return an error, and never write after a failed read. Add a RED test with a Latin-1 hook for both install and remove."
+  },
+  {
+   "id": "index-core-048",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-sync/src/watcher.rs",
+   "title": "Watcher errors and rescan events are dropped, and the degraded state is never set",
+   "note": "Not started (disk below 15 GB). The finding still holds: in watcher.rs, start() takes `_opts` and ignores it, `degraded` and `degraded_reason` are written only in new(), and wait_until_ready is still a timed sleep. Still to do: on a notify Err or need_rescan, set degraded with a reason and mark a full resync; use debounce_ms or remove it; make wait_until_ready honest. Add tests."
+  },
+  {
+   "id": "index-core-049",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-tia/src/reachability.rs",
+   "title": "Edited test files are excluded from test impact analysis",
+   "note": "Still holds: crates/ax-tia/src/reachability.rs:106 skips every changed path where is_test_path is true, and lines 113-117 count only Function/Method/Class/Struct/Trait as dirty kinds. Not fixed because disk space was below the 15 GB build threshold. Left to do: add changed test files' Test/Function/Method nodes to test_ids, add Constant/Enum/TypeAlias/Variable to the dirty kinds, and write a RED u"
+  },
+  {
+   "id": "index-core-050",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-tia/src/reachability.rs",
+   "title": "Rust runner hint `cargo test <name> -- --exact` never matches a test",
+   "note": "Still holds: runner_hint_for in crates/ax-tia/src/reachability.rs builds `cargo test <bare name> -- --exact` and quotes no names. Not fixed because disk space was below the build threshold. Left to do: build the module path from qualified_name or the file path (or drop --exact), shell-quote names in every hint, and add a unit test for runner_hint_for."
+  },
+  {
+   "id": "index-core-051",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-utils/src/file_lock.rs",
+   "title": "Blocking lock wait (up to 180 s of thread::sleep) is called from async code",
+   "note": "Still holds: crates/ax-utils/src/file_lock.rs:53-67 acquire_wait loops with std::thread::sleep, and line 114 turns every try_lock error (`Err(_)`) into LockUnavailable, so non-WouldBlock errors are retried until the timeout. Not fixed because disk space was below the build threshold. Left to do: return non-contention errors at once, and add an async wait using tokio::time::sleep or spawn_blocking."
+  },
+  {
+   "id": "index-core-052",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-utils/src/process.rs",
+   "title": "Port cleanup SIGKILLs any process on the port, not only ax",
+   "note": "Still holds: crates/ax-utils/src/process.rs:16-26 kill_listening_on_port force-kills every PID on the port except self_pid and never checks that it is ax. Not fixed because disk space was below the build threshold. Left to do: kill only processes whose command is ax/ax-mcp, otherwise fail with 'port in use by <cmd> (pid)'. The caller in ax-web should bind first and clean up only on AddrInUse, whic"
+  },
+  {
+   "id": "index-core-053",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-core/src/lib.rs",
+   "title": "File-lock acquisition blocks a Tokio worker thread with std::thread::sleep",
+   "note": "Same root cause as index-core-051: the async ax-core index_all/sync/index_files_locked call the blocking file_lock acquire/acquire_wait. Not fixed because disk space was below the build threshold. Fix it together with 051 by switching the ax-core callers to the async or spawn_blocking acquire."
+  },
+  {
+   "id": "index-core-054",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-core/src/lib.rs",
+   "title": "A new global.db connection pool is opened and closed for every policy match, guard and skill lookup",
+   "note": "Still holds: crates/ax-core/src/lib.rs:1020 calls ax_global_db::open_pool for every global policy skill load, with no cache. Not fixed because disk space was below the build threshold. Left to do: cache the parsed rows in a process-wide OnceLock keyed by global.db path plus mtime and size."
+  },
+  {
+   "id": "index-core-055",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-core/src/okf.rs",
+   "title": "OKF pages overwrite each other on name collisions, stale pages are never removed, and links break on `)`",
+   "note": "Not started because free disk space was below the 15 GB build limit (12 GB free). A read-only check shows the finding still holds. crates/ax-core/src/okf.rs:329 concept_rel_path builds the page path from the sanitized qualified name only, so two nodes with the same name write to the same file. The output folder at line 260 is only created with create_dir_all and is never cleaned, so pages for dele"
+  },
+  {
+   "id": "index-core-056",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-core/tests/sync.rs",
+   "title": "ax-core integration tests read the developer's real ~/.ax/global.db",
+   "note": "Not started because of the disk limit. The finding still holds. Only crates/ax-core/tests/policy_dedup_hooks.rs:68 sets AX_GLOBAL_DB. tests/sync.rs and tests/build_writers.rs never redirect it, so they read the real ~/.ax/global.db. Still to do: add a shared test helper that points AX_GLOBAL_DB at a temp path before Ax::init, and add a test showing that a path stays pending when index_files fails."
+  },
+  {
+   "id": "index-core-057",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-db/src/graph_history.rs",
+   "title": "Version allocation for graph history is a non-atomic read-modify-write",
+   "note": "Not started because of the disk limit. The finding still holds as the verifier described it. crates/ax-db/src/graph_history.rs (about lines 48-75) runs SELECT MAX(version)+1, then UPDATE valid_to, then INSERT as separate autocommit statements with no transaction. The real risk is the crash window between the UPDATE and the INSERT, plus one commit per statement. The race between writers cannot happ"
+  },
+  {
+   "id": "index-core-058",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-db/src/integrity.rs",
+   "title": "Backup checksum reads the entire database file into memory",
+   "note": "Not started because of the disk limit. The finding still holds. crates/ax-db/src/integrity.rs:1336 (write_blake3) and :1358 (copy_bytes) call std::fs::read on the backup file to hash it, which loads the whole database into memory. Backups are never pruned. Still to do: hash with a streaming blake3::Hasher, keep only the newest N backups, and add tests for both."
+  },
+  {
+   "id": "index-core-059",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-db/src/lib.rs",
+   "title": "checkpoint_truncate_nowait can return a pooled connection with busy_timeout = 0",
+   "note": "Not started because of the disk limit. The finding still holds. crates/ax-db/src/lib.rs:128-136 sets PRAGMA busy_timeout = 0 on a connection taken from the shared pool and restores it in a separate statement. If the future is dropped or the restore fails, the connection goes back to the pool with a zero timeout. Still to do: run the checkpoint on a detached, dedicated connection (or close the conn"
+  },
+  {
+   "id": "index-core-060",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-db/src/queries.rs",
+   "title": "Path filters are applied after the SQL LIMIT, so filtered searches miss existing matches",
+   "note": "Not started because of the disk limit. The finding still holds. In crates/ax-db/src/queries.rs, include_patterns and exclude_patterns (around lines 940-945) are applied in Rust after the SQL LIMIT/OFFSET at lines 840, 868 and 898, so a filtered search can miss real matches. Still to do: move the path filters into SQL as file_path LIKE / NOT LIKE ... ESCAPE before the LIMIT in all three branches, a"
+  },
+  {
+   "id": "index-core-061",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-db/src/queries.rs",
+   "title": "Doc extension statistics split on the first dot of the path instead of the last",
+   "note": "Still a defect. count_doc_extensions in crates/ax-db/src/queries.rs:1328 still uses substr(file_path, instr(file_path, '.') + 1), which takes everything after the first dot in the whole path. The live preflight shows keys like '0.1-fixes.md' and 'tools.json'. Not fixed: disk had 12 GB free, below the 15 GB build floor, so no RED test could be compiled. Planned fix: select file_path for doc nodes, "
+  },
+  {
+   "id": "index-core-062",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-db/src/queries.rs",
+   "title": "clear_all runs five independent DELETEs without a transaction",
+   "note": "Still a defect. clear_all (crates/ax-db/src/queries.rs:1400-1422) still runs five separate autocommit DELETEs with no transaction. Not fixed because of the disk floor (12 GB free, below 15 GB). Planned fix: wrap them in one transaction with pool.begin()/commit(). Planned RED test: a test where a mid-sequence failure leaves files rows behind, for example a trigger that RAISEs on DELETE FROM files a"
+  },
+  {
+   "id": "index-core-063",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-db/src/replication.rs",
+   "title": "store_chunk scans the whole blob directory for every new chunk",
+   "note": "Still a defect. store_chunk (crates/ax-db/src/replication.rs:144-171) still runs read_dir on the blobs directory and stats every file for each new chunk. Not fixed because of the disk floor. Planned fix: compute the blob-dir size once per export or receive session and pass a running total (or a small ledger) into store_chunk. Planned test: count directory scans through a size-tracking helper over "
+  },
+  {
+   "id": "index-core-064",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-db/src/replication.rs",
+   "title": "`counts` panics on a ledger table created before `history_rows` existed",
+   "note": "Still a defect. counts (crates/ax-db/src/replication.rs:823) still calls r.get(\"history_rows\") on SELECT *. The column is only added by the ALTER at line ~607 inside project, so a ledger without the column makes it panic. Not fixed because of the disk floor. Planned fix: use try_get(\"history_rows\").unwrap_or(0), or run the ensure-column step before reading. Planned RED test: create ax_replica_data"
+  },
+  {
+   "id": "index-core-065",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-db/tests/migration_v18.rs",
+   "title": "Migration tests do not test the migration and hard-code the schema version",
+   "note": "Still a defect. migration_v18/v19/v20/v23 only rewind schema_versions and do not drop what the migration adds. Nine test files reference CURRENT_SCHEMA_VERSION: v17, v18, v19, v20, v23, v45, v46, integrity and migration_race. Not fixed because of the disk floor. Planned fix: drop the added column or table in each rewind, the way the v17/v46 tests do, and keep the exact-version assertion in one ded"
+  },
+  {
+   "id": "index-core-066",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-extraction/src/languages/common.rs",
+   "title": "Persisted node ids come from std DefaultHasher",
+   "note": "Holds as a latent risk. make_node_id (crates/ax-extraction/src/languages/common.rs:17) and its copy stable_node_id (crates/ax-resolution/src/frameworks/extract.rs:22-24) both still hash persisted ids with std DefaultHasher. Not fixed because of the disk floor. Planned fix: one shared blake3-based id function in ax-utils (truncated to 16 hex characters), used by both crates, with an EXTRACTION_VERS"
+  },
+  {
+   "id": "index-core-067",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-extraction/src/orchestrator.rs",
+   "title": "The persist loop is duplicated between index_all and index_files",
+   "note": "Not started: free disk is 12 GB, below the 15 GB floor, so I started no build. Re-checked in the current code: the persist loop in crates/ax-extraction/src/orchestrator.rs is still duplicated between index_all and index_files. This is a pure-move refactor (persist_results / prepare_task helpers), so the existing ax-extraction tests are what must stay green. Running them needs a build."
+  },
+  {
+   "id": "index-core-068",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-git/src/diff.rs",
+   "title": "base_ref and file_path go to git without option termination",
+   "note": "Not started: disk below the 15 GB floor (12 GB free). Still holds: crates/ax-git/src/diff.rs (run at lines 98-101 and 145-147) and blame.rs:21-23 pass refs and paths to git with no --end-of-options or --, and nothing rejects a leading '-'. Left to do: reject a base_ref that starts with '-', put --end-of-options before refs and -- before paths, and add a RED test in which base '--output=<tmp>' must"
+  },
+  {
+   "id": "index-core-069",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-resolution/src/frameworks/nestjs.rs",
+   "title": "Regexes compiled per call and quadratic prefix scans in extractors",
+   "note": "Not started: disk below the 15 GB floor. Still holds: crates/ax-resolution/src/frameworks/nestjs.rs compiles a regex on every call at lines 50, 110, 119 and 146 (controller_prefix_before, parse_string_arg, method_name_after). Left to do: move the static patterns to OnceLock<Regex>, compute the controller prefix in one pass, and build a newline-offset table for line numbers. Then do the same in spr"
+  },
+  {
+   "id": "index-core-070",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-sync/src/git_hooks.rs",
+   "title": "Binary path is quoted only for whitespace, not for shell metacharacters",
+   "note": "Not started: disk below the 15 GB floor. Still holds: shell_bin in crates/ax-sync/src/git_hooks.rs (lines 90-109) adds double quotes only when the path has whitespace, so '$', backticks, a single quote and '(' reach /bin/sh unescaped. Left to do: always single-quote the path, escaping ' as '\\'', and teach line_is_ax_invoke (line 159) to recognise the single-quoted form. RED test: a path containing"
+  },
+  {
+   "id": "index-core-071",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-sync/src/git_hooks.rs",
+   "title": "Removing hooks deletes user lines that only contain an ax marker substring",
+   "note": "Not started: disk below the 15 GB floor. Still holds: is_ax_line (git_hooks.rs:323-330) matches AX_MARKERS by substring. remove_git_sync_hooks (lines 347-370) therefore drops user lines such as 'ax ship --evaluate --open' or 'relax sync-check', joins the rest with '\\n' so the trailing newline is lost, and writes the file even when nothing changed. Left to do: remove only the lines where line_is_ax"
+  },
+  {
+   "id": "index-core-072",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-sync/src/watcher.rs",
+   "title": "Gitignore is rebuilt from disk for every event path while the pending lock is held",
+   "note": "Not started: disk below the 15 GB floor. Still holds: pending_path_is_kept (crates/ax-sync/src/watcher.rs:226-241) builds a GitignoreBuilder and reads <root>/.gitignore on every call. It never reads nested .gitignore files or .git/info/exclude. Left to do: build the matcher once in start and rebuild it when a .gitignore event arrives, run the filter before taking the pending lock, and include nest"
+  },
+  {
+   "id": "index-core-073",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-sync/src/watcher.rs",
+   "title": "Test mutates a process-wide env var that other tests in the binary read",
+   "note": "Re-checked: the finding holds. crates/ax-sync/src/watcher.rs `watch_debounce_env_is_clamped` calls std::env::set_var/remove_var(AX_WATCH_DEBOUNCE_MS) while the parallel tokio tests `live_watcher_picks_up_file_writes` and `events_under_ax_dir_are_ignored` call WatcherOptions::default() -> resolve_watch_debounce_ms(), which reads the same variable. `events_under_ax_dir_are_ignored` also only checks "
+  },
+  {
+   "id": "index-core-074",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-tia/src/reachability.rs",
+   "title": "One BFS per dirty node, then N+1 node lookups",
+   "note": "Re-checked: the finding holds. crates/ax-tia/src/reachability.rs find_impacted_tests runs one traverser.traverse_bfs per dirty node id inside the loop (lines ~39-63). Afterwards it calls queries.get_node_by_id once more for every collected test id, even though sg.nodes already held the full Node. Not fixed because free disk was 12 GB (below the 15 GB stop line), so I started no builds. Left to do:"
+  },
+  {
+   "id": "index-core-075",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-utils/src/memory.rs",
+   "title": "macOS RSS probe spawns `ps` every 5 s from an async task",
+   "note": "Re-checked: the finding holds. In crates/ax-utils/src/memory.rs, the macOS branch of current_rss_bytes runs std::process::Command::new(\"ps\").output() synchronously. MemoryMonitor::start calls it every 5 s inside tokio::spawn, and a 0 result (ps missing) is treated as a real reading below the threshold. Not fixed because free disk was 12 GB (below the 15 GB stop line), so I started no builds. Left "
+  }
+ ],
+ "cli": [
+  {
+   "id": "cli-024",
+   "state": "needs_owner_decision",
+   "severity": "important",
+   "file": "crates/ax-cli/src/server_http.rs",
+   "title": "Shared bootstrap token lets a caller claim any node id, so revocation and per-node identity are bypassable",
+   "note": "The finding holds. In server_http.rs authorize_project, a request with only the shared bootstrap token takes its node id from the self-asserted x-ax-node-id header and calls register_trusted_replica, which upserts any id that is not revoked. A fix limited to the server is not possible today, because every legitimate replica also authenticates every request with that same bootstrap token plus x-ax-"
+  },
+  {
+   "id": "cli-031",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-cli/src/server_snapshot.rs",
+   "title": "A project above the snapshot limits can never synchronize",
+   "note": "Re-checked: the finding still holds. crates/ax-cli/src/server_snapshot.rs export_native (line 174) builds one snapshot and checks MAX_SNAPSHOT_BYTES (line 16, enforced at line 104) only after the legacy migration, dataset export and pin. Nothing is paged. No fix was made because the disk was below the 15 GB build threshold (see notes)."
+  },
+  {
+   "id": "cli-032",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-cli/src/ui/terminal.rs",
+   "title": "NO_COLOR and piped output are not honored for owo-colors output",
+   "note": "Re-checked: the finding still holds. crates/ax-cli/src/ui/terminal.rs init() only calls owo_colors::set_override, nothing under crates/ax-cli/src uses if_supports_color, and colors_enabled() returns true when only stderr is a terminal. No fix was made because the disk was below the build threshold."
+  },
+  {
+   "id": "cli-033",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-cli/src/version_check.rs",
+   "title": "Background update check can add up to ~30s to a CLI command and has no negative cache",
+   "note": "Re-checked: the finding still holds. crates/ax-cli/src/version_check.rs calls save_cache only when a check succeeds (lines 487 and 535), so a failed check is not remembered. Each request has its own 8s timeout (line 71), and maybe_notify_update (line 509) has no overall deadline. No fix was made because the disk was below the build threshold."
+  },
+  {
+   "id": "cli-034",
+   "state": "not_done",
+   "severity": "important",
+   "file": "crates/ax-cli/tests/memory_parity.rs",
+   "title": "Integration tests run `ax init` against the developer's real home directory and the network",
+   "note": "Re-checked: the finding still holds. crates/ax-cli/tests/memory_parity.rs, cli_parity_turn.rs and cli_parity_gaps.rs never set AX_HOME_DIR or AX_NO_UPDATE_CHECK (grep finds no hits), so they run against the real home directory. No fix was made because the disk was below the build threshold."
+  },
+  {
+   "id": "cli-035",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-cli/src/commands/costs.rs",
+   "title": "`ax costs` header reads 'Month to date to' and unknown periods silently become month-to-date",
+   "note": "Re-checked by reading the code, and the finding holds. In crates/ax-cli/src/commands/costs.rs the default label is format!(\"{} to {}\", query_label(&query), \"\"), so trim() leaves a dangling ' to' (the header reads 'Month to date to'). Line 23 uses .and_then(UsagePeriod::parse).unwrap_or(MonthToDate), and savings.rs line 23 and the parse_mode call in budget_cmd.rs line 100 follow the same pattern, s"
+  },
+  {
+   "id": "cli-036",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-cli/src/commands/costs.rs",
+   "title": "Cost import test mutates process-wide environment variables without a lock",
+   "note": "Re-checked by reading the code, and the finding holds. In crates/ax-cli/src/commands/costs.rs the test run_imports_a_cursor_transcript_before_the_report calls std::env::set_var on AX_HOME_DIR and AX_USAGE_DB across two awaits with no shared lock and no Drop guard. No fix was made because the disk was below the build threshold."
+  },
+  {
+   "id": "cli-037",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-cli/src/commands/durable_cmd.rs",
+   "title": "Stdin JSON can override the subcommand's action",
+   "note": "The finding is still present. In crates/ax-cli/src/commands/durable_cmd.rs, Append uses obj.entry(\"action\").or_insert, and Read, Compact, Fork and Handoff go through merge_action. session_cmd.rs uses obj.entry(\"action\").or_insert(json!(action)), so an `action` key in the stdin payload still wins over the typed subcommand. A non-object payload is still sent with no action and no session. Nothing wa"
+  },
+  {
+   "id": "cli-038",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-cli/src/commands/export.rs",
+   "title": "Cypher export merges edges without direction, dropping reverse edges",
+   "note": "The finding is still present. In export.rs, render_cypher writes an undirected `MERGE (a)-[r:AX_EDGE {...}]-(b)` at line 406. god_cutoff is computed at line 197 and thrown away with `let _ = god_cutoff;` at line 209. plantuml_id (line 489) still turns every non-alphanumeric character into '_'. Nothing was changed because disk space was below the build threshold."
+  },
+  {
+   "id": "cli-039",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-cli/src/commands/init.rs",
+   "title": "run_inner is a 366-line function that swallows most setup errors",
+   "note": "The finding is still present. In init.rs, lines 162-196 still use .ok() on seed_default_policy, seed_project_cursor_skills, seed_global_policy, seed_ship_config, seed_ide_agent_workflow and sync_instructions. refresh_discovered_projects counts failures but has early `return Ok(())` paths. This is an effort-M refactor and was not started because disk space was below the build threshold."
+  },
+  {
+   "id": "cli-040",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-cli/src/commands/policy.rs",
+   "title": "`--json` changes the exit code of gate commands",
+   "note": "The finding is still present. In policy.rs, run_guard and the other gate call std::process::exit(1) only on the non-JSON path (lines 446 and 499). In mcp.rs, `mcp audit` returns Ok before reaching the exit(2) that runs on critical findings when --json is set. Nothing was changed because disk space was below the build threshold."
+  },
+  {
+   "id": "cli-041",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-cli/src/commands/pricing.rs",
+   "title": "Byte-offset string slicing in display helpers can panic on non-ASCII input",
+   "note": "The finding is still present. pricing.rs truncate() still slices by byte with `&s[..max.saturating_sub(1)]`, and savings.rs:150 does the same with `&s.session_id[..s.session_id.len().min(8)]`. The planned fix is ax_utils::truncate_chars or prefix_bytes plus a unit test with multi-byte input. Nothing was changed because disk space was below the build threshold."
+  },
+  {
+   "id": "cli-042",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-cli/src/commands/query.rs",
+   "title": "CLI flags that are parsed and then ignored",
+   "note": "Partly still present. query::run still ignores `_kind`, files::run still ignores `_format`, and index::run still ignores `_verbose`. The policy.rs part no longer applies: run_storage_set has no `migrate` parameter any more, and do_migrate comes from `!global`. Nothing was changed because disk space was below the build threshold."
+  }
+ ],
+ "usage": [
+  {
+   "id": "usage-006",
+   "state": "needs_owner_decision",
+   "severity": "important",
+   "file": "crates/ax-usage/src/context_cache.rs",
+   "title": "mcp_session_index, activity events and durable entries grow without bound",
+   "note": "Partly fixed and committed: on each insert, mcp_session_index rows older than the cache lifetime (7 days, TTL_SECS) are now deleted, and the table has a new index (session_id, created_at), so the ledger and counts queries no longer scan the whole table (checked with EXPLAIN QUERY PLAN). Still open, because it is a product choice the spec does not cover: how long to keep ax_activity_event rows (the"
+  },
+  {
+   "id": "usage-015",
+   "state": "needs_owner_decision",
+   "severity": "important",
+   "file": "crates/ax-usage/src/mcp_verbose_log.rs",
+   "title": "Every audit reads the complete verbose log history, and nothing ever prunes it",
+   "note": "Confirmed. The read-everything part is fixed. New mcp_verbose_log::read_merged_verbose_log_since(root, since_ms) skips dated files from before the day before since_ms, in the rotation timezone; the extra day covers nodes in other timezones. Legacy undated files are always read, because their name gives only the day of their first line. read_merged_verbose_log is now the unbounded case. audit_proje"
+  },
+  {
+   "id": "usage-055",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-usage/src/period.rs",
+   "title": "Period resolution fails when local midnight does not exist on the start or end date",
+   "note": "Still holds: period.rs local_start_ms/local_end_ms (around lines 90-108) still use Local.from_local_datetime(..).single() and return 'ambiguous local midnight' / 'ambiguous local end' for a nonexistent or ambiguous local midnight. Not fixed because free disk was 14 GB (below the 15 GB stop threshold), so no RED/GREEN build could be run. Left to do: add a tz-parameterised helper (earliest(), else s"
+  },
+  {
+   "id": "usage-056",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-usage/src/pricing.rs",
+   "title": "user_override_for re-reads and re-parses pricing.toml on every price lookup",
+   "note": "Still holds: pricing.rs user_override_for (line 159) re-reads pricing_config_path() and re-parses TOML on every call when source == \"user\". Not fixed: no builds were started because disk was below the threshold. Left to do: store the user file's model map as a user_models field in the cached PricingConfig, match against it, and add a test that the override survives a later edit or removal of the f"
+  },
+  {
+   "id": "usage-057",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-usage/src/pricing_fetch.rs",
+   "title": "Artificial Analysis, benchmark and coding-agent code is dead but still shapes the API and adds queries",
+   "note": "Still holds: pricing_fetch.rs has #[allow(dead_code)] on the AA, benchmark and coding-agent types and parsers (lines 28, 40, 52, 79, 176, 193, 207, 306), and pricing_sync.rs has it at lines 174 and 211. Not fixed: no builds were started because disk was below the threshold. Left to do: remove the dead path, or replace the per-row model_benchmark_daily query in list_latest_prices with one LEFT JOIN"
+  },
+  {
+   "id": "usage-058",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-usage/src/reuse_cache.rs",
+   "title": "Preflight session context re-hashes every cited file for every cached entry, synchronously",
+   "note": "Still holds: reuse_cache.rs session_entries (line 494) calls disk_unchanged (line 195) per row with blocking hashing and no memo across rows, and there is no spawn_blocking in the file. The verifier notes that index_unchanged is redundant once fingerprints are equal. Not fixed: no builds were started because disk was below the threshold. Left to do: memoise hash_file results per call in a HashMap "
+  },
+  {
+   "id": "usage-059",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-usage/src/savings.rs",
+   "title": "import_agent_logs re-reads and re-parses every transcript on every call, and the web Savings page calls it on load",
+   "note": "Still holds: the upsert in savings.rs (line 1977) uses `excluded.source_mtime >= agent_session_log.source_mtime`, and the import functions use blocking std::fs::read_to_string (lines 2181 and 2216). Not fixed: no builds were started because disk was below the threshold. Left to do: preload the stored mtimes and skip files that are not newer (use `>`), parse in spawn_blocking, and wrap each session"
+  },
+  {
+   "id": "usage-060",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-usage/src/savings.rs",
+   "title": "Tests change process-wide state without a guard and reuse fixed temp paths",
+   "note": "Still holds: the savings.rs test at lines 2651-2656 sets and removes AX_SAVINGS_CF_MODE without a lock, and the AX_USAGE_DB tests (lines 2821-3271) remove the variable only on the success path. Not fixed: no builds were started because disk was below the threshold. Left to do: add an RAII env guard under one shared lock, switch to tempfile::tempdir(), and isolate the pricing and reuse_cache tests "
+  }
+ ],
+ "memory": [
+  {
+   "id": "memory-029",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-memory/src/turns.rs",
+   "title": "Seven hand-written INSERT paths into memories set different column subsets",
+   "note": "Fixed: the user-visible defect. Turn, file_change (both paths), git and graph_diff rows had an empty search_text and default origin/trust_level, so git rows were stored as 'trusted' although trust_level_for says 'untrusted'. A new shared store::write_derived_columns (generic over sqlx::Executor) holds the UPDATE that remember_with_id used to inline. remember, save_turn, save_file_change_versions, "
+  }
+ ],
+ "neural": [
+  {
+   "id": "neural-002",
+   "state": "needs_owner_decision",
+   "severity": "important",
+   "file": "crates/ax-neural/src/learning.rs",
+   "title": "Promotion gate does not look at the model being promoted",
+   "note": "Confirmed: promotion_allowed (crates/ax-neural/src/learning.rs:101) ignores the caller flags and re-runs baseline_report on the built-in fixture. That report has no input from the candidate, so the gate reduces to explicit == true. The fix needs a product choice the spec does not cover: what evidence about a registered model counts. The registry holds models ax cannot load or run (arbitrary id/ver"
+  },
+  {
+   "id": "neural-003",
+   "state": "needs_owner_decision",
+   "severity": "important",
+   "file": "crates/ax-neural/src/lexical.rs",
+   "title": "The admitted challenger is tuned to the one question it is admitted on, against a hard-coded baseline",
+   "note": "Confirmed: expand() in lexical.rs holds a synonym for every content word of the single paraphrase question in benchmarks/memory/coding.json. challenger_admitted() (bakeoff.rs:20) compares the challenger against the literal known_hash_v1_family_hits() (bakeoff.rs:64), not a measured baseline. A real fix needs product decisions the spec does not cover: (1) a held-out set of paraphrase questions not "
+  }
+ ],
+ "web-ui": [
+  {
+   "id": "web-ui-014",
+   "state": "needs_owner_decision",
+   "severity": "important",
+   "file": "crates/ax-web/web-ui/src/components/PolicyShareSettingsSection.tsx",
+   "title": "Share API token is kept in the per-project config and round-trips through the browser",
+   "note": "Confirmed but not fixed in this PR. GithubShareConfig.token (crates/ax-share/src/config.rs:117-123) is written in plain text into the share section of the project's ax.json by write_share_at. GET /share/config (crates/ax-web/src/policy_share.rs:68,90 via share_config_for_api in crates/ax-share/src/sync.rs:147) returns that token to the browser unredacted. The real fix is in the ax-share and ax-web"
+  },
+  {
+   "id": "web-ui-046",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/web-ui/playwright.config.ts",
+   "title": "E2E suite has no webServer and mixes three incompatible backends",
+   "note": "Not started in code. I started a full desktop-chrome run of all specs against the vite fixture server to sort specs empirically into mocked, fixture and live groups. It was still running when this batch had to end (results go to scratchpad e2e-all.json). Remaining: add e2e/backends.ts listing live and fixture specs, plus an e2eHygiene unit test that every spec is classified exactly once (RED befor"
+  },
+  {
+   "id": "web-ui-047",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/web-ui/src/App.tsx",
+   "title": "All 19 pages are imported eagerly into the shell",
+   "note": "Not started; I held back edits to served sources while the full e2e run was going. Plan: a source-level unit test that App.tsx has no static './pages/' imports (RED), then React.lazy for every page under a Suspense inside the existing ErrorBoundary. Then check with `vite build` that page code moves into separate chunks and no other module imports a page statically. Moving the page switch into a ro"
+  },
+  {
+   "id": "web-ui-048",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/web-ui/src/App.tsx",
+   "title": "Legacy edit-URL redirect drops origin and projectId",
+   "note": "Finding holds: the old-bookmark effect in src/App.tsx (lines 234-262) rebuilds the route without origin and projectId. The unit test is written in src/lib/routes.test.ts but not committed. It checks that legacyEditRedirect keeps origin=global and projectId for /policy/rules/edit and /policy/skills/edit, and returns null for edit mode, a missing id or a non-edit page. Remaining: add legacyEditRedir"
+  },
+  {
+   "id": "web-ui-065",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/web-ui/src/components/PolicySkillInlineWorkspace.tsx",
+   "title": "Large duplicated components: rule/skill workspaces, four resize handles, 1800-line McpTraceLive",
+   "note": "Partly done in two commits. (1) 973da4f8 fixes the real bug inside this finding: the filter-chip badge ternary had no hook/agent branch, so those chips read LOG. It is replaced by traceKindBadge() over one TRACE_KIND_BADGES table in src/lib/mcpTrace.ts (RED: missing export; the test also checks the table matches classifyTraceBody badges). (2) ffc2a65a is a pure move: the four copied mouse drag han"
+  },
+  {
+   "id": "web-ui-100",
+   "state": "not_done",
+   "severity": "minor",
+   "file": "crates/ax-web/web-ui/src/lib/pricesUi.ts",
+   "title": "Cursor model prices are hard-coded in the UI as a second copy of the backend defaults",
+   "note": "Confirmed: CURATED_CURSOR_MODELS in lib/pricesUi.ts repeats the Composer 1.25/10 rate from default_models() in crates/ax-usage/src/pricing.rs, has no date, and ignores a user override in ~/.ax/pricing.toml. The fix must be made on the server: /api/usage/pricing (handle_catalog in crates/ax-web/src/pricing_api.rs) has to return the built-in Cursor rows, with rates from ax_usage::price_for_model_wit"
+  }
+ ]
+}

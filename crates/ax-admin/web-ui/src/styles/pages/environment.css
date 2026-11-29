@@ -431,3 +431,9 @@
 .env-excl-file { color: var(--text); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .env-excl-howto { display: flex; gap: 6px; align-items: baseline; margin: 0; padding-top: 12px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.5; }
 .env-excl-howto code { font-size: 11px; color: var(--text); }
+
+/* Removed policy: one row per bundled rule or skill that can be restored. */
+.env-removed { list-style: none; margin: 0; padding: 0 16px 12px; display: flex; flex-direction: column; }
+.env-removed-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--border-subtle, var(--border)); min-width: 0; }
+.env-removed-row:first-child { border-top: 0; }
+.env-removed-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

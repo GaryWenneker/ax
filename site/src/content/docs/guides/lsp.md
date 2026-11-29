@@ -68,7 +68,7 @@ A local agent can call the MCP tool `ax_lsp` with `action: "status"` or `action:
 | `[ok]` | Runnable binary (`rustup which`, PATH, or, with `AX_LSP_PROJECT_BINS=1`, project `node_modules/.bin`) |
 | `--` | Not runnable: missing, or on PATH as a shim (common: rustup shim without the component) |
 
-The full ax, which is being phased out, also has an Unresolved page with **Enrich with LSP** in its Command Center; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also has an Unresolved page with **Enrich with LSP** in its Command Center; see [Command Center](/guides/command-center/).
 
 ## Further reading
 

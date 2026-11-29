@@ -67,7 +67,7 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' > /tmp/release-draft 2>/dev/null; then
             if [ "$(cat /tmp/release-draft)" = false ]; then
               gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > /tmp/release-assets
-              for asset in ax-win32-x64.zip ax-win32-arm64.zip ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz SHA256SUMS; do
+              for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz SHA256SUMS; do
                 grep -Fxq "$asset" /tmp/release-assets || { echo "::error::Published release is incomplete: $asset"; exit 1; }
               done
               echo "Release $TAG is already published; published releases are immutable."
@@ -82,95 +82,6 @@ jobs:
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "publish=true" >> "$GITHUB_OUTPUT"
-
-  build:
-    needs: prepare
-    if: needs.prepare.outputs.publish == 'true'
-    name: build-${{ matrix.bundle }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            bundle: win32-x64
-            target: x86_64-pc-windows-msvc
-          - os: windows-latest
-            bundle: win32-arm64
-            target: aarch64-pc-windows-msvc
-          # Linux binaries link the build machine's glibc and need at least that
-          # version to run. Ubuntu 22.04 (glibc 2.35) keeps them running on Ubuntu
-          # 22.04 and later, Debian 12 and later and the default WSL distributions;
-          # ubuntu-latest made them need glibc 2.43. Both CPUs build natively.
-          - os: ubuntu-22.04
-            bundle: linux-x64
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-22.04-arm
-            bundle: linux-arm64
-            target: aarch64-unknown-linux-gnu
-          - os: macos-latest
-            bundle: darwin-arm64
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            bundle: darwin-x64
-            target: x86_64-apple-darwin
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.sha }}
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: .
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Build ax web UI
-        run: |
-          cd crates/ax-web/web-ui
-          npm ci
-          npm run build
-
-      - name: Install Linux cross toolchain (arm64)
-        if: matrix.bundle == 'linux-arm64' && runner.arch == 'X64'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
-
-      - name: Build ax
-        run: |
-          cargo clean -p ax-cli
-          cargo build --release --locked -p ax-cli --target ${{ matrix.target }}
-
-      - name: Linux binary runs on glibc 2.35
-        if: runner.os == 'Linux'
-        run: |
-          bin="target-dev/${{ matrix.target }}/release/ax"
-          [ -f "$bin" ] || bin="target/${{ matrix.target }}/release/ax"
-          bash scripts/check-glibc.sh "$bin" 2.35
-
-      - name: Package archive
-        if: runner.os != 'Windows'
-        shell: bash
-        run: bash scripts/package-release.sh ${{ matrix.bundle }} ${{ matrix.target }}
-
-      - name: Package archive (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/package-release.ps1 -Bundle ${{ matrix.bundle }} -RustTarget ${{ matrix.target }}
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ax-${{ matrix.bundle }}
-          path: dist/ax-${{ matrix.bundle }}.*
 
   build-slim:
     needs: prepare
@@ -235,7 +146,7 @@ jobs:
       - name: Build headless binary (same features and profile as slim/Dockerfile)
         run: |
           cargo build --locked -p ax-cli \
-            --no-default-features --features "minimal-grammars mimalloc" \
+            --no-default-features --features "minimal-grammars mimalloc replication" \
             --profile release-slim --target ${{ matrix.target }}
       - name: Check the binary
         run: |
@@ -290,7 +201,7 @@ jobs:
         shell: bash
         run: |
           cargo build --locked -p ax-cli \
-            --no-default-features --features "minimal-grammars mimalloc" \
+            --no-default-features --features "minimal-grammars mimalloc replication" \
             --profile release-slim --target ${{ matrix.target }}
       - name: Check and package
         shell: bash
@@ -382,7 +293,7 @@ jobs:
           path: dist/ax-admin-${{ matrix.bundle }}.*
 
   release:
-    needs: [prepare, build, build-slim, build-slim-macos, build-slim-windows, build-admin]
+    needs: [prepare, build-slim, build-slim-macos, build-slim-windows, build-admin]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -393,15 +304,9 @@ jobs:
           path: dist
           pattern: ax-*
           merge-multiple: true
-      - name: Verify all six platform assets and checksums
+      - name: Verify every headless ax and ax-admin asset, and write checksums
         run: |
           bash scripts/verify-release-assets.sh dist
-          for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip; do
-            [ -f "dist/$asset" ] || { echo "::error::Missing headless asset: $asset"; exit 1; }
-          done
-          for asset in ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz; do
-            [ -f "dist/$asset" ] || { echo "::error::Missing ax-admin asset: $asset"; exit 1; }
-          done
           cd dist
           sha256sum ax-* > SHA256SUMS
       - name: Stage complete release from validated main commit
@@ -414,16 +319,9 @@ jobs:
           fail_on_unmatched_files: true
           body: |
             Ax built from main commit ${{ needs.prepare.outputs.sha }} after successful workspace CI.
-            Native binaries for Windows x64/arm64, Linux and WSL2 x64/arm64, and macOS Intel/Apple Silicon.
-            Headless ax (ax-slim-linux-x64/arm64 for Linux, WSL2, sandboxes and containers; ax-slim-darwin-x64/arm64 for macOS; ax-slim-win32-x64/arm64 for Windows): install-slim.sh / install-slim.ps1.
-            ax-admin, the standalone admin application for a remote Ax: install-admin.sh / install-admin.ps1.
+            ax, headless (CLI and MCP server): ax-slim-linux-x64/arm64 for Linux, WSL2, sandboxes and containers; ax-slim-darwin-x64/arm64 for macOS; ax-slim-win32-x64/arm64 for Windows. Install with install-slim.sh / install-slim.ps1.
+            ax-admin, the visual interface for a remote Ax, for Windows, macOS and Linux on x64 and arm64: install-admin.sh / install-admin.ps1.
           files: |
-            dist/ax-darwin-arm64.tar.gz
-            dist/ax-darwin-x64.tar.gz
-            dist/ax-linux-arm64.tar.gz
-            dist/ax-linux-x64.tar.gz
-            dist/ax-win32-arm64.zip
-            dist/ax-win32-x64.zip
             dist/ax-slim-linux-x64.tar.gz
             dist/ax-slim-linux-arm64.tar.gz
             dist/ax-slim-darwin-x64.tar.gz
@@ -443,7 +341,7 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > /tmp/release-assets
-          for asset in ax-win32-x64.zip ax-win32-arm64.zip ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz SHA256SUMS; do
+          for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz SHA256SUMS; do
             grep -Fxq "$asset" /tmp/release-assets || { echo "::error::Missing uploaded asset: $asset"; exit 1; }
           done
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

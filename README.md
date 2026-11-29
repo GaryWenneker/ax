@@ -16,45 +16,43 @@ Open source, MIT, native Rust. No cloud index and no API keys. The source stays 
 |---|---|
 | **Knowledge graph** | Tree-sitter parsing into a SQLite index of symbols, calls, imports, and routes |
 | **Memory** | Working notes, named long-term memories, and a permanent archive bound to the code graph. [Memory](#memory) |
-| **Policy engine** | IDE-agnostic rules and skills in `.agents/`, matched and injected each turn |
+| **Policy engine** | IDE-agnostic rules and skills in `.agents/`, matched and injected each turn; agent definitions in `.agents/agents/`, written to `.claude/agents/` for Claude Code (`ax policy agents`, MCP `ax_agents`) |
 | **Command Center** | Policy, memory, graph, quality gates, token savings, MCP Logging and Quality, draft PRs |
 | **CLI-only mode** | Same preflight/session/durable/turn engines without MCP, plugins, hooks, or daemons (`ax install --mode cli-only`) |
 
-Agents query structure through MCP (`ax_explore`, `ax_preflight`, and the rest) or the matching CLI commands. The documentation describes the current source. Published binaries follow the [latest release](https://github.com/GaryWenneker/ax/releases/latest). [Build from main](https://getax.wenneker.io/getting-started/installation/#build-from-main) when you need source that is newer than that release.
+Agents query structure through MCP (`ax_explore`, `ax_preflight`, and the rest) or the matching CLI commands. The documentation describes the current source. Published binaries follow the [latest release](https://github.com/GaryWenneker/ax/releases/latest). [Build it yourself](https://getax.wenneker.io/guides/headless-ax/#build-it-yourself) when you need source that is newer than that release.
 
 Full introduction: [getax.wenneker.io](https://getax.wenneker.io/getting-started/introduction/).
 
 ## Quick start
 
+Ax is two programs, each with its own installer: headless `ax` (the CLI and the MCP server) and `ax-admin` (the visual interface). The full ax with the built-in Command Center is no longer released.
+
 ```bash
-# macOS / Linux
-curl -fsSL https://getax.wenneker.io/install.sh | sh
-
-# Windows (PowerShell)
-irm https://getax.wenneker.io/install.ps1 | iex
-
-# Headless ax (CLI + MCP server): Linux, macOS, WSL2, sandboxes and containers
+# Headless ax: Linux, macOS, WSL2, sandboxes and containers
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 
-# Headless ax on Windows (PowerShell)
-irm https://getax.wenneker.io/install-slim.ps1 | iex
-
-# ax-admin: separate admin application for a remote Ax (macOS / Linux; Windows: install-admin.ps1)
+# ax-admin: macOS and Linux
 curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
 ```
 
-Have Node? `npx @garywenneker/ax` downloads the native binary. Open a new terminal so `PATH` updates. WSL2 uses the Linux command inside WSL.
+```powershell
+# Headless ax on Windows
+irm https://getax.wenneker.io/install-slim.ps1 | iex
+
+# ax-admin on Windows
+irm https://getax.wenneker.io/install-admin.ps1 | iex
+```
+
+WSL2 uses the Linux command inside WSL. Each installer checks the download against the release's `SHA256SUMS`; run it again to upgrade.
 
 ```bash
 ax install                 # wire MCP into detected agents
 # ax install --mode cli-only   # instruction surfaces for all IDEs, no MCP/hooks
 cd your-project && ax init # required in each directory where you want to use ax
-ax web --open              # local Command Center
 ```
 
-After `ax install`, run `ax init` in each directory where you want to use ax. `ax init --all` only refreshes directories that already contain `.ax/ax.db`. It does not set up a new directory. Prebuilt releases ship six binaries: Windows x64/arm64, macOS Intel/Apple Silicon, Linux x64/arm64.
-
-The shell installer saves the binary directory in your shell's startup configuration. Open a new terminal after installation, or run the printed `export PATH=...` command in the current terminal. On macOS with zsh, it updates `${ZDOTDIR:-$HOME}/.zshrc` without replacing existing settings. If profile setup fails, it reports the file and manual recovery instructions.
+After `ax install`, run `ax init` in each directory where you want to use ax. `ax init --all` only refreshes directories that already contain `.ax/ax.db`. It does not set up a new directory. Every release ships headless ax and `ax-admin` for Windows, macOS and Linux, each on x64 and arm64 (`ax-slim-…` and `ax-admin-…` archives on [GitHub Releases](https://github.com/GaryWenneker/ax/releases/latest)).
 
 Next: [Quickstart](https://getax.wenneker.io/getting-started/quickstart/) · [Installation](https://getax.wenneker.io/getting-started/installation/) · [Your first graph](https://getax.wenneker.io/getting-started/your-first-graph/).
 
@@ -99,7 +97,7 @@ The site is the product guide. This README follows that map.
 - [Obsidian vault](https://getax.wenneker.io/guides/obsidian-vault/)
 - [Token savings](https://getax.wenneker.io/guides/token-savings/)
 - [Smart Output](https://getax.wenneker.io/guides/smart-output/)
-- [Standalone server and replicas](https://getax.wenneker.io/guides/standalone-ax/)
+- [Standalone server and replicas](https://getax.wenneker.io/guides/standalone-ax/) — `ax server`: a Primary and its Replicas, also in headless ax
 - [Headless ax](https://getax.wenneker.io/guides/headless-ax/) — a smaller CLI + MCP binary for Linux, macOS, Windows, WSL2, sandboxes and containers (`slim/`)
 - [Deployment Center](https://getax.wenneker.io/deploy/) — every way to run ax (Docker, Podman, Kubernetes, Helm, VMs, NAS, Azure, AWS, Google Cloud and more) with its compatibility status, templates in [`deploy/`](deploy/README.md) and a configurator
 - [Remote MCP and OAuth](https://getax.wenneker.io/guides/remote-mcp/)

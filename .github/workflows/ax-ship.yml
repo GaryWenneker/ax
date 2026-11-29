@@ -16,7 +16,7 @@ jobs:
       - name: Install ax
         shell: bash
         run: |
-          curl -fsSL https://getax.wenneker.io/install.sh | bash
+          curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 

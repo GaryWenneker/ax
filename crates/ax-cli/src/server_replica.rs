@@ -280,7 +280,7 @@ pub(crate) fn node_credential(config: &ServerConfig) -> Result<String, String> {
         .primary_url
         .as_deref()
         .ok_or("replica requires primary_url")?;
-    ax_web::server_node_credential::require(primary, &config.node_id)
+    ax_replication_setup::server_node_credential::require(primary, &config.node_id)
 }
 
 /// The error for a refused replication request. 401 means the primary does
@@ -289,7 +289,7 @@ pub(crate) fn refused(what: &str, status: reqwest::StatusCode) -> String {
     if status == reqwest::StatusCode::UNAUTHORIZED {
         format!(
             "{what} returned HTTP 401: the primary does not accept this node's credential. {}",
-            ax_web::server_node_credential::REPAIR_HINT
+            ax_replication_setup::server_node_credential::REPAIR_HINT
         )
     } else {
         format!("{what} returned HTTP {status}")

@@ -1,3 +1,5 @@
+pub mod agent_export;
+pub mod agents;
 pub mod agents_share;
 pub mod audit;
 pub mod bootstrap;
@@ -30,6 +32,13 @@ pub mod types;
 mod write_lock;
 pub mod zip_package;
 
+pub use agent_export::{AgentExport, UnmanagedAgent, IDE_AGENTS_DIR};
+pub use agents::{
+    agent_export_state, agents_folder, delete_agent, get_agent, import_agent, index_agents,
+    is_valid_agent_name, list_agents, parse_agent, save_agent, serialize_agent,
+    set_agent_enabled, AgentFrontmatter, AgentIndexResult, AgentList, DeletedAgent, PolicyAgent, SavedAgent,
+    AGENT_NAME_RULE,
+};
 pub use agents_share::{
     agents_dir, agents_share_violations, ensure_ax_share_gitignore, inactive_dir,
     is_git_export_candidate, legacy_policy_dir, link_cursor_skills_to_agents,
@@ -103,8 +112,9 @@ pub use revisions::{
     SOURCE_RESTORE, SOURCE_SAVE,
 };
 pub use seed::{
-    check_cursor_rule_duplicates, global_db_seed_skills, restore_removed_item, seed_cursor_skills,
-    seed_default_policy, seed_global_cursor_skills, seed_global_policy, seed_global_policy_skills,
+    check_cursor_rule_duplicates, global_db_seed_skills, restore_removed_item,
+    restore_removed_project_item, seed_cursor_skills, seed_default_policy,
+    seed_global_cursor_skills, seed_global_policy, seed_global_policy_skills,
     seed_global_policy_with_force, seed_project_cursor_skills, sync_instructions,
     sync_instructions_with_force, verify_content, verify_instructions, InstructionCheck,
     RestoredItem, SeedResult, SyncResult,

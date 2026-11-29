@@ -4,7 +4,7 @@ Headless ax is ax going forward: the CLI and the MCP server, without a
 built-in interface. It runs on Linux, macOS and Windows, in WSL2, and in
 sandboxes and containers (Vercel Sandbox, Azure Container Apps, CI runners). It
 is not a fork: it is `crates/ax-cli` built with
-`--no-default-features --features "minimal-grammars mimalloc"` and the
+`--no-default-features --features "minimal-grammars mimalloc replication"` and the
 size-focused `release-slim` profile. The full ax distribution is unchanged and
 is being phased out.
 
@@ -95,21 +95,22 @@ but get no symbols or call edges. Those grammars are about 40 MB of parse
 tables. To keep every language, build without the feature:
 
 ```bash
-AX_FEATURES=mimalloc slim/build.sh
+AX_FEATURES="mimalloc replication" slim/build.sh
 ```
 
 ### Cargo features
 
 `web`, `desktop` and `self-update` are on by default in `crates/ax-cli/Cargo.toml`;
-the slim build turns them off and turns on the last two:
+the slim build turns them off and turns on the last three:
 
 | Feature | Controls |
 |---|---|
-| `web` | `ax-web` dependency: `web`, `share`, `ship --watch`, `server`, replication start-up |
+| `web` | `ax-web` dependency: `web`, `share`, `ship --watch`. Switches `replication` on |
 | `desktop` | `ax-desktop-client` dependency: `ax desktop` |
 | `self-update` | `ax upgrade` and the post-command update check |
 | `minimal-grammars` | links only the core grammars listed above |
 | `mimalloc` | uses mimalloc as the global allocator instead of the platform malloc |
+| `replication` | `ax server`, the `ax_replication` tool of `ax mcp remote serve`, and starting a saved replication service again when MCP starts |
 
 ## Size
 
@@ -265,7 +266,7 @@ docker build -f slim/Dockerfile --target ubuntu -t "ax-slim:$(git rev-parse --sh
 apply to it as well):
 
 ```bash
-cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc" --profile release-slim
+cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication" --profile release-slim
 ```
 
 On Linux that binary links glibc dynamically. For a static binary add

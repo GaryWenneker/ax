@@ -5,7 +5,7 @@
 
 export type PageId =
   | 'overview'
-  | 'shared-rules' | 'shared-skills' | 'policy-specs' | 'shared-capture'
+  | 'shared-rules' | 'shared-skills' | 'shared-agents' | 'policy-specs' | 'shared-capture'
   | 'code-search' | 'code-symbol' | 'code-explore' | 'code-architecture' | 'code-files'
   | 'memory-vault' | 'memory-sessions'
   | 'activity-logs' | 'activity-stats' | 'activity-usage'
@@ -107,6 +107,8 @@ export const PAGES: readonly PageDef[] = [
   { id: 'overview', mode: 'novice', label: 'Overview', icon: 'home', section: 'home', group: 'home', path: '/overview', tools: ['ax_status'], hint: 'Health of every pillar' },
   { id: 'shared-rules', mode: 'novice', label: 'Rules', icon: 'law', section: 'shared', group: 'policy', path: '/shared/rules', tools: ['ax_rules'], hint: 'Rules every agent follows' },
   { id: 'shared-skills', mode: 'novice', label: 'Skills', icon: 'book', section: 'shared', group: 'policy', path: '/shared/skills', tools: ['ax_skill'], hint: 'Workflows handed to agents' },
+  // `ax_policy_manage` keeps the page for an admin of an older server; the page then says it needs a newer Ax.
+  { id: 'shared-agents', mode: 'pro', label: 'Agents', icon: 'hubot', section: 'shared', group: 'policy', path: '/shared/agents', tools: ['ax_agents', 'ax_policy_manage'], hint: 'Agent definitions for the IDE' },
   { id: 'policy-specs', mode: 'novice', label: 'Specs & plans', icon: 'checklist', section: 'specs', group: 'policy', path: '/policy/specs', tools: ['ax_specs'], hint: 'Read, change and approve the agreements' },
   { id: 'shared-capture', mode: 'pro', label: 'Capture', icon: 'lightbulb', section: 'shared', group: 'policy', path: '/shared/capture', tools: ['ax_policy_capture'], hint: 'Turn a sentence into a rule' },
   { id: 'agents', mode: 'pro', label: 'Agents', icon: 'hubot', section: 'independence', group: 'agents', path: '/agents/list', tools: ['ax_orchestration'], hint: 'Agents defined once, for every vendor' },

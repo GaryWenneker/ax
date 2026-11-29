@@ -11,6 +11,7 @@ import { traceGroupLinks } from '../traceGroups';
 import { traceAge, traceDirection, traceDirectionLabel, traceRowSubtitle } from '../lib/calmRows';
 import { filledContinuityFieldsFromEntry, logRowSelection, type ContinuityDraft } from '../lib/continuity';
 import { loggingRowView, loggingToolLabel, traceSessionId } from '../lib/loggingPresentation';
+import { callContext, callTotalLabel, callTotalsByEntry, formatTokens } from '../lib/callContext';
 import { SessionHop } from './SessionHop';
 import { groupBySessionThenTurn } from '../logging/sessionTurnGroups';
 import {
@@ -480,6 +481,11 @@ export default function McpTraceLive({ variant = 'embedded', rowOpensBlade = tru
   const cluster = useMemo(
     () => (selectedIndex >= 0 ? findCallCluster(entries, selectedIndex) : null),
     [entries, selectedIndex],
+  );
+  const callTotals = useMemo(() => callTotalsByEntry(entries), [entries]);
+  const selectedContext = useMemo(
+    () => (cluster ? callContext(entries.slice(cluster.start, cluster.end + 1)) : null),
+    [entries, cluster],
   );
   const stats = useMemo(
     () =>
@@ -1353,7 +1359,7 @@ export default function McpTraceLive({ variant = 'embedded', rowOpensBlade = tru
                     {turn.events.map((e) => {
                       const i = entryIndexById.get(e.id) ?? -1;
                       const group = i >= 0 ? cacheGroups[i] : undefined;
-                      const meta = entryMeta(e);
+                      const meta = [entryMeta(e), callTotals.get(e.id)].filter(Boolean).join(' · ');
                       const textPrimary = primaryTextPayload(e);
                       const hasText = Boolean(textPrimary);
                       const isCursor = cursorId === e.id;
@@ -1587,6 +1593,46 @@ export default function McpTraceLive({ variant = 'embedded', rowOpensBlade = tru
                   </div>
                 )}
               </div>
+
+              {selectedContext && (
+                <div className="mcp-ctx" data-testid="call-context">
+                  <div className="detail-section-title">Context</div>
+                  <div className="mcp-ctx-total">
+                    <span className="mcp-ctx-total-main">{callTotalLabel(selectedContext)}</span>
+                    <span className="mcp-ctx-total-sub">
+                      {selectedContext.totalChars.toLocaleString('en-US')} characters
+                      {selectedContext.partial ? ' known' : ''}
+                    </span>
+                  </div>
+                  <div
+                    className="mcp-ctx-bar"
+                    role="img"
+                    aria-label={`Context of this call: ${selectedContext.parts
+                      .map((p) => `${p.label} ${p.share === null ? 'unknown' : `${p.share}%`}`)
+                      .join(', ')}`}
+                  >
+                    {selectedContext.parts.map((p) =>
+                      p.chars ? (
+                        <span key={p.key} className={`mcp-ctx-seg mcp-ctx-seg--${p.key}`} style={{ flexGrow: p.chars }} />
+                      ) : null,
+                    )}
+                  </div>
+                  <ul className="mcp-ctx-legend">
+                    {selectedContext.parts.map((p) => (
+                      <li key={p.key} className={`mcp-ctx-part${p.chars === 0 ? ' mcp-ctx-part--empty' : ''}`}>
+                        <span className={`mcp-ctx-dot mcp-ctx-seg--${p.key}`} aria-hidden="true" />
+                        <span className="mcp-ctx-label">{p.label}</span>
+                        <span className="mcp-ctx-tokens">{p.tokens === null ? 'unknown' : formatTokens(p.tokens)}</span>
+                        <span className="mcp-ctx-share">{p.share === null ? '—' : `${p.share.toFixed(1)}%`}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="mcp-ctx-note">
+                    Estimated at 4 characters per token.
+                    {selectedContext.partial ? ' This log line predates the structured content size.' : ''}
+                  </div>
+                </div>
+              )}
 
               {hasTimeline && (
                 <div>

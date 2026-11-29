@@ -1,0 +1,37 @@
+---
+id: first-row-open
+level: WARNING
+alwaysApply: false
+globs: ["crates/ax-admin/web-ui/**"]
+triggers: ["ax-admin","admin","list","lijst","page","pagina","detail","selected","geselecteerd","eerste","first row"]
+tags: ["captured","ax-admin","ui","lists"]
+priority: 60
+enabled: true
+status: approved
+scope: project
+---
+
+# The first row is open when you arrive on a list page
+
+Captured from the owner on 2026-11-29: "altijd als ik op een pagina kom, of het nou logging is of sessions of wat dan ook, wil ik dat altijd de eerste geselecteerd is."
+
+"Selected" is the open row: the one the detail shows, with the highlight and the border. It is not a tick for a bulk action.
+
+## Required
+
+1. Every ax-admin page that has a list with a detail opens its first row when the user arrives and no row is open. "First" is the top row on screen under the current filters, sorting and grouping.
+2. An address that names a row opens that row, not the first one.
+3. It happens once per arrival. A detail the user closed stays closed until they leave the page and come back. A filter, a refresh or new rows do not open a row and do not move the open row.
+   Exception, added by the owner on 2026-11-29 ("Follow the top"): a list that grows while you look (Call log, Vault) follows its top row after it opened the first row. It stops when the user chooses a row, also the open one, or closes the detail, and starts again on the next arrival. Such a page passes `{ follow: true }` to `useFirstRow`.
+4. Opening the first row adds no step to the browser history, moves no keyboard focus and ticks no row.
+5. A new list page uses `useFirstRow` (`crates/ax-admin/web-ui/src/useFirstRow.ts`). It is not done without it.
+
+## Forbidden
+
+1. A list page that shows an empty detail after arrival while its list has rows.
+2. Opening a row again after the user closed it, without a new arrival.
+
+## Related
+
+- [[outline-badges]]: how the open row looks
+- Spec: `docs/specs/admin-multiselect/SPEC.md`, revisions 3 and 4

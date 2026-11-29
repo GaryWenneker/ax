@@ -197,9 +197,14 @@ pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value)
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let args = crate::request_context::public_args(
+            let mut args = crate::request_context::public_args(
                 params.get("arguments").cloned().unwrap_or(Value::Null),
             );
+            if engine.is_remote() && name == "ax_policy_index" && args.is_object() {
+                // Private fields a caller sent are gone (`public_args`), so this
+                // one is the server's: a remote restore stays in the project.
+                args[crate::tools::PROJECT_ONLY] = json!(true);
+            }
             if let Some(root) = project_root.as_deref() {
                 if let Err(message) = crate::request_context::validate(root, &args) {
                     return RequestOutcome::invalid_params(message);
@@ -467,6 +472,7 @@ async fn call_tool_and_wrap_as(
                 response_preview: Some(text),
                 counterfactual_preview: None,
                 transport: "mcp".into(),
+                session_id: Some(conversation.clone()),
             });
             return Ok(wrapped);
         }
@@ -660,6 +666,7 @@ async fn call_tool_and_wrap_as(
                 response_preview: est.response_preview.clone(),
                 counterfactual_preview: est.counterfactual_preview.clone(),
                 transport: "mcp".into(),
+                session_id: Some(conversation.clone()),
             });
             Ok(wrapped)
         }
@@ -688,6 +695,7 @@ async fn call_tool_and_wrap_as(
                 },
                 counterfactual_preview: None,
                 transport: "mcp".into(),
+                session_id: Some(conversation.clone()),
             });
             Ok(wrap_call_tool_result(err_val, true))
         }

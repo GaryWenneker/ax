@@ -262,7 +262,7 @@ A missing `[remote]` table gives provider `azure_devops`, the same as a `[remote
 
 For the draft PR provider: the PR link that `ax ship --draft` reports is the page you open in the browser (for Azure DevOps the `.../_git/<repo>/pullrequest/<id>` page, not the REST API address). Each Azure DevOps request gives up after 30 seconds, and a refused request reports the server's reason (for example that an active pull request for the branch already exists), not only the status code.
 
-The keys of each section are listed in [Configuration (`.ax/ship.toml`)](/guides/command-center/#configuration-axshiptoml) of the Command Center guide. That guide describes the full ax, which is being phased out; the file and its quality-gate keys are the same in headless ax.
+The keys of each section are listed in [Configuration (`.ax/ship.toml`)](/guides/command-center/#configuration-axshiptoml) of the Command Center guide. That guide describes the full ax, which is no longer released; the file and its quality-gate keys are the same in headless ax.
 
 ## Where data lives
 

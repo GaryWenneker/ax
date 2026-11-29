@@ -139,6 +139,28 @@ test('the waves move at the deck speed in small, even steps and never jump', () 
   assert.equal(advance(8, -3, false), 8);
 });
 
+test('the grid visibly moves on a desktop and on a phone, but never jumps between frames', () => {
+  for (const [w, h] of [[1440, 900], [390, 844]] as const) {
+    const grid = buildGrid(w, h);
+    // One second of motion at normal speed, starting where the page starts.
+    const a = dotRadii(grid, 8).slice();
+    const b = dotRadii(grid, 8 + SPEED).slice();
+    let lit = 0, moved = 0, sum = 0;
+    for (let i = 0; i < a.length; i++) {
+      if (!a[i] && !b[i]) continue;
+      lit++;
+      const d = Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+      sum += d;
+      if (d > 0.5) moved++;
+    }
+    assert.ok(sum / lit > 0.4, `${w}x${h}: a dot changes ${(sum / lit).toFixed(2)} px a second on average`);
+    assert.ok(moved / lit > 0.3, `${w}x${h}: ${(100 * moved / lit).toFixed(0)}% of the dots change visibly each second`);
+    // One 60 Hz frame changes no dot by more than a tenth of a pixel.
+    const c = dotRadii(grid, advance(8, 1000 / 60, false));
+    for (let i = 0; i < a.length; i++) assert.ok(Math.abs((a[i] ?? 0) - (c[i] ?? 0)) < 0.1 || !a[i] || !c[i]);
+  }
+});
+
 test('the homepage and the docs put the grid behind the page, without the ring', async () => {
   const { readFileSync } = await import('node:fs');
   const read = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');

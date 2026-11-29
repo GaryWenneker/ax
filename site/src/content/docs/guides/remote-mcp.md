@@ -9,7 +9,7 @@ Remote MCP exposes Ax's existing context tools through an authenticated HTTP end
 
 This guide describes the remote MCP feature. Availability requires a binary built from the feature or a release containing it. It does not claim that a local build has already been published or that your OAuth provider has been configured.
 
-The full ax, which is being phased out, can also generate a host from its Command Center, with a built-in authorization server where the owner approves each browser sign-in; see [Command Center](/guides/command-center/). A headless Ax has no place to approve those sign-ins.
+The full ax, which is no longer released, can also generate a host from its Command Center, with a built-in authorization server where the owner approves each browser sign-in; see [Command Center](/guides/command-center/). A headless Ax has no place to approve those sign-ins.
 
 ## What runs where
 
@@ -105,7 +105,7 @@ The `oauth` block is required. A server that only hands out API keys names the b
 }
 ```
 
-With `"built_in": true`, `issuer` must be `<public_url>/oauth` and `jwks_uri` must be `<public_url>/oauth/jwks`. `subjects` may not be empty. Browser sign-ins at the built-in authorization server are approved in the Command Center of the full ax. A headless Ax has no place to approve them, so with this configuration only the API keys get in. The `-server` container image writes a configuration of this shape.
+With `"built_in": true`, `issuer` must be `<public_url>/oauth` and `jwks_uri` must be `<public_url>/oauth/jwks`. `subjects` may not be empty. Browser sign-ins at the built-in authorization server are approved by a connection with the admin grant: in `ax-admin` under [Settings → Sign-ins](/guides/remote-admin/#sign-ins), or with the `ax_sign_ins` tool. The first admin connection is an API key, so a headless Ax needs at least one key with the admin grant before a browser sign-in can be approved. The `-server` container image writes a configuration of this shape.
 
 `sha256` is the SHA-256 of the key in hexadecimal, never the key itself. One command creates a key and adds its hash to the configuration:
 
@@ -214,7 +214,7 @@ Merge the server entry into your existing file. The Ax proxy entry is shown unde
 
 A client entry does not issue credentials, authorize additional users or grant writes. Direct OAuth compatibility depends on the actual client surface/version and provider registration; valid JSON alone does not prove a successful login. To check that the public endpoint answers before anyone signs in, see [Verify your tunnel before signing in](#verify-your-tunnel-before-signing-in).
 
-The full ax, which is being phased out, also builds these client entries for you, with copy and download actions and an endpoint check, under **Settings → Connections → Remote MCP** in its Command Center; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also builds these client entries for you, with copy and download actions and an endpoint check, under **Settings → Connections → Remote MCP** in its Command Center; see [Command Center](/guides/command-center/).
 
 ## Send and receive an Ax remote connection
 

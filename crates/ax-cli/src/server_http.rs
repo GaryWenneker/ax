@@ -249,7 +249,7 @@ async fn enroll_node(state: &StateData, headers: &HeaderMap) -> Result<Enrolled,
         StatusCode::INTERNAL_SERVER_ERROR
     };
     let presented = match headers
-        .get(ax_web::server_node_credential::CREDENTIAL_HEADER)
+        .get(ax_replication_setup::server_node_credential::CREDENTIAL_HEADER)
         .and_then(|value| value.to_str().ok())
     {
         Some(credential) => {
@@ -1487,7 +1487,7 @@ mod tests {
         assert_eq!(enroll["ax_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(enroll["project_ids"], serde_json::json!(["project"]));
         let a_credential = enroll["node_credential"].as_str().unwrap().to_owned();
-        ax_web::server_node_credential::save(&format!("http://{address}"), "a_1", &a_credential)
+        ax_replication_setup::server_node_credential::save(&format!("http://{address}"), "a_1", &a_credential)
             .unwrap();
         // The shared key no longer reaches data once credentials exist.
         let shared = client
@@ -1555,7 +1555,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(unpaired.contains("ax server enroll"), "{unpaired}");
-        ax_web::server_node_credential::enroll(&format!("http://{address}"), "b", &token)
+        ax_replication_setup::server_node_credential::enroll(&format!("http://{address}"), "b", &token)
             .await
             .unwrap();
         sync(&client, &a).await;
@@ -1609,7 +1609,7 @@ mod tests {
         let mut late = b.clone();
         late.node_id = "late".into();
         late.projects[0].path = late_root.path().into();
-        ax_web::server_node_credential::enroll(&format!("http://{address}"), "late", &token)
+        ax_replication_setup::server_node_credential::enroll(&format!("http://{address}"), "late", &token)
             .await
             .unwrap();
         sync(&client, &late).await;
@@ -1636,7 +1636,7 @@ mod tests {
             .await
             .unwrap();
         let b_credential =
-            ax_web::server_node_credential::require(&format!("http://{address}"), "b").unwrap();
+            ax_replication_setup::server_node_credential::require(&format!("http://{address}"), "b").unwrap();
         let bad = client
             .post(format!("http://{address}/v1/projects/project/exchange"))
             .bearer_auth(&b_credential)

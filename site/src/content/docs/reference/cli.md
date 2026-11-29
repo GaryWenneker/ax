@@ -11,9 +11,9 @@ This page describes the CLI of the headless ax: the CLI and the MCP server, with
 
 ## Which build has which command
 
-There are two builds of `ax`. Headless ax has the CLI and the MCP server. The full ax adds the Command Center, the desktop client and self-update. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS, Windows and WSL2 ([Headless ax](/guides/headless-ax/)); the CLI and MCP server of the full ax are the same commands.
+There are two builds of `ax`. Headless ax has the CLI and the MCP server. The full ax added the Command Center, the desktop client and self-update. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS, Windows and WSL2 ([Headless ax](/guides/headless-ax/)); the CLI and MCP server of the full ax are the same commands.
 
-Every command on this page is in both builds, except these:
+Every command on this page is in headless ax, except these:
 
 | Command | In headless ax |
 |---|---|
@@ -22,9 +22,8 @@ Every command on this page is in both builds, except these:
 | [`ax desktop`](#ax-desktop-path) | Exits with a message that it is not part of this build |
 | [`ax ship --watch`](#ax-ship-path) | Exits with a message that it is not part of this build. `ax ship --evaluate`, `--ci` and `--draft` work |
 | [`ax upgrade`](#ax-upgrade-version) | Exits with a message that self-update is disabled. Run the installer again to upgrade. The update notice after other commands is off too |
-| [`ax server`](#ax-server-sync-apply-and-run) | Removed. The command does not exist |
 
-These commands belong to the full ax. Their sections below are marked "Full ax only".
+These commands belong to the full ax. Their sections below are marked "Full ax only" and are kept for installations that still run it.
 
 The headless installer (`install-slim.sh`) installs the binary only. It does not configure agents; run [`ax install`](#ax--ax-install) yourself for that.
 
@@ -35,7 +34,7 @@ The headless installer (`install-slim.sh`) installs the binary only. It does not
 | `-h`, `--help` | Print help for `ax` or a subcommand |
 | `-V`, `--version` | Print installed version (same as `ax version`) |
 
-Running `ax` with **no subcommand** starts the interactive installer (same as `ax install`).
+Running `ax` with **no subcommand** prints the logo, whether the current directory is indexed, and the commands to start with. It changes nothing; the installer is `ax install`.
 
 ## Which project a command uses
 
@@ -50,7 +49,8 @@ A command given a `path` uses that path. Without one, a command that reads or up
 | `AX_FORCE_COLOR=1` | Force ANSI colors |
 | `AX_UNICODE=1` | Force Unicode spinners/glyphs on Windows |
 | `AX_ASCII=1` | Force ASCII glyphs everywhere |
-| `NO_COLOR` | Disable ANSI colors. Without it, output to a pipe or file is not colored either. Ax's own styled messages (status lines, warnings and errors) are colored only when both stdout and stderr are terminals, so `ax status 2>/dev/null` and `ax status \| less` print them plain. Progress bars and clap's help and usage errors follow each stream on its own: they are colored when the stream they go to is a terminal |
+| `NO_COLOR` | Disable ANSI colors. Without it, output to a pipe or file is not colored either: stdout and stderr are each colored only while they are a terminal, so `ax status \| less` and `ax status 2>/dev/null` keep the redirected stream plain |
+| `AX_NO_BANNER=1` | Hide the logo in `ax`, `ax --help`, `ax install` and `ax version` |
 | `AX_NO_UPDATE_CHECK=1` | Skip background upgrade notices after commands |
 | `AX_NO_POLICY=1` | Skip policy injection in prompt-hook |
 | `AX_NO_POLICY_CAPTURE=1` | Skip directive capture hints in prompt-hook |
@@ -778,7 +778,7 @@ ax session get --session "$SESSION"
 
 ### `ax sessions list|get`
 
-Every agent session of this project, newest first, with its objective, agent, model and counts (`list`), or one session with its working context, the memories it left behind and its recent activity (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
+Every agent session of this project, newest first, with its objective, agent, model and counts (`list`), or one session with its working context, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
 
 ```bash
 ax sessions list --limit 20
@@ -995,7 +995,7 @@ Example workflows:
 
 ### `ax share [path]`
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Share Command Center on the LAN with a bearer token (read-only session).
 
@@ -1102,9 +1102,11 @@ ax version
 ax --version
 ```
 
+Headless ax adds the build to `ax version`: `ax 10.1.4 (headless)`. `ax --version` prints the version only.
+
 ### `ax upgrade [version]`
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 To upgrade headless ax, run its installer again or pull a newer image; see [Headless ax](/guides/headless-ax/#install).
 
@@ -1436,13 +1438,13 @@ ax neural export --out neural-feedback.json
 
 ## Web UI
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 For a visual interface next to headless ax, use [`ax-admin`](#ax-admin).
 
 ### `ax web [path]`
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Local web UI — graph browser, policy editor, token usage dashboard, Command Center tab.
 
@@ -1467,7 +1469,7 @@ ax web ./my-repo --port 8080 --open
 
 ### `ax desktop [path]`
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Native wgpu Command Center (egui/eframe). Embeds `ax-web` in-process — same `/api` as the browser UI, no browser required. See [Desktop Client](/guides/desktop-client/).
 
@@ -1488,7 +1490,7 @@ ax desktop ./my-repo --port 17070 --bind 127.0.0.1
 
 ### Desktop client binary (`ax-desktop`)
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Standalone binary from `crates/ax-desktop-client` (same UI as `ax desktop`):
 
@@ -1611,6 +1613,21 @@ List indexed skills.
 ax policy skills
 ax policy skill startup
 ```
+
+### `ax policy agents [path]`
+
+List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Files in `.claude/agents/` that no agent is named after are listed as `not managed`.
+
+| Flag | Description |
+|---|---|
+| `--json` | `{ agents, unmanaged }`, the same rows as the MCP tool `ax_agents` |
+
+```bash
+ax policy agents
+ax policy agents --json
+```
+
+`ax policy index` reads the agent files too and names them in its count line (`Indexed 12 rules, 4 skills, 2 agents`). A file with broken frontmatter is reported by path and skipped.
 
 ### `ax skill`
 
@@ -1783,18 +1800,20 @@ ax policy storage set-item mobile-first database --keep-file --json
 
 ### `ax policy enable <id> [path]`
 
-Enable a rule or skill so matcher/preflight include it again. When a rule and a skill share the name, pass `rule:<id>` or `skill:<name>`; a bare name that matches both is refused.
+Enable a rule or skill so matcher/preflight include it again. When a rule and a skill share the name, pass `rule:<id>` or `skill:<name>`; a bare name that matches both is refused. A name that is no rule or skill is looked up as an agent; `agent:<name>` names an agent directly. An enabled agent is written to `.claude/agents/<name>.md` when that file is absent or was written by Ax.
 
 ```bash
 ax policy enable mobile-first
+ax policy enable agent:spec-validator
 ```
 
 ### `ax policy disable <id> [path]`
 
-Disable a rule or skill without deleting it (frontmatter `enabled: false` + DB column). As with `enable`, use `rule:<id>` or `skill:<name>` when both kinds share the name.
+Disable a rule or skill without deleting it (frontmatter `enabled: false` + DB column). As with `enable`, use `rule:<id>` or `skill:<name>` when both kinds share the name, and `agent:<name>` for an agent. A disabled agent keeps its file in `.agents/agents/`; the copy Ax wrote in `.claude/agents/` is removed.
 
 ```bash
 ax policy disable mobile-first
+ax policy disable agent:spec-validator
 ```
 
 ### `ax policy agents-dir [name] [path]`
@@ -2121,7 +2140,7 @@ Approving a new spec body marks selections of plans written against the previous
 
 `ax spec-policy` records which policy revision applies. A `body` field is rejected. The stored link has the revision id and content hash, not the rule text. Sending the same link again keeps the one row.
 
-A stale `basedOn` on `ax spec-revise` or `ax spec-amend` comes back as an error containing `conflict`, with `base` (the revision you named), `head` (the current revision), and `incoming` (the body that was not stored). Nothing is merged. An empty spec body is rejected. Approval reads the member's role. A `roles` field in the JSON is ignored. The command binds the active owner and forces the actor to be human, so it only runs in an interactive terminal: it shows what will be approved and in whose name, and records the approval only after you type `approve`. Run without a terminal (an agent's shell tool, a script, a pipe), it is refused before anything is read. The full ax, which is being phased out, can also approve in its Command Center; see [Command Center](/guides/command-center/).
+A stale `basedOn` on `ax spec-revise` or `ax spec-amend` comes back as an error containing `conflict`, with `base` (the revision you named), `head` (the current revision), and `incoming` (the body that was not stored). Nothing is merged. An empty spec body is rejected. Approval reads the member's role. A `roles` field in the JSON is ignored. The command binds the active owner and forces the actor to be human, so it only runs in an interactive terminal: it shows what will be approved and in whose name, and records the approval only after you type `approve`. Run without a terminal (an agent's shell tool, a script, a pipe), it is refused before anything is read. The full ax, which is no longer released, can also approve in its Command Center; see [Command Center](/guides/command-center/).
 
 ```bash
 ax spec-approve '{"projectId":"ax","artifactKind":"plan","artifactId":"ledger","version":1,"reason":"Ready to build."}'
@@ -2327,7 +2346,7 @@ ax-admin version
 
 ## `ax server sync`, `apply` and `run`
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+In headless ax and in the full ax. A headless build made without the `replication` feature does not have the command.
 
 An enrolled Replica contributes native and locally edited knowledge to the configured Primary and receives the combined cluster snapshot. Empty peers and omitted records cannot delete existing local data. Conflicting origins use separate IDs; prior accepted revisions remain retained. Both nodes must support protocol 3. Full graph, indexed source, logs and project-scoped conversation history travel in verified chunks alongside the knowledge exchange.
 

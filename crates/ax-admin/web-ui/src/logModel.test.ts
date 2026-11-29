@@ -4,7 +4,7 @@ import { arrivedIds, axisTicks, bestSavingCall, compact, cumulativeSaved, durati
 
 const PAGE = {
   entries: [
-    { id: 3, at: 1_795_000_003_000, tool: 'ax_explore', transport: 'remote', ok: true, durationMs: 120, responseTokens: 900, responseChars: 3600 },
+    { id: 3, at: 1_795_000_003_000, tool: 'ax_explore', transport: 'remote', ok: true, durationMs: 120, responseTokens: 900, responseChars: 3600, sessionId: 'axs_1' },
     { id: 2, at: 1_795_000_002, tool: 'ax_explore', transport: 'remote', ok: false, durationMs: 40, responseTokens: 10, responseChars: 40 },
     { id: 1, at: 1_795_000_001_000, tool: 'ax_status', transport: 'remote', ok: true, durationMs: null, responseTokens: 50, responseChars: 200 },
     { id: 'x', tool: 'broken' },
@@ -19,6 +19,8 @@ test('the call log is read defensively, with seconds or milliseconds', () => {
   assert.equal(page.entries[1]?.at, 1_795_000_002_000);
   assert.equal(page.entries[1]?.ok, false);
   assert.equal(page.nextBefore, 1);
+  assert.equal(page.entries[0]?.sessionId, 'axs_1');
+  assert.equal(page.entries[1]?.sessionId, null, 'a call without a session');
   assert.equal(logPageFrom({ text: 'stub' }), null, 'a stub is not a page');
 });
 

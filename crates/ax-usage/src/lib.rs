@@ -150,8 +150,9 @@ pub use savings::{
     MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
 };
 pub use session_turns::{
-    group_session_turns, session_index_events, session_turns, session_turns_many,
-    SessionIndexEvent, SessionTurn,
+    context_part_of, group_session_calls, group_session_turns, session_calls, session_calls_many,
+    session_context, session_index_events, session_turns, session_turns_many, ContextPart,
+    ContextTool, SessionCall, SessionContext, SessionIndexEvent, SessionTurn,
 };
 pub use spec_documents::{classify_documents_from_json, import_spec_from_json, ListedPlan};
 pub use spec_hierarchy::{

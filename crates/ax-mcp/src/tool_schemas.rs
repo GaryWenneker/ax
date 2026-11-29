@@ -215,29 +215,30 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_logs",
-            "description": "Read-only MCP call log of this project, newest first: time, tool, transport, outcome, duration and response size. Contains no arguments or result bodies.",
+            "description": "Read-only MCP call log of this project, newest first: time, tool, transport, outcome, duration, response size and the session (chat) the call belongs to. Contains no arguments or result bodies.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "limit": { "type": "number", "description": "Rows per page (default 100, maximum 500)" },
                     "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore" },
-                    "tool": { "type": "string", "description": "Only calls of this tool, for example ax_explore" }
+                    "tool": { "type": "string", "description": "Only calls of this tool, for example ax_explore" },
+                    "fromSession": { "type": "string", "description": "Only calls of this session: an id from ax_sessions or a row's sessionId" }
                 }
             }
         }),
         json!({
             "name": "ax_policy_manage",
-            "description": "Manage this project's own rules and skills: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill and ax_preflight.",
+            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["get", "save", "set_enabled", "delete"] },
-                    "kind": { "type": "string", "enum": ["rule", "skill"] },
-                    "id": { "type": "string", "description": "Rule id or skill name (get, set_enabled, delete)" },
+                    "action": { "type": "string", "enum": ["get", "save", "set_enabled", "delete", "import"] },
+                    "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
+                    "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)" },
                     "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
                     "item": {
                         "type": "object",
-                        "description": "save: frontmatter (rule: id, level, ...; skill: name, description, ...) and body. scope must be project or absent.",
+                        "description": "save: frontmatter (rule: id, level, ...; skill: name, description, ...; agent: name, description, tools, model, maxTurns, ...) and body. scope must be project or absent.",
                         "properties": {
                             "frontmatter": { "type": "object" },
                             "body": { "type": "string" }
@@ -246,6 +247,14 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     }
                 },
                 "required": ["action", "kind"]
+            }
+        }),
+        json!({
+            "name": "ax_agents",
+            "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) and the files in .claude/agents that Ax does not manage. With name: that agent with its body. Read-only; change agents with ax_policy_manage kind=agent.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "name": { "type": "string", "description": "Agent to load; omit to list all agents" } }
             }
         }),
         json!({

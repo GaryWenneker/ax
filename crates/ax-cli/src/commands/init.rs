@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::ui::Tint;
+use crate::ui::Paint;
 
 use ax_context::directory::is_initialized;
 use ax_extraction::orchestrator::IndexOptions;

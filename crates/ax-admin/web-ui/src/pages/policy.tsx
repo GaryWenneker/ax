@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import type { Tool } from '../api';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
+import { bulkMessage, confirmList, countOf, needing, runBulk, type BulkOutcome } from '../bulkModel';
 import Badge from '../components/Badge';
+import BulkBar, { type BulkAction } from '../components/BulkBar';
 import ConfirmDialog from '../components/ConfirmDialog';
 import JsonTree from '../components/JsonTree';
 import LinkDialog from '../components/LinkDialog';
@@ -15,7 +17,10 @@ import {
   type Draft, type GroupBy, type Level, type PolicyFilter, type PolicyItem, type PolicyKind, type PolicySort, type SortKey, readOnlyReason
 } from '../policyModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
-import { Segmented, Switch } from '../ui/Controls';
+import { triState } from '../selectionModel';
+import { useFirstRow } from '../useFirstRow';
+import { useSelection } from '../useSelection';
+import { Checkbox, Segmented, Switch } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
@@ -129,15 +134,26 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
 
   const selectedId = nav.item;
   const selected = items.find((item) => item.id === selectedId) ?? null;
+  // Arriving with nothing open shows the first row on screen.
+  useFirstRow(shown.map((item) => item.id), list.result !== null && !list.loading && !list.refreshing, selectedId);
   const [editing, setEditing] = useState<{ item: PolicyItem | null } | null>(null);
   const [removing, setRemoving] = useState<PolicyItem | null>(null);
   const [linking, setLinking] = useState<PolicyItem | null>(null);
 
+  // Ticked rows for a bulk action: only rows on screen, never a read-only one.
+  const rows = shown.map((item) => ({ id: item.id, selectable: readOnlyReason(item) === null }));
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const focusRow = (id: string) => listRef.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus();
+  const picking = useSelection(canManage ? rows : [], progress !== null, selectedId, focusRow);
+  const picked = shown.filter((item) => picking.selection.has(item.id));
+  const [bulkRemoving, setBulkRemoving] = useState<PolicyItem[] | null>(null);
+
   // Arrow keys move through the list; the address follows the selection.
   const listRef = useRef<HTMLUListElement>(null);
-  const move = (delta: number) => {
+  // `from` is the row the key was pressed on; the filter box moves from the open row.
+  const move = (delta: number, from: string | null = selectedId) => {
     if (shown.length === 0) return;
-    const at = shown.findIndex((item) => item.id === selectedId);
+    const at = shown.findIndex((item) => item.id === from);
     const next = shown[Math.max(0, Math.min(shown.length - 1, at + delta))];
     if (next) {
       nav.setItem(next.id);
@@ -182,6 +198,40 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
     }
   };
 
+  // One toast and one refetch for the whole run; rows that failed stay ticked.
+  const finishBulk = (outcome: BulkOutcome<PolicyItem>, text: { all: (n: number) => string; verb: string }) => {
+    setProgress(null);
+    const message = bulkMessage(outcome.done.length, outcome.failed.map((f) => ({ label: f.item.id, error: f.error })), text);
+    toast(message.tone, message.text);
+    picking.keep(outcome.failed.map((f) => f.item.id));
+    store.invalidate(['ax_rules', 'ax_skill']);
+  };
+
+  const bulkToggle = async (enabled: boolean) => {
+    const todo = needing(picked, enabled);
+    setKept((old) => new Set([...old, ...todo.map((item) => item.id)]));
+    setProgress({ done: 0, total: todo.length });
+    const outcome = await runBulk(todo, (item) => manage({ action: 'set_enabled', kind, id: item.id, enabled }), (done, total) => setProgress({ done, total }));
+    finishBulk(outcome, {
+      all: (n) => `${countOf(n, t.one)} ${n === 1 ? 'is' : 'are'} ${enabled ? 'on' : 'off'}. Agents see it on their next turn.`,
+      verb: `switched ${enabled ? 'on' : 'off'}`,
+    });
+  };
+
+  const bulkRemove = async (list: readonly PolicyItem[]) => {
+    setBulkRemoving(null);
+    setProgress({ done: 0, total: list.length });
+    const outcome = await runBulk(list, (item) => manage({ action: 'delete', kind, id: item.id }), (done, total) => setProgress({ done, total }));
+    if (outcome.done.some((item) => item.id === selectedId)) nav.setItem(null);
+    finishBulk(outcome, { all: (n) => `${countOf(n, t.one)} ${n === 1 ? 'is' : 'are'} deleted.`, verb: 'deleted' });
+  };
+
+  const bulkActions: BulkAction[] = [
+    { id: 'on', label: 'Switch on', icon: 'pass', blocked: needing(picked, true).length === 0 ? 'Everything selected is already on' : undefined, onRun: () => void bulkToggle(true) },
+    { id: 'off', label: 'Switch off', icon: 'circle-slash', blocked: needing(picked, false).length === 0 ? 'Everything selected is already off' : undefined, onRun: () => void bulkToggle(false) },
+    ...(canEdit ? [{ id: 'delete', label: 'Delete', icon: 'trash', danger: true, onRun: () => setBulkRemoving(picked) }] : []),
+  ];
+
   // The dialog closes on the pick; the page links the two and always says how it went.
   const link = async (from: PolicyItem, to: PolicyItem) => {
     setLinking(null);
@@ -205,15 +255,29 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
       role="option"
       aria-selected={item.id === selectedId}
       tabIndex={item.id === selectedId || (!shown.some((s) => s.id === selectedId) && item.id === firstShownId) ? 0 : -1}
-      className={`policy-row${item.enabled ? '' : ' policy-row--off'}`}
+      className={`policy-row${item.enabled ? '' : ' policy-row--off'}${picking.selection.has(item.id) ? ' policy-row--picked' : ''}`}
       style={{ animationDelay: `${Math.min(index, 14) * 16}ms` }}
-      onClick={() => nav.setItem(item.id)}
+      onClick={(e) => { if (!picking.onRowClick(e, item.id)) nav.setItem(item.id); }}
+      onMouseDown={picking.onRowMouseDown}
       onKeyDown={(e) => {
-        if (e.key === 'ArrowDown') { e.preventDefault(); move(1); }
-        else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
+        // Space ticks the row and Shift+Arrow stretches the selection, where rows can be ticked.
+        if (picking.onRowKey(e, item.id)) return;
+        // Enter and Space on the tick box or the switch belong to that control; they do not open the row.
+        if ((e.key === 'Enter' || e.key === ' ') && e.target !== e.currentTarget) return;
+        if (e.key === 'ArrowDown') { e.preventDefault(); move(1, item.id); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1, item.id); }
         else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); nav.setItem(item.id); }
       }}
     >
+      {canManage && (
+        <Checkbox
+          state={picking.selection.has(item.id)}
+          label={`Select ${item.id}`}
+          title={readOnlyReason(item) ?? undefined}
+          disabled={progress !== null || readOnlyReason(item) !== null}
+          onChange={(shift) => picking.pick(item.id, shift)}
+        />
+      )}
       <span className="policy-row-main">
         <span className="policy-row-title mono">{item.id}</span>
         {item.description && <span className="policy-row-sub">{item.description}</span>}
@@ -337,12 +401,25 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
               <button type="button" className="btn btn-subtle btn-sm" onClick={() => setFilter(NO_FILTER)}>Clear filters</button>
             </PageEmpty>
           ) : (
+            <>
+            {canManage && (
+              <BulkBar
+                what={t.title.toLowerCase()}
+                count={picking.selection.size}
+                state={picking.state}
+                progress={progress}
+                actions={bulkActions}
+                onToggleAll={() => picking.flip()}
+                onClear={picking.clear}
+              />
+            )}
             <ul
               ref={listRef}
               className={`policy-list${groupBy === 'none' ? '' : ' policy-list--grouped'}`}
               role="listbox"
               aria-label={t.title}
               key={`${filter.level}|${filter.state}|${filter.scope}|${filter.group}|${groupBy}`}
+              onKeyDown={picking.onKeyDown}
             >
               {groupBy === 'none'
                 ? sections[0]?.items.map((item, index) => renderRow(item, index))
@@ -350,8 +427,20 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
                   const closed = isCollapsed(section.id);
                   const off = section.items.filter((item) => !item.enabled).length;
                   const headId = `policy-section-${kind}-${groupBy}-${section.id}`;
+                  const sectionRows = closed ? [] : rows.filter((row) => section.items.some((item) => item.id === row.id));
+                  const sectionState = triState(picking.selection, sectionRows);
                   return (
                     <li key={section.id} role="presentation" className="policy-section">
+                      <div className="policy-section-bar">
+                      {canManage && (
+                        <Checkbox
+                          state={sectionState === 'all' ? true : sectionState === 'some' ? 'mixed' : false}
+                          label={`Select all in ${section.label}`}
+                          title={closed ? 'Open the section to select its rows' : undefined}
+                          disabled={progress !== null || !sectionRows.some((row) => row.selectable)}
+                          onChange={() => picking.flip(sectionRows)}
+                        />
+                      )}
                       <button
                         type="button"
                         id={headId}
@@ -365,6 +454,7 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
                           {section.items.length}{off > 0 ? ` · ${off} off` : ''}
                         </span>
                       </button>
+                      </div>
                       {!closed && (
                         <ul role="group" aria-labelledby={headId} className="policy-section-items">
                           {section.items.map((item, index) => renderRow(item, index))}
@@ -374,6 +464,7 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
                   );
                 })}
             </ul>
+            </>
           )}
         </PageCard>
 
@@ -400,6 +491,7 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
                 <Icon name={kind === 'rule' ? 'law' : 'book'} />
                 <p>Choose a {t.one} to read it{canEdit ? ', switch it off or change it' : ''}.</p>
                 <p className="hint"><kbd>↑</kbd> <kbd>↓</kbd> move · <kbd>⌘K</kbd> jump anywhere</p>
+                {canManage && <p className="hint"><kbd>Space</kbd> select · <kbd>Shift</kbd> <kbd>↑</kbd> <kbd>↓</kbd> extend · <kbd>⌘</kbd>/<kbd>Ctrl</kbd> click or <kbd>Shift</kbd> click a row</p>}
               </div>
             </PageCard>
           )}
@@ -429,6 +521,15 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
           manage={manage}
           onClose={() => setLinking(null)}
           onPick={(to) => void link(linking, to)}
+        />
+      )}
+      {bulkRemoving && (
+        <ConfirmDialog
+          title={`Delete ${countOf(bulkRemoving.length, t.one)}?`}
+          message={`${confirmList(bulkRemoving.map((item) => item.id))}. ${bulkRemoving.length === 1 ? `The ${t.one} is` : `These ${t.one}s are`} removed from this project for every agent. This cannot be undone from here.`}
+          confirmLabel={`Delete ${countOf(bulkRemoving.length, t.one)}`}
+          onCancel={() => setBulkRemoving(null)}
+          onConfirm={() => void bulkRemove(bulkRemoving)}
         />
       )}
       {removing && (

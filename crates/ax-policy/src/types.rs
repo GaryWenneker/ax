@@ -128,6 +128,9 @@ impl PolicyItemStatus {
 pub enum PolicyItemKind {
     Rule,
     Skill,
+    /// An agent definition. It has its own store (`crate::agents`), so the
+    /// rule and skill store never finds an item of this kind.
+    Agent,
 }
 
 impl PolicyItemKind {
@@ -135,15 +138,18 @@ impl PolicyItemKind {
         match self {
             Self::Rule => "rule",
             Self::Skill => "skill",
+            Self::Agent => "agent",
         }
     }
 
-    /// Split an optional `rule:` / `skill:` prefix off an id.
+    /// Split an optional `rule:` / `skill:` / `agent:` prefix off an id.
     pub fn split_prefixed(id: &str) -> (Option<Self>, &str) {
         if let Some(rest) = id.strip_prefix("rule:") {
             (Some(Self::Rule), rest)
         } else if let Some(rest) = id.strip_prefix("skill:") {
             (Some(Self::Skill), rest)
+        } else if let Some(rest) = id.strip_prefix("agent:") {
+            (Some(Self::Agent), rest)
         } else {
             (None, id)
         }

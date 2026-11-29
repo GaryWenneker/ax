@@ -459,6 +459,9 @@ pub struct McpCallRecord {
     pub counterfactual_preview: Option<String>,
     /// `mcp` for MCP tool calls, `cli` for a command-line twin.
     pub transport: String,
+    /// The chat this call belongs to, when the caller knows it. The call log
+    /// and the Sessions page link to each other through it.
+    pub session_id: Option<String>,
 }
 
 fn insert_is_retryable(err: &str) -> bool {
@@ -476,8 +479,8 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
          (tool, project, response_chars, response_tokens_est, counterfactual_files,
           counterfactual_exact_files, counterfactual_tokens_est, tokens_saved_est,
           duration_ms, ok, savings_eligible, response_preview, counterfactual_preview,
-          created_at, transport)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          created_at, transport, session_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&record.tool)
     .bind(&record.project)
@@ -494,6 +497,12 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
     .bind(&record.counterfactual_preview)
     .bind(now)
     .bind(&record.transport)
+    .bind(
+        record
+            .session_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty()),
+    )
     .execute(&pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -540,6 +549,10 @@ pub struct McpCallLogEntry {
     /// Set when the row was copied in from another machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replica_origin: Option<String>,
+    /// The chat the call belongs to. Absent on calls recorded before ax kept it,
+    /// and on calls made outside a chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 pub const MCP_CALL_LOG_DEFAULT_LIMIT: i64 = 100;
@@ -553,12 +566,14 @@ pub fn mcp_call_log_limit(requested: Option<i64>) -> i64 {
 }
 
 /// Latest MCP calls of one project, newest first. `before` continues after an
-/// earlier page (pass the smallest `id` it returned).
+/// earlier page (pass the smallest `id` it returned). `session` keeps only the
+/// calls of one chat.
 pub async fn recent_mcp_calls(
     project: &str,
     limit: Option<i64>,
     before: Option<i64>,
     tool: Option<&str>,
+    session: Option<&str>,
 ) -> Result<Vec<McpCallLogEntry>, String> {
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     type Row = (
@@ -576,19 +591,22 @@ pub async fn recent_mcp_calls(
         Option<i64>,
         Option<i64>,
         Option<String>,
+        Option<String>,
     );
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, created_at, tool, transport, ok, duration_ms, response_chars, response_tokens_est,
                 savings_eligible, tokens_saved_est, counterfactual_files, counterfactual_tokens_est,
-                counterfactual_exact_files, replica_origin
+                counterfactual_exact_files, replica_origin, session_id
          FROM mcp_call_log
          WHERE project = ?1 AND (?2 IS NULL OR id < ?2) AND (?3 IS NULL OR tool = ?3)
+               AND (?5 IS NULL OR session_id = ?5)
          ORDER BY id DESC LIMIT ?4",
     )
     .bind(project)
     .bind(before)
     .bind(tool)
     .bind(mcp_call_log_limit(limit))
+    .bind(session)
     .fetch_all(&pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -610,6 +628,7 @@ pub async fn recent_mcp_calls(
                 counterfactual_tokens,
                 counterfactual_exact_files,
                 replica_origin,
+                session_id,
             )| McpCallLogEntry {
                 id,
                 at,
@@ -625,6 +644,7 @@ pub async fn recent_mcp_calls(
                 counterfactual_tokens,
                 counterfactual_exact_files,
                 replica_origin,
+                session_id: session_id.filter(|s| !s.is_empty()),
             },
         )
         .collect())
@@ -749,6 +769,7 @@ pub async fn flush_cli_call(
         response_preview: est.response_preview,
         counterfactual_preview: eligible.then_some(est.counterfactual_preview).flatten(),
         transport: "cli".into(),
+        session_id: project.and_then(crate::mcp_verbose_log::open_turn_session),
     })
     .await
 }
@@ -3238,6 +3259,7 @@ mod tests {
             response_preview: None,
             counterfactual_preview: None,
             transport: "mcp".into(),
+            session_id: None,
         })
         .await
         .expect("mcp insert");
@@ -3342,7 +3364,70 @@ mod tests {
             response_preview: None,
             counterfactual_preview: None,
             transport: "cli".into(),
+            session_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn the_call_log_keeps_the_session_of_a_call_and_filters_on_it() {
+        let _env = UsageDbEnv::new().await;
+        for (tool, session) in [
+            ("ax_explore", Some("chat-a")),
+            ("ax_node", Some("chat-b")),
+            ("ax_search", Some("chat-a")),
+            ("ax_status", None),
+            ("ax_sync", Some("  ")),
+        ] {
+            record_mcp_call(McpCallRecord {
+                tool: tool.into(),
+                project: Some("/tmp/ax".into()),
+                session_id: session.map(str::to_string),
+                ..sample_record()
+            })
+            .await
+            .expect("insert");
+        }
+
+        let all = recent_mcp_calls("/tmp/ax", None, None, None, None)
+            .await
+            .expect("all calls");
+        let sessions: Vec<(&str, Option<&str>)> = all
+            .iter()
+            .map(|e| (e.tool.as_str(), e.session_id.as_deref()))
+            .collect();
+        // Newest first; a call outside a chat and a blank id carry no session.
+        assert_eq!(
+            sessions,
+            [
+                ("ax_sync", None),
+                ("ax_status", None),
+                ("ax_search", Some("chat-a")),
+                ("ax_node", Some("chat-b")),
+                ("ax_explore", Some("chat-a")),
+            ]
+        );
+        let json = serde_json::to_value(&all).unwrap();
+        assert_eq!(json[2]["sessionId"], "chat-a");
+        assert!(json[0].get("sessionId").is_none());
+
+        let only_a = recent_mcp_calls("/tmp/ax", None, None, None, Some("chat-a"))
+            .await
+            .expect("calls of chat-a");
+        let tools: Vec<&str> = only_a.iter().map(|e| e.tool.as_str()).collect();
+        assert_eq!(tools, ["ax_search", "ax_explore"]);
+        // The session filter combines with the tool filter and with paging.
+        let narrowed = recent_mcp_calls("/tmp/ax", None, None, Some("ax_explore"), Some("chat-a"))
+            .await
+            .expect("one tool of chat-a");
+        assert_eq!(narrowed.len(), 1);
+        let older = recent_mcp_calls("/tmp/ax", Some(1), Some(only_a[0].id), None, Some("chat-a"))
+            .await
+            .expect("older page of chat-a");
+        assert_eq!(older[0].tool, "ax_explore");
+        let nobody = recent_mcp_calls("/tmp/ax", None, None, None, Some("chat-z"))
+            .await
+            .expect("unknown chat");
+        assert!(nobody.is_empty());
     }
 
     #[tokio::test]

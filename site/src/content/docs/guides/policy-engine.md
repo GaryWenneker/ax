@@ -32,7 +32,7 @@ On **`ax init`** and **`ax install`**, ax also seeds machine-wide policy. Existi
 | `~/.ax/global_policy/skills/` | `old-coder` (**alwaysApply**, injects on every turn including empty prompts), `old-coder-api` (matched on API triggers; load full body via `ax_skill`), `review-loop` (code review loop, see below), `pr-review-comments` (review of a colleague's pull request, see below), `pr` (draft pull request, then review until a round has zero findings), `dotnet-code-review`, `typescript-review`, `react-review` |
 | `~/.cursor/skills/` | Same skill bundles for Cursor agent discovery |
 
-**Enforcement model:** Rules and skills with `alwaysApply: true` are injected on **every** `ax_preflight` turn (including empty or one-word prompts). Always-apply inject is never hard-truncated. `ax_guard` blocks Write/Delete when a CRITICAL rule declares `guard: require-skill: "old-coder"` unless that skill is indexed, approved, enabled, and `alwaysApply`. Policy files under `.ax/policy/` and `crates/ax-policy/templates/` are exempt so seed/index can repair a missing skill.
+**Enforcement model:** Rules and skills with `alwaysApply: true` are injected on **every** `ax_preflight` turn (including empty or one-word prompts). Always-apply inject is never hard-truncated. `ax_guard` blocks Write/Delete when a CRITICAL rule declares `guard: require-skill: "old-coder"` unless that skill is indexed, approved, enabled, and `alwaysApply`. A rule that is switched off (`enabled: false`) blocks nothing: the guard skips it, as preflight does. Policy files under `.ax/policy/` and `crates/ax-policy/templates/` are exempt so seed/index can repair a missing skill.
 
 Every `ax init` re-imports all policy layers (including global) into `ax.db`. After install alone, run `ax init` or `ax policy index --force` in any project once.
 
@@ -375,6 +375,32 @@ Give every skill at least one `tags` value (same as rules).
 
 Extra frontmatter keys on a skill work the same way as on a rule. A skill can carry `globs`, `files`, `kind`, or any other key the rule schema does not use. When the skill is injected, those properties are sent with the body. `ax_skill` returns them on the skill row as `properties`. Add them in the frontmatter of `SKILL.md`.
 
+## Authoring agents
+
+An agent definition is the third kind of policy. Agents live in `.agents/agents/<name>.md`, in the format Claude Code uses for a subagent, plus the fields every policy item has:
+
+```yaml
+---
+name: spec-validator
+description: Validates implementation against specifications.
+tools: Read, Grep, Glob
+model: sonnet
+maxTurns: 30
+enabled: true
+status: approved
+scope: project
+---
+You are ... (the agent's instructions, markdown)
+```
+
+The `name` is 1 to 64 characters of `a-z`, `0-9` and `-`, and is also the file name. `description` is required. `tools` is one text or a list of names; `model` and `maxTurns` are optional. Any other frontmatter key is kept as it is. Agents are project scope only. A rule, a skill and an agent may share a name; each is read, saved, disabled and deleted on its own.
+
+An agent is not matched to a prompt, and `ax_preflight` does not inject it. It reaches the IDE as a file: when an agent is saved or enabled, Ax writes `.claude/agents/<name>.md` (without the three policy fields), and removes it when the agent is disabled or deleted. Ax touches that file only when it is absent or still exactly what Ax last wrote there. Any other file with that name is a conflict: it is reported and left alone, and the save in `.agents/agents/` still succeeds. A project without a `.claude` folder gets no file and no folder. Install, init, upgrade and `ax policy sync --fix` never write an agent file.
+
+A file that is already in `.claude/agents/` and has no agent of that name in policy is shown as not managed. Importing it (`ax_policy_manage` with `action: "import"`, or **Import** in ax-admin) copies it into `.agents/agents/` and makes Ax its owner. Nothing is imported without that action.
+
+With policy storage `database`, agents are kept in `ax.db` like rules and skills, and no file is written in `.agents/agents/`.
+
 ### Linking rules, skills and memories
 
 A rule, skill, or memory body can link to another item Obsidian-style: `[[pre-pr-check]]`, `[[skills/pr]]`, `[[global/skills/review-loop]]`, or `[[pr|the PR skill]]`. When `ax_preflight` delivers an item, it also delivers what that item links to: one hop, at most five items per turn, and never a disabled or unapproved one. A rule delivered this way has the match reason `link:rule/<id>` (or `link:skill/…`, `link:memory/…`). Links in code blocks are ignored. Name lookup and the vault side are in the [Obsidian Vault](/guides/obsidian-vault/#links) guide.
@@ -407,7 +433,7 @@ A directive whose `/regex/` or glob does not compile, or a rule glob that does n
 
 Two built-in checks need no directive. A CRITICAL rule tagged `utf8` or `encoding` (or with `utf8` as a word in its id) blocks content with a UTF-8 BOM, a UTF-16 BOM, or null-padded ASCII. A CRITICAL rule tagged `secrets` (or with `secret` or `secrets` as a word in its id) blocks writing or deleting files that usually hold secrets: `.env`, `.env.*` and names ending in `.env` (such as `prod.env`), `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, files ending in `.pem`, `.key`, `.p12`, `.pfx`, `.jks` or `.keystore`, and files with `secrets` or `credentials` as a whole word in the name, split on `-`, `_` and `.` (such as `secrets.json`, `aws-credentials.json` or `.aws/credentials`), and any file inside a folder named exactly `secrets` or `credentials` (such as `config/credentials/prod.json`). Files with a source-code or documentation extension (`credentials_form.tsx`, `src/credentials/form.tsx`, `secrets-handling.md`) are not blocked by these name and folder checks, and committed templates with an `example`, `sample`, `template` or `dist` part in the name (`.env.example`, `example.env`, `credentials.example.json`) stay writable.
 
-The full ax, which is being phased out, also has label filters, catalog groups and Auto-group for rules and skills in its Command Center; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also has label filters, catalog groups and Auto-group for rules and skills in its Command Center; see [Command Center](/guides/command-center/).
 
 ---
 
@@ -535,7 +561,7 @@ Team-wide moderation stays on git: merge a PR, then pack a zip (or attach the zi
 
 ax keeps a **local revision log** of up to 20 snapshots per rule or skill (blake3 hash-on-change). A snapshot is stored only when the serialized file hash changes, for example when `ax policy restore` writes an accepted item. Edits you make directly in the files are not recorded; use git for those. This is not git history.
 
-The headless CLI has no command that lists these snapshots. The full ax, which is being phased out, shows them under **History** in its Command Center; see [Command Center](/guides/command-center/). For a rule or skill that was removed, use `ax policy history` and `ax policy restore-item <id>` (see [Preserve customized rules and skills](#preserve-customized-rules-and-skills)).
+The headless CLI has no command that lists these snapshots. The full ax, which is no longer released, shows them under **History** in its Command Center; see [Command Center](/guides/command-center/). For a rule or skill that was removed, use `ax policy history` and `ax policy restore-item <id>` (see [Preserve customized rules and skills](#preserve-customized-rules-and-skills)).
 
 ### IDE-agnostic delivery (Cursor ↔ Continue ↔ …)
 
@@ -593,6 +619,7 @@ When `.ax/policy/` is indexed, the MCP server also lists:
 | `ax_preflight` | Turn-start: matched rules + skills + full `inject` text |
 | `ax_rules` | List or match rules |
 | `ax_skill` | Load a skill by name |
+| `ax_agents` | List agent definitions, or load one by name |
 | `ax_guard` | Pre-write checks for CRITICAL rules (UTF-8, secrets paths) |
 | `ax_policy_capture` | Propose or save a rule from directive language in a prompt |
 
@@ -611,6 +638,7 @@ ax policy match "prompt text" [--file path] [--json]
 ax policy rules [--json]
 ax policy skills [--json]
 ax policy skill <name>
+ax policy agents [--json]
 ax policy enable <id-or-name>
 ax policy disable <id-or-name>
 ax policy pack export|import|status|install|zip
@@ -646,7 +674,7 @@ In ax-admin, the **Rules** page lists the policy rules and shows which rules mat
 
 **Project vs global database:** `ax global sync` copies each project’s `policy_rules` / `policy_skills` into `~/.ax/global.db`. Those copies are storage, not agent-wide matching: agents still match only the current project database.
 
-The full ax, which is being phased out, also has rule and skill editors in its Command Center; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also has rule and skill editors in its Command Center; see [Command Center](/guides/command-center/).
 
 ## Policy search
 

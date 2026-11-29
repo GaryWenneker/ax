@@ -22,7 +22,7 @@ impl SpinnerGuard {
         let tick_strings: Vec<String> = g.spinner_ticks.iter().map(|s| s.to_string()).collect();
         let tick_refs: Vec<&str> = tick_strings.iter().map(|s| s.as_str()).collect();
 
-        let mut style = ProgressStyle::with_template("{spinner:.green} {msg:.cyan}").unwrap();
+        let mut style = ProgressStyle::with_template("{spinner:.green} {msg}").unwrap();
         if !tick_refs.is_empty() {
             style = style.tick_strings(&tick_refs);
         }

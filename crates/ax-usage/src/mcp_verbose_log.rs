@@ -142,6 +142,12 @@ fn open_turn(root: &Path) -> Option<(String, String)> {
     Some((session, turn))
 }
 
+/// The chat of the turn that is open in this project, for a CLI call that
+/// carries no chat id of its own.
+pub(crate) fn open_turn_session(root: &Path) -> Option<String> {
+    open_turn(root).map(|(session, _)| session)
+}
+
 fn log_token(value: &str) -> Option<String> {
     let id = value.trim();
     if id.is_empty() || id.chars().any(|c| c.is_whitespace() || c == '=') {

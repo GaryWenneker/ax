@@ -45,6 +45,9 @@ Slices 1 to 6 give the first complete path: define an agent, export it to Claude
 |---|---|
 | 2026-11-29 | Phase 0 done: architecture read, request stored, master spec and this plan written as drafts. Nothing implemented. Waiting for the owner's decisions listed in the spec. |
 | 2026-11-29 | Master spec approved by the owner (revision 2 in Ax). `SPEC-1.md` written as a draft for slice 1, with one proposed revision to D3 (R1). Nothing implemented. Waiting for approval of `SPEC-1.md`. |
+| 2026-11-29 | The owner asked for agent definitions to be part of policy, managed on the Policy page ("Yes, third kind"). `SPEC-1B.md` written as a draft: it proposes to replace `SPEC-1.md` and slices 1, 2 and the configuration half of 3, and lists the master spec rows it changes. The master spec is not edited. Nothing implemented. Waiting for approval of `SPEC-1B.md`. |
+| 2026-11-29 | The owner approved `SPEC-1B.md` with the recommended options P1 to P6 ("Yes, approve SPEC-1B"). It replaces `SPEC-1.md` and slices 1, 2 and the configuration half of 3. Implementation started in the working tree, uncommitted; the branch `feat/policy-agents` is made when the owner asks for a commit. |
+| 2026-11-29 | SPEC-1B implemented in the working tree (uncommitted). Tests, clippy, the browser story and a real run in the owner's admin pass; see `EVIDENCE-1B.md`. Not done: changed-line coverage, mutants on the ownership check, the review loop, a commit. |
 
 To resume in a new session: read `SPEC.md`, then this table, then the newest `EVIDENCE-<n>.md`.
 

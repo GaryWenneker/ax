@@ -1,16 +1,17 @@
 //! Clack-style install / uninstall log (@clack/prompts layout parity).
 
-use crate::ui::Tint;
+use super::paint::Paint;
 
 use super::glyphs::{clack_glyphs, ClackGlyphs};
 use ax_installer::report::{FileAction, InstallSummary, TargetReport};
 
 pub fn intro(version: &str) {
     let g = clack_glyphs();
+    super::banner::print_banner(version);
     println!(
         "{} {} {}",
-        g.bar_start.cyan(),
-        "ax".cyan().bold(),
+        g.bar_start.brand(),
+        "ax".brand().bold(),
         format!("v{version}").dimmed()
     );
 }
@@ -54,7 +55,7 @@ pub fn render_install(summary: &InstallSummary, project_hint: &str, warning: Opt
         format!("{} {}", "cd".green().bold(), project_hint.magenta()),
         format!(
             "{} {}  {}",
-            "ax".cyan().bold(),
+            "ax".brand().bold(),
             "init".green().bold(),
             "# build a project's graph (one time; auto-syncs after)".dimmed()
         ),
@@ -77,8 +78,8 @@ pub fn render_uninstall(reports: &[TargetReport], version: &str) {
     let g = clack_glyphs();
     println!(
         "{} {} {} {}",
-        g.bar_start.cyan(),
-        "ax".cyan().bold(),
+        g.bar_start.brand(),
+        "ax".brand().bold(),
         format!("v{version}").dimmed(),
         "uninstall".yellow().bold()
     );
@@ -117,7 +118,7 @@ fn log_bar(g: &ClackGlyphs) {
 }
 
 fn paint_name(name: &str) -> String {
-    name.cyan().bold().to_string()
+    name.brand().bold().to_string()
 }
 
 fn paint_verb(verb: &str) -> String {
@@ -156,7 +157,7 @@ fn log_note(g: &ClackGlyphs, name: &str, message: &str) {
     log_bar(g);
     println!(
         "{} {} {}",
-        g.info.cyan(),
+        g.info.brand(),
         paint_name(name),
         message.yellow()
     );
@@ -164,7 +165,7 @@ fn log_note(g: &ClackGlyphs, name: &str, message: &str) {
 
 fn log_info(g: &ClackGlyphs, message: &str) {
     log_bar(g);
-    println!("{} {}", g.info.cyan(), message.white());
+    println!("{} {}", g.info.brand(), message.white());
 }
 
 fn log_warn(g: &ClackGlyphs, message: &str) {
@@ -174,7 +175,7 @@ fn log_warn(g: &ClackGlyphs, message: &str) {
 
 fn clack_note(g: &ClackGlyphs, title: &str, lines: &[String]) {
     log_bar(g);
-    let title_painted = title.cyan().bold().to_string();
+    let title_painted = title.brand().bold().to_string();
     let widths: Vec<usize> = lines
         .iter()
         .map(|line| console::measure_text_width(line))
@@ -187,22 +188,22 @@ fn clack_note(g: &ClackGlyphs, title: &str, lines: &[String]) {
         .max(console::measure_text_width(&title_painted));
     let inner = max_w + 2;
     let title_pad = inner.saturating_sub(console::measure_text_width(&title_painted) + 1);
-    print!("{} {} ", g.note_mark.cyan(), title_painted);
-    print!("{}", g.bar_h.repeat(title_pad).cyan());
-    println!("{}", g.corner_tr.cyan());
+    print!("{} {} ", g.note_mark.brand(), title_painted);
+    print!("{}", g.bar_h.repeat(title_pad).brand());
+    println!("{}", g.corner_tr.brand());
     for (line, width) in lines.iter().zip(widths) {
         let pad = inner.saturating_sub(width);
         println!(
             "{} {}{} {}",
-            g.bar.cyan(),
+            g.bar.brand(),
             line,
             " ".repeat(pad),
-            g.bar.cyan()
+            g.bar.brand()
         );
     }
-    print!("{}", g.connect_left.cyan());
-    print!("{}", g.bar_h.repeat(inner + 2).cyan());
-    println!("{}", g.corner_br.cyan());
+    print!("{}", g.connect_left.brand());
+    print!("{}", g.bar_h.repeat(inner + 2).brand());
+    println!("{}", g.corner_br.brand());
 }
 
 fn clack_outro(g: &ClackGlyphs, message: &str) {

@@ -45,7 +45,7 @@ Options for `install-admin.sh`: `--version vX.Y.Z`, `--bin-dir DIR` and `--unins
 
 ### Download without the installer
 
-Releases from v10.1.2 on publish one `ax-admin` archive per platform on [GitHub Releases](https://github.com/GaryWenneker/ax/releases), next to the `ax` archives and listed in the same `SHA256SUMS`. The installers pick the newest release that has the archive for your platform.
+Every release publishes one `ax-admin` archive per platform on [GitHub Releases](https://github.com/GaryWenneker/ax/releases), next to the headless ax archives (`ax-slim-…`) and listed in the same `SHA256SUMS`. The installers pick the newest release that has the archive for your platform.
 
 | Platform | File |
 |---|---|
@@ -103,7 +103,9 @@ A server that was started with `ax mcp remote serve --config <file>` and has sto
 
 How it finds them: while it runs, `ax mcp remote serve` keeps a small file per server in `~/.ax/remote-mcp/runtime/` (`AX_REMOTE_RUNTIME_DIR` overrides the folder). It holds the local address, the project addresses and, for a later start, the paths above. It holds no key, token or project path. A server only counts as running when it answers its `/health` check, so a file left by a server that crashed shows it as stopped. Only `http://` addresses on this computer are offered. A server bound to a specific network address other than loopback, or running in a container, is not listed; enter its address by hand.
 
-The **information** button next to **On this computer** shows the steps to set up, configure and start such a server, each with a copy button: index the project, create an API key and its hash, write the configuration, start the server on a fixed port, and connect.
+Below the form and below the list of saved connections, the connect screen shows a **Quick start** card with the commands for a computer where Ax is already set up: start the Ax server (`ax mcp remote serve`), create an admin key (`ax mcp remote key`) and start `ax-admin` again on the port it runs on now. Each has a copy button, and the program name and its flags are shown in colour.
+
+The **information** button next to **On this computer**, and **First time? All set-up steps** in the Quick start card, show the steps to set up, configure and start such a server, each with a copy button: index the project, create an API key and its hash, write the configuration, start the server on a fixed port, and connect.
 
 ### API key
 
@@ -166,6 +168,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Overview | `ax_status` | One card per pillar with live numbers and a link onwards; ask the memory a question straight from it |
 | Policy | Rules | `ax_rules` | Every rule with level, scope and state; filters; the full text; which rules match a prompt |
 | | Skills | `ax_skill` | Every skill with its text, without typing a name (needs an Ax that lists skills) |
+| | Agents | `ax_agents` | Every agent definition with its model, tools and state, and whether its file in `.claude/agents` is written or in conflict; files found there that Ax does not manage (Pro mode) |
 | | Specs & plans | `ax_specs` (admin) | Every registered spec with its state (approved, waiting for approval, never approved), the text of any revision, what changed since the approved one, and the revision history. A spec's plans are rows under it in the list: collapse or expand them with the chevron (or the left and right arrow keys), find one by typing its name in the filter, and open one to read it and its own revision history at its own address. Plans are read here, not edited or approved. In Pro mode: edit as a new draft, approve a revision, and **Import project plans** from the project's agent plan folders |
 | | Capture | `ax_policy_capture` | Turn a sentence such as "Always …" into a rule; saving needs write access |
 | Code | Search | `ax_search` | Symbol search with kinds and files; a result opens the symbol |
@@ -173,22 +176,62 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Explore | `ax_explore` | Ask how something works |
 | | Architecture | `ax_insights`, `ax_report` | The graph of subsystems and their links, the most connected symbols and the architecture report |
 | | Files | `ax_files` (admin) | The indexed files as a tree, with language, size, symbols and parse problems per file |
-| Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | The memories kept on purpose, newest first, each with the icon and name of its kind. **Scope** switches to the records ax writes by itself (turns, graph changes, file changes) or to everything; the kind menu lists every kind with its count, next to filters by text and on/off, and a memory opens with its full text; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question |
-| | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. Without it: this connection's own working context |
-| Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool or failures, a compact table per tool; a call opens with its savings |
+| Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | The memories kept on purpose, newest first, each with the icon and name of its kind. **Scope** switches to the records ax writes by itself (turns, graph changes, file changes) or to everything; the kind menu lists every kind with its count, next to filters by text and on/off, and a memory opens with its full text; a memory names the session it was stored in, with jumps to that session, to its other memories and to its calls; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question |
+| | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. A session opens with "Context from ax": the tokens ax put into the agent's context, as a total, one stacked bar and a row per part (policy, code graph, memory, session notes, cache reads, specs, other) that opens to its tools; turns and list rows carry the same count as a badge. A session also shows its own rows of the call log, with a jump to the Call log and to its memories in the Vault. Without it: this connection's own working context |
+| Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool, session or failures, a compact table per tool; a call opens with its savings and with jumps to its session and to that session's memories |
 | | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
 | | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | One-screen dashboard: savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend (from twice the budget the ring shows the multiple, such as 12x, and the amount over), and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation, plus Reset and Undo reset, which restart or restore budget counting with `action: "reset"` after a confirmation and delete nothing; tokens and cost for this month (model calls, tokens split by input, output, cache read and cache write, and cost per model) with the latest Pi session below it when there is one; the busiest tools; and savings advice that names the tool called, what to use instead, one sentence of advice and the avoidable tokens |
 | System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
-| | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship, PR provider and the Command Center port. Access: users and roles, clients and tokens, replication nodes. The entry an IDE needs to connect. And the theme, accent color and experience mode of this browser |
+| | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship and PR provider. Access: users and roles, clients and tokens, replication nodes, API keys and browser sign-ins. The entry an IDE needs to connect. And the theme, accent color and experience mode of this browser |
 | | Tools | always | Every tool the server offers, with a form built from its input schema |
 
 Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the access level of the active connection: read, write or admin. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
+
+### The first row is open
+
+The Vault, Sessions and the Call log point at each other through the session. A memory names the session it was stored in; a session lists its memories and its calls; a call names its session. Each of the three can narrow its list to one session, shown as a chip above the list that you clear with its cross, and offers the jump to the other two. The Call log keeps the session in its address (`#/activity/logs/<session id>`), so Back returns to where you came from. Calls recorded before ax kept the session with a call stay unlinked; an older environment shows its recent calls in the session without the jump.
+
+A page with a list and a detail (Rules, Skills, Specs & plans, Vault, Sessions, Call log, Files) opens its first row when you arrive and no row is open, so the detail is never empty while the list has rows. The first row is the top one under your filters and sorting; the Call log opens the newest call, Files the first file in the tree, Specs & plans the first spec.
+
+- An address that names a row, such as a bookmark or a link from another page, opens that row.
+- It happens once each time you arrive. Close the detail and it stays closed until you leave the page and come back. A filter, a refresh or new rows do not open a row and do not move the open one.
+- The Call log and the Vault grow while you look, so they follow: after the first row opened, each newer top row opens in its place. Click a row, also the open one, or close the detail, and the page stops following until you arrive again.
+- It adds no step to the browser's Back history, does not move the keyboard focus, and does not tick the row.
 
 ### Rules and skills
 
 Rules and Skills are a list with a detail pane. Filter by text, level, on/off and scope; the selected item is part of the address (`#/shared/skills/startup`), so it can be bookmarked. With the admin grant (`ax_policy_manage`) each item has an on/off switch, and **Edit**, **Delete** and **New rule** / **New skill** change the project's policy directly: level, triggers, file patterns, tags, priority, "always applied" and the Markdown text. Agents get the change on their next turn. Only project-scope items can be changed from here; company and private policy stay as they are.
 
 A text can name a related rule or skill as `[[name]]` (or `[[skills/name]]`, `[[name|shown text]]`). The detail pane and the editor preview show it as a link that opens that item; a name that matches nothing is shown muted. **Link** on a project item opens a list of every other rule and skill: pick one and both get a `- [[…]]` line under `## Related`, so each links to the other. A company or private item is read-only, so only the open item gets the link.
+
+### Agents
+
+Agents is a page in the Policy group, after Skills. An agent definition is policy like a rule or a skill: a file in `.agents/agents/` with a name, a description, a model, tools and instructions. The page is a list with a detail pane, filtered by text and on/off, and the open agent is part of the address (`#/shared/agents/spec-validator`).
+
+With the admin grant (`ax_policy_manage`) each agent has an on/off switch, and **New agent**, **Edit** and **Delete** change the project's policy directly. Delete asks first. An agent that is on is also written to `.claude/agents/<name>.md`, where Claude Code reads it; switching it off or deleting it removes that file again. Ax only touches a file there that it wrote itself and that was not changed since. When another file has that name, the row shows an **IDE file conflict** badge, the detail names the path, and the file is left alone.
+
+Files in `.claude/agents` that no agent is named after are listed under **Found in the IDE folder**. **Import** copies one into policy and makes Ax its owner; nothing is imported without that action. On a server that does not offer `ax_agents` yet, the page says it needs a newer Ax.
+
+### Select several rows
+
+Rules, Skills and the Vault can change several rows at once. With the grant that allows changes (`ax_policy_manage` for rules and skills, `ax_remember` for the Vault) every row has a tick box.
+
+| To | Do |
+|---|---|
+| Select one row | Click its tick box, Cmd+click the row (Ctrl+click on Windows and Linux), or press Space on the focused row. A plain click on the row still opens it, and so does Enter |
+| Select a range | Tick one row, then Shift+click another row or its tick box. With the keyboard: Shift+Arrow Down or Shift+Arrow Up; moving back shrinks the range |
+| Select everything shown | The tick box above the list, or Cmd/Ctrl+A with the focus in the list |
+| Select one section | The tick box on the section header (Rules and Skills, with grouping on) |
+| Clear the selection | **Clear**, or Escape |
+
+A range starts at the row you ticked last; when you have ticked none yet, it starts at the open row. Arrow Up and Arrow Down without Shift move through the list and open each row, also in the Vault, and leave the selection as it is.
+
+With a selection, the bar above the list shows the count and the actions: **Switch on**, **Switch off**, and in Pro mode **Delete** (Rules and Skills) or **Forget** (Vault). Delete and Forget ask first and name the rows.
+
+- A rule or skill outside the project scope is read-only and cannot be selected.
+- The selection holds only rows that are on screen. A row that a filter, the search text or a collapsed section hides leaves the selection, so an action never changes a row you cannot see. In the Vault, "everything shown" means the rows loaded so far.
+- Rows that already have the wanted state are skipped.
+- The rows are changed one after the other, and the bar shows the progress. If one fails, the others are still tried: a message gives the counts and the first reason, and the rows that failed stay selected.
 
 ### Experience modes
 
@@ -235,11 +278,10 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Ship | Target branch, test runner, index scope |
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
 | Policy | Policy sync, review required, the default storage for new rules and skills, and the name of the rules folder |
-| Command Center | The dashboard port of the Command Center on that machine, and (read-only) the git repositories it found in the project |
 | Review | Rules and skills received from a replication Primary or a policy pack: see both versions, approve or reject |
 | Policy pack | Export and import the policy pack of the project, and create or restore a zip package of rules and skills |
 | Policy sharing | Share rules, skills and memories through OneDrive or a git repository: settings, sync now, and the Microsoft sign-in of the server |
-| Sign-ins | Who is signed in to the Command Center of that machine and which passkeys exist there: end a session, sign a member out everywhere, remove a passkey |
+| Command Center sign-ins | Who is signed in to the Command Center of that machine and which passkeys exist there: end a session, sign a member out everywhere, remove a passkey |
 | Knowledge export | Write the Open Knowledge Format bundle of the project on the server, check it, and publish it to the project's wiki |
 | Plugins | The extractor plugins of the project, what each runs, and trusting or untrusting one |
 | Vault folders | Folders of the server machine that the project lists and can import into memory: add, sync, switch importing, remove |
@@ -291,9 +333,9 @@ When the project sets a wiki remote (`okf.azdoWiki` in `ax.json`), **Preview** s
 
 An admin can add any folder the server process can read, also one outside the project, and read its text files back through recall. Give the admin grant only to people who may read that machine. Every change is in the audit trail with the folder's path and who made it. The vault drive itself (the WebDAV mount) is set up in the Command Center on the machine.
 
-### Command Center port
+### Dashboard port and git repositories
 
-The dashboard port cannot change while a program listens on the current port on that machine: the Command Center itself refuses that change too. Stop the Command Center there, save the new port, and start it again. The list of git repositories is found by the Command Center and cannot be edited here.
+A headless Ax shows two more rows under **Ship**: the dashboard port and (read-only) the git repositories found in the project, which ship compares. A headless Ax has no dashboard and only keeps the port number. The port cannot change while a program listens on the current port on that machine. A full ax sends these two rows in a section of their own, which the admin shows as **Dashboard (full Ax)**.
 
 ### Connect an IDE
 
@@ -310,16 +352,25 @@ They appear for a connection with the admin grant, and for a client token that c
 - A revoked token stays in the list until you choose **Remove** on it. An active token has no Remove: revoke it first.
 - The last active owner, your own member and the client you are connected with cannot be disabled, removed or revoked from here.
 
-Member passwords and passkeys stay in the Command Center on the machine.
+Member passwords and passkeys belong to the login of the Command Center of a full ax; a headless Ax has no such login.
+
+### Sign-ins
+
+**Settings → Sign-ins** appears when the server runs the built-in sign-in and the connection has the admin grant (an API key, or a subject of an external provider). It lists the browser sign-ins for this project: the name the client gave itself, the request ID, the access it asks for, its state and when it expires. The list refreshes on its own.
+
+- A person who connects with the browser sign-in sees a request ID on the page that waits. **Approve** asks first and names that ID: approve only when it is the one the person reads to you. The client name is what the program calls itself; the server does not check it.
+- **Deny** refuses a waiting sign-in. **Revoke** ends an approved one: the client is refused from its next request. **Remove** deletes a denied, revoked or expired one from the list.
+- A sign-in gives read or read & write access, never the admin grant. A sign-in of another project is not shown and cannot be decided from this connection.
+- Each decision is written to the audit log of the server, with the key that made it.
 
 ### This node
 
-At the top of **Replication**, the card **This node** sets the Ax behind the environment up as a replication Primary or Replica for this project. It appears when the server is a full build of `ax`; a headless server shows the trusted nodes only.
+At the top of **Replication**, the card **This node** sets the Ax behind the environment up as a replication Primary or Replica for this project. It appears when the server can run the replication service: headless ax and the full ax both can. A headless build made without the `replication` feature shows the trusted nodes only.
 
 - **Make this a Primary** asks who can connect (this computer only, or the machines on one of its private networks) and a port. A new Primary's credential is shown once, with **Copy**.
 - **Connect as a Replica** asks for the Primary's address and its replication credential. **Find on the server's network** looks for Primaries near the server for about 12 seconds. Connecting asks first: the Primary's memories, rules and skills are applied to this project. The credential field is cleared afterwards.
 - Once set up, the card shows the role, who can reach it, the cluster and project id, and whether it runs, with **Start**, **Stop**, **Show credential** and **Remove**. Stop and Remove ask first.
-- The service runs on the server machine and keeps running when the page or the remote server closes. The Command Center on that machine shows and controls the same service.
+- The service runs on the server machine and keeps running when the page or the remote server closes.
 - **Show credential** and **Connect as a Replica** need a connection with the admin grant. A client token with only `admin:nodes` can do the rest.
 
 ### API keys
@@ -336,15 +387,15 @@ At the top of **Replication**, the card **This node** sets the Ax behind the env
 
 The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
 
-### Sign-ins
+### Command Center sign-ins
 
-**Settings → Sign-ins** lists the sessions of the Command Center on that machine and its passkeys. **End** stops one session, **Sign … out everywhere** stops all sessions of one member, and **Remove** deletes a passkey; each asks first. The last way an owner can sign in is never removed. A new passkey is added in the Command Center itself, because a passkey is bound to that address; a member's password is set there too.
+**Settings → Command Center sign-ins** lists the sessions of the Command Center on that machine and its passkeys. **End** stops one session, **Sign … out everywhere** stops all sessions of one member, and **Remove** deletes a passkey; each asks first. The last way an owner can sign in is never removed. A new passkey is added in the Command Center itself, because a passkey is bound to that address; a member's password is set there too.
 
 ### Stop the server
 
 **Settings → Status → Stop this server** shuts the server down, for every project it serves and every connected agent, after running index operations finished. The admin asks first. It then loses its connection and cannot start the server again: somebody at the machine, or its service manager, does that.
 
-Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installers, the vault drive, passkeys and member passwords, and sharing the Command Center on the local network. Starting a stopped server is done on the machine as well.
+What installs or mounts something on the machine itself is done there with the `ax` command: IDE installers (`ax install`) and the vault drive. Passkeys and member passwords belong to the Command Center of a full ax. Starting a stopped server is done on the machine as well.
 
 ## Give a key the admin grant
 
@@ -375,12 +426,12 @@ The first admin key is made this way. Once you are connected with it, further ke
 ## Limits
 
 - `ax-admin` cannot change server settings, edit rules or skills in an editor, edit specifications, show the graph canvas, or run ship, LSP or a shell command on the server. The remote MCP server offers no tools for those.
-- The built-in authorization server of Ax issues context and write access only, and its sign-in requests are approved in the Command Center of a full ax. Use an API key, or an external OAuth provider, for admin access. On a headless Ax these two are also the only ways to sign in.
+- The built-in authorization server of Ax issues context and write access only. Its sign-in requests are approved under [Sign-ins](#sign-ins) by a connection with the admin grant (on a full ax also in its Command Center). Use an API key, or an external OAuth provider, for admin access.
 - `ax mcp remote serve` listens on `127.0.0.1` unless it is started with `--bind`. Making it reachable over HTTPS stays part of deploying the environment: a tunnel or ingress in front of it, or one of the [hosted deployments](/guides/headless-ax/#deploy-to-the-cloud), whose address and `AX_API_KEY` are what you enter in `ax-admin`. A static host such as Netlify cannot run Ax.
 - Management calls wait up to ten minutes for the server; other calls just over two minutes. A management tool is one the server lists with the `ax:admin` scope; the same mark decides when the title bar says **admin access**. An index run that takes longer keeps running on the server: `ax-admin` then says the server is still working on it, and Status and Logging show when it is done.
 - While an index operation runs, other calls to the same project are told that the project is being re-indexed and to try again; they do not queue. One index operation runs at a time per project, and a server accepts a few of them at once across all projects.
 - A browser sign-in that finishes while no page is waiting for it (the page was closed or reloaded) is dropped after a minute, together with its tokens. Start the sign-in again from the form.
-- Reload policy re-imports the project's own policy files. Restoring removed rules and the policy history are not available remotely.
+- Reload policy re-imports the project's own policy files. **Index & sync → Removed policy** lists the bundled rules and skills that were removed from the project and restores one after a question. A rule of the machine's global policy, and the policy audit, are not available remotely.
 
 ## Troubleshooting
 

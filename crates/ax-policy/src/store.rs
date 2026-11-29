@@ -689,6 +689,10 @@ impl PolicyStore {
         id_or_name: &str,
         kind: Option<PolicyItemKind>,
     ) -> Result<Option<FoundItem>, AxError> {
+        // Agents live in their own store (`crate::agents`).
+        if kind == Some(PolicyItemKind::Agent) {
+            return Ok(None);
+        }
         let rule = if kind != Some(PolicyItemKind::Skill) {
             self.get_rule_doc(id_or_name).await?
         } else {

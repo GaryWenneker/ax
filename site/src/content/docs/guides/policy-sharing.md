@@ -355,4 +355,4 @@ editing that text invalidates old attribution. Accepting or rejecting clears the
 source record for that item. A source label is context for review, never
 permission to activate policy automatically.
 
-The full ax, which is being phased out, also has a Policy Review page with side-by-side comparison and bulk accept or reject in its Command Center; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also has a Policy Review page with side-by-side comparison and bulk accept or reject in its Command Center; see [Command Center](/guides/command-center/).

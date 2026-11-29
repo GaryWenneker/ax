@@ -6,6 +6,8 @@ const fields = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isA
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+/** A number above zero, else null. */
+const positive = (v: unknown): number | null => { const n = num(v); return n !== null && n > 0 ? n : null; };
 
 /** Seconds or milliseconds since the epoch → milliseconds. */
 export function toMs(v: unknown): number | null {
@@ -97,6 +99,8 @@ export interface SessionSummary {
   memories: number;
   calls: number | null;
   turns: number | null;
+  /** Tokens ax put into this session's context; null when none or unknown. */
+  contextTokens: number | null;
   /** False when the agent kept no notes; the session is known from its activity. */
   notes: boolean;
   agent: string;
@@ -154,6 +158,8 @@ export interface SessionTurn {
   calls: number;
   tools: TurnTool[];
   memories: TurnMemory[];
+  /** Tokens the calls of this turn put into the context; null when none or unknown. */
+  contextTokens: number | null;
 }
 
 export function sessionTurnFrom(value: unknown): SessionTurn | null {
@@ -178,6 +184,7 @@ export function sessionTurnFrom(value: unknown): SessionTurn | null {
     calls: num(f.calls) ?? tools.reduce((sum, t) => sum + t.count, 0),
     tools,
     memories,
+    contextTokens: positive(f.contextTokens),
   };
 }
 
@@ -214,6 +221,7 @@ export function sessionSummaryFrom(value: unknown): SessionSummary | null {
     memories: num(f.memories) ?? 0,
     calls: num(f.calls),
     turns: num(f.turns),
+    contextTokens: positive(f.contextTokens),
     notes: f.notes !== false,
     agent: str(f.agent),
     model: str(f.model),
@@ -228,7 +236,7 @@ export function sessionListFrom(structured: unknown): { total: number; activeTod
   return { total: num(f.total) ?? sessions.length, activeToday: num(f.activeToday), sessions };
 }
 
-export function sessionDetailFrom(structured: unknown): { session: SessionDetail; memories: Memory[]; calls: SessionCall[]; turns: SessionTurn[] } | null {
+export function sessionDetailFrom(structured: unknown): { session: SessionDetail; memories: Memory[]; calls: SessionCall[]; turns: SessionTurn[]; context: SessionContext | null } | null {
   const f = fields(structured);
   const s = fields(f.session);
   const id = str(s.id);
@@ -252,6 +260,7 @@ export function sessionDetailFrom(structured: unknown): { session: SessionDetail
       return { tool: str(call.tool), at: toMs(call.at), ok: call.ok !== false, durationMs: num(call.durationMs) };
     }).filter((c) => c.tool),
     turns: (Array.isArray(f.turns) ? f.turns : []).map(sessionTurnFrom).filter((t): t is SessionTurn => t !== null),
+    context: sessionContextFrom(f.context),
   };
 }
 
@@ -274,13 +283,85 @@ export function ago(ms: number | null, now = Date.now()): string {
   return new Date(ms).toLocaleDateString();
 }
 
+// ---------- Context from ax ----------
+
+export interface ContextTool { tool: string; tokens: number; calls: number }
+export interface ContextPart { id: string; label: string; tokens: number; calls: number; tools: ContextTool[] }
+/** What ax put into the context of one session. */
+export interface SessionContext { totalTokens: number; calls: number; shortenedCalls: number; parts: ContextPart[] }
+export interface ContextShare { percent: number; grow: number; minPx: number }
+
+/** A bar segment with tokens is never drawn narrower than this. */
+export const CONTEXT_SEGMENT_MIN_PX = 2;
+
+const CONTEXT_PART_IDS: readonly string[] = ['policy', 'code', 'memory', 'session', 'cache', 'specs', 'other'];
+
+/** The color slot of a part: its id when known, else `other`. */
+export function contextPartTone(id: string): string {
+  return CONTEXT_PART_IDS.includes(id) ? id : 'other';
+}
+
+const count = (v: unknown): number => Math.max(0, num(v) ?? 0);
+
+/** The context of a session; null when the server sent none or ax added nothing. */
+export function sessionContextFrom(value: unknown): SessionContext | null {
+  const f = fields(value);
+  const parts: ContextPart[] = [];
+  for (const raw of Array.isArray(f.parts) ? f.parts : []) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const part = fields(raw);
+    const id = str(part.id);
+    const tools = (Array.isArray(part.tools) ? part.tools : [])
+      .map((t) => { const tool = fields(t); return { tool: str(tool.tool), tokens: count(tool.tokens), calls: count(tool.calls) }; })
+      .filter((t) => t.tool);
+    parts.push({ id: id || 'other', label: str(part.label) || id || 'Other', tokens: count(part.tokens), calls: count(part.calls), tools });
+  }
+  const totalTokens = num(f.totalTokens) ?? parts.reduce((sum, part) => sum + part.tokens, 0);
+  if (totalTokens <= 0) return null;
+  return { totalTokens, calls: count(f.calls), shortenedCalls: count(f.shortenedCalls), parts };
+}
+
+/** "999", "12.4K", "1.2M": a token count in at most six characters. */
+export function tokenLabel(tokens: number): string {
+  const n = Number.isFinite(tokens) ? Math.max(0, Math.round(tokens)) : 0;
+  if (n < 1000) return `${n}`;
+  if (n < 999_950) return `${(n / 1000).toFixed(1)}K`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+/**
+ * The share of each part in one decimal, summing to exactly 100.0 (largest
+ * remainder), with what the bar needs: a flex weight and a minimum width.
+ */
+export function contextShares(parts: readonly { tokens: number }[]): ContextShare[] {
+  const total = parts.reduce((sum, part) => sum + part.tokens, 0);
+  if (total <= 0) return parts.map(() => ({ percent: 0, grow: 0, minPx: 0 }));
+  const exact = parts.map((part) => (part.tokens / total) * 1000);
+  const tenths = exact.map(Math.floor);
+  let left = 1000 - tenths.reduce((sum, t) => sum + t, 0);
+  const byRemainder = exact.map((e, i) => i).sort((a, b) => (exact[b]! - tenths[b]!) - (exact[a]! - tenths[a]!) || a - b);
+  for (const i of byRemainder) {
+    if (left <= 0) break;
+    tenths[i] = tenths[i]! + 1;
+    left -= 1;
+  }
+  return parts.map((part, i) => ({ percent: tenths[i]! / 10, grow: part.tokens, minPx: part.tokens > 0 ? CONTEXT_SEGMENT_MIN_PX : 0 }));
+}
+
 // ---------- Vault: scope, kinds and row text ----------
 
 export type KindTone = 'accent' | 'info' | 'warn' | 'ok' | 'dim';
 export interface KindInfo { label: string; icon: string; tone: KindTone }
 export interface KindCount { kind: string; count: number }
 export type MemoryScope = 'kept' | 'automatic' | 'all';
-export interface MemoryFilter { text: string; kind: string; state: 'all' | 'enabled' | 'disabled'; scope: MemoryScope }
+export interface MemoryFilter {
+  text: string;
+  kind: string;
+  state: 'all' | 'enabled' | 'disabled';
+  scope: MemoryScope;
+  /** Only the memories stored in this session; absent or empty for all. */
+  session?: string;
+}
 export const DEFAULT_FILTER: MemoryFilter = { text: '', kind: 'all', state: 'all', scope: 'kept' };
 
 const KIND_TABLE: ReadonlyMap<string, KindInfo> = new Map<string, KindInfo>([
@@ -343,6 +424,7 @@ export function filterFrom(stored: unknown): MemoryFilter {
     kind: str(f.kind) || DEFAULT_FILTER.kind,
     state: STATES.find((s) => s === f.state) ?? DEFAULT_FILTER.state,
     scope: SCOPES.find((s) => s === f.scope) ?? DEFAULT_FILTER.scope,
+    ...(typeof f.session === 'string' && f.session ? { session: f.session } : {}),
   };
 }
 

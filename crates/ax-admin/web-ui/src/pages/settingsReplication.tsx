@@ -131,7 +131,7 @@ export function ThisNodeCard() {
       {status?.problem && <Problem message={status.problem} />}
       {!status ? (error ? null : <div className="stg-loading" role="status"><span className="stg-spinner" aria-hidden="true" /> Loading this node…</div>) : !settings ? (
         <>
-          <p className="acc-meta">A Primary shares the memories, rules and skills of this project with other Ax machines. A Replica follows a Primary. The Command Center on that machine shows and controls the same service.</p>
+          <p className="acc-meta">A Primary shares the memories, rules and skills of this project with other Ax machines. A Replica follows a Primary. The service runs on that machine and keeps running when this page closes.</p>
           <div className="acc-actions">
             <button type="button" className="stg-btn stg-btn--primary" disabled={busy} onClick={() => open('primary')}><Icon name="broadcast" /> Make this a Primary</button>
             <button type="button" className="stg-btn" disabled={busy || !status.can.replica} title={status.can.replica ? undefined : replicaOnly} onClick={() => open('replica')}><Icon name="cloud-download" /> Connect as a Replica</button>
@@ -147,7 +147,7 @@ export function ThisNodeCard() {
               : <div><dt>Last sync</dt><dd>{status.sync ? status.sync.split('_').join(' ') : 'not yet'}</dd></div>}
             <div><dt>In this project</dt><dd>{status.counts.memories} memories · {status.counts.rules} rules · {status.counts.skills} skills</dd></div>
           </dl>
-          <p className="acc-meta">This is for this project on the machine behind {environment}. The Command Center there shows and controls the same service.</p>
+          <p className="acc-meta">This is for this project on the machine behind {environment}. The service runs there and keeps running when this page closes.</p>
           {busy && !status.running && <div className="stg-loading" role="status"><span className="stg-spinner" aria-hidden="true" /> Working… a first sync can take a few minutes.</div>}
           <div className="acc-actions">
             {status.running

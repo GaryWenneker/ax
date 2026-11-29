@@ -595,6 +595,89 @@ test('M1-M3: the vault lists memories without searching, and sessions show what 
   await expect(page.getByRole('listbox', { name: 'Sessions' }).or(page.getByText('No agent sessions yet.'))).toBeVisible();
 });
 
+test('agents: an admin makes an agent, sees its IDE file, a hand edit is a conflict, a found file is imported, and both are deleted', async ({ page }) => {
+  // docs/specs/agent-orchestration/SPEC-1B.md, D1 and D3 to D5.
+  const ide = join(ALPHA_DIR, '.claude', 'agents');
+  const policy = join(ALPHA_DIR, '.agents', 'agents');
+  mkdirSync(ide, { recursive: true });
+  writeFileSync(join(ide, 'e2e-found.md'), '---\nname: e2e-found\ndescription: Found in the IDE folder.\ntools: Read\n---\n\nYou were found.\n');
+
+  await page.goto('/#/shared/agents');
+  await expect(page.getByTestId('active-name')).toHaveText('Alpha admin');
+  await expect(page.getByRole('heading', { name: 'Agents', level: 1 })).toBeVisible();
+  // Agents is in the Policy group, right after Skills.
+  const labels = await nav(page).getByRole('link').allTextContents();
+  const at = labels.findIndex((label) => label.trim() === 'Skills');
+  expect(labels[at + 1]?.trim()).toBe('Agents');
+
+  // Create: the policy file and the IDE file are both written.
+  await page.getByRole('button', { name: 'New agent' }).click();
+  const create = page.getByRole('dialog', { name: 'New agent' });
+  await create.getByLabel(/^Name/).fill('e2e-agent');
+  await create.getByLabel(/^Description/).fill('Checks things in the browser story.');
+  await create.getByLabel(/^Tools/).fill('Read, Grep');
+  await create.getByRole('textbox', { name: /^Instructions/ }).fill('You check things.');
+  await create.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('e2e-agent is saved.')).toBeVisible();
+  const agents = page.getByRole('listbox', { name: 'Agents' });
+  const row = agents.getByRole('option').filter({ hasText: 'e2e-agent' });
+  await expect(row).toBeVisible();
+  await expect(page).toHaveURL(/#\/shared\/agents\/e2e-agent$/);
+  const detail = page.locator('.page-frame:not([hidden]) .detail-card');
+  await expect(detail.locator('.detail-title')).toHaveText('e2e-agent');
+  await expect(detail).toContainText('.claude/agents/e2e-agent.md');
+  await expect(detail.locator('.detail-body')).toContainText('You check things.');
+  expect(readFileSync(join(policy, 'e2e-agent.md'), 'utf8')).toContain('enabled: true');
+  expect(readFileSync(join(ide, 'e2e-agent.md'), 'utf8')).toContain('You check things.');
+  await shot(page, 'ax-admin-agents');
+
+  // Off removes the IDE file Ax wrote; on writes it again.
+  await row.getByRole('switch').click();
+  await expect(page.getByText('e2e-agent is off.', { exact: false })).toBeVisible();
+  expect(existsSync(join(ide, 'e2e-agent.md'))).toBe(false);
+  expect(readFileSync(join(policy, 'e2e-agent.md'), 'utf8')).toContain('enabled: false');
+  await row.getByRole('switch').click();
+  await expect(page.getByText('e2e-agent is on.', { exact: false })).toBeVisible();
+  expect(existsSync(join(ide, 'e2e-agent.md'))).toBe(true);
+
+  // A hand edit of the IDE file: the next save says so and leaves the file alone.
+  writeFileSync(join(ide, 'e2e-agent.md'), 'edited by hand');
+  await detail.getByRole('button', { name: 'Edit' }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit e2e-agent' });
+  await expect(edit.getByLabel(/^Tools/)).toHaveValue('Read, Grep');
+  await edit.getByLabel(/^Description/).fill('Checks more things.');
+  await edit.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText(/e2e-agent is saved, but the IDE file was not changed/)).toBeVisible();
+  await expect(row).toContainText('IDE file conflict');
+  await expect(detail).toContainText('Ax leaves it alone');
+  expect(readFileSync(join(ide, 'e2e-agent.md'), 'utf8')).toBe('edited by hand');
+  expect(readFileSync(join(policy, 'e2e-agent.md'), 'utf8')).toContain('Checks more things.');
+
+  // The file Ax does not manage is listed, and imported on request.
+  const found = page.getByRole('list', { name: 'Files Ax does not manage' });
+  await expect(found.getByRole('listitem')).toHaveCount(1);
+  expect(existsSync(join(policy, 'e2e-found.md'))).toBe(false);
+  await found.getByRole('listitem').filter({ hasText: 'e2e-found' }).getByRole('button', { name: 'Import' }).click();
+  await expect(page.getByText(/e2e-found is imported/)).toBeVisible();
+  await expect(agents.getByRole('option').filter({ hasText: 'e2e-found' })).toBeVisible();
+  await expect(found).toHaveCount(0);
+  expect(readFileSync(join(policy, 'e2e-found.md'), 'utf8')).toContain('You were found.');
+
+  // Delete asks first. The imported agent's IDE file goes with it; the hand-edited one stays.
+  for (const name of ['e2e-found', 'e2e-agent']) {
+    await agents.getByRole('option').filter({ hasText: name }).click();
+    await page.locator('.page-frame:not([hidden]) .detail-card').getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('dialog', { name: `Delete ${name}?` }).getByRole('button', { name: 'Delete' }).click();
+    // The hand-edited IDE file of e2e-agent stays, and the message says so.
+    await expect(page.getByText(new RegExp(`^${name} is deleted`))).toBeVisible();
+    await expect(agents.getByRole('option').filter({ hasText: name })).toHaveCount(0);
+    expect(existsSync(join(policy, `${name}.md`))).toBe(false);
+  }
+  expect(existsSync(join(ide, 'e2e-found.md'))).toBe(false);
+  expect(readFileSync(join(ide, 'e2e-agent.md'), 'utf8')).toBe('edited by hand');
+  rmSync(join(ALPHA_DIR, '.claude'), { recursive: true, force: true });
+});
+
 test('vault scope: kept memories first, automatic records one click away, each kind with its own icon', async ({ page, request }) => {
   // docs/specs/vault-kind-filters/SPEC.md, B1-B5, C1, D1-D2.
   const headers = { authorization: `Bearer ${ADMIN_KEY}`, accept: 'application/json, text/event-stream' };
@@ -854,9 +937,9 @@ test('accent: the color is chosen under This browser, colors the dot grid, and s
 
 test('focus lap: a light laps the border of every text box on every page, once per focus', async ({ page }) => {
   // docs/specs/admin-focus-lap/SPEC.md, scenarios F1-F8.
-  const routes = ['/overview', '/shared/rules', '/shared/skills', '/policy/specs', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/code/architecture', '/code/files', '/memory/vault', '/memory/sessions', '/activity/logs', '/activity/stats', '/activity/usage', '/system/operations', '/system/settings', '/tools'];
+  const routes = ['/overview', '/shared/rules', '/shared/skills', '/shared/agents', '/policy/specs', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/code/architecture', '/code/files', '/memory/vault', '/memory/sessions', '/activity/logs', '/activity/stats', '/activity/usage', '/system/operations', '/system/settings', '/tools'];
   // These pages have a text box for certain; the sweep waits for it, so a page that is still loading does not pass empty.
-  const withBoxes = ['/overview', '/shared/rules', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/memory/vault', '/activity/logs', '/system/settings'];
+  const withBoxes = ['/overview', '/shared/rules', '/shared/agents', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/memory/vault', '/activity/logs', '/system/settings'];
   // F3: every text box on every page.
   const perPage: Record<string, number> = {};
   for (const route of routes) {
@@ -1175,9 +1258,9 @@ test('api keys: an admin makes a key, sees it once, uses it at once, changes its
 });
 
 test('replication: an admin makes this node a Primary, reads its credential, stops, starts and removes it', async ({ page, request }) => {
-  // docs/specs/remote-admin-access/SPEC-C.md. The headless build has no replication:
-  // there the section shows the trusted nodes only.
-  const full = process.env.AX_E2E_FULL_BUILD === '1';
+  // docs/specs/remote-admin-access/SPEC-C.md and docs/specs/headless-replication/SPEC.md.
+  // A build without the `replication` feature shows the trusted nodes only.
+  const full = process.env.AX_E2E_REPLICATION === '1';
   await page.goto('/#/system/settings');
   const sections = page.getByRole('navigation', { name: 'Settings sections' });
   await sections.getByRole('button', { name: 'Replication' }).click();
@@ -1294,7 +1377,7 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
       probe.close(() => resolve(port));
     });
   });
-  // A stand-in for a running Command Center: a program that listens on the saved port.
+  // A stand-in for a running dashboard: a program that listens on the saved port.
   const center = createServer();
   await new Promise<void>((resolve) => { center.listen(0, '127.0.0.1', resolve); });
   const current = (center.address() as AddressInfo).port;
@@ -1306,7 +1389,8 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
     await page.goto('/#/system/settings');
     const sections = page.getByRole('navigation', { name: 'Settings sections' });
     const bar = page.getByRole('region', { name: 'Unsaved changes' });
-    await sections.getByRole('button', { name: 'Command Center' }).click();
+    // A headless Ax keeps the dashboard port and the repositories under Ship.
+    await sections.getByRole('button', { name: 'Ship' }).click();
 
     // D2: the found repositories are shown and cannot be edited.
     const roots = page.locator('[data-setting="ship.git_roots"]');
@@ -1329,7 +1413,7 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
     await expect(bar).toContainText('Nothing was saved.');
     expect(stored()).toContain(`web_port = ${current}`);
 
-    // With the Command Center stopped the same change is saved.
+    // With that program stopped the same change is saved.
     await new Promise<void>((resolve) => { center.close(() => resolve()); });
     await bar.getByRole('button', { name: 'Save changes' }).click();
     await expect(bar).toHaveCount(0);
@@ -1344,7 +1428,7 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
     await expect(facts).toContainText('https://ax.example.test');
     await expect(facts).toContainText('https://ax.example.test/projects/alpha/mcp');
     await expect(facts).toContainText('Built-in sign-in of this server');
-    await expect(facts).toContainText(process.env.AX_E2E_FULL_BUILD === '1' ? 'Can run on this server' : 'Not available on this server');
+    await expect(facts).toContainText(process.env.AX_E2E_REPLICATION === '1' ? 'Can run on this server' : 'Not available on this server');
     await expect(page.getByRole('region', { name: 'Status' })).not.toContainText(ADMIN_KEY);
 
     // D3: the entry for an IDE names the project address and nothing secret.
@@ -1543,7 +1627,7 @@ test('slices F and L: the plugins of the project are listed, and an admin trusts
   const panel = page.getByRole('region', { name: 'Plugins' });
   await expect(panel.getByTestId('plugins-summary')).toHaveText('This project has no plugins.');
   await expect(panel.getByTestId('plugins')).toHaveCount(0);
-  // No Sharing section exists: that belongs to the Command Center.
+  // No Sharing section exists: sharing is done on the machine itself.
   await expect(sections.getByRole('button', { name: /Sharing/ })).toHaveCount(0);
 
   mkdirSync(folder, { recursive: true });

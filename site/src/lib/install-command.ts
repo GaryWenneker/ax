@@ -1,6 +1,7 @@
-/** Platform-specific installation. A browser cannot identify Windows' WSL distro. */
-export const INSTALL_UNIX = 'curl -fsSL https://getax.wenneker.io/install.sh | sh';
-export const INSTALL_WINDOWS = 'irm https://getax.wenneker.io/install.ps1 | iex';
+/**
+ * Platform-specific installation. A browser cannot identify Windows' WSL distro.
+ * Ax is distributed as two programs: headless ax and ax-admin. The full ax is not.
+ */
 /** Headless ax: Linux, WSL2 and macOS (workstations, servers, containers, sandboxes). */
 export const INSTALL_SLIM = 'curl -fsSL https://getax.wenneker.io/install-slim.sh | sh';
 /** Headless ax on Windows (PowerShell). */
@@ -24,7 +25,7 @@ export function prefersWindowsInstall(platform: string, userAgent = ''): boolean
   return detectInstallOS(platform, userAgent) === 'windows';
 }
 export function installCommandFor(platform: string, userAgent = ''): string {
-  return prefersWindowsInstall(platform, userAgent) ? INSTALL_WINDOWS : INSTALL_UNIX;
+  return prefersWindowsInstall(platform, userAgent) ? INSTALL_SLIM_WINDOWS : INSTALL_SLIM;
 }
 
 export function mountInstallPickers(): void {
@@ -37,7 +38,7 @@ export function mountInstallPickers(): void {
     for (const picker of pickers) {
       const wrap = picker.querySelector<HTMLElement>('.install');
       const code = wrap?.querySelector('code');
-      const command = os === 'windows' ? INSTALL_WINDOWS : INSTALL_UNIX;
+      const command = os === 'windows' ? INSTALL_SLIM_WINDOWS : INSTALL_SLIM;
       if (wrap) wrap.dataset.install = command;
       if (code) code.textContent = command;
       const prompt = picker.querySelector('.prompt');

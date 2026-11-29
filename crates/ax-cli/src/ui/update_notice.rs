@@ -2,14 +2,17 @@
 
 use std::fmt::Write as _;
 
-use crate::ui::Tint;
+use super::paint::Paint;
 
 use super::glyphs::clack_glyphs;
 use super::style::{accent, bold, dim};
 
 /// Print a boxed "update available" notice to stderr (after short commands, or at `ax web` start).
 pub fn print_update_notice(current: &str, latest: &str) {
-    eprint!("{}", render_update_notice(current, latest));
+    eprint!(
+        "{}",
+        super::paint::on_stderr(|| render_update_notice(current, latest))
+    );
 }
 
 /// The notice as printed, including its blank lines before and after. The
