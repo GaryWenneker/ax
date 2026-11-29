@@ -22,7 +22,7 @@ use crate::economics::{
 use crate::events::{self, arguments_for_hash, output_text_for_estimate};
 use crate::report::{
     apply_display_currency, economics_from, economics_of, format_economics, format_optimization,
-    optimization_from, optimization_of, EconomicsReport, OptimizationReport, ReportRows,
+    optimization_from, optimization_with, EconomicsReport, OptimizationReport, ReportRows,
 };
 use crate::store::{self, ModelRow, OptimizationRow, PersistedSnapshot, SessionRow, TurnRow};
 use crate::types::{
@@ -482,7 +482,7 @@ impl PiIntegration {
             |report| report,
             || {
                 let state = self.state.lock().map_err(|err| err.to_string())?;
-                Ok(optimization_of(&state.optimizations))
+                Ok(optimization_with(&state.optimizations, &state.tools))
             },
         )
     }
@@ -1159,6 +1159,7 @@ pub async fn note_read_guard(
         return Ok(());
     }
     let (session_id, turn_id) = read_guard_ids(db, session_id);
+    let output_token_estimate = guarded_read_tokens(tool_name, &arguments).await;
     let observation = ToolCallObservation {
         session_id,
         turn_id,
@@ -1169,7 +1170,7 @@ pub async fn note_read_guard(
         known_graph_entities,
         indexed_paths,
         output_text_for_estimate: None,
-        output_token_estimate: None,
+        output_token_estimate,
         output_bytes: None,
         duration_ms: 0,
         success: true,
@@ -1185,6 +1186,34 @@ pub async fn note_read_guard(
         return Ok(());
     };
     store::record_advice(db, &observation, &alternative).await
+}
+
+/// What a read the guard stopped would have put in the context: a quarter of
+/// the file's bytes, rounded up. `None` for a search, whose output never
+/// existed, and for a path that is not a readable file.
+async fn guarded_read_tokens(tool_name: &str, arguments: &Value) -> Option<u32> {
+    if tool_name != "read" {
+        return None;
+    }
+    let path = arguments.get("path").and_then(Value::as_str)?;
+    let meta = tokio::fs::metadata(path).await.ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some(u32::try_from(meta.len().div_ceil(4)).unwrap_or(u32::MAX))
+}
+
+/// The stored advice of a project plus the advice from its MCP call log, as
+/// text and JSON. The third value is why the call log could not be read, when
+/// it could not; the stored advice is returned either way.
+pub async fn read_advice(
+    path: &Path,
+    project: &str,
+) -> Result<(String, Value, Option<String>), String> {
+    let snapshot = store::load(path).await?;
+    let now = i64::try_from(now_ms()).unwrap_or(i64::MAX);
+    let call_log = ax_usage::call_log_advice(project, now).await;
+    crate::report::advice_report(&snapshot, call_log)
 }
 
 pub async fn read_optimization(path: &Path) -> Result<(String, Value), String> {

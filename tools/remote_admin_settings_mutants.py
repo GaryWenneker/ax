@@ -39,6 +39,8 @@ NEURAL_MODEL = f"{UI}/src/neuralModel.ts"
 PLUGINS = "crates/ax-mcp/src/remote/plugins.rs"
 PLUGINS_MODEL = f"{UI}/src/pluginsModel.ts"
 VAULT = "crates/ax-mcp/src/remote/vault_folders.rs"
+REVIEW = "crates/ax-mcp/src/remote/policy_review.rs"
+REVIEW_MODEL = f"{UI}/src/reviewModel.ts"
 VAULT_LIST = "crates/ax-memory/src/vault_folders.rs"
 VAULT_MODEL = f"{UI}/src/vaultModel.ts"
 
@@ -62,6 +64,8 @@ H_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::vault_folders"]
 H_NODE = ["node", "--experimental-strip-types", "--test", "src/vaultModel.test.ts"]
 L_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "--", "plugins_are_listed", "knowledge_is_published", "the_server_is_stopped"]
 L_NODE = ["node", "--experimental-strip-types", "--test", "src/pluginsModel.test.ts", "src/knowledgeModel.test.ts", "src/settingsModel.test.ts", "src/serverModel.test.ts"]
+I_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "received_rules"]
+I_NODE = ["node", "--experimental-strip-types", "--test", "src/reviewModel.test.ts"]
 REPL_LIB = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--lib", "remote::replication"]
 
 # (name, file, original text, mutated text, command, working directory)
@@ -77,7 +81,9 @@ MUTANTS = [
     ("settings are described as read-only", SERVER, '| "ax_policy_capture"\n                        | "ax_settings"', '| "ax_policy_capture"', REMOTE, "."),
     # Access (docs/specs/remote-admin-access/SPEC.md, slice A)
     ("anyone may give or change ownership", ACCESS, "if touches_owner && !actor.is_owner() {", "if false && touches_owner && !actor.is_owner() {", ACCESS_LIB, "."),
-    ("a credential that is no member counts as an owner", ACCESS, "self.role == Some(MemberRole::Owner)", "self.role != Some(MemberRole::Admin)", ACCESS_LIB, "."),
+    ("a client token of another role counts as an owner", ACCESS, "self.owner_rights || self.role == Some(MemberRole::Owner)", "self.owner_rights || self.role != Some(MemberRole::Member)", ACCESS_LIB, "."),
+    ("the admin grant loses an owner's rights", ACCESS, "self.owner_rights || self.role == Some(MemberRole::Owner)", "self.role == Some(MemberRole::Owner)", ACCESS_LIB, "."),
+    ("an active token can be removed", "crates/ax-global-db/src/access.rs", "\"DELETE FROM client_credentials WHERE id = ? AND revoked_at IS NOT NULL\"", "\"DELETE FROM client_credentials WHERE id = ?\"", ACCESS_LIB, "."),
     ("a caller may disable its own member", ACCESS, 'if status == "disabled" && actor.member_id.as_deref() == Some(id) {', 'if false && status == "disabled" && actor.member_id.as_deref() == Some(id) {', ACCESS_LIB, "."),
     ("a caller may revoke the client it is connected with", ACCESS, "if actor.client_id.as_deref() == Some(client_id) {", "if false && actor.client_id.as_deref() == Some(client_id) {", ACCESS_LIB, "."),
     ("members are managed without admin:team", ACCESS, 'a if a.starts_with("members.") => Some((TEAM, actor.team)),', 'a if a.starts_with("members.") => Some((TEAM, true)),', ACCESS_LIB, "."),
@@ -86,7 +92,7 @@ MUTANTS = [
     ("a status change resets the roles", ACCESS, "access::update_member_roles(pool, id, &current.roles, status)", "access::update_member_roles(pool, id, &[MemberRole::Member], status)", ACCESS_LIB, "."),
     ("the tool is offered to every client token", ACCESS, "        self.team || self.clients || self.nodes\n", "        true\n", REMOTE, "."),
     ("the tool is offered without the admin grant", SERVER, "None => admin.then(|| crate::access_tool::Actor::project_admin(principal.id.clone())),", "None => Some(crate::access_tool::Actor::project_admin(principal.id.clone())),", REMOTE, "."),
-    ("an owner's row is open to everyone", ACCESS_MODEL, "return !isOwner(member) || info.caller.role === 'owner';", "return true;", NODE, UI),
+    ("an owner's row is open to everyone", ACCESS_MODEL, "return !isOwner(member) || info.caller.owner;", "return true;", NODE, UI),
     ("a client may carry any scope", ACCESS_MODEL, "return info.roles.find((r) => r.id === member?.role)?.scopes ?? [];", "return info.scopes;", NODE, UI),
     ("the last owner can be removed", ACCESS_MODEL, "return isOwner(member) && member.active && !members.some(", "return false && isOwner(member) && member.active && !members.some(", NODE, UI),
     ("a member can be left without a role", ACCESS_MODEL, "if (next.length === 0) return [...current];", "", NODE, UI),
@@ -247,6 +253,22 @@ MUTANTS = [
     ("L: a preview is summed up as a publication", KNOWLEDGE_MODEL, "  if (result.dryRun) return `A publish would copy", "  if (false) return `A publish would copy", L_NODE, UI),
     ("L: anything truthy counts as stopping", f"{UI}/src/serverModel.ts", "raw.stopping === true", "Boolean(raw.stopping)", L_NODE, UI),
     ("L: the stop question leaves out the other projects", f"{UI}/src/serverModel.ts", "const scope = projects > 1 ?", "const scope = projects > 99 ?", L_NODE, UI),
+    # Slice I: review of received rules and skills (docs/specs/remote-admin-settings-rest/SPEC-I.md)
+    ("I: any credential decides on received rules", SERVER, "fn policy_review_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() && admin\n", "fn policy_review_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() || admin\n", I_REMOTE, "."),
+    ("I: a refused review is not recorded", SERVER, '                    "policy.review_denied",', '                    "policy.review_checked",', I_REMOTE, "."),
+    ("I: a decision on a text that changed goes through", REVIEW, '    if shown["incomingContent"].as_str() != Some(expected) {', "    if false {", I_REMOTE, "."),
+    ("I: an approval ignores the active version", REVIEW, '        if shown["currentContent"].as_str() != current {', "        if false {", I_REMOTE, "."),
+    ("I: reject approves", REVIEW, "    let decision = if approve {\n", "    let decision = if true {\n", I_REMOTE, "."),
+    ("I: the queue carries the received texts", REVIEW, '            object.remove("incomingContent");\n', "", I_REMOTE, "."),
+    ("I: an item names the path of its staged file", REVIEW, '        object.remove("path");\n', "", I_REMOTE, "."),
+    ("I: unreadable staged files are hidden", REVIEW, '"invalid": invalid }))', '"invalid": Vec::<Value>::new() }))', I_REMOTE, "."),
+    ("I: an approval is recorded as a rejection", REVIEW, "        event: if approve {\n", "        event: if !approve {\n", I_REMOTE, "."),
+    ("I: a decision without the shown text is taken", REVIEW, '        .ok_or("expected_incoming is required: decide on the text that show returned")?;', '        .unwrap_or(shown["incomingContent"].as_str().unwrap_or(""));', I_REMOTE, "."),
+    ("I: an approval does not send the active text", REVIEW_MODEL, "    ...(item.current === null ? {} : { expected_current: item.current }),\n", "", I_NODE, UI),
+    ("I: an unknown effect is shown as new", REVIEW_MODEL, "(raw.effect as Effect) : 'unknown',", "(raw.effect as Effect) : 'new',", I_NODE, UI),
+    ("I: an item without its text can be decided on", REVIEW_MODEL, "if (!row || !isRecord(raw) || typeof raw.incomingContent !== 'string') return null;", "if (!row || !isRecord(raw)) return null;", I_NODE, UI),
+    ("I: rejecting a new item says the active version stays", REVIEW_MODEL, "item.current === null ? 'Nothing becomes active.' : 'The active version stays as it is.'", "item.current !== null ? 'Nothing becomes active.' : 'The active version stays as it is.'", I_NODE, UI),
+    ("I: an unreadable file without an id is listed", REVIEW_MODEL, "    .filter((row) => text(row.id))\n    .map((row) => ({ kind: text(row.kind), id: text(row.id), error:", "    .map((row) => ({ kind: text(row.kind), id: text(row.id), error:", I_NODE, UI),
 ]
 
 RAN_AND_FAILED = re.compile(r"test result: FAILED|^ℹ fail [1-9]", re.M)

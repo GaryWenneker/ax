@@ -1065,6 +1065,16 @@ enum BudgetAction {
         #[arg(long, help = "Optional context token budget")]
         context_tokens: Option<u32>,
     },
+    /// Restart budget counting from now; earlier spend this month is no longer compared with the budget
+    Reset {
+        #[arg(
+            long,
+            help = "Write to this project's ax.json instead of ~/.ax/config.json"
+        )]
+        project: bool,
+        #[arg(long, help = "Remove the reset, so the whole month counts again")]
+        undo: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3194,6 +3204,9 @@ async fn async_main() {
                     context_budget_tokens: context_tokens,
                 },
             ),
+            Some(BudgetAction::Reset { project, undo }) => {
+                commands::budget_cmd::run_reset(project, undo)
+            }
         },
         Some(Commands::DocsCatalog { action }) => match action {
             DocsCatalogAction::Sync {

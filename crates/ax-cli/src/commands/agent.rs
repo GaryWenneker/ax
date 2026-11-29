@@ -1,7 +1,5 @@
 //! `ax agent economics` and `ax agent optimize`.
 
-use std::path::PathBuf;
-
 use crate::commands::resolve_project_root;
 
 pub async fn run_economics(
@@ -25,9 +23,15 @@ pub async fn run_economics(
 }
 
 pub async fn run_optimize(path: Option<String>, json: bool) -> Result<(), String> {
-    let db = db_path(path);
-    match ax_pi::read_optimization(&db).await {
-        Ok((text, value)) => print_report(json, &text, &value),
+    let root = resolve_project_root(path);
+    let db = root.join(".ax").join("ax.db");
+    match ax_pi::read_advice(&db, &root.display().to_string()).await {
+        Ok((text, value, call_log_error)) => {
+            if let Some(err) = call_log_error {
+                eprintln!("The call log could not be read ({err}); only stored advice is shown.");
+            }
+            print_report(json, &text, &value)
+        }
         Err(err) => {
             eprintln!("AX_PI_INTEGRATION_ERROR {err}");
             if json {
@@ -36,10 +40,6 @@ pub async fn run_optimize(path: Option<String>, json: bool) -> Result<(), String
         }
     }
     Ok(())
-}
-
-fn db_path(path: Option<String>) -> PathBuf {
-    resolve_project_root(path).join(".ax").join("ax.db")
 }
 
 fn display_currency(root: &std::path::Path) -> (&'static str, Option<f64>) {

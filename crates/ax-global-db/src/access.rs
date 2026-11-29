@@ -785,6 +785,20 @@ pub async fn revoke_client_credential(pool: &SqlitePool, credential_id: &str) ->
     Ok(result.rows_affected() == 1)
 }
 
+/// Deletes a credential that is already revoked. `false` when it is still
+/// active or does not exist.
+pub async fn delete_revoked_client_credential(
+    pool: &SqlitePool,
+    credential_id: &str,
+) -> Result<bool> {
+    let result =
+        sqlx::query("DELETE FROM client_credentials WHERE id = ? AND revoked_at IS NOT NULL")
+            .bind(credential_id)
+            .execute(pool)
+            .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 pub async fn add_client_credential(
     pool: &SqlitePool,
     id: &str,

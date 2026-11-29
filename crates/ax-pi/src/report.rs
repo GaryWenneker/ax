@@ -33,14 +33,12 @@ pub struct OptimizationReport {
     pub total_estimated_avoidable_tokens: u64,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct OptimizationGroup {
-    pub label: String,
-    pub calls: usize,
-    pub tokens: u64,
-    pub alternative: String,
-    pub estimated_reduction_percent: f64,
-}
+/// One item of the optimization report: the tool that was called, what to use
+/// instead, and what that would save.
+pub type OptimizationGroup = ax_usage::AdviceItem;
+
+/// Advice stored by the agent runtime, as opposed to the read guard.
+pub const SOURCE_AGENT_RUNTIME: &str = "agent-runtime";
 
 /// Borrowed rows a report is built from, so a live integration can report
 /// without copying its state.
@@ -120,53 +118,132 @@ pub(crate) fn economics_of(
 }
 
 pub fn optimization_from(snapshot: &PersistedSnapshot) -> OptimizationReport {
-    optimization_of(&snapshot.optimizations)
+    optimization_with(&snapshot.optimizations, &snapshot.tools)
 }
 
-pub(crate) fn optimization_of(optimizations: &[OptimizationRow]) -> OptimizationReport {
-    // Per group: the group itself and its saved tokens.
-    let mut groups: BTreeMap<String, (OptimizationGroup, u64)> = BTreeMap::new();
-    let mut total = 0u64;
+/// The stored advice grouped per called tool and alternative. `tools` gives
+/// the tool each piece of advice was about; advice whose call is not in it is
+/// listed under its alternative.
+pub(crate) fn optimization_with(
+    optimizations: &[OptimizationRow],
+    tools: &[ToolEconomicsRecord],
+) -> OptimizationReport {
+    let calls: HashMap<&str, &ToolEconomicsRecord> =
+        tools.iter().map(|tool| (tool.id.as_str(), tool)).collect();
+    // Per (called tool, alternative): the group and its saved tokens.
+    let mut groups: BTreeMap<(String, String), OptimizationGroup> = BTreeMap::new();
     for row in optimizations {
+        let alternative = &row.alternative.tool_name;
+        let call = calls.get(row.tool_call_id.as_str());
+        let label = call.map_or(alternative, |tool| &tool.tool_name);
         let saved = u64::from(
             row.alternative
                 .estimated_current_tokens
                 .saturating_sub(row.alternative.estimated_alternative_tokens),
         );
-        total += saved;
-        let (entry, group_saved) = groups
-            .entry(row.alternative.tool_name.clone())
+        let entry = groups
+            .entry((label.clone(), alternative.clone()))
             .or_insert_with(|| {
-                (
-                    OptimizationGroup {
-                        label: row.alternative.tool_name.clone(),
-                        calls: 0,
-                        tokens: 0,
-                        alternative: row.alternative.tool_name.clone(),
-                        estimated_reduction_percent: 0.0,
+                let (rule, advice) = stored_rule(alternative);
+                OptimizationGroup {
+                    label: label.clone(),
+                    alternative: alternative.clone(),
+                    calls: 0,
+                    tokens: 0,
+                    estimated_reduction_percent: 0.0,
+                    source: if call.is_some_and(|tool| tool.input_hash == READ_GUARD_HASH) {
+                        ax_usage::SOURCE_READ_GUARD.into()
+                    } else {
+                        SOURCE_AGENT_RUNTIME.into()
                     },
-                    0,
-                )
+                    rule: rule.into(),
+                    advice,
+                    avoidable_tokens: 0,
+                    measured: false,
+                }
             });
         entry.calls += 1;
         entry.tokens += u64::from(row.alternative.estimated_current_tokens);
-        *group_saved += saved;
+        entry.avoidable_tokens += saved;
     }
-    let items = groups
-        .into_values()
-        .map(|(mut group, saved)| {
-            group.estimated_reduction_percent = if group.tokens == 0 {
-                0.0
-            } else {
-                saved as f64 * 100.0 / group.tokens as f64
-            };
-            group
-        })
-        .collect();
-    OptimizationReport {
-        items,
-        total_estimated_avoidable_tokens: total,
+    let mut report = OptimizationReport {
+        items: groups.into_values().collect(),
+        total_estimated_avoidable_tokens: 0,
+    };
+    for group in &mut report.items {
+        group.measured = group.tokens > 0;
+        group.estimated_reduction_percent = if group.tokens == 0 {
+            0.0
+        } else {
+            group.avoidable_tokens as f64 * 100.0 / group.tokens as f64
+        };
     }
+    finish(&mut report);
+    report
+}
+
+/// `input_hash` of a tool call the read guard recorded.
+const READ_GUARD_HASH: &str = "read-guard";
+
+/// The rule behind a stored alternative and the sentence that says what to do.
+/// The database keeps the alternative, not the rule that produced it.
+fn stored_rule(alternative: &str) -> (&'static str, String) {
+    match alternative {
+        "ax_node" => (
+            "indexed-read",
+            "Open the symbol with ax_node instead of reading the whole file.".into(),
+        ),
+        "ax_explore" => (
+            "known-symbol-search",
+            "Ask ax_explore for the symbol instead of searching the files.".into(),
+        ),
+        "cached-result" => (
+            "exact-repeat",
+            "The same call already ran. Reuse its result.".into(),
+        ),
+        "filtered-output" => (
+            "oversized-output",
+            "The output was over the size threshold. Filter or narrow the call.".into(),
+        ),
+        other => ("stored", format!("Use {other} instead.")),
+    }
+}
+
+/// Put the most avoidable first and total the report.
+fn finish(report: &mut OptimizationReport) {
+    ax_usage::sort_advice(&mut report.items);
+    report.total_estimated_avoidable_tokens =
+        report.items.iter().map(|item| item.avoidable_tokens).sum();
+}
+
+/// Add advice from another source, put the most avoidable first and total again.
+pub fn merge_advice(report: &mut OptimizationReport, extra: Vec<OptimizationGroup>) {
+    report.items.extend(extra);
+    finish(report);
+}
+
+/// The optimization report of a snapshot plus the call-log advice, as text and
+/// JSON. A call log that could not be read leaves the stored advice in place
+/// and is named in the returned error.
+pub fn advice_report(
+    snapshot: &PersistedSnapshot,
+    call_log: Result<Vec<OptimizationGroup>, String>,
+) -> Result<(String, serde_json::Value, Option<String>), String> {
+    let mut report = optimization_from(snapshot);
+    let error = match call_log {
+        Ok(extra) => {
+            merge_advice(&mut report, extra);
+            None
+        }
+        Err(err) => Some(err),
+    };
+    let json = serde_json::to_value(&report).map_err(|err| err.to_string())?;
+    Ok((format_optimization(&report), json, error))
+}
+
+#[cfg(test)]
+pub(crate) fn optimization_of(optimizations: &[OptimizationRow]) -> OptimizationReport {
+    optimization_with(optimizations, &[])
 }
 
 /// Convert stored USD figures into the configured display currency.
@@ -279,13 +356,25 @@ pub fn format_optimization(report: &OptimizationReport) -> String {
     }
     for (index, item) in report.items.iter().enumerate() {
         lines.push(format!("{}. {}", index + 1, item.label));
-        lines.push(format!("   {} calls", item.calls));
-        lines.push(format!("   {} tokens", format_int(item.tokens)));
-        lines.push(format!("   alternative: {}", item.alternative));
+        lines.push(format!("   use: {}", item.alternative));
+        if !item.advice.is_empty() {
+            lines.push(format!("   {}", item.advice));
+        }
         lines.push(format!(
-            "   estimated reduction: {:.0}%",
-            item.estimated_reduction_percent
+            "   {} {}",
+            item.calls,
+            if item.calls == 1 { "call" } else { "calls" }
         ));
+        if item.measured {
+            lines.push(format!("   {} tokens", format_int(item.tokens)));
+            lines.push(format!(
+                "   avoidable: {} tokens ({:.0}%)",
+                format_int(item.avoidable_tokens),
+                item.estimated_reduction_percent
+            ));
+        } else {
+            lines.push("   size not measured".into());
+        }
         lines.push(String::new());
     }
     lines.push(format!(
@@ -631,5 +720,268 @@ mod aggregate_tests {
         let cost = potential_cost(&rows, &refs).expect("a cost");
         assert!((cost - (0.05 + 0.20)).abs() < 1e-9, "{cost}");
         assert_eq!(potential_cost(&rows[2..], &refs), None);
+    }
+}
+
+#[cfg(test)]
+mod advice_tests {
+    use super::*;
+    use crate::types::{Confidence, ToolAlternative};
+
+    fn call(id: &str, name: &str, input_hash: &str) -> ToolEconomicsRecord {
+        ToolEconomicsRecord {
+            id: id.into(),
+            session_id: "s".into(),
+            turn_id: "t".into(),
+            tool_name: name.into(),
+            input_hash: input_hash.into(),
+            input_bytes: None,
+            output_bytes: None,
+            output_tokens: 0,
+            token_confidence: "estimated".into(),
+            duration_ms: 0,
+            execution_cost_usd: 0.0,
+            context_cost_usd: None,
+            cache_hit: false,
+            repeated: false,
+            alternative: None,
+        }
+    }
+
+    fn advice(call: &str, alternative: &str, current: u32, smaller: u32) -> OptimizationRow {
+        OptimizationRow {
+            id: format!("opt-{call}"),
+            tool_call_id: call.into(),
+            accepted: false,
+            alternative: ToolAlternative {
+                tool_name: alternative.into(),
+                estimated_current_tokens: current,
+                estimated_alternative_tokens: smaller,
+                estimated_reduction_percent: 0.0,
+                confidence: Confidence::High,
+                reason: String::new(),
+                rule: "stored".into(),
+            },
+        }
+    }
+
+    fn stored() -> (Vec<OptimizationRow>, Vec<ToolEconomicsRecord>) {
+        (
+            vec![
+                advice("c1", "ax_node", 2_000, 640),
+                advice("c2", "ax_node", 1_000, 640),
+                advice("c3", "ax_explore", 0, 0),
+                advice("gone", "ax_node", 100, 50),
+                advice("c5", "filtered-output", 9_000, 2_000),
+            ],
+            vec![
+                call("c1", "read", "read-guard"),
+                call("c2", "read", "read-guard"),
+                call("c3", "rg", "read-guard"),
+                call("c5", "bash", "a1b2"),
+            ],
+        )
+    }
+
+    #[test]
+    fn advice_is_listed_under_the_tool_that_was_called() {
+        let (rows, tools) = stored();
+        let report = optimization_with(&rows, &tools);
+        let seen: Vec<(&str, &str, u64, u64, u64, bool)> = report
+            .items
+            .iter()
+            .map(|i| {
+                (
+                    i.label.as_str(),
+                    i.alternative.as_str(),
+                    i.calls,
+                    i.tokens,
+                    i.avoidable_tokens,
+                    i.measured,
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("bash", "filtered-output", 1, 9_000, 7_000, true),
+                ("read", "ax_node", 2, 3_000, 1_720, true),
+                // Its tool call is gone, so it keeps the alternative as label.
+                ("ax_node", "ax_node", 1, 100, 50, true),
+                ("rg", "ax_explore", 1, 0, 0, false),
+            ]
+        );
+        assert_eq!(report.total_estimated_avoidable_tokens, 8_770);
+        let read = &report.items[1];
+        assert!((read.estimated_reduction_percent - 1_720.0 * 100.0 / 3_000.0).abs() < 1e-9);
+        assert_eq!(report.items[3].estimated_reduction_percent, 0.0);
+    }
+
+    #[test]
+    fn each_item_names_its_source_rule_and_what_to_do() {
+        let (rows, tools) = stored();
+        let report = optimization_with(&rows, &tools);
+        let seen: Vec<(&str, &str, &str)> = report
+            .items
+            .iter()
+            .map(|i| (i.source.as_str(), i.rule.as_str(), i.advice.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    "agent-runtime",
+                    "oversized-output",
+                    "The output was over the size threshold. Filter or narrow the call."
+                ),
+                (
+                    "read-guard",
+                    "indexed-read",
+                    "Open the symbol with ax_node instead of reading the whole file."
+                ),
+                (
+                    "agent-runtime",
+                    "indexed-read",
+                    "Open the symbol with ax_node instead of reading the whole file."
+                ),
+                (
+                    "read-guard",
+                    "known-symbol-search",
+                    "Ask ax_explore for the symbol instead of searching the files."
+                ),
+            ]
+        );
+        let other = optimization_with(&[advice("x", "cached-result", 10, 0)], &[]);
+        assert_eq!(other.items[0].rule, "exact-repeat");
+        assert_eq!(
+            other.items[0].advice,
+            "The same call already ran. Reuse its result."
+        );
+        let unknown = optimization_with(&[advice("x", "some_tool", 10, 0)], &[]);
+        assert_eq!(unknown.items[0].rule, "stored");
+        assert_eq!(unknown.items[0].advice, "Use some_tool instead.");
+    }
+
+    #[test]
+    fn the_text_says_not_measured_where_no_size_was_recorded() {
+        let (rows, tools) = stored();
+        let text = format_optimization(&optimization_with(&rows, &tools));
+        assert!(
+            text.contains("4. rg\n   use: ax_explore\n   Ask ax_explore for the symbol instead of searching the files.\n   1 call\n   size not measured\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("2. read\n   use: ax_node\n   Open the symbol with ax_node instead of reading the whole file.\n   2 calls\n   3,000 tokens\n   avoidable: 1,720 tokens (57%)\n"),
+            "{text}"
+        );
+        assert!(!text.contains("\n   0 tokens"), "{text}");
+        assert!(
+            text.contains("Total estimated avoidable context:\n8,770 tokens"),
+            "{text}"
+        );
+        assert!(text.ends_with("These figures are estimates."), "{text}");
+    }
+
+    fn extra(label: &str, avoidable: u64) -> OptimizationGroup {
+        OptimizationGroup {
+            label: label.into(),
+            alternative: "a narrower call".into(),
+            calls: 2,
+            tokens: avoidable * 2,
+            estimated_reduction_percent: 50.0,
+            source: ax_usage::SOURCE_CALL_LOG.into(),
+            rule: "large-answer".into(),
+            advice: "Narrow it.".into(),
+            avoidable_tokens: avoidable,
+            measured: true,
+        }
+    }
+
+    #[test]
+    fn merged_advice_is_ordered_and_totalled_again() {
+        let (rows, tools) = stored();
+        let mut report = optimization_with(&rows, &tools);
+        merge_advice(
+            &mut report,
+            vec![extra("ax_explore", 3_500), extra("ax_search", 10)],
+        );
+        let labels: Vec<&str> = report.items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["bash", "ax_explore", "read", "ax_node", "ax_search", "rg"]
+        );
+        assert_eq!(report.total_estimated_avoidable_tokens, 8_770 + 3_510);
+    }
+
+    fn snapshot_of(
+        rows: Vec<OptimizationRow>,
+        tools: Vec<ToolEconomicsRecord>,
+    ) -> PersistedSnapshot {
+        PersistedSnapshot {
+            sessions: Vec::new(),
+            turns: Vec::new(),
+            tools,
+            models: Vec::new(),
+            optimizations: rows,
+        }
+    }
+
+    #[test]
+    fn the_advice_report_joins_stored_and_call_log_advice() {
+        let (rows, tools) = stored();
+        let (text, json, error) = advice_report(
+            &snapshot_of(rows, tools),
+            Ok(vec![extra("ax_explore", 3_500)]),
+        )
+        .unwrap();
+        assert_eq!(error, None);
+        assert_eq!(
+            json["total_estimated_avoidable_tokens"],
+            serde_json::json!(12_270)
+        );
+        let items = json["items"].as_array().unwrap();
+        assert_eq!(items.len(), 5);
+        assert_eq!(
+            items[1],
+            serde_json::json!({
+                "label": "ax_explore",
+                "alternative": "a narrower call",
+                "calls": 2,
+                "tokens": 7_000,
+                "estimated_reduction_percent": 50.0,
+                "source": "call-log",
+                "rule": "large-answer",
+                "advice": "Narrow it.",
+                "avoidable_tokens": 3_500,
+                "measured": true
+            })
+        );
+        assert!(
+            text.contains("2. ax_explore\n   use: a narrower call\n   Narrow it."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_call_log_that_cannot_be_read_keeps_the_stored_advice_and_names_the_error() {
+        let (rows, tools) = stored();
+        let (text, json, error) =
+            advice_report(&snapshot_of(rows, tools), Err("database is locked".into())).unwrap();
+        assert_eq!(error.as_deref(), Some("database is locked"));
+        assert_eq!(json["items"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            json["total_estimated_avoidable_tokens"],
+            serde_json::json!(8_770)
+        );
+        assert!(text.contains("1. bash"), "{text}");
+    }
+
+    #[test]
+    fn no_advice_at_all_says_none() {
+        let (text, json, error) =
+            advice_report(&snapshot_of(Vec::new(), Vec::new()), Ok(Vec::new())).unwrap();
+        assert_eq!(error, None);
+        assert_eq!(json["items"], serde_json::json!([]));
+        assert!(text.contains("(none)"), "{text}");
     }
 }

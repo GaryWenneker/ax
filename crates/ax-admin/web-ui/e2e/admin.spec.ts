@@ -1669,6 +1669,90 @@ test('slice H: an admin adds a vault folder, imports it, stops importing and rem
   }
 });
 
+test('slice I: a received rule waits for review, and an admin decides on the text that was shown', async ({ page }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-I.md.
+  const pending = join(ALPHA_DIR, '.ax', 'policy', 'pending', 'rules');
+  const staged = join(pending, 'e2e-review.mdc');
+  const stage = (body: string) => {
+    mkdirSync(pending, { recursive: true });
+    writeFileSync(staged, `---\nid: e2e-review\nlevel: INFO\nalwaysApply: true\nstatus: pending\n---\n${body}\n`);
+  };
+  await page.goto('/#/system/settings');
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  const reopen = async () => {
+    await sections.getByRole('button', { name: 'Status' }).click();
+    await sections.getByRole('button', { name: 'Review', exact: true }).click();
+  };
+  await sections.getByRole('button', { name: 'Review', exact: true }).click();
+  const panel = page.getByRole('region', { name: 'Review' });
+  await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+
+  try {
+    // A received file that is not a valid rule is said to be unreadable, not hidden.
+    mkdirSync(pending, { recursive: true });
+    writeFileSync(join(pending, 'e2e-broken.mdc'), '---\nid: e2e-broken\nlevel: NOPE\n---\nBody.\n');
+    await reopen();
+    await expect(panel.getByTestId('review-invalid')).toContainText('e2e-broken');
+    await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+    rmSync(join(pending, 'e2e-broken.mdc'), { force: true });
+
+    stage('Say tangerine before every launch.');
+    await reopen();
+    await expect(panel.getByTestId('review-invalid')).toHaveCount(0);
+    await expect(panel.getByTestId('review-summary')).toHaveText('1 item waits for review.');
+    const row = panel.getByRole('row', { name: /e2e-review/ });
+    await expect(row).toContainText('new');
+    // The queue does not show the text or where the file is on the server.
+    await expect(panel).not.toContainText('tangerine');
+    await expect(panel).not.toContainText(ALPHA_DIR);
+
+    // One item: the received text, nothing active to compare with.
+    await row.getByRole('button', { name: 'Review the rule e2e-review' }).click();
+    const item = panel.getByTestId('review-item');
+    await expect(item.getByTestId('review-incoming')).toContainText('Say tangerine before every launch.');
+    await expect(item.getByTestId('review-current')).toHaveCount(0);
+
+    // The staged text changes behind the reviewer's back: the approval is refused.
+    stage('Say walnut before every launch.');
+    await item.getByRole('button', { name: 'Approve' }).click();
+    const approve = page.getByRole('dialog', { name: 'Approve the rule e2e-review?' });
+    await expect(approve).toContainText('It becomes active: every agent of Alpha admin receives it from now on.');
+    await approve.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(panel.getByRole('alert')).toContainText('Policy changed since inspection');
+    await expect(item.getByTestId('review-incoming')).toContainText('tangerine');
+
+    // Looked at again, the new text is approved and leaves the queue.
+    await item.getByRole('button', { name: 'Back to the queue' }).click();
+    await reopen();
+    await row.getByRole('button', { name: 'Review the rule e2e-review' }).click();
+    await expect(item.getByTestId('review-incoming')).toContainText('Say walnut before every launch.');
+    await item.getByRole('button', { name: 'Approve' }).click();
+    await approve.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+    expect(existsSync(staged)).toBe(false);
+
+    // Another version of the same rule is a replacement: both texts side by side, then rejected.
+    stage('Say cedar before every launch.');
+    await reopen();
+    await expect(row).toContainText('replaces the active one');
+    await row.getByRole('button', { name: 'Review the rule e2e-review' }).click();
+    await expect(item.getByTestId('review-current')).toContainText('Say walnut before every launch.');
+    await expect(item.getByTestId('review-incoming')).toContainText('Say cedar before every launch.');
+    await expect(item).toContainText('Differs in:');
+    await item.getByRole('button', { name: 'Reject' }).click();
+    const reject = page.getByRole('dialog', { name: 'Reject the rule e2e-review?' });
+    await expect(reject).toContainText('The active version stays as it is.');
+    await reject.getByRole('button', { name: 'Cancel' }).click();
+    expect(existsSync(staged)).toBe(true);
+    await item.getByRole('button', { name: 'Reject' }).click();
+    await reject.getByRole('button', { name: 'Reject', exact: true }).click();
+    await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+    expect(existsSync(staged)).toBe(false);
+  } finally {
+    rmSync(staged, { force: true });
+  }
+});
+
 test('E6, E9: every operation asks first, runs on the environment, and its new code is found there only', async ({ page }) => {
   // New code appears in the alpha project on the server.
   writeFileSync(join(ALPHA_DIR, 'added.rs'), 'pub fn added_while_testing() -> u32 { 7 }\n');

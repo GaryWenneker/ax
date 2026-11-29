@@ -812,6 +812,11 @@ button.tool-bar:hover { background: var(--bg-hover); }
 .usage-budget-body .meter { width: 96px; height: 96px; }
 .usage-budget-body .budget-text { flex: 1; min-width: 160px; }
 .usage-note { margin: 10px 0 0; }
+.usage-reset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; }
+.usage-subhead { margin: 14px 0 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-hi); }
+.advice-text { font-size: var(--fs-sm); color: var(--text); }
+.token-seg--cache-write { background: var(--warn); }
+.dot--cache-write { background: var(--warn); }
 .usage-budget-switch { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
 
 @media (max-width: 1080px), (max-height: 760px) {

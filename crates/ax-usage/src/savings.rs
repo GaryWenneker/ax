@@ -871,6 +871,48 @@ pub struct SessionCostEntry {
     pub day: Option<String>,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
+    /// When the session started, in Unix milliseconds.
+    pub started_at: Option<i64>,
+}
+
+impl SessionCostCoverage {
+    /// The sessions that started at or after `from_ms`, with the totals taken
+    /// from those sessions only. A session without a start time is left out.
+    /// `minutes` is 0: an entry does not keep how long its session ran.
+    pub fn since(&self, from_ms: i64) -> SessionCostCoverage {
+        let mut models: HashMap<String, f64> = HashMap::new();
+        let mut agents: HashMap<String, f64> = HashMap::new();
+        let mut days: HashMap<String, f64> = HashMap::new();
+        let mut out = SessionCostCoverage::default();
+        for entry in &self.sessions {
+            if !entry.started_at.is_some_and(|at| at >= from_ms) {
+                continue;
+            }
+            *models.entry(entry.model.clone()).or_default() += entry.usd;
+            *agents.entry(agent_label(&entry.agent)).or_default() += entry.usd;
+            if let Some(day) = &entry.day {
+                *days.entry(day.clone()).or_default() += entry.usd;
+            }
+            out.spend_usd += entry.usd;
+            if let Some(n) = entry.input_tokens {
+                out.input_tokens += n;
+                out.input_known = true;
+            }
+            if let Some(n) = entry.output_tokens {
+                out.output_tokens += n;
+                out.output_known = true;
+            }
+            out.sessions.push(entry.clone());
+        }
+        out.models = groups_by_usd(models);
+        out.agents = groups_by_usd(agents);
+        out.by_day = days
+            .into_iter()
+            .map(|(day, usd)| SessionDaySpend { day, usd })
+            .collect();
+        out.by_day.sort_by(|a, b| a.day.cmp(&b.day));
+        out
+    }
 }
 
 pub(crate) fn session_cost_coverage(sessions: &[AgentSessionRow]) -> SessionCostCoverage {
@@ -900,6 +942,7 @@ pub(crate) fn session_cost_coverage(sessions: &[AgentSessionRow]) -> SessionCost
             day: day.clone(),
             input_tokens: session.session_input_tokens.map(|n| n.max(0)),
             output_tokens: session.session_output_tokens.map(|n| n.max(0)),
+            started_at: session.started_at,
         });
         *models.entry(model).or_default() += usd;
         *agents.entry(agent).or_default() += usd;
