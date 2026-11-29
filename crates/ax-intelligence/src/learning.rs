@@ -241,8 +241,7 @@ pub async fn rollback(
     };
     let previous = all
         .iter()
-        .filter(|strategy| strategy.version < current.version)
-        .next_back()
+        .rfind(|strategy| strategy.version < current.version)
         .map(|strategy| strategy.version);
     sqlx::query("UPDATE intelligence_profiles SET active = (version = ?) WHERE project_id = ? AND profile_id = ?")
         .bind(previous.map(i64::from).unwrap_or(-1))
