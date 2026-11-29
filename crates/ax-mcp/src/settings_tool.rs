@@ -28,11 +28,16 @@ const AZDO_REPO: &str = "remote.azure_devops.repo_id";
 const AZDO_TOKEN_ENV: &str = "remote.azure_devops.token_env";
 const WEB_PORT: &str = "ship.web_port";
 const GIT_ROOTS: &str = "ship.git_roots";
+const POLICY_SYNC: &str = "policy.sync";
+const POLICY_REVIEW: &str = "policy.requireReview";
+const POLICY_STORAGE: &str = "policy.storage";
+const POLICY_DIR: &str = "policy.agentsDir";
 
 const INDEX_MODES: &[(&str, &str)] = &[
     ("incremental", "Incremental (sync)"),
     ("full", "Full codebase"),
 ];
+const STORAGES: &[(&str, &str)] = &[("files", "Files in the project"), ("database", "Database")];
 const PROVIDERS: &[(&str, &str)] = &[("azure_devops", "Azure DevOps"), ("github", "GitHub")];
 
 /// One `set` at a time: each reads both files, changes them and writes them back.
@@ -152,7 +157,7 @@ fn port_in_use(port: u16) -> bool {
 }
 
 fn in_ship_toml(key: &str) -> bool {
-    key != BUDGET && key != LANGUAGE
+    key != BUDGET && key != LANGUAGE && !key.starts_with("policy.")
 }
 
 fn ship_path(root: &Path) -> std::path::PathBuf {
@@ -218,6 +223,39 @@ fn current(ship: &ShipConfig, ax_json: &Value, global: Option<&str>) -> Map<Stri
     );
     map.insert(WEB_PORT.into(), json!(ship.ship.web_port));
     map.insert(GIT_ROOTS.into(), json!(ship.ship.git_roots.join("\n")));
+    // The policy engine reads these from the project's ax.json, then from the
+    // global config; the same order applies here.
+    let global_policy = global
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|config| config.get("policy").cloned());
+    let layers = [ax_json.get("policy"), global_policy.as_ref()];
+    let review = layers
+        .iter()
+        .find_map(|layer| layer.and_then(|p| p.get("requireReview")).and_then(Value::as_bool))
+        .unwrap_or(false);
+    let storage = layers
+        .iter()
+        .find_map(|layer| {
+            layer
+                .and_then(|p| p.get("storage"))
+                .and_then(Value::as_str)
+                .and_then(ax_policy::PolicyStorage::parse)
+        })
+        .unwrap_or(ax_policy::PolicyStorage::Files);
+    let agents_dir = ax_json
+        .pointer("/policy/agentsDir")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .and_then(|name| ax_policy::validate_agents_dir_name(name).ok())
+        .unwrap_or_else(|| ".agents".to_string());
+    map.insert(
+        POLICY_SYNC.into(),
+        json!(ax_json.get("policySync").and_then(Value::as_bool).unwrap_or(false)),
+    );
+    map.insert(POLICY_REVIEW.into(), json!(review));
+    map.insert(POLICY_STORAGE.into(), json!(storage.as_str()));
+    map.insert(POLICY_DIR.into(), json!(agents_dir));
     map
 }
 
@@ -244,7 +282,22 @@ fn apply(
         AZDO_REPO => azdo(ship).repo_id = line(key, value, true)?,
         AZDO_TOKEN_ENV => azdo(ship).token_env = env_name(key, value)?,
         WEB_PORT => ship.ship.web_port = port(key, value)?,
-        GIT_ROOTS => return Err(format!("{key} is read-only")),
+        GIT_ROOTS | POLICY_DIR => return Err(format!("{key} is read-only")),
+        POLICY_SYNC => {
+            let on = boolean(key, value)?;
+            ax_json
+                .as_object_mut()
+                .ok_or_else(|| "ax.json is not a JSON object".to_string())?
+                .insert("policySync".into(), json!(on));
+        }
+        POLICY_REVIEW => {
+            let on = boolean(key, value)?;
+            object_at(ax_json, "policy")?.insert("requireReview".into(), json!(on));
+        }
+        POLICY_STORAGE => {
+            let mode = one_of(key, value, STORAGES)?;
+            object_at(ax_json, "policy")?.insert("storage".into(), json!(mode));
+        }
         other => return Err(format!("unknown setting {other:?}")),
     }
     Ok(())
@@ -414,6 +467,10 @@ const SCHEMA: &[Def] = &[
     Def { key: AZDO_TOKEN_ENV, group: "provider", label: "Token variable", description: "Name of the environment variable on the server that holds the Azure DevOps token. The token itself is never shown or stored here.", kind: "envName", default: || json!(DEFAULT_AZDO_TOKEN_ENV), options: NO_OPTIONS },
     Def { key: WEB_PORT, group: "command-center", label: "Dashboard port", description: "Local port of the Command Center on that machine. It cannot change while the Command Center runs on the current port.", kind: "integer", default: || json!(7070), options: NO_OPTIONS },
     Def { key: GIT_ROOTS, group: "command-center", label: "Git repositories", description: "Folders with a git repository that the Command Center found in this project, one per line. Ship compares each of them.", kind: "text", default: || json!(""), options: NO_OPTIONS },
+    Def { key: POLICY_SYNC, group: "policy", label: "Policy sync", description: "Keep rules and skills in step between this project and its policy roots. Hooks pick a change up at the next sync.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: POLICY_REVIEW, group: "policy", label: "Review required", description: "A new or changed rule or skill waits for approval before agents receive it.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: POLICY_STORAGE, group: "policy", label: "Default storage", description: "Where a new rule or skill is kept. Existing ones stay where they are.", kind: "enum", default: || json!("files"), options: STORAGES },
+    Def { key: POLICY_DIR, group: "policy", label: "Rules folder", description: "Name of the folder with rules and skills in the project. Changing it moves that folder, so it is done on the machine itself.", kind: "text", default: || json!(".agents"), options: NO_OPTIONS },
 ];
 
 fn schema_json() -> Value {
@@ -444,7 +501,7 @@ fn schema_json() -> Value {
                 entry["min"] = json!(1);
                 entry["max"] = json!(65535);
             }
-            if def.key == GIT_ROOTS {
+            if def.key == GIT_ROOTS || def.key == POLICY_DIR {
                 entry["readOnly"] = json!(true);
             }
             if def.key.starts_with("remote.azure_devops.") {
@@ -478,7 +535,7 @@ mod tests {
         for params in [json!({}), json!({ "action": "get" })] {
             let out = run(dir.path(), params).unwrap();
             let schema = out["schema"].as_array().unwrap();
-            assert_eq!(schema.len(), 14);
+            assert_eq!(schema.len(), 18);
             for def in schema {
                 let key = def["key"].as_str().unwrap();
                 assert_eq!(out["settings"][key], def["default"], "{key}");
@@ -489,7 +546,7 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(out["settings"].as_object().unwrap().len(), 14);
+            assert_eq!(out["settings"].as_object().unwrap().len(), 18);
             assert_eq!(out["settings"][WEB_PORT], json!(7070));
             assert_eq!(out["settings"][GIT_ROOTS], json!(""));
             assert_eq!(out["settings"][VERBOSE], json!(true));
@@ -992,15 +1049,114 @@ mod tests {
         assert_eq!(roots["group"], "command-center");
         assert_eq!(roots["type"], "text");
         assert_eq!(roots["readOnly"], json!(true));
-        // Only this row is read-only.
+        assert_eq!(def(POLICY_SYNC).get("readOnly"), None);
+    }
+    // Slice E, E1
+    fn ax_json(root: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join("ax.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn policy_settings_default_to_what_the_policy_engine_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = run(dir.path(), json!({})).unwrap();
+        assert_eq!(out["settings"][POLICY_SYNC], json!(false));
+        assert_eq!(out["settings"][POLICY_REVIEW], json!(false));
+        assert_eq!(out["settings"][POLICY_STORAGE], json!("files"));
+        assert_eq!(out["settings"][POLICY_DIR], json!(".agents"));
+        assert_eq!(out["settings"][POLICY_SYNC], json!(ax_policy::policy_sync_enabled(dir.path())));
+        assert_eq!(out["settings"][POLICY_DIR], json!(ax_policy::agents_dir_name(dir.path())));
+    }
+
+    #[test]
+    fn policy_settings_are_saved_where_the_policy_engine_reads_them() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ax.json"), r#"{"name":"demo","policy":{"stacks":["rust"]}}"#).unwrap();
+        let out = run(
+            dir.path(),
+            json!({ "action": "set", "values": { POLICY_SYNC: true, POLICY_REVIEW: true, POLICY_STORAGE: "database" } }),
+        )
+        .unwrap();
+        assert_eq!(out["changed"], json!([POLICY_SYNC, POLICY_REVIEW, POLICY_STORAGE]));
         assert_eq!(
-            schema
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|d| d.get("readOnly").is_some())
-                .count(),
-            1
+            ax_json(dir.path()),
+            json!({"name":"demo","policySync":true,"policy":{"stacks":["rust"],"requireReview":true,"storage":"database"}})
         );
+        assert!(ax_policy::policy_sync_enabled(dir.path()));
+        assert!(ship_text(dir.path()).is_none(), "no ship setting changed");
+        // One at a time, and back again.
+        assert_eq!(set_one(dir.path(), POLICY_SYNC, json!(false)).unwrap()["changed"], json!([POLICY_SYNC]));
+        assert!(!ax_policy::policy_sync_enabled(dir.path()));
+        assert_eq!(set_one(dir.path(), POLICY_STORAGE, json!("files")).unwrap()["settings"][POLICY_STORAGE], json!("files"));
+        assert_eq!(set_one(dir.path(), POLICY_REVIEW, json!(false)).unwrap()["settings"][POLICY_REVIEW], json!(false));
+        assert_eq!(ax_json(dir.path())["policy"]["stacks"], json!(["rust"]));
+    }
+
+    #[test]
+    fn a_bad_policy_value_names_the_key_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for (key, bad, message) in [
+            (POLICY_STORAGE, json!("cloud"), "policy.storage must be one of: files, database"),
+            (POLICY_STORAGE, json!(true), "policy.storage must be one of: files, database"),
+            (POLICY_SYNC, json!("yes"), "policy.sync must be true or false"),
+            (POLICY_REVIEW, json!(1), "policy.requireReview must be true or false"),
+        ] {
+            assert_eq!(set_one(dir.path(), key, bad).unwrap_err(), message);
+        }
+        // A good value next to a bad one is not saved either.
+        let err = run(dir.path(), json!({ "action": "set", "values": { POLICY_SYNC: true, POLICY_STORAGE: "cloud" } })).unwrap_err();
+        assert_eq!(err, "policy.storage must be one of: files, database");
+        assert!(!dir.path().join("ax.json").exists());
+        std::fs::write(dir.path().join("ax.json"), r#"{"policy":7}"#).unwrap();
+        assert_eq!(set_one(dir.path(), POLICY_REVIEW, json!(true)).unwrap_err(), "ax.json policy is not a JSON object");
+    }
+
+    #[test]
+    fn the_rules_folder_is_shown_and_never_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("team-rules")).unwrap();
+        std::fs::write(dir.path().join("ax.json"), r#"{"policy":{"agentsDir":"team-rules"}}"#).unwrap();
+        let before = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        assert_eq!(run(dir.path(), json!({})).unwrap()["settings"][POLICY_DIR], json!("team-rules"));
+        for value in [json!(".agents"), json!("other"), json!(""), Value::Null] {
+            assert_eq!(set_one(dir.path(), POLICY_DIR, value).unwrap_err(), "policy.agentsDir is read-only");
+        }
+        assert_eq!(std::fs::read_to_string(dir.path().join("ax.json")).unwrap(), before);
+        assert!(dir.path().join("team-rules").is_dir());
+        assert!(!dir.path().join("other").exists());
+        // A stored name the policy engine refuses reads as the default, as there.
+        std::fs::write(dir.path().join("ax.json"), r#"{"policy":{"agentsDir":"../up"}}"#).unwrap();
+        assert_eq!(run(dir.path(), json!({})).unwrap()["settings"][POLICY_DIR], json!(".agents"));
+        assert_eq!(ax_policy::agents_dir_name(dir.path()), ".agents");
+    }
+
+    #[test]
+    fn policy_storage_and_review_fall_back_to_the_global_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let global = r#"{"policy":{"storage":"database","requireReview":true}}"#;
+        let out = settings_with_global(dir.path(), &json!({}), Some(global)).unwrap();
+        assert_eq!(out["settings"][POLICY_STORAGE], json!("database"));
+        assert_eq!(out["settings"][POLICY_REVIEW], json!(true));
+        // The project's own value wins.
+        std::fs::write(dir.path().join("ax.json"), r#"{"policy":{"storage":"files","requireReview":false}}"#).unwrap();
+        let out = settings_with_global(dir.path(), &json!({}), Some(global)).unwrap();
+        assert_eq!(out["settings"][POLICY_STORAGE], json!("files"));
+        assert_eq!(out["settings"][POLICY_REVIEW], json!(false));
+        // A global file that is not JSON is ignored.
+        let out = settings_with_global(tempfile::tempdir().unwrap().path(), &json!({}), Some("{nope")).unwrap();
+        assert_eq!(out["settings"][POLICY_STORAGE], json!("files"));
+    }
+
+    #[test]
+    fn the_schema_describes_the_policy_rows() {
+        let schema = schema_json();
+        let def = |key: &str| schema.as_array().unwrap().iter().find(|d| d["key"] == key).unwrap().clone();
+        for key in [POLICY_SYNC, POLICY_REVIEW, POLICY_STORAGE, POLICY_DIR] {
+            assert_eq!(def(key)["group"], "policy", "{key}");
+        }
+        assert_eq!(def(POLICY_STORAGE)["options"], json!([{"value":"files","label":"Files in the project"},{"value":"database","label":"Database"}]));
+        assert_eq!(def(POLICY_DIR)["readOnly"], json!(true));
+        assert_eq!(def(POLICY_DIR)["type"], "text");
+        assert_eq!(schema.as_array().unwrap().iter().filter(|d| d.get("readOnly").is_some()).count(), 2);
     }
 }

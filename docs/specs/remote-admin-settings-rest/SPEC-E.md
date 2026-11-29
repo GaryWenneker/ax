@@ -1,6 +1,6 @@
 # SPEC: Slice E of the remaining settings (policy settings, knowledge export, neural status)
 
-Status: **draft, not approved.** Detail of slice E of `SPEC.md` in this folder. Reading the code changed two points of the approved scope; they are listed under "Changes to the approved scope" and need the owner's word.
+Status: **approved by the owner on 2026-11-29 ("Yes"), with the three open points as proposed:** embeddings is status only, publish stays out, the rules folder name is read-only. Detail of slice E of `SPEC.md` in this folder.
 
 ## What exists today
 
