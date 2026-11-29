@@ -415,7 +415,8 @@ async fn a_writing_run_in_a_git_repository_gets_its_own_worktree() {
     assert_eq!(done.state, RunState::Completed, "{:?}", done.error);
     let workdir = done.workdir.unwrap();
     assert!(
-        workdir.ends_with(&format!(".ax/runs/{}", done.id)),
+        // Compared by path parts: on Windows the separators are backslashes.
+        std::path::Path::new(&workdir).ends_with(format!(".ax/runs/{}", done.id)),
         "{workdir}"
     );
     assert_eq!(
