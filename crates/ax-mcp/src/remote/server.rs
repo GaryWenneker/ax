@@ -709,6 +709,30 @@ fn knowledge_export_allowed(
     client.is_none() && admin
 }
 
+/// Who may use `ax_orchestration`: a credential with the project admin grant.
+fn orchestration_allowed(
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> bool {
+    client.is_none() && admin
+}
+
+/// Runs `ax_orchestration`. The server records; a scheduler on the machine executes.
+async fn orchestration_call(id: Option<Value>, project: &Project, args: Value) -> Response {
+    let result = match super::orchestration::tool(&project.root, &args, "admin").await {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
 /// Who may use `ax_plugins`: a credential with the project admin grant.
 fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {
     client.is_none() && admin
@@ -1017,6 +1041,8 @@ fn client_tool_permitted(
         "ax_knowledge_export" => return true,
         // Decided by `plugins_allowed`.
         "ax_plugins" => return true,
+        // Decided by `orchestration_allowed`.
+        "ax_orchestration" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -1275,8 +1301,30 @@ async fn post(
                     )),
                 );
             }
-            return api_keys_call(&state, request.id, &principal, client.as_ref(), caller, args)
-                .await;
+            return api_keys_call(
+                &state,
+                request.id,
+                &principal,
+                client.as_ref(),
+                caller,
+                args,
+            )
+            .await;
+        }
+        if name == "ax_orchestration" {
+            if !orchestration_allowed(client.as_ref(), admin) {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return orchestration_call(request.id, &project, args).await;
         }
         if name == "ax_plugins" {
             if !plugins_allowed(client.as_ref(), admin) {
@@ -1667,6 +1715,9 @@ async fn post(
             if plugins_allowed(client.as_ref(), admin) {
                 tools.push(super::plugins::definition());
             }
+            if orchestration_allowed(client.as_ref(), admin) {
+                tools.push(super::orchestration::definition());
+            }
             for tool in tools {
                 let name = tool["name"].as_str().unwrap_or("").to_owned();
                 let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
@@ -1677,6 +1728,7 @@ async fn post(
                             | "ax_replication"
                             | "ax_knowledge_export"
                             | "ax_plugins"
+                            | "ax_orchestration"
                     );
                 let requires_write = WRITE_TOOLS.contains(&name.as_str())
                     || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
@@ -1995,7 +2047,12 @@ async fn serve_with_launch(
     // bring back the services saved for these projects, as `ax web` does.
     #[cfg(feature = "replication")]
     if ax_replication_setup::setup::executable().is_ok() {
-        let roots: Vec<_> = state.config.projects.iter().map(|p| p.root.clone()).collect();
+        let roots: Vec<_> = state
+            .config
+            .projects
+            .iter()
+            .map(|p| p.root.clone())
+            .collect();
         state = state.with_replication(super::replication::Host::new());
         tokio::spawn(async move {
             for root in roots {

@@ -6,6 +6,7 @@ pub mod export;
 pub mod keys;
 pub mod knowledge_export;
 pub mod oauth;
+pub mod orchestration;
 pub mod plugins;
 pub mod probe;
 pub mod publications;

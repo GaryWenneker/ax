@@ -74,3 +74,16 @@ The owner asked to continue without the ax workflow and without the gauntlet, an
 | 18 Audit | Not done. |
 
 No requirement box in `SPEC.md` was ticked for these slices: none has the evidence the spec asks for.
+
+## State after the second build of 2026-11-29
+
+Built after the table above, again with tests only and without the gauntlet:
+
+- Slice 4: a Git worktree per writing run; secret masking in logs and snapshots.
+- Slice 5: ax context (code graph, memory, policy) in the prompt and the snapshot; replay in `original` and `latest` mode without push or deployment; `ax run diff`.
+- Slice 9: the event table with a versioned envelope, event triggers, deduplication, and loop protection (own-agent, depth, cooldown, debounce). Events are recorded by `ax event emit` and by ax for finished runs; Git, file, spec, plan and memory changes do not emit by themselves.
+- Slice 12: the remote MCP tool `ax_orchestration` behind the admin grant. No local stdio tool.
+- Slice 13: six ax-admin pages with sortable tables and the switches. No definition editors, cron builder, calendar or visual workflow editor.
+- Slice 16: `ax run prune`. No automatic retention.
+
+Still not built: slice 10 (replication, remote workers, Primary-only scheduling), slice 14 (other vendors), role and scope checks on the local CLI, the failure test suite of slice 17, and the audit of slice 18.

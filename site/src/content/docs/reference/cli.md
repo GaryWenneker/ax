@@ -2215,6 +2215,16 @@ ax run approve <run-id>
 ax run snapshot <run-id>
 ax run budget --max-cost-per-day 10 --max-runs-per-day 50
 ax run kill-switch on
+ax run replay <run-id> --mode original
+ax run diff <run-id> <replay-id>
+ax run prune --days 30
+```
+
+### `ax event`
+
+```bash
+ax event emit git.push --payload '{"branch":"main"}' --source git --key abc123
+ax event list
 ```
 
 ### `ax vendor` and `ax worker`

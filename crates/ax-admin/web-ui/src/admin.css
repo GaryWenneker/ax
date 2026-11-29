@@ -163,3 +163,16 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .admin-copy-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .admin-copy-button { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; }
 .admin-copy-code { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-input); color: var(--text); font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+
+/* Agents, schedules, workflows, runs, workers, vendors: compact sortable tables. */
+.orch-scroll { overflow-x: auto; max-width: 100%; }
+.orch-table { min-width: 640px; }
+.orch-table td, .orch-table th { white-space: nowrap; }
+.orch-sort { all: unset; cursor: pointer; font: inherit; color: inherit; }
+.orch-sort:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
+.orch-actions { display: flex; gap: 4px; justify-content: flex-end; }
+.orch-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.orch-times, .orch-nodes, .orch-caps, .orch-flows { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.orch-flows, .orch-caps { list-style: none; padding-left: 0; }
+.orch-caps li { display: flex; justify-content: space-between; gap: 12px; }
+.orch-log { max-height: 320px; overflow: auto; margin: 8px 0 0; padding: 8px; border: 1px solid var(--border); white-space: pre-wrap; font-size: 12px; }

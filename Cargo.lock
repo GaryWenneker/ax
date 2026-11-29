@@ -859,6 +859,7 @@ dependencies = [
  "ax-lsp",
  "ax-memory",
  "ax-neural",
+ "ax-orchestrator",
  "ax-pi",
  "ax-plugins",
  "ax-policy",

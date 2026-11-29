@@ -43,6 +43,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_knowledge_export",
     "ax_neural_status",
     "ax_plugins",
+    "ax_orchestration",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -3407,4 +3408,60 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
     )
     .await;
     assert_ne!(body["result"]["isError"], json!(true), "{body}");
+}
+
+/// `ax_orchestration` is an admin tool: it lists and changes agents for the
+/// project of the connection, and a weaker credential cannot reach it.
+#[tokio::test]
+async fn orchestration_is_listed_and_callable_with_the_admin_grant_only() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_orchestration",
+        json!({"action":"vendors"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    let vendors = &body["result"]["structuredContent"]["matrix"]["vendors"];
+    assert_eq!(vendors.as_array().map(Vec::len), Some(24), "{body}");
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_orchestration",
+        json!({"action":"agents"}),
+    )
+    .await;
+    assert_eq!(
+        body["result"]["structuredContent"]["agents"],
+        json!([]),
+        "{body}"
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_orchestration",
+        json!({"action":"nonsense"}),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    let write = open(&app, "alpha", WRITE_KEY).await;
+    let (status, _) = call(
+        &app,
+        "alpha",
+        WRITE_KEY,
+        &write,
+        "ax_orchestration",
+        json!({"action":"agents"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

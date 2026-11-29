@@ -42,8 +42,8 @@ test('one listed tool is enough for its page, and Tools is always there', () => 
   assert.deepEqual(visiblePages(['ax_future_tool']).map((p) => p.id), ['tools']);
 });
 
-test('the sidebar follows the Command Center: policy, code, reference, activity, system', () => {
-  assert.deepEqual(NAV_GROUPS.map((g) => g.id), ['home', 'policy', 'code', 'reference', 'activity', 'system']);
+test('the sidebar follows the Command Center: policy, agents, code, reference, activity, system', () => {
+  assert.deepEqual(NAV_GROUPS.map((g) => g.id), ['home', 'policy', 'agents', 'code', 'reference', 'activity', 'system']);
   // Pages are listed group by group, so the sidebar order is the page order.
   const order = PAGES.map((p) => NAV_GROUPS.findIndex((g) => g.id === p.group));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
@@ -85,7 +85,7 @@ test('hashFor and routeFromHash round-trip', () => {
 });
 
 test('modes show more as they go up, and every page is reachable in hardcore', () => {
-  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status'];
+  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_orchestration'];
   const novice = visiblePages(all, 'novice').map((p) => p.id);
   const pro = visiblePages(all, 'pro').map((p) => p.id);
   const hardcore = visiblePages(all, 'hardcore').map((p) => p.id);
@@ -122,4 +122,12 @@ test('Settings is also offered to a credential that only manages access', () => 
   assert.equal(PAGES.find((p) => p.id === 'system-settings')?.tools.includes('ax_access'), true);
   // ...or only the API keys of the server.
   assert.deepEqual(visiblePages(['ax_api_keys'], 'pro').map((p) => p.id), ['system-settings']);
+});
+
+test('the agent pages need ax_orchestration and at least Pro mode', () => {
+  const ids = ['agents', 'agent-schedules', 'agent-workflows', 'agent-runs', 'agent-workers', 'agent-vendors'];
+  const shown = visiblePages(['ax_status', 'ax_orchestration'], 'pro').map((p) => p.id);
+  for (const id of ids) assert.ok(shown.includes(id as never), id);
+  assert.ok(!visiblePages(['ax_status'], 'hardcore').some((p) => ids.includes(p.id)));
+  assert.ok(!visiblePages(['ax_status', 'ax_orchestration'], 'novice').some((p) => ids.includes(p.id)));
 });

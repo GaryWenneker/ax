@@ -9,6 +9,7 @@ export type PageId =
   | 'code-search' | 'code-symbol' | 'code-explore' | 'code-architecture' | 'code-files'
   | 'memory-vault' | 'memory-sessions'
   | 'activity-logs' | 'activity-stats' | 'activity-usage'
+  | 'agents' | 'agent-schedules' | 'agent-workflows' | 'agent-runs' | 'agent-workers' | 'agent-vendors'
   | 'system-operations' | 'system-settings' | 'tools';
 
 export type SectionId = 'home' | 'memory' | 'code' | 'specs' | 'shared' | 'independence' | 'environment' | 'system';
@@ -35,7 +36,7 @@ export const SECTIONS: readonly SectionDef[] = [
 ];
 
 /** The sidebar groups, in the order of the Command Center: what a person manages first. */
-export type NavGroupId = 'home' | 'policy' | 'code' | 'reference' | 'activity' | 'system';
+export type NavGroupId = 'home' | 'policy' | 'agents' | 'code' | 'reference' | 'activity' | 'system';
 
 export interface NavGroupDef {
   id: NavGroupId;
@@ -45,6 +46,7 @@ export interface NavGroupDef {
 export const NAV_GROUPS: readonly NavGroupDef[] = [
   { id: 'home', label: 'Overview' },
   { id: 'policy', label: 'Policy' },
+  { id: 'agents', label: 'Agents' },
   { id: 'code', label: 'Code' },
   { id: 'reference', label: 'Reference' },
   { id: 'activity', label: 'Activity' },
@@ -107,6 +109,12 @@ export const PAGES: readonly PageDef[] = [
   { id: 'shared-skills', mode: 'novice', label: 'Skills', icon: 'book', section: 'shared', group: 'policy', path: '/shared/skills', tools: ['ax_skill'], hint: 'Workflows handed to agents' },
   { id: 'policy-specs', mode: 'novice', label: 'Specs & plans', icon: 'checklist', section: 'specs', group: 'policy', path: '/policy/specs', tools: ['ax_specs'], hint: 'Read, change and approve the agreements' },
   { id: 'shared-capture', mode: 'pro', label: 'Capture', icon: 'lightbulb', section: 'shared', group: 'policy', path: '/shared/capture', tools: ['ax_policy_capture'], hint: 'Turn a sentence into a rule' },
+  { id: 'agents', mode: 'pro', label: 'Agents', icon: 'hubot', section: 'independence', group: 'agents', path: '/agents/list', tools: ['ax_orchestration'], hint: 'Agents defined once, for every vendor' },
+  { id: 'agent-schedules', mode: 'pro', label: 'Schedules', icon: 'calendar', section: 'independence', group: 'agents', path: '/agents/schedules', tools: ['ax_orchestration'], hint: 'When agents run' },
+  { id: 'agent-workflows', mode: 'pro', label: 'Workflows', icon: 'type-hierarchy-sub', section: 'independence', group: 'agents', path: '/agents/workflows', tools: ['ax_orchestration'], hint: 'Several agents in a checked graph' },
+  { id: 'agent-runs', mode: 'pro', label: 'Runs', icon: 'play', section: 'independence', group: 'agents', path: '/agents/runs', tools: ['ax_orchestration'], hint: 'What ran, with state, output and cost' },
+  { id: 'agent-workers', mode: 'pro', label: 'Workers', icon: 'server', section: 'independence', group: 'agents', path: '/agents/workers', tools: ['ax_orchestration'], hint: 'What can execute runs' },
+  { id: 'agent-vendors', mode: 'pro', label: 'Vendors', icon: 'plug', section: 'independence', group: 'agents', path: '/agents/vendors', tools: ['ax_orchestration'], hint: 'What ax can do with each vendor' },
   { id: 'code-search', mode: 'novice', label: 'Search', icon: 'search', section: 'code', group: 'code', path: '/code/search', tools: ['ax_search'], hint: 'Find symbols' },
   { id: 'code-symbol', mode: 'pro', label: 'Symbol', icon: 'symbol-class', section: 'code', group: 'code', path: '/code/symbol', tools: ['ax_node', 'ax_callers', 'ax_callees', 'ax_impact'], hint: 'Source, callers, callees, impact' },
   { id: 'code-explore', mode: 'novice', label: 'Explore', icon: 'compass', section: 'code', group: 'code', path: '/code/explore', tools: ['ax_explore'], hint: 'Ask how something works' },

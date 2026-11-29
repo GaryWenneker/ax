@@ -203,13 +203,68 @@ ax agent install website-maintainer --with-schedule
 
 Fifteen templates ship with ax. Installing one creates an ordinary agent that is disabled and has no vendor, no permissions and no budget. You set those. `--with-schedule` also stores the reference schedule (every 30 minutes, one run at a time), paused.
 
+## Events
+
+A schedule can fire on an event instead of a time:
+
+```yaml
+id: on-push
+agent: website-maintainer
+prompt: Check whether the site needs an update.
+trigger:
+  kind: event
+  eventType: git.push
+  filter: { branch: main }
+  debounceSecs: 60
+  cooldownSecs: 300
+  maxDepth: 3
+```
+
+```bash
+ax event emit git.push --payload '{"branch":"main"}' --source git --key "$(git rev-parse HEAD)"
+ax event list
+```
+
+`ax event emit` records an event; the scheduler matches it on its next tick. Call it from a Git hook, a CI job or a webhook receiver. `--key` makes a repeated delivery count once. ax itself records `run.completed` and `run.failed` for every run.
+
+Each event carries an id, a type, a source, a time, a correlation id, the run that caused it and how many hops it is from its first cause. The payload reaches the agent as labelled data, not as instructions, and cannot change what the agent may do.
+
+An agent cannot trigger itself forever:
+
+- An event caused by a schedule's own agent is ignored unless the trigger sets `allowSelf`.
+- An event more than `maxDepth` hops from its first cause is ignored (default 3).
+- `cooldownSecs` after a run, further events are ignored.
+- `debounceSecs` folds a burst of events into one run.
+
+Every ignored event is written to the audit trail with the reason. When an agent's own commit calls `ax event emit` from inside its run, ax links the event to that run through `AX_RUN_ID`.
+
+## What a run is given
+
+When ax starts a run it builds project context for the task from the code graph, memory and policy (the same context `ax context` prints) and adds it to the prompt as reference material. The snapshot stores that context with its hash, next to the resolved agent, the prompt, the trigger and the repository revision. Text that looks like a credential is masked before the snapshot and the log are stored.
+
+A run that may write files in a Git repository works in its own worktree under `.ax/runs/<run-id>`, so two runs cannot damage each other's files. Your working tree is not touched.
+
+```bash
+ax run replay <run-id>
+ax run replay <run-id> --mode latest
+ax run diff <run-id> <replay-id>
+ax run prune --days 30
+```
+
+`replay` runs a finished run again: `original` uses the agent exactly as that run was given it, `latest` the agent as it is now. A replay never has push or deployment permission, and a runtime that cannot enforce that may not replay. The context is reproduced; a model may still answer differently. `prune` removes logs, snapshots and output of runs that ended long ago and keeps the run rows and their state changes.
+
+## ax-admin and remote MCP
+
+A remote ax offers the tool `ax_orchestration` to a credential with the admin grant. ax-admin uses it for six pages under **Agents**: Agents, Schedules, Workflows, Runs, Workers and Vendors. The pages list and sort, show a run's state changes and output, and offer the switches: enable, run, pause, resume, approve, cancel, retry and the kill switch. Definitions are still written as files and stored with the CLI.
+
+The server records runs. `ax schedule serve` on the machine executes them.
+
 ## What is not there yet
 
-- Event triggers (Git, file, spec, plan, memory, webhook) and the loop protection that goes with them.
 - Remote workers, and scheduling tied to the Primary of a replicated setup. Run `ax schedule serve` on one machine only.
 - Replication of agents, schedules and workflows.
-- A Git worktree per run, and any stronger isolation than the checks above.
-- Context from the code graph, memory, specs and plans in the run snapshot. The snapshot holds the resolved agent, the prompt, the trigger and the repository revision.
-- Replay of a run.
-- MCP tools and ax-admin pages for these commands.
+- Isolation stronger than a worktree: network, filesystem and Git restrictions are checked, not sandboxed, so a runtime that cannot enforce them is refused.
+- Editors in ax-admin for definitions: no cron builder, calendar or visual workflow editor.
+- A local (stdio) MCP tool for these commands.
 - Adapters for vendors other than Claude Code.
+- File, spec, plan and memory changes do not emit events by themselves yet; use `ax event emit`.
