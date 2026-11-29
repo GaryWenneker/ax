@@ -552,6 +552,41 @@ fn access_actor(
 /// Runs `ax_access` against the machine's access database. It does not go
 /// through the project engine, so its answer (which may hold a new token) is
 /// never written to a trace or the call log.
+/// Adds what this server may say about itself to an `ax_settings` answer:
+/// its public address, the project, how people sign in and whether
+/// replication can run here. Never a key, a key hash, a signing key or a path.
+fn add_remote_status(value: &mut Value, state: &RemoteState, project: &str) {
+    let Some(status) = value
+        .pointer_mut("/structuredContent/status")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let config = &state.config;
+    let sign_in = if config.oauth.built_in {
+        json!({ "built_in": true })
+    } else {
+        let provider = reqwest::Url::parse(&config.oauth.issuer)
+            .ok()
+            .and_then(|issuer| issuer.host_str().map(str::to_owned));
+        json!({ "built_in": false, "provider": provider })
+    };
+    #[cfg(feature = "replication")]
+    let replication = state.replication.is_some();
+    #[cfg(not(feature = "replication"))]
+    let replication = false;
+    status.insert(
+        "remote".into(),
+        json!({
+            "public_url": config.public_url,
+            "project": project,
+            "project_url": format!("{}/projects/{project}/mcp", config.public_url),
+            "sign_in": sign_in,
+            "replication": replication,
+        }),
+    );
+}
+
 async fn access_call(
     id: Option<Value>,
     actor: &crate::access_tool::Actor,
@@ -1046,6 +1081,7 @@ async fn post(
         }
     };
     let owner: HandleOwner = (principal.id.clone(), project.id.clone());
+    let mut settings_call = false;
     if request.method == "tools/call" {
         let params = request.params.get_or_insert_with(|| json!({}));
         let name = params
@@ -1053,6 +1089,7 @@ async fn post(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        settings_call = name == "ax_settings";
         let args = params
             .get("arguments")
             .cloned()
@@ -1396,6 +1433,9 @@ async fn post(
             return rpc(request.id, Err(("Ax request failed", outcome.error_code)));
         }
     };
+    if settings_call {
+        add_remote_status(&mut value, &state, &project.id);
+    }
     if request.method == "tools/list" {
         if let Some(tools) = value.get_mut("tools").and_then(Value::as_array_mut) {
             tools.retain(|t| {
