@@ -43,6 +43,10 @@ pub enum IntelligenceError {
     CurrencyRateMissing,
     #[error("no credential store is available")]
     CredentialStoreUnavailable,
+    #[error("the credential reference points at nothing")]
+    CredentialMissing,
+    #[error("the credential file is not safe to use: {0}")]
+    CredentialUnsafe(&'static str),
     #[error("the request cannot run without content that is classified secret")]
     BlockedSecret,
     #[error("the request or the response is larger than the configured limit")]
@@ -79,6 +83,8 @@ impl IntelligenceError {
             Self::PriceUnknown => "price_unknown",
             Self::CurrencyRateMissing => "currency_rate_missing",
             Self::CredentialStoreUnavailable => "credential_store_unavailable",
+            Self::CredentialMissing => "credential_missing",
+            Self::CredentialUnsafe(_) => "credential_unsafe",
             Self::BlockedSecret => "blocked_secret",
             Self::TooLarge => "too_large",
             Self::NoProvider => "no_provider",

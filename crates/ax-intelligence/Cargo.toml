@@ -8,11 +8,15 @@ description = "Optional AX Intelligence layer: model gateway, policy, budget, ca
 ax-db = { workspace = true }
 async-trait = { workspace = true }
 blake3 = { workspace = true }
+## OS credential store, same features as ax-admin and ax-replication-setup.
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+## Already in the tree through keyring; clears a secret from memory on drop.
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

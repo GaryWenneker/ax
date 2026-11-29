@@ -64,6 +64,26 @@ MUTANTS = [
     ("oversized response stored", "src/cache.rs", "        if text.len() as u64 > self.max_bytes {", "        if false {"),
     ("misses not counted", "src/cache.rs", "let (hits, misses) = if hit { (1, 0) } else { (0, 1) };", "let (hits, misses) = if hit { (1, 0) } else { (0, 0) };"),
     ("unreadable row served as a hit", "src/cache.rs", "                    self.count(&key.project_id, false).await?;\n                    return Ok(None);\n                };", "                    return Ok(Some(CacheHit::Negative(String::new())));\n                };"),
+    # plan 04: credentials
+    ('Debug prints the secret', 'src/credentials.rs', "impl std::fmt::Debug for Secret {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        f.write_str(MASK)", "impl std::fmt::Debug for Secret {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        f.write_str(&self.0)"),
+    ('Display prints the secret', 'src/credentials.rs', "impl std::fmt::Display for Secret {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        f.write_str(MASK)", "impl std::fmt::Display for Secret {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        f.write_str(&self.0)"),
+    ('env value not trimmed', 'src/credentials.rs', '.map(|value| value.trim().to_string())', '.map(|value| value.to_string())'),
+    ('empty env value accepted', 'src/credentials.rs', '                .filter(|value| !value.is_empty())\n', ''),
+    ('project entry not preferred', 'src/credentials.rs', 'if let Some(project) = self.project_id {', 'if let Some(project) = None::<&str> {'),
+    ('file permissions ignored', 'src/credentials.rs', 'if meta.permissions().mode() & 0o077 != 0 {', 'if false {'),
+    ('group-readable file accepted', 'src/credentials.rs', 'meta.permissions().mode() & 0o077 != 0', 'meta.permissions().mode() & 0o007 != 0'),
+    ('file inside the project accepted', 'src/credentials.rs', '            if real.starts_with(&root) {', '            if false {'),
+    ('file size cap ignored', 'src/credentials.rs', 'if meta.len() > MAX_FILE_BYTES {', 'if false {'),
+    ('empty credential file accepted', 'src/credentials.rs', '        if value.is_empty() {\n            return Err(IntelligenceError::CredentialMissing);\n        }\n        Ok(Secret::new(value))', '        Ok(Secret::new(value))'),
+    ('empty value stored', 'src/credentials.rs', 'if secret.expose().trim().is_empty() {', 'if false {'),
+    ('credential name unchecked', 'src/credentials.rs', '    if store_name(name) {\n        Ok(())', '    if true {\n        Ok(())'),
+    ('remove always confirms', 'src/credentials.rs', 'self.store.delete(&store_id(name, scope))', 'self.store.delete(&store_id(name, scope)).map(|_| true)'),
+    ('project id stored in clear', 'src/credentials.rs', 'blake3::hash(project.as_bytes()).to_hex()', 'project'),
+    ('parent traversal in a file reference accepted', 'src/credentials.rs', 'path.starts_with(\'/\') && path.len() > 1 && !path.contains("..")', "path.starts_with('/') && path.len() > 1"),
+    ('relative file reference accepted', 'src/credentials.rs', "if path.starts_with('/') && path.len() > 1", 'if path.len() > 1'),
+    ('present hides a store failure', 'src/credentials.rs', '            Err(error) => Err(error),\n        }\n    }\n}', '            Err(_) => Ok(false),\n        }\n    }\n}'),
+    ('keychain name with a slash accepted', 'src/credentials.rs', 'name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))', 'name.chars().all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c))'),
+    ("credential codes collide", "src/error.rs", 'Self::CredentialMissing => "credential_missing",', 'Self::CredentialMissing => "credential_unsafe",'),
 ]
 
 
