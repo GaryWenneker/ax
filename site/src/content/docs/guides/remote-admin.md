@@ -304,7 +304,8 @@ The dashboard port cannot change while a program listens on the current port on 
 They appear for a connection with the admin grant, and for a client token that carries `admin:team`, `admin:clients` or `admin:nodes` (then only the sections its scopes name). Unlike the project settings, these actions apply at once; the ones that take access away ask first and name the environment.
 
 - A new token is shown once, in a dialog with **Copy**. Ax keeps only a hash, so it cannot be shown again; afterwards the page shows its first characters. The admin never stores it.
-- Only an owner can give the owner role or change an owner. A connection made with an API key is no member, so it cannot.
+- Only an owner, or a connection with the admin grant, can give the owner role or change an owner, an owner's clients and their tokens. A client token of another role cannot.
+- A revoked token stays in the list until you choose **Remove** on it. An active token has no Remove: revoke it first.
 - The last active owner, your own member and the client you are connected with cannot be disabled, removed or revoked from here.
 
 Member passwords and passkeys stay in the Command Center on the machine.

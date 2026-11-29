@@ -2043,10 +2043,15 @@ async fn access_is_managed_with_the_admin_grant_or_a_client_token_with_admin_sco
         json!({"action":"members.add","display_name":"Boss","roles":["owner"]}),
     )
     .await;
-    assert_eq!(body["result"]["isError"], json!(true), "{body}");
-    assert_eq!(
-        text(&body),
-        "Only an owner can assign ownership or change an owner"
+    // The admin grant has an owner's rights (owner's rule of 2026-11-29).
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert!(
+        structured(&body)["members"]
+            .as_array()
+            .is_some_and(|all| all
+                .iter()
+                .any(|m| m["display_name"] == json!("Boss") && m["role"] == json!("owner"))),
+        "{body}"
     );
 
     // The member id must be a subject of the project for its tokens to connect.
@@ -2232,6 +2237,7 @@ async fn access_is_managed_with_the_admin_grant_or_a_client_token_with_admin_sco
     assert_eq!(
         events,
         [
+            "member.created",
             "client.created",
             "client.token_issued",
             "client.created",

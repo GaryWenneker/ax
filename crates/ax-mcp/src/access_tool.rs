@@ -52,20 +52,25 @@ pub struct Actor {
     pub role: Option<MemberRole>,
     /// Written to the audit trail, e.g. `api-key:ops` or `client:<id>`.
     pub label: String,
+    /// The project admin grant: it may do what an owner may, by the owner's
+    /// rule that the admin of the machine can do anything. Never set for a
+    /// client token.
+    pub owner_rights: bool,
     pub team: bool,
     pub clients: bool,
     pub nodes: bool,
 }
 
 impl Actor {
-    /// A credential with the project admin grant: it may manage all three areas,
-    /// but it is no member, so it never counts as an owner.
+    /// A credential with the project admin grant: it may manage all three areas
+    /// and has an owner's rights, although it is no member.
     pub fn project_admin(label: impl Into<String>) -> Self {
         Self {
             member_id: None,
             client_id: None,
             role: None,
             label: label.into(),
+            owner_rights: true,
             team: true,
             clients: true,
             nodes: true,
@@ -79,6 +84,7 @@ impl Actor {
             client_id: Some(principal.client_id.clone()),
             role: Some(principal.role),
             label: format!("client:{}", principal.client_id),
+            owner_rights: false,
             team: principal.allows(TEAM),
             clients: principal.allows(CLIENTS),
             nodes: principal.allows(NODES),
@@ -91,14 +97,14 @@ impl Actor {
     }
 
     fn is_owner(&self) -> bool {
-        self.role == Some(MemberRole::Owner)
+        self.owner_rights || self.role == Some(MemberRole::Owner)
     }
 }
 
 pub fn definition() -> Value {
     json!({
         "name": "ax_access",
-        "description": "Manage who may use this Ax machine: team members and their roles, client applications and their scopes, client tokens, and replication nodes. It applies to the whole machine, not only this project. describe (default) returns what this credential may manage and the role, scope and client type catalog. A token is returned once, by tokens.issue or tokens.rotate, and never again.",
+        "description": "Manage who may use this Ax machine: team members and their roles, client applications and their scopes, client tokens, and replication nodes. It applies to the whole machine, not only this project. describe (default) returns what this credential may manage and the role, scope and client type catalog. A token is returned once, by tokens.issue or tokens.rotate, and never again. tokens.remove deletes a revoked token from the list.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -106,7 +112,7 @@ pub fn definition() -> Value {
                     "describe",
                     "members.list", "members.add", "members.set_roles", "members.set_status", "members.remove",
                     "clients.list", "clients.add", "clients.set_scopes", "clients.revoke",
-                    "tokens.issue", "tokens.rotate", "tokens.revoke",
+                    "tokens.issue", "tokens.rotate", "tokens.revoke", "tokens.remove",
                     "nodes.list", "nodes.block", "nodes.allow_reenrollment", "nodes.remove"
                 ] },
                 "id": { "type": "string", "description": "The member, client, token or node the action is about" },
@@ -170,6 +176,7 @@ pub async fn access_tool(
         "tokens.issue" => token_issue(pool, actor, params, false).await,
         "tokens.rotate" => token_issue(pool, actor, params, true).await,
         "tokens.revoke" => token_revoke(pool, actor, params).await,
+        "tokens.remove" => token_remove(pool, actor, params).await,
         "nodes.list" => nodes(pool, "nodes").await,
         "nodes.block" => node_change(pool, actor, params, "node.revoked").await,
         "nodes.allow_reenrollment" => {
@@ -200,6 +207,7 @@ fn describe(actor: &Actor) -> Value {
             "memberId": actor.member_id,
             "clientId": actor.client_id,
             "role": actor.role.map(MemberRole::as_str),
+            "owner": actor.is_owner(),
         },
         "roles": roles,
         "scopes": access::VALID_SCOPES,
@@ -318,8 +326,8 @@ async fn member(pool: &SqlitePool, id: &str) -> Result<access::TeamMember, Strin
         .ok_or_else(|| "member not found".to_string())
 }
 
-/// Ownership is given, taken and touched by owners only. An API key or an
-/// OAuth subject is no member and therefore never an owner.
+/// Ownership is given, taken and touched by owners and by the project admin
+/// grant only; a client token of another role never does.
 fn owner_only(actor: &Actor, touches_owner: bool) -> Result<(), String> {
     if touches_owner && !actor.is_owner() {
         return Err("Only an owner can assign ownership or change an owner".into());
@@ -599,6 +607,36 @@ async fn token_revoke(pool: &SqlitePool, actor: &Actor, params: &Value) -> Resul
     clients(pool, "clients").await
 }
 
+/// Deletes a token that was revoked before. An active token is refused: it
+/// is revoked first, so access is never taken away by a removal.
+async fn token_remove(pool: &SqlitePool, actor: &Actor, params: &Value) -> Result<Value, String> {
+    let id = required(params, "id")?;
+    let credential = access::list_client_credentials(pool)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| "token not found".to_string())?;
+    let (_, owner) = client_of(pool, &credential.client_id).await?;
+    owner_only(actor, owner)?;
+    if !access::delete_revoked_client_credential(pool, id)
+        .await
+        .map_err(failed)?
+    {
+        return Err("Only a revoked token can be removed; revoke it first".into());
+    }
+    audit(
+        pool,
+        actor,
+        "client.token_removed",
+        "credential",
+        id,
+        json!({ "client_id": credential.client_id, "token_prefix": credential.token_prefix }),
+    )
+    .await;
+    clients(pool, "clients").await
+}
+
 async fn node_change(
     pool: &SqlitePool,
     actor: &Actor,
@@ -713,7 +751,7 @@ mod tests {
             assert_eq!(out["can"], json!({"team":true,"clients":true,"nodes":true}));
             assert_eq!(
                 out["caller"],
-                json!({"label":"api-key:ops","memberId":null,"clientId":null,"role":null})
+                json!({"label":"api-key:ops","memberId":null,"clientId":null,"role":null,"owner":true})
             );
             assert_eq!(out["roles"].as_array().unwrap().len(), 5);
             assert_eq!(
@@ -736,7 +774,7 @@ mod tests {
         );
         assert_eq!(
             out["caller"],
-            json!({"label":"client:c","memberId":"m","clientId":"c","role":"admin"})
+            json!({"label":"client:c","memberId":"m","clientId":"c","role":"admin","owner":false})
         );
         assert!(only_nodes.any());
         let none = Actor::client(&ClientPrincipal {
@@ -980,10 +1018,7 @@ mod tests {
     async fn only_an_owner_gives_takes_or_touches_ownership() {
         let f = fixture().await;
         let admin = add_member(&f, "Ada Admin", &["admin"]).await;
-        let non_owners = [
-            admin_key(),
-            token_actor(&admin, "ada-client", MemberRole::Admin),
-        ];
+        let non_owners = [token_actor(&admin, "ada-client", MemberRole::Admin)];
         let message = "Only an owner can assign ownership or change an owner";
         for actor in &non_owners {
             for params in [
@@ -1013,7 +1048,7 @@ mod tests {
         assert_eq!(member_of(&out, &admin)["role"], json!("owner"));
         // An owner's client and its tokens are an owner's business as well.
         let client = add_client(&f, &f.owner, &["context:read"]).await;
-        for actor in &non_owners[..1] {
+        for actor in &non_owners {
             for params in [
                 json!({"action":"clients.set_scopes","id":client,"scopes":[]}),
                 json!({"action":"clients.revoke","id":client}),
@@ -1027,6 +1062,103 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_project_admin_grant_has_an_owners_rights() {
+        let f = fixture().await;
+        let key = admin_key();
+        assert_eq!(describe(&key)["caller"]["owner"], json!(true));
+        assert_eq!(
+            describe(&token_actor("m", "c", MemberRole::Admin))["caller"]["owner"],
+            json!(false)
+        );
+        let client = add_client(&f, &f.owner, &["context:read"]).await;
+        let issued = call(
+            &f,
+            &key,
+            json!({"action":"tokens.issue","client_id":client}),
+        )
+        .await
+        .unwrap();
+        assert!(issued["credential"]["token"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty()));
+        let second = add_member(&f, "Second", &["member"]).await;
+        let out = call(
+            &f,
+            &key,
+            json!({"action":"members.set_roles","id":second,"roles":["owner"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(member_of(&out, &second)["role"], json!("owner"));
+        // The last-owner guard holds for the admin grant too.
+        call(&f, &key, json!({"action":"members.remove","id":second}))
+            .await
+            .unwrap();
+        assert_eq!(
+            call(&f, &key, json!({"action":"members.remove","id":f.owner}))
+                .await
+                .unwrap_err(),
+            "last active owner cannot be deleted"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_revoked_token_is_removed_and_the_removal_is_audited() {
+        let f = fixture().await;
+        let key = admin_key();
+        let client = add_client(&f, &f.owner, &["context:read"]).await;
+        let issued = call(
+            &f,
+            &key,
+            json!({"action":"tokens.issue","client_id":client}),
+        )
+        .await
+        .unwrap();
+        let id = issued["credential"]["id"].as_str().unwrap().to_string();
+        let remove = json!({"action":"tokens.remove","id":id});
+        assert_eq!(
+            call(&f, &key, remove.clone()).await.unwrap_err(),
+            "Only a revoked token can be removed; revoke it first"
+        );
+        assert_eq!(
+            call(&f, &key, json!({"action":"tokens.remove","id":"ghost"}))
+                .await
+                .unwrap_err(),
+            "token not found"
+        );
+        call(&f, &key, json!({"action":"tokens.revoke","id":id}))
+            .await
+            .unwrap();
+        // A client token of another role does not touch an owner's token.
+        let admin = add_member(&f, "Ada Admin", &["admin"]).await;
+        assert_eq!(
+            call(
+                &f,
+                &token_actor(&admin, "ada-client", MemberRole::Admin),
+                remove.clone()
+            )
+            .await
+            .unwrap_err(),
+            "Only an owner can assign ownership or change an owner"
+        );
+        let out = call(&f, &key, remove.clone()).await.unwrap();
+        assert!(out["credentials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["id"] != json!(id)));
+        assert_eq!(call(&f, &key, remove).await.unwrap_err(), "token not found");
+        let events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM security_audit_log WHERE event_type='client.token_removed' AND subject_id=?",
+        )
+        .bind(&id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
     }
 
     #[tokio::test]
@@ -1499,7 +1631,7 @@ mod tests {
             .as_array()
             .unwrap()
             .len();
-        assert_eq!(actions, 17);
+        assert_eq!(actions, 18);
         assert_eq!(definition()["name"], json!("ax_access"));
     }
 }

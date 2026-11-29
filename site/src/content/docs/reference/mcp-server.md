@@ -426,14 +426,15 @@ It is offered to a credential with the project admin grant, and to a client toke
 | | `describe` (default): what this credential may manage, and the role, scope and client type catalog | any of the three |
 | Members | `members.list`, `members.add`, `members.set_roles`, `members.set_status`, `members.remove` | `admin:team` |
 | Clients | `clients.list`, `clients.add`, `clients.set_scopes`, `clients.revoke` | `admin:clients` |
-| Tokens | `tokens.issue`, `tokens.rotate`, `tokens.revoke` | `admin:clients` |
+| Tokens | `tokens.issue`, `tokens.rotate`, `tokens.revoke`, `tokens.remove` | `admin:clients` |
 | Nodes | `nodes.list`, `nodes.block`, `nodes.allow_reenrollment`, `nodes.remove` | `admin:nodes` |
 
 Rules the server enforces:
 
 - A token is returned once, by `tokens.issue` or `tokens.rotate`. No later call returns it; lists show its first characters.
 - The last active owner cannot be disabled, removed or lose the owner role.
-- Only an owner gives the owner role or changes an owner, an owner's clients or their tokens. An API key or OAuth subject is no member and never counts as an owner.
+- Only an owner, or a credential with the project admin grant, gives the owner role or changes an owner, an owner's clients or their tokens. A client token of another role never does. `describe` says so in `caller.owner`.
+- `tokens.remove` deletes a token that is already revoked; an active token is refused and must be revoked first. The audit table keeps the record.
 - Client scopes cannot exceed what the member's role allows.
 - A client token cannot disable or remove its own member, and cannot revoke, or rotate the tokens of, the client it is connected with.
 - Every change and every refusal for a missing scope is written to the audit table, with the member and client of a token, or the key id or subject of another credential.
