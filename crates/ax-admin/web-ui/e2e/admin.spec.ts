@@ -595,6 +595,83 @@ test('M1-M3: the vault lists memories without searching, and sessions show what 
   await expect(page.getByRole('listbox', { name: 'Sessions' }).or(page.getByText('No agent sessions yet.'))).toBeVisible();
 });
 
+test('vault scope: kept memories first, automatic records one click away, each kind with its own icon', async ({ page, request }) => {
+  // docs/specs/vault-kind-filters/SPEC.md, B1-B5, C1, D1-D2.
+  const headers = { authorization: `Bearer ${ADMIN_KEY}`, accept: 'application/json, text/event-stream' };
+  const opened = await request.post(ALPHA, {
+    headers,
+    data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } },
+  });
+  const session = opened.headers()['mcp-session-id'] ?? '';
+  let nextId = 2;
+  const call = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const answer = await request.post(ALPHA, {
+      headers: { ...headers, 'mcp-session-id': session, 'mcp-protocol-version': '2025-11-25' },
+      data: { jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args } },
+    });
+    const body = await answer.json() as { result: { isError?: boolean; structuredContent?: Record<string, unknown> } };
+    expect(body.result.isError ?? false, `${name} ${JSON.stringify(args)}`).toBe(false);
+    return body.result.structuredContent ?? {};
+  };
+  const idOf = async (title: string): Promise<string> => {
+    const listed = await call('ax_memory_manage', { action: 'list', text: title });
+    const found = (listed.memories as { id: string; title: string }[]).find((m) => m.title === title);
+    expect(found, title).toBeTruthy();
+    return found!.id;
+  };
+  // One kept decision, and one record of an automatic kind (a memory moved to `doc`).
+  await call('ax_remember', { title: 'E2E scope decision', body: 'Line one.\nLine two of the decision.', kind: 'decision' });
+  await call('ax_remember', { title: 'E2E scope record', body: 'A page ax indexed by itself.', kind: 'note' });
+  const decisionId = await idOf('E2E scope decision');
+  const recordId = await idOf('E2E scope record');
+  await call('ax_memory_manage', { action: 'update', id: recordId, kind: 'doc' });
+
+  await page.goto('/#/memory/vault');
+  const frame = page.locator('.page-frame:not([hidden])');
+  const memories = frame.getByRole('listbox', { name: 'Memories' });
+  const scope = frame.getByRole('radiogroup', { name: 'Scope' });
+  const kind = frame.getByRole('combobox', { name: 'Kind' });
+
+  // B1: the page opens on Kept; the automatic record is not in the list.
+  await expect(scope.getByRole('radio', { name: 'Kept' })).toHaveAttribute('aria-checked', 'true');
+  const decision = memories.getByRole('option').filter({ hasText: 'E2E scope decision' });
+  await expect(decision).toBeVisible();
+  await expect(memories.getByRole('option').filter({ hasText: 'E2E scope record' })).toHaveCount(0);
+  await expect(frame.locator('.stat-label')).toHaveText('kept');
+  // C1, D1, D2: the icon and label of the kind, one line of text, and no confidence bar.
+  await expect(decision.getByRole('img', { name: 'Decision' }).locator('.codicon-milestone')).toBeVisible();
+  await expect(decision.locator('.policy-row-sub')).toHaveText('Decision · Line one. Line two of the decision.');
+  await expect(decision.locator('.confidence')).toHaveCount(0);
+  // B3: the menu lists the kinds that exist, with their counts, and not the automatic one.
+  await expect(kind.locator('option', { hasText: /^Decision \(\d[\d,]*\)$/ })).toHaveCount(1);
+  await expect(kind.locator('option', { hasText: /^Document/ })).toHaveCount(0);
+  await shot(page, 'ax-admin-vault-kept');
+
+  // B4: a kind chosen under Kept does not survive the switch to Automatic.
+  await kind.selectOption('decision');
+  await expect(frame.locator('.stat-label')).toHaveText('matching');
+  await scope.getByRole('radio', { name: 'Automatic' }).click();
+  await expect(kind).toHaveValue('all');
+  const record = memories.getByRole('option').filter({ hasText: 'E2E scope record' });
+  await expect(record).toBeVisible();
+  await expect(record.getByRole('img', { name: 'Document' }).locator('.codicon-book')).toBeVisible();
+  await expect(memories.getByRole('option').filter({ hasText: 'E2E scope decision' })).toHaveCount(0);
+  await expect(kind.locator('option', { hasText: /^Document \(\d[\d,]*\)$/ })).toHaveCount(1);
+  await expect(kind.locator('option', { hasText: /^Decision/ })).toHaveCount(0);
+
+  // Everything shows both; the choice survives a reload (B2 keeps the stored filter).
+  await scope.getByRole('radio', { name: 'Everything' }).click();
+  await expect(decision).toBeVisible();
+  await expect(record).toBeVisible();
+  await page.reload();
+  await expect(frame.getByRole('radiogroup', { name: 'Scope' }).getByRole('radio', { name: 'Everything' })).toHaveAttribute('aria-checked', 'true');
+
+  // Leave the vault as the other tests expect it: default filter, test rows gone.
+  await frame.getByRole('radiogroup', { name: 'Scope' }).getByRole('radio', { name: 'Kept' }).click();
+  await call('ax_memory_manage', { action: 'forget', id: decisionId });
+  await call('ax_memory_manage', { action: 'forget', id: recordId });
+});
+
 test('settings: an admin changes project settings, sees what is unsaved, and is asked before leaving', async ({ page }) => {
   // docs/specs/remote-admin-settings/SPEC.md, behaviors 12-17.
   const shipFile = join(ALPHA_DIR, '.ax', 'ship.toml');

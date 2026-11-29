@@ -159,7 +159,7 @@ Lists and changes this project's memories through the same vault as `ax_remember
 
 | `action` | Arguments | Result |
 |---|---|---|
-| `list` | `limit` (default 50, maximum 100), `offset`, and the optional filters `kind`, `text` (case-insensitive, in title, body or tags), `fromSession` (memories stored in that session), `enabled` (`true` or `false`) | `{ total, memories: [...] }`, newest change first, without bodies |
+| `list` | `limit` (default 50, maximum 100), `offset`, and the optional filters `kind`, `scope` (`kept`, `automatic` or `all`), `text` (case-insensitive, in title, body or tags), `fromSession` (memories stored in that session), `enabled` (`true` or `false`) | `{ total, memories: [...], kinds: [{ kind, count }] }`, newest change first, without bodies |
 | `get` | `id` | `{ memory: { ..., body } }` |
 | `update` | `id` and at least one of `title`, `body`, `tags` (replace the old tags), `kind` | `{ ok, memory: { ..., body } }` |
 | `set_enabled` | `id`, `enabled` | `{ ok, memoryId, enabled }`; a memory that is off is not recalled |
@@ -167,10 +167,13 @@ Lists and changes this project's memories through the same vault as `ax_remember
 
 A memory row has `id`, `kind`, `title`, `summary` (the body as one line of at most 200 characters), `tags`, `files`, `confidence`, `source`, `enabled`, `tier`, `sessionId` (only when the memory was stored in a known session), `createdAt` and `updatedAt` (Unix milliseconds). The filter is named `fromSession` because `session` is the caller's own chat id on every ax call.
 
-Refused: an `id` that is empty, longer than 128 characters, has leading or trailing spaces, or contains `/`, `\` or `..`; a session id with characters other than letters, digits, `-`, `_`, `.` and `:`; a `kind` (update) outside `decision`, `bug_fix`, `architecture`, `convention`, `note`, `git`, `turn`, `doc`, `policy`; a title over 300 characters, an empty body, more than 50 tags or a tag over 100 characters. Remotely, a change without the write grant answers `isError` with an `insufficient_scope` challenge, and the tool list shows only `list` and `get` to that credential.
+`scope` separates what was kept on purpose from what ax records by itself. `automatic` is the kinds `turn`, `doc`, `graph_diff`, `activity` and `file_change`, the same kinds preflight never injects. `kept` is every other kind. `all`, or no `scope`, is both. `kinds` counts the matches per kind, sorted by kind. It follows `scope`, `text`, `fromSession` and `enabled` and ignores `kind`, so it still names the other kinds while one is selected; a kind without matches is absent.
+
+Refused: a `scope` other than `kept`, `automatic` or `all`; an `id` that is empty, longer than 128 characters, has leading or trailing spaces, or contains `/`, `\` or `..`; a session id with characters other than letters, digits, `-`, `_`, `.` and `:`; a `kind` (update) outside `decision`, `bug_fix`, `architecture`, `convention`, `note`, `git`, `turn`, `doc`, `policy`; a title over 300 characters, an empty body, more than 50 tags or a tag over 100 characters. Remotely, a change without the write grant answers `isError` with an `insufficient_scope` challenge, and the tool list shows only `list` and `get` to that credential.
 
 ```json
 ax_memory_manage({ "action": "list", "kind": "decision", "enabled": true, "limit": 20 })
+ax_memory_manage({ "action": "list", "scope": "kept" })
 ax_memory_manage({ "action": "get", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff" })
 ax_memory_manage({ "action": "update", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff", "title": "Use WAL mode", "tags": ["sqlite"] })
 ax_memory_manage({ "action": "forget", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff" })
