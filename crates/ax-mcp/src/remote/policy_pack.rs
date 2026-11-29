@@ -53,7 +53,11 @@ fn scrub(message: &str, root: &Path) -> String {
     for path in roots {
         let text = path.display().to_string();
         if !text.is_empty() {
-            clean = clean.replace(&format!("{text}/"), "").replace(&text, ".");
+            // On Windows the folder is followed by `\`, elsewhere by `/`.
+            clean = clean
+                .replace(&format!("{text}/"), "")
+                .replace(&format!("{text}{}", std::path::MAIN_SEPARATOR), "")
+                .replace(&text, ".");
         }
     }
     clean
