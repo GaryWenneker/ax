@@ -39,6 +39,8 @@ NEURAL_MODEL = f"{UI}/src/neuralModel.ts"
 PLUGINS = "crates/ax-mcp/src/remote/plugins.rs"
 PLUGINS_MODEL = f"{UI}/src/pluginsModel.ts"
 VAULT = "crates/ax-mcp/src/remote/vault_folders.rs"
+REVIEW = "crates/ax-mcp/src/remote/policy_review.rs"
+REVIEW_MODEL = f"{UI}/src/reviewModel.ts"
 VAULT_LIST = "crates/ax-memory/src/vault_folders.rs"
 VAULT_MODEL = f"{UI}/src/vaultModel.ts"
 
@@ -62,6 +64,8 @@ H_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::vault_folders"]
 H_NODE = ["node", "--experimental-strip-types", "--test", "src/vaultModel.test.ts"]
 L_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "--", "plugins_are_listed", "knowledge_is_published", "the_server_is_stopped"]
 L_NODE = ["node", "--experimental-strip-types", "--test", "src/pluginsModel.test.ts", "src/knowledgeModel.test.ts", "src/settingsModel.test.ts", "src/serverModel.test.ts"]
+I_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "received_rules"]
+I_NODE = ["node", "--experimental-strip-types", "--test", "src/reviewModel.test.ts"]
 REPL_LIB = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--lib", "remote::replication"]
 
 # (name, file, original text, mutated text, command, working directory)
@@ -247,6 +251,22 @@ MUTANTS = [
     ("L: a preview is summed up as a publication", KNOWLEDGE_MODEL, "  if (result.dryRun) return `A publish would copy", "  if (false) return `A publish would copy", L_NODE, UI),
     ("L: anything truthy counts as stopping", f"{UI}/src/serverModel.ts", "raw.stopping === true", "Boolean(raw.stopping)", L_NODE, UI),
     ("L: the stop question leaves out the other projects", f"{UI}/src/serverModel.ts", "const scope = projects > 1 ?", "const scope = projects > 99 ?", L_NODE, UI),
+    # Slice I: review of received rules and skills (docs/specs/remote-admin-settings-rest/SPEC-I.md)
+    ("I: any credential decides on received rules", SERVER, "fn policy_review_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() && admin\n", "fn policy_review_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() || admin\n", I_REMOTE, "."),
+    ("I: a refused review is not recorded", SERVER, '                    "policy.review_denied",', '                    "policy.review_checked",', I_REMOTE, "."),
+    ("I: a decision on a text that changed goes through", REVIEW, '    if shown["incomingContent"].as_str() != Some(expected) {', "    if false {", I_REMOTE, "."),
+    ("I: an approval ignores the active version", REVIEW, '        if shown["currentContent"].as_str() != current {', "        if false {", I_REMOTE, "."),
+    ("I: reject approves", REVIEW, "    let decision = if approve {\n", "    let decision = if true {\n", I_REMOTE, "."),
+    ("I: the queue carries the received texts", REVIEW, '            object.remove("incomingContent");\n', "", I_REMOTE, "."),
+    ("I: an item names the path of its staged file", REVIEW, '        object.remove("path");\n', "", I_REMOTE, "."),
+    ("I: unreadable staged files are hidden", REVIEW, '"invalid": invalid }))', '"invalid": Vec::<Value>::new() }))', I_REMOTE, "."),
+    ("I: an approval is recorded as a rejection", REVIEW, "        event: if approve {\n", "        event: if !approve {\n", I_REMOTE, "."),
+    ("I: a decision without the shown text is taken", REVIEW, '        .ok_or("expected_incoming is required: decide on the text that show returned")?;', '        .unwrap_or(shown["incomingContent"].as_str().unwrap_or(""));', I_REMOTE, "."),
+    ("I: an approval does not send the active text", REVIEW_MODEL, "    ...(item.current === null ? {} : { expected_current: item.current }),\n", "", I_NODE, UI),
+    ("I: an unknown effect is shown as new", REVIEW_MODEL, "(raw.effect as Effect) : 'unknown',", "(raw.effect as Effect) : 'new',", I_NODE, UI),
+    ("I: an item without its text can be decided on", REVIEW_MODEL, "if (!row || !isRecord(raw) || typeof raw.incomingContent !== 'string') return null;", "if (!row || !isRecord(raw)) return null;", I_NODE, UI),
+    ("I: rejecting a new item says the active version stays", REVIEW_MODEL, "item.current === null ? 'Nothing becomes active.' : 'The active version stays as it is.'", "item.current !== null ? 'Nothing becomes active.' : 'The active version stays as it is.'", I_NODE, UI),
+    ("I: an unreadable file without an id is listed", REVIEW_MODEL, "    .filter((row) => text(row.id))\n    .map((row) => ({ kind: text(row.kind), id: text(row.id), error:", "    .map((row) => ({ kind: text(row.kind), id: text(row.id), error:", I_NODE, UI),
 ]
 
 RAN_AND_FAILED = re.compile(r"test result: FAILED|^ℹ fail [1-9]", re.M)

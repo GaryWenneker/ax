@@ -171,7 +171,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Explore | `ax_explore` | Ask how something works |
 | | Architecture | `ax_insights`, `ax_report` | The graph of subsystems and their links, the most connected symbols and the architecture report |
 | | Files | `ax_files` (admin) | The indexed files as a tree, with language, size, symbols and parse problems per file |
-| Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | Every memory at once, newest first, with filters by text, kind and on/off and the full text; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question |
+| Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | The memories kept on purpose, newest first, each with the icon and name of its kind. **Scope** switches to the records ax writes by itself (turns, graph changes, file changes) or to everything; the kind menu lists every kind with its count, next to filters by text and on/off, and a memory opens with its full text; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question |
 | | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. Without it: this connection's own working context |
 | Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool or failures, a compact table per tool; a call opens with its savings |
 | | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
@@ -234,6 +234,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
 | Policy | Policy sync, review required, the default storage for new rules and skills, and the name of the rules folder |
 | Command Center | The dashboard port of the Command Center on that machine, and (read-only) the git repositories it found in the project |
+| Review | Rules and skills received from a replication Primary or a policy pack: see both versions, approve or reject |
 | Knowledge export | Write the Open Knowledge Format bundle of the project on the server, check it, and publish it to the project's wiki |
 | Plugins | The extractor plugins of the project, what each runs, and trusting or untrusting one |
 | Vault folders | Folders of the server machine that the project lists and can import into memory: add, sync, switch importing, remove |
@@ -250,6 +251,12 @@ An edited row is marked as modified and a bar shows how many changes are unsaved
 ### Policy
 
 **Review required** makes a new or changed rule or skill wait for approval before agents receive it. **Default storage** decides where a new rule or skill is kept; existing ones stay where they are. Saving another name for the **Rules folder** moves that folder on the server machine, with every rule and skill in it; the admin asks before it does. A name that is already a folder there is refused and nothing moves.
+
+### Review
+
+A Replica does not hand received rules and skills to agents at once: they wait under **Settings → Review**, and so does what a policy pack brought in. The queue says for each item where it came from and what approving would do: add something new, replace the active version, or nothing because the active version already says the same.
+
+**Review** opens one item with the active text and the received text side by side and the fields that differ. **Approve** makes the received version active for every agent; **Reject** removes it and leaves the active version alone. Both ask first. The decision is sent together with the texts you were shown: when either changed on the server in the meantime, the server refuses it and you look again. A received file that is not a valid rule or skill is listed with the reason; it cannot be approved.
 
 ### Knowledge export
 

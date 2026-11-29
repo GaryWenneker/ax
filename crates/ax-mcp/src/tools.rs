@@ -3090,11 +3090,19 @@ fn memory_list_filter(params: &Value) -> Result<ax_memory::MemoryListFilter, Str
         Some(Value::Bool(b)) => Some(*b),
         Some(_) => return Err("enabled must be true or false".into()),
     };
+    let scope = match params.get("scope") {
+        None | Some(Value::Null) => ax_memory::MemoryScope::All,
+        Some(value) => value
+            .as_str()
+            .and_then(ax_memory::MemoryScope::parse)
+            .ok_or("scope must be kept, automatic or all")?,
+    };
     Ok(ax_memory::MemoryListFilter {
         kind,
         text,
         session,
         enabled,
+        scope,
     })
 }
 
@@ -3135,6 +3143,12 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let (rows, total) = ax_memory::list_filtered(pool, &filter, limit, offset)
                 .await
                 .map_err(|e| e.to_string())?;
+            let kinds: Vec<Value> = ax_memory::kind_counts(pool, &filter)
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|(kind, count)| json!({ "kind": kind, "count": count }))
+                .collect();
             let memories = memory_rows_with_sessions(pool, &rows).await?;
             let mut text = if rows.is_empty() {
                 format!("No memories on this page ({total} match).")
@@ -3152,7 +3166,7 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     row.kind, row.title, row.id
                 ));
             }
-            Ok(json!({ "text": text, "total": total, "memories": memories }))
+            Ok(json!({ "text": text, "total": total, "memories": memories, "kinds": kinds }))
         }
         "get" => {
             let id = memory_id_param(&params)?;
@@ -4755,6 +4769,122 @@ mod tests {
         assert!(memory_tags_param(&json!(["a", "a", "b"])).unwrap() == vec!["a", "b"]);
         assert!(memory_tags_param(&json!("a")).is_err());
         assert!(memory_tags_param(&json!([""])).is_err());
+    }
+
+    #[test]
+    fn memory_list_filter_reads_scope() {
+        use ax_memory::MemoryScope;
+        let scope = |v: Value| memory_list_filter(&v).unwrap().scope;
+        assert_eq!(scope(json!({})), MemoryScope::All);
+        assert_eq!(scope(json!({"scope": null})), MemoryScope::All);
+        assert_eq!(scope(json!({"scope": "all"})), MemoryScope::All);
+        assert_eq!(scope(json!({"scope": "kept"})), MemoryScope::Kept);
+        assert_eq!(scope(json!({"scope": "automatic"})), MemoryScope::Automatic);
+    }
+
+    #[test]
+    fn memory_list_filter_rejects_unknown_scope() {
+        for bad in [
+            json!("everything"),
+            json!("Kept"),
+            json!(""),
+            json!(1),
+            json!(true),
+        ] {
+            assert_eq!(
+                memory_list_filter(&json!({"scope": bad})).unwrap_err(),
+                "scope must be kept, automatic or all",
+                "{bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_list_returns_kind_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        for (title, kind) in [
+            ("Use SQLite", "decision"),
+            ("Use WAL mode", "decision"),
+            ("Fix the retry loop", "fix"),
+            ("changed doc a.md", "graph_diff"),
+        ] {
+            let row = ax_memory::remember(
+                ax.db_pool(),
+                ax_memory::RememberInput {
+                    title: title.into(),
+                    body: format!("Body of {title}."),
+                    kind: Some("note".into()),
+                    tags: vec![],
+                    files: vec![],
+                    source: Some("manual".into()),
+                },
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE memories SET kind = ? WHERE id = ?")
+                .bind(kind)
+                .bind(&row.id)
+                .execute(ax.db_pool())
+                .await
+                .unwrap();
+        }
+
+        let kept = ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({"action": "list", "scope": "kept", "kind": "fix"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(kept["total"], 1);
+        assert_eq!(kept["memories"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            kept["kinds"],
+            json!([{"kind": "decision", "count": 2}, {"kind": "fix", "count": 1}])
+        );
+
+        let automatic = ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({"action": "list", "scope": "automatic"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(automatic["total"], 1);
+        assert_eq!(automatic["memories"][0]["kind"], "graph_diff");
+        assert_eq!(
+            automatic["kinds"],
+            json!([{"kind": "graph_diff", "count": 1}])
+        );
+
+        let everything =
+            ToolHandler::call_tool(&mut ax, "ax_memory_manage", json!({"action": "list"}))
+                .await
+                .unwrap();
+        assert_eq!(everything["total"], 4);
+        assert_eq!(everything["kinds"].as_array().unwrap().len(), 3);
+
+        assert!(ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({"action": "list", "scope": "nope"})
+        )
+        .await
+        .is_err());
+    }
+
+    #[test]
+    fn memory_manage_schema_describes_scope() {
+        let defs = extra_tools();
+        let def = defs
+            .iter()
+            .find(|d| d["name"] == "ax_memory_manage")
+            .expect("ax_memory_manage");
+        let scope = &def["inputSchema"]["properties"]["scope"];
+        assert_eq!(scope["type"], "string");
+        assert_eq!(scope["enum"], json!(["kept", "automatic", "all"]));
     }
 
     #[test]

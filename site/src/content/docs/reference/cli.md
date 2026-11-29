@@ -644,7 +644,7 @@ Browse and look after the memory vault. Same engine as MCP `ax_memory_manage`: `
 
 | Command | Does |
 |---|---|
-| `ax memory list` | Memories, newest first, without bodies. Filters: `--kind`, `--text`, `--from-session <id>`, `--on` / `--off`; paging with `--limit` (default 50, at most 100) and `--offset` |
+| `ax memory list` | Memories, newest first, without bodies. Filters: `--kind`, `--scope kept|automatic|all` (`kept` leaves out the records ax writes by itself: turns, documents, graph changes, activity and file changes; `automatic` shows only those), `--text`, `--from-session <id>`, `--on` / `--off`; paging with `--limit` (default 50, at most 100) and `--offset` |
 | `ax memory get <id>` | One memory with its full text |
 | `ax memory edit <id>` | Change `--title`, `--body` (or `--body-stdin`), `--kind`, `--tags a,b` (replaces the tags). Fields you leave out stay |
 | `ax memory disable <id>` / `enable <id>` | Switch a memory off (kept, but agents no longer recall it) or on again |
@@ -652,6 +652,7 @@ Browse and look after the memory vault. Same engine as MCP `ax_memory_manage`: `
 
 ```bash
 ax memory list --kind decision --text payments
+ax memory list --scope kept
 ax memory get 07df7061-6eb5-489d-9b3e-452a141bcfc2
 ax memory edit 07df7061-6eb5-489d-9b3e-452a141bcfc2 --tags security,logging
 ax memory disable 07df7061-6eb5-489d-9b3e-452a141bcfc2

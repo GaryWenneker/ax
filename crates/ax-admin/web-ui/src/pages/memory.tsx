@@ -8,8 +8,9 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import JsonTree from '../components/JsonTree';
 import Markdown from '../components/Markdown';
 import {
-  ago, lastSeen, memoryOf, memoryPageFrom, sessionDetailFrom, sessionListFrom, tierLabel, toolLabel, turnDuration,
-  type Memory, type SessionSummary, type SessionTurn, sessionTitle } from '../memoryModel';
+  ago, DEFAULT_FILTER, emptyTitle, filterFrom, formatCount, kindAfterScopeChange, kindCountsFrom, kindInfo, kindOptions, lastSeen, memoryOf,
+  memoryPageFrom, oneLine, sessionDetailFrom, sessionListFrom, statLabel, tierLabel, toolLabel, turnDuration,
+  type Memory, type MemoryScope, type SessionSummary, type SessionTurn, sessionTitle } from '../memoryModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented, Switch } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
@@ -18,8 +19,9 @@ import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout
 import { MemoryPage, SessionsPage } from './knowledge';
 
 const PAGE = 50;
-const KIND_ICON: Record<string, string> = { decision: 'milestone', fix: 'tools', convention: 'law', note: 'note', lesson: 'mortar-board', bug: 'bug' };
-const kindIcon = (kind: string) => KIND_ICON[kind] ?? 'note';
+const SCOPES: readonly MemoryScope[] = ['kept', 'automatic', 'all'];
+const SCOPE_LABEL: Record<MemoryScope, string> = { kept: 'Kept', automatic: 'Automatic', all: 'Everything' };
+const kindIcon = (kind: string) => kindInfo(kind).icon;
 
 /** A question asked on the Overview, handed over once. */
 function takeQuestion(): string {
@@ -41,12 +43,6 @@ function useDebounced<T>(value: T, ms: number): T {
   return settled;
 }
 
-interface MemoryFilter {
-  text: string;
-  kind: string;
-  state: 'all' | 'enabled' | 'disabled';
-}
-const NO_FILTER: MemoryFilter = { text: '', kind: 'all', state: 'all' };
 
 // ====================================================================
 // Vault
@@ -67,17 +63,19 @@ function Vault({ tools }: { tools: readonly Tool[] }) {
   const showRaw = useModeAllows('hardcore');
   const isAdmin = tools.some((t) => t.name === 'ax_sessions');
 
-  const [filter, setFilter] = usePersistentState<MemoryFilter>('memory:filter', NO_FILTER);
+  // Stored by an earlier build without a scope, so it is read field by field.
+  const [stored, setFilter] = usePersistentState<unknown>('memory:filter', DEFAULT_FILTER);
+  const filter = useMemo(() => filterFrom(stored), [stored]);
   // A question from the Overview becomes the filter, also while this page is kept open.
   useEffect(() => {
-    const apply = () => { const q = takeQuestion(); if (q) setFilter((f) => ({ ...f, text: q })); };
+    const apply = () => { const q = takeQuestion(); if (q) setFilter((f: unknown) => ({ ...filterFrom(f), text: q })); };
     apply();
     window.addEventListener('hashchange', apply);
     return () => window.removeEventListener('hashchange', apply);
   }, [setFilter]);
   const text = useDebounced(filter.text.trim(), 300);
   const [pages, setPages] = useState(1);
-  useEffect(() => setPages(1), [text, filter.kind, filter.state]);
+  useEffect(() => setPages(1), [text, filter.kind, filter.state, filter.scope]);
 
   const baseArgs = useMemo(() => ({
     action: 'list',
@@ -85,14 +83,14 @@ function Vault({ tools }: { tools: readonly Tool[] }) {
     ...(text ? { text } : {}),
     ...(filter.kind !== 'all' ? { kind: filter.kind } : {}),
     ...(filter.state !== 'all' ? { enabled: filter.state === 'enabled' } : {}),
-  }), [text, filter.kind, filter.state]);
+    ...(filter.scope !== 'all' ? { scope: filter.scope } : {}),
+  }), [text, filter.kind, filter.state, filter.scope]);
   const first = useQuery('ax_memory_manage', { ...baseArgs, offset: 0 }, { maxAgeMs: 20_000 });
   const firstPage = useMemo(() => memoryPageFrom(first.result?.structuredContent), [first.result]);
-  const kinds = useMemo(() => {
-    const seen = new Set(['decision', 'fix', 'convention', 'note']);
-    for (const m of firstPage.memories) seen.add(m.kind);
-    return ['all', ...[...seen].sort()];
-  }, [firstPage]);
+  const kinds = useMemo(
+    () => kindOptions(kindCountsFrom(first.result?.structuredContent), firstPage.memories.map((m) => m.kind), filter.kind),
+    [first.result, firstPage, filter.kind],
+  );
 
   const manage = useCallback(async (args: Record<string, unknown>) => {
     const result = await callTool(connection.id, 'ax_memory_manage', args);
@@ -134,7 +132,7 @@ function Vault({ tools }: { tools: readonly Tool[] }) {
         actions={canWrite ? <button type="button" className="btn" onClick={() => setEditing('new')}><Icon name="add" /> Add memory</button> : undefined}
       />
       <div className="stat-strip">
-        <span className="stat"><span className="stat-value num">{first.result ? firstPage.total : '–'}</span><span className="stat-label">{text || filter.kind !== 'all' || filter.state !== 'all' ? 'matching' : 'memories'}</span></span>
+        <span className="stat"><span className="stat-value num">{first.result ? formatCount(firstPage.total) : '–'}</span><span className="stat-label">{statLabel(filter)}</span></span>
         {first.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
       </div>
 
@@ -147,19 +145,22 @@ function Vault({ tools }: { tools: readonly Tool[] }) {
             </div>
             <div className="filter-row">
               <select className="settings-input select-compact" aria-label="Kind" value={filter.kind} onChange={(e) => setFilter({ ...filter, kind: e.target.value })}>
-                {kinds.map((k) => <option key={k} value={k}>{k === 'all' ? 'All kinds' : k}</option>)}
+                {kinds.map((k) => <option key={k.kind} value={k.kind}>{k.label}</option>)}
               </select>
+              <Segmented label="Scope" value={filter.scope} options={SCOPES} onChange={(scope) => setFilter({ ...filter, scope, kind: kindAfterScopeChange(filter.kind, scope) })} render={(v) => SCOPE_LABEL[v]} />
               <Segmented label="State" value={filter.state} options={['all', 'enabled', 'disabled'] as const} onChange={(state) => setFilter({ ...filter, state })} render={(v) => (v === 'all' ? 'On & off' : v === 'enabled' ? 'On' : 'Off')} />
             </div>
           </div>
           {first.loading ? <Skeleton lines={7} /> : first.result?.isError || (first.error && !first.result) ? (
             <PageEmpty title="Could not load the memories"><span>{first.result?.text || first.error}</span></PageEmpty>
           ) : firstPage.memories.length === 0 ? (
-            <PageEmpty title={text ? `No memory mentions “${text}”.` : 'No memories yet.'}>
-              {text ? <span className="hint">Try fewer words, or ask by meaning on the right.</span> : <span className="hint">Agents add them with ax_remember; you can add one with Add memory.</span>}
+            <PageEmpty title={emptyTitle(filter.scope, text)}>
+              {text ? <span className="hint">Try fewer words, or ask by meaning on the right.</span>
+                : filter.scope === 'automatic' ? <span className="hint">ax writes these by itself while agents work: turns, graph changes and file changes.</span>
+                : <span className="hint">Agents add them with ax_remember; you can add one with Add memory.</span>}
             </PageEmpty>
           ) : (
-            <ul className="policy-list" role="listbox" aria-label="Memories" key={`${text}|${filter.kind}|${filter.state}`}>
+            <ul className="policy-list" role="listbox" aria-label="Memories" key={`${text}|${filter.kind}|${filter.state}|${filter.scope}`}>
               {Array.from({ length: pages }, (_, i) => (
                 <MemoryChunk key={i} args={{ ...baseArgs, offset: i * PAGE }} selected={nav.item} onSelect={(id) => nav.setItem(id)} canToggle={canWrite} onToggle={toggle} />
               ))}
@@ -231,7 +232,10 @@ function MemoryChunk({ args, selected, onSelect, canToggle, onToggle }: {
   if (query.loading) return <li><Skeleton lines={3} /></li>;
   return (
     <>
-      {memories.map((m, index) => (
+      {memories.map((m, index) => {
+        const kind = kindInfo(m.kind);
+        const summary = oneLine(m.summary);
+        return (
         <li
           key={m.id}
           role="option"
@@ -242,18 +246,16 @@ function MemoryChunk({ args, selected, onSelect, canToggle, onToggle }: {
           onClick={() => onSelect(m.id)}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(m.id); } }}
         >
-          <span className={`memory-kind memory-kind--${m.kind}`} title={m.kind}><Icon name={kindIcon(m.kind)} /></span>
+          <span className={`memory-kind memory-kind--${kind.tone}`} role="img" aria-label={kind.label} title={kind.label}><Icon name={kind.icon} /></span>
           <span className="policy-row-main">
-            <span className="policy-row-title">{m.title}</span>
-            <span className="policy-row-sub">{m.summary}</span>
+            <span className="policy-row-title">{oneLine(m.title)}</span>
+            <span className="policy-row-sub"><span className="memory-kind-label">{kind.label}</span>{summary && <> · {summary}</>}</span>
           </span>
-          <span className="memory-meta">
-            {m.confidence !== null && <span className="confidence" title={`confidence ${Math.round(m.confidence * 100)}%`}><span style={{ width: `${Math.round(m.confidence * 100)}%` }} /></span>}
-            <span className="memory-age">{ago(m.updatedAt)}</span>
-          </span>
+          <span className="memory-age">{ago(m.updatedAt)}</span>
           {canToggle && <Switch checked={m.enabled} label={`${m.title} ${m.enabled ? 'on' : 'off'}`} onChange={(v) => void onToggle(m, v)} />}
         </li>
-      ))}
+        );
+      })}
     </>
   );
 }
@@ -291,7 +293,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, isAdmin, onEdit, onForg
           <button type="button" className="icon-btn" aria-label="Close details" onClick={onClose}><Icon name="close" /></button>
         </div>
         <div className="detail-badges">
-          <Badge icon={kindIcon(memory.kind)} label={memory.kind} />
+          <Badge icon={kindIcon(memory.kind)} label={kindInfo(memory.kind).label} />
           <Badge icon={memory.enabled ? 'pass' : 'circle-slash'} label={memory.enabled ? 'on' : 'off'} tone={memory.enabled ? 'ok' : undefined} />
           {memory.tier && <Badge icon="layers" label={tierLabel(memory.tier)} />}
           {memory.confidence !== null && <Badge icon="graph-line" label={`${Math.round(memory.confidence * 100)}% confident`} />}

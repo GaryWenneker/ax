@@ -595,6 +595,83 @@ test('M1-M3: the vault lists memories without searching, and sessions show what 
   await expect(page.getByRole('listbox', { name: 'Sessions' }).or(page.getByText('No agent sessions yet.'))).toBeVisible();
 });
 
+test('vault scope: kept memories first, automatic records one click away, each kind with its own icon', async ({ page, request }) => {
+  // docs/specs/vault-kind-filters/SPEC.md, B1-B5, C1, D1-D2.
+  const headers = { authorization: `Bearer ${ADMIN_KEY}`, accept: 'application/json, text/event-stream' };
+  const opened = await request.post(ALPHA, {
+    headers,
+    data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } },
+  });
+  const session = opened.headers()['mcp-session-id'] ?? '';
+  let nextId = 2;
+  const call = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const answer = await request.post(ALPHA, {
+      headers: { ...headers, 'mcp-session-id': session, 'mcp-protocol-version': '2025-11-25' },
+      data: { jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args } },
+    });
+    const body = await answer.json() as { result: { isError?: boolean; structuredContent?: Record<string, unknown> } };
+    expect(body.result.isError ?? false, `${name} ${JSON.stringify(args)}`).toBe(false);
+    return body.result.structuredContent ?? {};
+  };
+  const idOf = async (title: string): Promise<string> => {
+    const listed = await call('ax_memory_manage', { action: 'list', text: title });
+    const found = (listed.memories as { id: string; title: string }[]).find((m) => m.title === title);
+    expect(found, title).toBeTruthy();
+    return found!.id;
+  };
+  // One kept decision, and one record of an automatic kind (a memory moved to `doc`).
+  await call('ax_remember', { title: 'E2E scope decision', body: 'Line one.\nLine two of the decision.', kind: 'decision' });
+  await call('ax_remember', { title: 'E2E scope record', body: 'A page ax indexed by itself.', kind: 'note' });
+  const decisionId = await idOf('E2E scope decision');
+  const recordId = await idOf('E2E scope record');
+  await call('ax_memory_manage', { action: 'update', id: recordId, kind: 'doc' });
+
+  await page.goto('/#/memory/vault');
+  const frame = page.locator('.page-frame:not([hidden])');
+  const memories = frame.getByRole('listbox', { name: 'Memories' });
+  const scope = frame.getByRole('radiogroup', { name: 'Scope' });
+  const kind = frame.getByRole('combobox', { name: 'Kind' });
+
+  // B1: the page opens on Kept; the automatic record is not in the list.
+  await expect(scope.getByRole('radio', { name: 'Kept' })).toHaveAttribute('aria-checked', 'true');
+  const decision = memories.getByRole('option').filter({ hasText: 'E2E scope decision' });
+  await expect(decision).toBeVisible();
+  await expect(memories.getByRole('option').filter({ hasText: 'E2E scope record' })).toHaveCount(0);
+  await expect(frame.locator('.stat-label')).toHaveText('kept');
+  // C1, D1, D2: the icon and label of the kind, one line of text, and no confidence bar.
+  await expect(decision.getByRole('img', { name: 'Decision' }).locator('.codicon-milestone')).toBeVisible();
+  await expect(decision.locator('.policy-row-sub')).toHaveText('Decision · Line one. Line two of the decision.');
+  await expect(decision.locator('.confidence')).toHaveCount(0);
+  // B3: the menu lists the kinds that exist, with their counts, and not the automatic one.
+  await expect(kind.locator('option', { hasText: /^Decision \(\d[\d,]*\)$/ })).toHaveCount(1);
+  await expect(kind.locator('option', { hasText: /^Document/ })).toHaveCount(0);
+  await shot(page, 'ax-admin-vault-kept');
+
+  // B4: a kind chosen under Kept does not survive the switch to Automatic.
+  await kind.selectOption('decision');
+  await expect(frame.locator('.stat-label')).toHaveText('matching');
+  await scope.getByRole('radio', { name: 'Automatic' }).click();
+  await expect(kind).toHaveValue('all');
+  const record = memories.getByRole('option').filter({ hasText: 'E2E scope record' });
+  await expect(record).toBeVisible();
+  await expect(record.getByRole('img', { name: 'Document' }).locator('.codicon-book')).toBeVisible();
+  await expect(memories.getByRole('option').filter({ hasText: 'E2E scope decision' })).toHaveCount(0);
+  await expect(kind.locator('option', { hasText: /^Document \(\d[\d,]*\)$/ })).toHaveCount(1);
+  await expect(kind.locator('option', { hasText: /^Decision/ })).toHaveCount(0);
+
+  // Everything shows both; the choice survives a reload (B2 keeps the stored filter).
+  await scope.getByRole('radio', { name: 'Everything' }).click();
+  await expect(decision).toBeVisible();
+  await expect(record).toBeVisible();
+  await page.reload();
+  await expect(frame.getByRole('radiogroup', { name: 'Scope' }).getByRole('radio', { name: 'Everything' })).toHaveAttribute('aria-checked', 'true');
+
+  // Leave the vault as the other tests expect it: default filter, test rows gone.
+  await frame.getByRole('radiogroup', { name: 'Scope' }).getByRole('radio', { name: 'Kept' }).click();
+  await call('ax_memory_manage', { action: 'forget', id: decisionId });
+  await call('ax_memory_manage', { action: 'forget', id: recordId });
+});
+
 test('settings: an admin changes project settings, sees what is unsaved, and is asked before leaving', async ({ page }) => {
   // docs/specs/remote-admin-settings/SPEC.md, behaviors 12-17.
   const shipFile = join(ALPHA_DIR, '.ax', 'ship.toml');
@@ -1589,6 +1666,90 @@ test('slice H: an admin adds a vault folder, imports it, stops importing and rem
     expect(existsSync(join(notes, 'launch.md'))).toBe(true);
   } finally {
     rmSync(notes, { recursive: true, force: true });
+  }
+});
+
+test('slice I: a received rule waits for review, and an admin decides on the text that was shown', async ({ page }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-I.md.
+  const pending = join(ALPHA_DIR, '.ax', 'policy', 'pending', 'rules');
+  const staged = join(pending, 'e2e-review.mdc');
+  const stage = (body: string) => {
+    mkdirSync(pending, { recursive: true });
+    writeFileSync(staged, `---\nid: e2e-review\nlevel: INFO\nalwaysApply: true\nstatus: pending\n---\n${body}\n`);
+  };
+  await page.goto('/#/system/settings');
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  const reopen = async () => {
+    await sections.getByRole('button', { name: 'Status' }).click();
+    await sections.getByRole('button', { name: 'Review', exact: true }).click();
+  };
+  await sections.getByRole('button', { name: 'Review', exact: true }).click();
+  const panel = page.getByRole('region', { name: 'Review' });
+  await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+
+  try {
+    // A received file that is not a valid rule is said to be unreadable, not hidden.
+    mkdirSync(pending, { recursive: true });
+    writeFileSync(join(pending, 'e2e-broken.mdc'), '---\nid: e2e-broken\nlevel: NOPE\n---\nBody.\n');
+    await reopen();
+    await expect(panel.getByTestId('review-invalid')).toContainText('e2e-broken');
+    await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+    rmSync(join(pending, 'e2e-broken.mdc'), { force: true });
+
+    stage('Say tangerine before every launch.');
+    await reopen();
+    await expect(panel.getByTestId('review-invalid')).toHaveCount(0);
+    await expect(panel.getByTestId('review-summary')).toHaveText('1 item waits for review.');
+    const row = panel.getByRole('row', { name: /e2e-review/ });
+    await expect(row).toContainText('new');
+    // The queue does not show the text or where the file is on the server.
+    await expect(panel).not.toContainText('tangerine');
+    await expect(panel).not.toContainText(ALPHA_DIR);
+
+    // One item: the received text, nothing active to compare with.
+    await row.getByRole('button', { name: 'Review the rule e2e-review' }).click();
+    const item = panel.getByTestId('review-item');
+    await expect(item.getByTestId('review-incoming')).toContainText('Say tangerine before every launch.');
+    await expect(item.getByTestId('review-current')).toHaveCount(0);
+
+    // The staged text changes behind the reviewer's back: the approval is refused.
+    stage('Say walnut before every launch.');
+    await item.getByRole('button', { name: 'Approve' }).click();
+    const approve = page.getByRole('dialog', { name: 'Approve the rule e2e-review?' });
+    await expect(approve).toContainText('It becomes active: every agent of Alpha admin receives it from now on.');
+    await approve.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(panel.getByRole('alert')).toContainText('Policy changed since inspection');
+    await expect(item.getByTestId('review-incoming')).toContainText('tangerine');
+
+    // Looked at again, the new text is approved and leaves the queue.
+    await item.getByRole('button', { name: 'Back to the queue' }).click();
+    await reopen();
+    await row.getByRole('button', { name: 'Review the rule e2e-review' }).click();
+    await expect(item.getByTestId('review-incoming')).toContainText('Say walnut before every launch.');
+    await item.getByRole('button', { name: 'Approve' }).click();
+    await approve.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+    expect(existsSync(staged)).toBe(false);
+
+    // Another version of the same rule is a replacement: both texts side by side, then rejected.
+    stage('Say cedar before every launch.');
+    await reopen();
+    await expect(row).toContainText('replaces the active one');
+    await row.getByRole('button', { name: 'Review the rule e2e-review' }).click();
+    await expect(item.getByTestId('review-current')).toContainText('Say walnut before every launch.');
+    await expect(item.getByTestId('review-incoming')).toContainText('Say cedar before every launch.');
+    await expect(item).toContainText('Differs in:');
+    await item.getByRole('button', { name: 'Reject' }).click();
+    const reject = page.getByRole('dialog', { name: 'Reject the rule e2e-review?' });
+    await expect(reject).toContainText('The active version stays as it is.');
+    await reject.getByRole('button', { name: 'Cancel' }).click();
+    expect(existsSync(staged)).toBe(true);
+    await item.getByRole('button', { name: 'Reject' }).click();
+    await reject.getByRole('button', { name: 'Reject', exact: true }).click();
+    await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+    expect(existsSync(staged)).toBe(false);
+  } finally {
+    rmSync(staged, { force: true });
   }
 });
 

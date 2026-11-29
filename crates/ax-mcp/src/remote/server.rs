@@ -874,6 +874,76 @@ fn known_action(args: &Value, known: &[&'static str], default: &'static str) -> 
     }
 }
 
+/// Who may use `ax_policy_review`: a credential with the project admin grant.
+fn policy_review_allowed(
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> bool {
+    client.is_none() && admin
+}
+
+/// Runs `ax_policy_review`. A decision runs to its end also when this
+/// request is cancelled: an item is never half approved.
+async fn policy_review_call(
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let root = project.root.clone();
+    let work = async move {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.join(".ax/ax.db"))
+                    .busy_timeout(Duration::from_secs(15)),
+            )
+            .await;
+        let mut audit = Vec::new();
+        let result = match pool {
+            Ok(pool) => {
+                let result = super::policy_review::tool(&root, &pool, &args, &mut audit).await;
+                pool.close().await;
+                result
+            }
+            Err(_) => Err("Cannot open the project database".to_string()),
+        };
+        (result, audit)
+    };
+    let Ok((result, audit)) = tokio::spawn(work).await else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Policy review unavailable",
+        );
+    };
+    for row in audit {
+        let mut details = row.details;
+        details["project"] = json!(project.id);
+        admin_audit(
+            principal,
+            None,
+            "policy_review",
+            &row.id,
+            row.event,
+            details,
+        )
+        .await;
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
 /// Who may use `ax_server`: a credential with the project admin grant.
 fn server_stop_allowed(
     client: Option<&ax_global_db::access::ClientPrincipal>,
@@ -1306,6 +1376,8 @@ fn client_tool_permitted(
         "ax_vault_folders" => return true,
         // Decided by `server_stop_allowed`.
         "ax_server" => return true,
+        // Decided by `policy_review_allowed`.
+        "ax_policy_review" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -1469,6 +1541,31 @@ async fn post(
                 args,
             )
             .await;
+        }
+        if name == "ax_policy_review" {
+            if !policy_review_allowed(client.as_ref(), admin) {
+                let action = known_action(&args, &["list", "show", "approve", "reject"], "list");
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "policy_review",
+                    &project.id,
+                    "policy.review_denied",
+                    json!({ "action": action, "project": project.id }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return policy_review_call(request.id, &principal, &project, args).await;
         }
         if name == "ax_server" {
             if !server_stop_allowed(client.as_ref(), admin) {
@@ -2117,6 +2214,9 @@ fn rewrite_tool_list(
         if server_stop_allowed(client, admin) {
             tools.push(server_definition());
         }
+        if policy_review_allowed(client, admin) {
+            tools.push(super::policy_review::definition());
+        }
         for tool in tools {
             let name = tool["name"].as_str().unwrap_or("").to_owned();
             let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
@@ -2129,6 +2229,7 @@ fn rewrite_tool_list(
                         | "ax_plugins"
                         | "ax_vault_folders"
                         | "ax_server"
+                        | "ax_policy_review"
                 );
             let requires_write = WRITE_TOOLS.contains(&name.as_str())
                 || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
@@ -2159,6 +2260,7 @@ fn rewrite_tool_list(
                         | "ax_vault_folders"
                         | "ax_plugins"
                         | "ax_server"
+                        | "ax_policy_review"
                 );
             // ax_remember action=purge deletes a memory permanently.
             let destructive = name == "ax_remember";
