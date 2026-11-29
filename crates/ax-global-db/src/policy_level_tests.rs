@@ -296,3 +296,42 @@ async fn deleting_a_global_row_records_a_revision() {
     assert_eq!(revs[0].source, "delete");
     assert_eq!(revs[0].payload["body"], "x");
 }
+
+/// A delete that reads first in a deferred transaction cannot upgrade to a
+/// write after another connection committed in between: SQLite reports
+/// "database is locked" at once instead of waiting. The delete must reserve
+/// the writer first, as the upsert does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn delete_waits_for_a_concurrent_writer_instead_of_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("global.db");
+    let pool = open_and_init(&path).await.unwrap();
+    let pid = policy::ensure_project(&pool, &dir.path().join("machine"))
+        .await
+        .unwrap();
+    for name in ["keep", "gone"] {
+        policy::upsert_policy_item(&pool, pid, PolicyKind::Skills, name, &json!({"name": name}))
+            .await
+            .unwrap();
+    }
+    let other = open_pool(&path, false).await.unwrap();
+    let mut writer = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("UPDATE global_policy_skills SET payload = ? WHERE item_id = 'keep'")
+        .bind(json!({"name": "keep", "v": 2}).to_string())
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let delete = {
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            policy::delete_policy_item(&pool, pid, PolicyKind::Skills, "gone").await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    writer.commit().await.unwrap();
+    let deleted = delete
+        .await
+        .unwrap()
+        .expect("delete failed instead of waiting");
+    assert!(deleted);
+}

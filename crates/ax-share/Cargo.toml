@@ -17,7 +17,11 @@ sqlx = { workspace = true }
 base64 = "0.22"
 walkdir = { workspace = true }
 tracing = { workspace = true }
+tempfile = "3"
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # The macOS keychain error that keyring wraps, to read its status code.
 [target.'cfg(target_os = "macos")'.dependencies]

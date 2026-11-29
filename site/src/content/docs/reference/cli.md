@@ -1117,6 +1117,8 @@ ax telemetry off
 
 `ax install` without `--yes` asks once whether to share usage data and stores the answer. When it runs without a terminal (a script, CI or an IDE task), it does not ask and stores nothing, so the question comes back on the next interactive install.
 
+`ax telemetry off` also reaches processes that are already running, such as an MCP server or `ax web`: they re-read the setting when it changes. Usage they counted before the change is dropped rather than queued, and a batch they were already sending is checked against the setting right before the send and dropped, not put back to be sent if telemetry is turned on again later. `DO_NOT_TRACK` and `AX_TELEMETRY=0` also stop a send in progress.
+
 ---
 
 ## Context savings
@@ -1303,6 +1305,8 @@ Save and restore Cursor IDE auth sessions for fast subscription switching. Snaps
 | `--json` | all | JSON output |
 
 Close Cursor before `use`, then restart Cursor after switching.
+
+`use` replaces every `cursorAuth/*` key in one transaction, so Cursor never holds a mix of two accounts. A key the saved profile does not have, such as the cached email of a profile saved with `--from-auth-json`, is removed rather than kept at the previous account's value; Cursor fills it in again after the restart. Tokens missing from the saved keys come from the profile's own `auth.json`. A profile with no access token is refused and leaves Cursor's sign-in unchanged.
 
 ```bash
 ax cursor auth status

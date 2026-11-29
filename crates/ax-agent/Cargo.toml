@@ -16,3 +16,6 @@ ax-installer = { workspace = true }
 ax-mcp = { workspace = true }
 ax-policy = { workspace = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"
