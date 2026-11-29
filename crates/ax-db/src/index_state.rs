@@ -62,7 +62,8 @@ pub async fn indexed_hashes_for(
     for chunk in paths.chunks(PATHS_PER_QUERY) {
         let marks = vec!["?"; chunk.len()].join(",");
         let sql = format!("SELECT path, content_hash FROM files WHERE path IN ({marks})");
-        let mut query = sqlx::query_as::<_, (String, String)>(&sql);
+        // Safe: the only interpolated text is a list of `?` placeholders.
+        let mut query = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql));
         for path in chunk {
             query = query.bind(path);
         }
