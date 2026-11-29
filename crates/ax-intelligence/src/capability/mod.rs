@@ -4,6 +4,7 @@
 
 pub mod context;
 pub mod memory;
+pub mod specs;
 
 /// Words that say nothing about a topic.
 const STOP_WORDS: &[&str] = &[

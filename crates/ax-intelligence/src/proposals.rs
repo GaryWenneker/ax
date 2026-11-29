@@ -105,12 +105,7 @@ pub async fn decide(
     let proposal = get(pool, project_id, proposal_id)
         .await?
         .ok_or_else(|| IntelligenceError::Storage("no such proposal".into()))?;
-    if decider.principal.is_empty()
-        || !decider
-            .scopes
-            .iter()
-            .any(|scope| *scope == proposal.requires)
-    {
+    if decider.principal.is_empty() || !decider.scopes.contains(&proposal.requires) {
         return Err(IntelligenceError::PermissionDenied);
     }
     let from: &[&str] = match to {
