@@ -4,11 +4,13 @@
 //! configuration. A model receives text and a JSON schema, and returns data
 //! that is validated and never executed.
 
+pub mod cache;
 pub mod config;
 pub mod contract;
 pub mod error;
 pub mod provider;
 pub mod runtime;
+pub mod storage;
 
 pub use contract::CONTRACT_VERSION;
 pub use error::IntelligenceError;

@@ -45,6 +45,25 @@ MUTANTS = [
     ("cancel ignored", "src/runtime.rs", "        _ = cancel.cancelled() => Err(IntelligenceError::Cancelled),\n", "        _ = std::future::pending::<()>() => Err(IntelligenceError::Cancelled),\n"),
     ("latency not recorded", "src/runtime.rs", "response.execution.latency_ms = started.elapsed().as_millis() as u64;", ""),
     ("two errors share a code", "src/error.rs", "Self::Timeout => \"timeout\",", "Self::Timeout => \"cancelled\","),
+    # plan 08: storage and cache
+    ("rollback keeps the version row", "src/storage.rs", "\"DELETE FROM intelligence_schema_versions WHERE scope = ? AND version = ?\"", "\"DELETE FROM intelligence_schema_versions WHERE scope = ? AND version = ? AND 0\""),
+    ("version table never dropped", "src/storage.rs", "if left.get::<i64, _>(\"n\") == 0 {", "if false {"),
+    ("rollback above the current version accepted", "src/storage.rs", "    if to > at {", "    if false {"),
+    ("migrate reapplies a version", "src/storage.rs", "        if step.version <= at {", "        if false {"),
+    ("a down script forgets a table", "src/storage.rs", "            \"DROP TABLE IF EXISTS intelligence_profiles\",\n", ""),
+    ("failure injected after commit is not atomic", "src/storage.rs", "            if fail_at == Some(index) {\n                return Err(IntelligenceError::Storage(\"injected failure\".into()));\n            }", "            if fail_at == Some(index) {\n                tx.commit().await.map_err(storage)?;\n                return Err(IntelligenceError::Storage(\"injected failure\".into()));\n            }"),
+    ("cache ignores the project", "src/cache.rs", "WHERE identity = ? AND project_id = ? AND expires_at_ms > ?", "WHERE identity = ? AND ? IS NOT NULL AND expires_at_ms > ?"),
+    ("cache serves an entry at its expiry", "src/cache.rs", "AND project_id = ? AND expires_at_ms > ?", "AND project_id = ? AND expires_at_ms >= ?"),
+    ("cache stores a response that is not completed", "src/cache.rs", "if response.status != ResponseStatus::Completed || ttl_ms <= 0 {", "if ttl_ms <= 0 {"),
+    ("hit not marked cached", "src/cache.rs", "                response.execution.cached = true;\n", ""),
+    ("hit keeps its cost", "src/cache.rs", "                response.usage.estimated_cost = 0.0;\n", ""),
+    ("identity without length prefix", "src/cache.rs", "            hasher.update(&(part.len() as u64).to_le_bytes());\n", ""),
+    ("identity ignores the policy version", "src/cache.rs", "            &self.policy_version,\n", "            \"\",\n"),
+    ("identity ignores the source revision", "src/cache.rs", "            &self.source_revision_hash,\n", "            \"\",\n"),
+    ("size cap ignored", "src/cache.rs", "            if kept > self.max_bytes {", "            if false {"),
+    ("oversized response stored", "src/cache.rs", "        if text.len() as u64 > self.max_bytes {", "        if false {"),
+    ("misses not counted", "src/cache.rs", "let (hits, misses) = if hit { (1, 0) } else { (0, 1) };", "let (hits, misses) = if hit { (1, 0) } else { (0, 0) };"),
+    ("unreadable row served as a hit", "src/cache.rs", "                    self.count(&key.project_id, false).await?;\n                    return Ok(None);\n                };", "                    return Ok(Some(CacheHit::Negative(String::new())));\n                };"),
 ]
 
 

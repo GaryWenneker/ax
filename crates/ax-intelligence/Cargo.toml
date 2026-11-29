@@ -5,8 +5,14 @@ edition = "2021"
 description = "Optional AX Intelligence layer: model gateway, policy, budget, cache and capabilities. Off by default; ax runs without it."
 
 [dependencies]
+ax-db = { workspace = true }
 async-trait = { workspace = true }
+blake3 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sqlx = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
