@@ -92,7 +92,7 @@ mutant P3 ax-memory "$TURNS" 's/    backup_turns\(backup_dir, now_ms, &expired\)
 mutant P4 ax-memory "$TURNS" 's/\.append\(true\)/.write(true).truncate(true)/'
 mutant P5 ax-memory "$TURNS" 's/    if expired\.is_empty\(\) \{\n        return Ok\(0\);\n    \}\n//'
 mutant P6 ax-memory "$TURNS" 's/Some\(outcome\)\.filter\(\|o\| !o\.is_empty\(\)\)/Some(outcome)/'
-mutant P7 ax-memory "$STORE" 's/WHERE kind = \? AND created_at < \?/WHERE (kind = ? OR 1) AND created_at < ?/'
+mutant P7 ax-memory "$STORE" 's/WHERE kind IN \(\?, \?\) AND created_at < \?/WHERE (kind IN (?, ?) OR 1) AND created_at < ?/'
 mutant P8 ax-memory "$TURNS" 's/    tx\.commit\(\)\.await\.map_err\(db_err\)\?;\n//'
 
 # Related turns and the preflight block (ax-memory)
@@ -110,7 +110,7 @@ mutant R8 ax-memory "$HIST" 's/    "wanneer heb ik",\n//'
 # History query (ax-memory)
 mutant H1 ax-memory "$HIST" 's/"SELECT path FROM files WHERE path = \? OR path LIKE \? ESCAPE/"SELECT path FROM files WHERE path = ? AND path LIKE ? ESCAPE/'
 mutant H2 ax-memory "$HIST" 's/    if paths\.is_empty\(\) && !query\.contains\(char::is_whitespace\) \{/    if false {/'
-mutant H3 ax-memory "$HIST" 's/        found\.extend\(git_commits\(root, &pathspecs, query\.since_ms, limit\)\.await\);\n//'
+mutant H3 ax-memory "$HIST" 's/        found\.extend\(\n            git_commits\(root, CommitFilter::Paths\(&pathspecs\), query\.since_ms, limit\)\.await,\n        \);\n//'
 mutant H11 ax-memory "$HIST" 's/\n\s*\.filter\(\|entry\| since_ms\.is_none_or\(\|since\| entry\.at_ms >= since\)\)//'
 mutant H5 ax-memory "$STORE" 's/\.bind\(since\.unwrap_or\(i64::MIN\)\)/.bind(i64::MIN)/'
 mutant H10 ax-memory "$STORE" 's/format!\("%\/\{escaped\}"\)/format!("{escaped}")/'

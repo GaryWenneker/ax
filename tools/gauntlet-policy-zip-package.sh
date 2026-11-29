@@ -29,7 +29,7 @@ grep -q 'size="xl"' crates/ax-web/web-ui/src/components/PolicyZipPackageModals.t
   || { echo "FAIL: compose modal must stay xl" >&2; exit 1; }
 grep -q "size={items.length > 0 ? 'full' : 'md'}" crates/ax-web/web-ui/src/components/PolicyZipPackageModals.tsx \
   || { echo "FAIL: restore must be md until preview, then full" >&2; exit 1; }
-grep -q 'ax-modal--full' crates/ax-web/web-ui/src/index.css \
+grep -q 'ax-modal--full' crates/ax-web/web-ui/src/styles/*.css \
   || { echo "FAIL: missing .ax-modal--full" >&2; exit 1; }
 grep -q 'policy-pack-hunk-age' crates/ax-web/web-ui/src/components/PolicyZipPackageModals.tsx \
   || { echo "FAIL: hunk columns must label Old/New above the code" >&2; exit 1; }
@@ -41,13 +41,13 @@ grep -q 'pickDroppedPolicyZipFile' crates/ax-web/web-ui/src/policyPackage.ts \
   || { echo "FAIL: missing pickDroppedPolicyZipFile" >&2; exit 1; }
 grep -q 'onDrop={onDropZoneDrop}' crates/ax-web/web-ui/src/components/PolicyZipPackageModals.tsx \
   || { echo "FAIL: restore must handle zip drop" >&2; exit 1; }
-grep -q 'policy-pack-drop' crates/ax-web/web-ui/src/index.css \
+grep -q 'policy-pack-drop' crates/ax-web/web-ui/src/styles/*.css \
   || { echo "FAIL: missing drop zone CSS" >&2; exit 1; }
 grep -q 'Select all' crates/ax-web/web-ui/src/components/PolicyZipPackageModals.tsx \
   || { echo "FAIL: missing Select all" >&2; exit 1; }
 grep -q 'policyItemDescription' crates/ax-web/web-ui/src/components/PolicyZipPackageModals.tsx \
   || { echo "FAIL: missing generated rule/skill descriptions" >&2; exit 1; }
-grep -q 'ax-modal--xl' crates/ax-web/web-ui/src/index.css \
+grep -q 'ax-modal--xl' crates/ax-web/web-ui/src/styles/*.css \
   || { echo "FAIL: missing .ax-modal--xl" >&2; exit 1; }
 grep -q 'package/diff' crates/ax-web/src/policy.rs \
   || { echo "FAIL: missing POST /package/diff" >&2; exit 1; }
@@ -67,11 +67,11 @@ grep -q 'policy-pack-action' crates/ax-web/web-ui/src/components/PolicyZipPackag
   || { echo "FAIL: restore actions must be a segmented control" >&2; exit 1; }
 grep -q 'policy-pack-preview-wrap' crates/ax-web/web-ui/src/components/PolicyZipPackageModals.tsx \
   || { echo "FAIL: restore table wrap missing" >&2; exit 1; }
-grep -q 'overflow-x: hidden' crates/ax-web/web-ui/src/index.css \
+grep -q 'overflow-x: hidden' crates/ax-web/web-ui/src/styles/*.css \
   || { echo "FAIL: missing overflow-x hidden" >&2; exit 1; }
-grep -q 'policy-pack-preview-wrap' crates/ax-web/web-ui/src/index.css \
+grep -q 'policy-pack-preview-wrap' crates/ax-web/web-ui/src/styles/*.css \
   || { echo "FAIL: restore list must clip horizontal overflow" >&2; exit 1; }
-grep -q 'table-layout: fixed' crates/ax-web/web-ui/src/index.css \
+grep -q 'table-layout: fixed' crates/ax-web/web-ui/src/styles/*.css \
   || { echo "FAIL: restore preview table must be fixed layout" >&2; exit 1; }
 grep -q 'policy-pack-split--with-diff' crates/ax-web/web-ui/src/components/PolicyZipPackageModals.tsx \
   || { echo "FAIL: restore must expand diff pane only after a row is selected" >&2; exit 1; }
@@ -91,19 +91,19 @@ grep -q 'local_start' crates/ax-policy/src/zip_package.rs \
   || { echo "FAIL: hunks must include local_start line numbers" >&2; exit 1; }
 grep -q 'HunkTake::Both' crates/ax-policy/src/zip_package.rs \
   || { echo "FAIL: merge must support taking both sides" >&2; exit 1; }
-grep -q 'white-space: nowrap' crates/ax-web/web-ui/src/index.css \
+grep -q 'white-space: nowrap' crates/ax-web/web-ui/src/styles/*.css \
   || { echo "FAIL: kind/action columns must not wrap letter-by-letter" >&2; exit 1; }
-grep -q 'minmax(22rem, 26rem)' crates/ax-web/web-ui/src/index.css \
+grep -q 'minmax(22rem, 26rem)' crates/ax-web/web-ui/src/styles/*.css \
   || { echo "FAIL: inspect split must keep a wide enough file list" >&2; exit 1; }
-grep -q 'policy-pack-split--with-diff .policy-pack-preview th:nth-child(3)' crates/ax-web/web-ui/src/index.css \
+grep -q 'policy-pack-split--with-diff .policy-pack-preview th:nth-child(3)' crates/ax-web/web-ui/src/styles/*.css \
   || { echo "FAIL: inspect mode must hide Compare so Id does not wrap letter-by-letter" >&2; exit 1; }
-if grep -A3 'policy-pack-preview th:nth-child(2)' crates/ax-web/web-ui/src/index.css | grep -q 'overflow-wrap: anywhere'; then
+if grep -A3 'policy-pack-preview th:nth-child(2)' crates/ax-web/web-ui/src/styles/*.css | grep -q 'overflow-wrap: anywhere'; then
   echo "FAIL: Id column overflow-wrap:anywhere wraps letter-by-letter when the pane is narrow" >&2
   exit 1
 fi
-grep -q 'scrollbar-gutter: stable' crates/ax-web/web-ui/src/index.css \
+grep -q 'scrollbar-gutter: stable' crates/ax-web/web-ui/src/styles/*.css \
   || { echo "FAIL: restore table must reserve scrollbar space so Accept is not clipped" >&2; exit 1; }
-grep -q 'policy-pack-compare-status--local' crates/ax-web/web-ui/src/index.css \
+grep -q 'policy-pack-compare-status--local' crates/ax-web/web-ui/src/styles/*.css \
   || { echo "FAIL: Local newer compare must use --local (danger/red)" >&2; exit 1; }
 grep -q "newer === 'local'" crates/ax-web/web-ui/src/policyPackage.ts \
   || { echo "FAIL: compareStatusClass must treat newer=local as red" >&2; exit 1; }
