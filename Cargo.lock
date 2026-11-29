@@ -555,6 +555,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -1090,6 +1091,7 @@ dependencies = [
  "blake3",
  "dirs",
  "keyring",
+ "libc",
  "reqwest 0.12.28",
  "security-framework 3.7.0",
  "serde",
@@ -1120,6 +1122,7 @@ dependencies = [
  "ax-utils",
  "chrono",
  "futures-util",
+ "libc",
  "notify",
  "serde",
  "serde_json",
