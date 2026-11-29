@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 /// The longest allowed chain: the agent and its ancestors together.
 pub const MAX_CHAIN: usize = 8;
 
+/// What a layer is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LayerKind {
@@ -19,6 +20,7 @@ pub enum LayerKind {
     VendorOverride,
 }
 
+/// Where a layer came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerRef {
@@ -28,6 +30,7 @@ pub struct LayerRef {
     pub version: i64,
 }
 
+/// One layer: its origin and what it sets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layer {
     pub origin: LayerRef,
@@ -61,6 +64,7 @@ pub struct Widening {
     pub layer: usize,
 }
 
+/// An agent with its layers merged, as it would run.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedAgent {

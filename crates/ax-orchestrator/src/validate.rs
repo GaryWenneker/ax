@@ -4,9 +4,13 @@ use crate::error::{Error, Result};
 use crate::model::{AgentDefinition, LimitPatch, Network, Patch, Scope};
 
 const LIST_FIELDS: [&str; 5] = ["fallbacks", "skills", "rules", "specs", "plans"];
+/// Longest name, in characters.
 pub const MAX_NAME: usize = 120;
+/// Longest description, in characters.
 pub const MAX_DESCRIPTION: usize = 2000;
+/// Longest instructions, in characters.
 pub const MAX_INSTRUCTIONS: usize = 200_000;
+/// Highest retry count a layer may set.
 pub const MAX_RETRIES: u64 = 10;
 
 fn invalid<T>(text: impl Into<String>) -> Result<T> {
@@ -33,7 +37,7 @@ fn positive<T: PartialOrd + Default>(field: &str, limit: LimitPatch<T>) -> Resul
     }
 }
 
-fn named(field: &str, items: Option<&Vec<String>>) -> Result<()> {
+fn named(field: &str, items: Option<&[String]>) -> Result<()> {
     match items {
         Some(items) if items.iter().any(|item| item.trim().is_empty()) => {
             invalid(format!("{field} holds an empty id"))
@@ -61,10 +65,10 @@ pub fn patch(patch: &Patch) -> Result<()> {
     {
         return invalid(format!("listMode names {field}, which is not a list field"));
     }
-    named("skills", patch.skills.as_ref())?;
-    named("rules", patch.rules.as_ref())?;
-    named("specs", patch.specs.as_ref())?;
-    named("plans", patch.plans.as_ref())?;
+    named("skills", patch.skills.as_deref())?;
+    named("rules", patch.rules.as_deref())?;
+    named("specs", patch.specs.as_deref())?;
+    named("plans", patch.plans.as_deref())?;
     if patch
         .fallbacks
         .iter()
@@ -107,6 +111,7 @@ pub fn patch(patch: &Patch) -> Result<()> {
     Ok(())
 }
 
+/// Check one definition for the scope it is stored in.
 pub fn definition(definition: &AgentDefinition, scope: Scope) -> Result<()> {
     if !valid_id(&definition.id) {
         return invalid(format!(

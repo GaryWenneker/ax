@@ -12,6 +12,7 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// One stored revision with the state of its agent.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRecord {
@@ -28,6 +29,7 @@ pub struct AgentRecord {
     pub cloned_from: Option<String>,
 }
 
+/// What an agent can reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RefKind {
@@ -39,6 +41,7 @@ pub enum RefKind {
 }
 
 impl RefKind {
+    /// The name stored in the `ref_kind` column.
     pub fn as_str(self) -> &'static str {
         match self {
             RefKind::Parent => "parent",
@@ -50,6 +53,7 @@ impl RefKind {
     }
 }
 
+/// An agent that references something.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Dependent {
@@ -232,6 +236,7 @@ fn check(view: &View, changed: &str) -> Result<()> {
 }
 
 impl Registry {
+    /// A registry over the machine store and, when given, one project store.
     pub fn new(global: SqlitePool, project: Option<SqlitePool>) -> Self {
         Self { global, project }
     }

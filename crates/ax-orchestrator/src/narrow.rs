@@ -5,6 +5,7 @@ use crate::model::{Filesystem, Network, Patch};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
+/// What an agent may touch. The default grants nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Permissions {
@@ -27,6 +28,7 @@ pub struct Budget {
     pub max_turns: Option<u64>,
 }
 
+/// Limits on one run. `None` means no limit.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionPolicy {
@@ -43,6 +45,7 @@ pub struct Tools {
     pub deny: BTreeSet<String>,
 }
 
+/// Everything a higher layer may only keep or narrow.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Limits {

@@ -2,7 +2,9 @@
 
 use crate::model::Scope;
 
+/// Why a registry operation was refused.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("agent {id} already exists in the {scope} scope")]
     AlreadyExists { id: String, scope: Scope },
@@ -36,6 +38,7 @@ impl From<sqlx::Error> for Error {
     }
 }
 
+/// The result of a registry operation.
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[cfg(test)]

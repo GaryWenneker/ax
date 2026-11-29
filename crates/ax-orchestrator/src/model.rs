@@ -21,6 +21,7 @@ impl std::fmt::Display for Scope {
     }
 }
 
+/// An agent runs; a template only serves as a parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentKind {
@@ -30,6 +31,7 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
+    /// The name stored in the `kind` column.
     pub fn as_str(self) -> &'static str {
         match self {
             AgentKind::Agent => "agent",
@@ -38,6 +40,7 @@ impl AgentKind {
     }
 }
 
+/// How a list in a layer combines with the same list below it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ListMode {
@@ -56,6 +59,7 @@ pub enum Filesystem {
     Write,
 }
 
+/// Network access, from none to any host.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Network {
@@ -65,6 +69,7 @@ pub enum Network {
     Any,
 }
 
+/// A runtime to use when the preferred one cannot run the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Fallback {
@@ -73,6 +78,7 @@ pub struct Fallback {
     pub model: Option<String>,
 }
 
+/// The tool allowlist and denylist a layer sets.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ToolsPatch {
@@ -83,6 +89,7 @@ pub struct ToolsPatch {
     pub deny: Option<BTreeSet<String>>,
 }
 
+/// Which memory vault a selector reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MemoryScope {
@@ -90,6 +97,7 @@ pub enum MemoryScope {
     Global,
 }
 
+/// Which memories an agent receives as context.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MemorySelector {
@@ -101,6 +109,7 @@ pub struct MemorySelector {
     pub max_items: Option<u32>,
 }
 
+/// The permissions a layer sets; an absent field inherits.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PermissionsPatch {
@@ -129,6 +138,7 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
+/// The spending limits a layer sets; see [`LimitPatch`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BudgetPatch {
@@ -164,6 +174,7 @@ pub struct BudgetPatch {
     pub max_turns: LimitPatch<u64>,
 }
 
+/// The execution limits a layer sets.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecutionPolicyPatch {
@@ -183,6 +194,7 @@ pub struct ExecutionPolicyPatch {
     pub requires_approval: Option<bool>,
 }
 
+/// Tags, an owner and free key-value pairs. Not inherited.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Metadata {
@@ -253,6 +265,7 @@ pub struct VendorOverride {
 }
 
 impl VendorOverride {
+    /// This override as a layer.
     pub fn patch(&self) -> Patch {
         Patch {
             model: self.model.clone(),
@@ -266,6 +279,7 @@ impl VendorOverride {
     }
 }
 
+/// One revision of an agent as it is stored: identity plus the layer it contributes.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentDefinition {
