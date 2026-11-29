@@ -3,7 +3,7 @@
 # Headless ax installer — Linux, WSL2 and macOS, on x86_64 and arm64.
 # For workstations, servers, Vercel Sandbox, container images and CI runners.
 # In WSL2 it installs the Linux build; Windows itself uses install-slim.ps1.
-# The full ax uses install.sh instead.
+# It is the only ax that is distributed; the full ax no longer is.
 #
 #   curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 #   wget -qO- https://getax.wenneker.io/install-slim.sh | sh
@@ -71,7 +71,7 @@ is_full_ax() { [ -x "$1" ] && "$1" server --help >/dev/null 2>&1; }
 if [ "$UNINSTALL" = 1 ]; then
   if [ ! -e "$TARGET_BIN" ]; then say "nothing to remove at $TARGET_BIN"; exit 0; fi
   if is_full_ax "$TARGET_BIN" && [ "$FORCE" != 1 ]; then
-    die "$TARGET_BIN is the full ax, not the headless build; use install.sh --uninstall or pass --force"
+    die "$TARGET_BIN is the full ax, not the headless build; pass --force to remove it"
   fi
   rm -f "$TARGET_BIN"
   say "removed $TARGET_BIN"
@@ -222,7 +222,7 @@ say "installed $("$TARGET_BIN" version 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')"
 
 case ":${PATH:-}:" in
   *":$BIN_DIR:"*)
-    # Another ax earlier on PATH (a full ax from install.sh or Homebrew) would still win.
+    # Another ax earlier on PATH (an older full ax, or one from Homebrew) would still win.
     first="$(command -v ax 2>/dev/null || true)"
     if [ -n "$first" ] && [ "$first" != "$TARGET_BIN" ] && ! [ "$first" -ef "$TARGET_BIN" ] 2>/dev/null; then
       say "note: 'ax' on PATH is $first, not $TARGET_BIN; put $BIN_DIR first in PATH or remove the other ax"

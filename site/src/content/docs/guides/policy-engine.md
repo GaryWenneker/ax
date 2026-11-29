@@ -407,7 +407,7 @@ A directive whose `/regex/` or glob does not compile, or a rule glob that does n
 
 Two built-in checks need no directive. A CRITICAL rule tagged `utf8` or `encoding` (or with `utf8` as a word in its id) blocks content with a UTF-8 BOM, a UTF-16 BOM, or null-padded ASCII. A CRITICAL rule tagged `secrets` (or with `secret` or `secrets` as a word in its id) blocks writing or deleting files that usually hold secrets: `.env`, `.env.*` and names ending in `.env` (such as `prod.env`), `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, files ending in `.pem`, `.key`, `.p12`, `.pfx`, `.jks` or `.keystore`, and files with `secrets` or `credentials` as a whole word in the name, split on `-`, `_` and `.` (such as `secrets.json`, `aws-credentials.json` or `.aws/credentials`), and any file inside a folder named exactly `secrets` or `credentials` (such as `config/credentials/prod.json`). Files with a source-code or documentation extension (`credentials_form.tsx`, `src/credentials/form.tsx`, `secrets-handling.md`) are not blocked by these name and folder checks, and committed templates with an `example`, `sample`, `template` or `dist` part in the name (`.env.example`, `example.env`, `credentials.example.json`) stay writable.
 
-The full ax, which is being phased out, also has label filters, catalog groups and Auto-group for rules and skills in its Command Center; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also has label filters, catalog groups and Auto-group for rules and skills in its Command Center; see [Command Center](/guides/command-center/).
 
 ---
 
@@ -535,7 +535,7 @@ Team-wide moderation stays on git: merge a PR, then pack a zip (or attach the zi
 
 ax keeps a **local revision log** of up to 20 snapshots per rule or skill (blake3 hash-on-change). A snapshot is stored only when the serialized file hash changes, for example when `ax policy restore` writes an accepted item. Edits you make directly in the files are not recorded; use git for those. This is not git history.
 
-The headless CLI has no command that lists these snapshots. The full ax, which is being phased out, shows them under **History** in its Command Center; see [Command Center](/guides/command-center/). For a rule or skill that was removed, use `ax policy history` and `ax policy restore-item <id>` (see [Preserve customized rules and skills](#preserve-customized-rules-and-skills)).
+The headless CLI has no command that lists these snapshots. The full ax, which is no longer released, shows them under **History** in its Command Center; see [Command Center](/guides/command-center/). For a rule or skill that was removed, use `ax policy history` and `ax policy restore-item <id>` (see [Preserve customized rules and skills](#preserve-customized-rules-and-skills)).
 
 ### IDE-agnostic delivery (Cursor ↔ Continue ↔ …)
 
@@ -646,7 +646,7 @@ In ax-admin, the **Rules** page lists the policy rules and shows which rules mat
 
 **Project vs global database:** `ax global sync` copies each project’s `policy_rules` / `policy_skills` into `~/.ax/global.db`. Those copies are storage, not agent-wide matching: agents still match only the current project database.
 
-The full ax, which is being phased out, also has rule and skill editors in its Command Center; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also has rule and skill editors in its Command Center; see [Command Center](/guides/command-center/).
 
 ## Policy search
 

@@ -12,7 +12,7 @@ Ax is two programs:
 
 ![ax-admin — sync and rebuild index on a connected environment](/screenshots/ax-admin-operations.png)
 
-The full ax, with its built-in Command Center, is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS and Windows, and runs in WSL2 and in containers. The full ax has the same CLI and MCP server commands. See [Installation](/getting-started/installation/).
+The full ax, with its built-in Command Center, is no longer released; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS and Windows, on x64 and arm64, and runs in WSL2 and in containers. `ax-admin` is released for Windows, macOS and Linux. See [Installation](/getting-started/installation/).
 
 The first three layers are in `ax` and work together in every project. The fourth is `ax-admin`:
 
@@ -27,7 +27,7 @@ Agents query structure through MCP (`ax_explore`, `ax_preflight`, …) instead o
 
 Use [Smart Output](/guides/smart-output/) for compact agent context, [Remote MCP](/guides/remote-mcp/) for authenticated HTTPS access, and [Primary / replica synchronization](/guides/standalone-ax/) to share authorized project state across machines.
 
-The documentation describes the current source. Binary downloads use the published release version; [build from main](/getting-started/installation/#build-from-main) when you need the latest source changes.
+The documentation describes the current source. Binary downloads use the published release version; [build from main](/getting-started/installation/#build-ax-yourself) when you need the latest source changes.
 
 ## Why it matters
 

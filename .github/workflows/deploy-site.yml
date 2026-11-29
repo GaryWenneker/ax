@@ -42,7 +42,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view --repo "$GITHUB_REPOSITORY" --json tagName,assets > /tmp/published-release.json
-          for asset in ax-win32-x64.zip ax-win32-arm64.zip ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz; do
+          for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz; do
             jq -e --arg asset "$asset" '.assets | any(.name == $asset)' /tmp/published-release.json > /dev/null
           done
           jq -r '.tagName' /tmp/published-release.json > public/releases/latest.txt

@@ -1,7 +1,7 @@
 name: Installers (live)
 run-name: Installers against ${{ inputs.version || 'the newest release' }}
 
-# Runs every installer the website serves against a published GitHub release, on each
+# Runs every installer the website serves (headless ax and ax-admin) against a published GitHub release, on each
 # system and CPU it supports, and checks that what it installs runs. Manual only.
 # Headless ax on WSL2 is the Linux binary; its WSL detection is covered by
 # scripts/test-install-slim.sh in CI.
@@ -42,7 +42,7 @@ jobs:
       matrix:
         include:
           - { name: linux-x64, os: ubuntu-latest }
-          # The oldest supported glibc (2.35): the full ax and ax-admin must run here too.
+          # The oldest supported glibc (2.35): ax-admin must run here too.
           - { name: linux-x64-ubuntu-22.04, os: ubuntu-22.04 }
           - { name: linux-arm64, os: ubuntu-24.04-arm }
           - { name: macos-arm64, os: macos-latest }
@@ -81,12 +81,6 @@ jobs:
           dir="$RUNNER_TEMP/admin"
           AX_VERSION="$TAG" sh install-admin.sh --bin-dir "$dir"
           "$dir/ax-admin" version | grep -q "${TAG#v}"
-      - name: Full ax (install.sh)
-        run: |
-          set -eu
-          export AX_INSTALL_DIR="$RUNNER_TEMP/full" AX_BIN_DIR="$RUNNER_TEMP/full-bin" AX_SKIP_PROJECT_INIT=1
-          AX_VERSION="$TAG" sh install.sh
-          "$AX_BIN_DIR/ax" version | grep -q "${TAG#v}"
 
   windows:
     needs: resolve
@@ -151,17 +145,6 @@ jobs:
           $env:AX_ADMIN_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'admin'
           ./install-admin.ps1 -Version $env:TAG
           $version = & (Join-Path $env:AX_ADMIN_INSTALL_DIR 'bin\ax-admin.exe') version
-          if ($version -notmatch [regex]::Escape($env:TAG.TrimStart('v'))) { throw "installed $version, expected $env:TAG" }
-      - name: Full ax (install.ps1)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:AX_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'full'
-          $env:AX_SKIP_PROJECT_INIT = '1'
-          $env:AX_KEEP_CARGO_BIN = '1'
-          $env:AX_VERSION = $env:TAG
-          ./install.ps1
-          $version = & (Join-Path $env:AX_INSTALL_DIR 'current\bin\ax.exe') version
           if ($version -notmatch [regex]::Escape($env:TAG.TrimStart('v'))) { throw "installed $version, expected $env:TAG" }
 
   containers:

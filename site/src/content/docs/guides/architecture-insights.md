@@ -73,7 +73,7 @@ ax export graph-html --limit 1500 --resolution 1.2
 
 The HTML export inlines the graph data and a small renderer, so it opens in any browser with no server. Use it as a PR attachment, in a wiki, or as a committed artifact. `--limit` caps the file at the top nodes by degree (default 3000).
 
-The full ax, which is being phased out, also has an interactive **Graph** page in its Command Center, with a settings panel, an insights panel, a Domain view read from `.ax/domain-graph.json` and a graph of rules, skills and memories; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also has an interactive **Graph** page in its Command Center, with a settings panel, an insights panel, a Domain view read from `.ax/domain-graph.json` and a graph of rules, skills and memories; see [Command Center](/guides/command-center/).
 
 ### Portable export
 

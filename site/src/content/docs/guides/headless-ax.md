@@ -3,10 +3,10 @@ title: Headless ax
 description: Install or build headless ax, the CLI and MCP server without a built-in interface, on Linux, macOS, Windows and WSL2, and in sandboxes and containers.
 ---
 
-Headless ax is ax going forward: the CLI and the MCP server, without a built-in interface. It runs on Linux, macOS and Windows, in WSL2 and in containers, including places with no screen and no browser: a server, a Vercel Sandbox, an Azure Container Apps job, a CI runner. Its interface is [ax-admin](/guides/remote-admin/), a separate application on your own computer.
+Headless ax is ax: the CLI and the MCP server, without a built-in interface. It runs on Linux, macOS and Windows, in WSL2 and in containers, including places with no screen and no browser: a server, a Vercel Sandbox, an Azure Container Apps job, a CI runner. Its interface is [ax-admin](/guides/remote-admin/), a separate application on your own computer.
 
-:::note[Direction]
-The full ax is being phased out. Headless ax is ax on Linux, macOS, Windows and WSL2 and in containers, with [ax-admin](/guides/remote-admin/) as the only visual interface. See [Headless ax and ax-admin](/guides/phase-out/).
+:::note[The only ax that is released]
+The full ax is no longer released. Headless ax is ax on Linux, macOS, Windows and WSL2 and in containers, with [ax-admin](/guides/remote-admin/) as the only visual interface. See [Headless ax and ax-admin](/guides/phase-out/).
 :::
 
 It keeps the CLI, MCP over stdio (`ax serve --mcp`), `ax mcp remote serve`, indexing, graph queries, policy, specs, sessions and the memory vault. It leaves out `ax web`, `ax share`, `ax desktop`, `ax ship --watch`, `ax upgrade` and `ax server`. The first five still parse and exit with a message that they are not part of this build; `ax server` is removed entirely.
@@ -88,7 +88,7 @@ It installs `%LOCALAPPDATA%\ax-slim\bin\ax.exe` and adds that folder to your use
 
 With options, download the script first: `.\install-slim.ps1 -Version vX.Y.Z` pins a release (or set `AX_VERSION`), `-Uninstall` removes the program and its `PATH` entry, and `AX_SLIM_INSTALL_DIR` picks another folder.
 
-A full ax from `install.ps1` is in another folder and stays where it is. When it comes first on `PATH`, the installer names the `ax` your shell will run.
+An older full ax is in another folder and stays where it is. When it comes first on `PATH`, the installer names the `ax` your shell will run.
 
 `ax diff`, `ax affected` and `ax ship` call `git`, so they need Git for Windows on `PATH`. The program is not code-signed.
 
@@ -128,7 +128,7 @@ To install to `/usr/local/bin` instead, which is on `PATH` already:
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sudo sh
 ```
 
-A full ax from `install.sh` or Homebrew stays where it is. When it comes before the headless one on `PATH`, the installer names the `ax` your shell will run. Put the headless directory first, or remove the full ax (`brew uninstall ax`, or its installer with `--uninstall`).
+An older full ax, for example from Homebrew, stays where it is. When it comes before the headless one on `PATH`, the installer names the `ax` your shell will run. Put the headless directory first, or remove the full ax (`brew uninstall ax` for Homebrew; otherwise delete its binary).
 
 The binary is not notarized. The installer downloads it with curl, which macOS does not quarantine. If you download the archive with a browser instead, remove the quarantine mark before the first run: `xattr -d com.apple.quarantine ax`.
 

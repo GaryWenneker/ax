@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Verify all six ax release archives exist before GitHub upload or getax deploy.
+# Verify that every release archive exists before the GitHub upload: six of headless ax
+# (ax-slim-*) and six of ax-admin. The full ax is no longer released.
 #
 # Usage:
 #   bash scripts/verify-release-assets.sh           # checks ./dist
@@ -13,30 +14,53 @@ if [[ "$DIST" != /* ]]; then
 fi
 
 REQUIRED=(
-  ax-win32-x64.zip
-  ax-win32-arm64.zip
+  ax-slim-linux-x64.tar.gz
+  ax-slim-linux-arm64.tar.gz
+  ax-slim-darwin-x64.tar.gz
+  ax-slim-darwin-arm64.tar.gz
+  ax-slim-win32-x64.zip
+  ax-slim-win32-arm64.zip
+  ax-admin-linux-x64.tar.gz
+  ax-admin-linux-arm64.tar.gz
+  ax-admin-darwin-x64.tar.gz
+  ax-admin-darwin-arm64.tar.gz
+  ax-admin-win32-x64.zip
+  ax-admin-win32-arm64.zip
+)
+# Archives of the full ax must not be published.
+RETIRED=(
   ax-linux-x64.tar.gz
   ax-linux-arm64.tar.gz
   ax-darwin-x64.tar.gz
   ax-darwin-arm64.tar.gz
+  ax-win32-x64.zip
+  ax-win32-arm64.zip
 )
 
 missing=()
 for name in "${REQUIRED[@]}"; do
-  if [[ ! -f "${DIST}/${name}" ]]; then
-    missing+=("$name")
-  fi
+  [[ -f "${DIST}/${name}" ]] || missing+=("$name")
+done
+retired=()
+for name in "${RETIRED[@]}"; do
+  [[ ! -e "${DIST}/${name}" ]] || retired+=("$name")
 done
 
 if ((${#missing[@]} > 0)); then
-  echo "ax: incomplete release — missing ${#missing[@]}/6 required asset(s) in ${DIST}:" >&2
+  echo "ax: incomplete release — missing ${#missing[@]}/${#REQUIRED[@]} required asset(s) in ${DIST}:" >&2
   for name in "${missing[@]}"; do
     echo "  - ${name}" >&2
   done
   echo >&2
-  echo "Required for Windows, macOS (Intel + Apple Silicon), Linux, and WSL2 (linux-*)." >&2
-  echo "Run Release CI for tag v* or build all targets locally before publish." >&2
+  echo "Required: headless ax and ax-admin for Windows, macOS and Linux, on x64 and arm64." >&2
+  exit 1
+fi
+if ((${#retired[@]} > 0)); then
+  echo "ax: ${DIST} holds archives of the full ax, which is no longer released:" >&2
+  for name in "${retired[@]}"; do
+    echo "  - ${name}" >&2
+  done
   exit 1
 fi
 
-echo "OK: all 6 release assets present in ${DIST}"
+echo "OK: all ${#REQUIRED[@]} release assets present in ${DIST}"

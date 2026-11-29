@@ -11,9 +11,9 @@ This page describes the CLI of the headless ax: the CLI and the MCP server, with
 
 ## Which build has which command
 
-There are two builds of `ax`. Headless ax has the CLI and the MCP server. The full ax adds the Command Center, the desktop client and self-update. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS, Windows and WSL2 ([Headless ax](/guides/headless-ax/)); the CLI and MCP server of the full ax are the same commands.
+There are two builds of `ax`. Headless ax has the CLI and the MCP server. The full ax added the Command Center, the desktop client and self-update. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS, Windows and WSL2 ([Headless ax](/guides/headless-ax/)); the CLI and MCP server of the full ax are the same commands.
 
-Every command on this page is in both builds, except these:
+Every command on this page is in headless ax, except these:
 
 | Command | In headless ax |
 |---|---|
@@ -24,7 +24,7 @@ Every command on this page is in both builds, except these:
 | [`ax upgrade`](#ax-upgrade-version) | Exits with a message that self-update is disabled. Run the installer again to upgrade. The update notice after other commands is off too |
 | [`ax server`](#ax-server-sync-apply-and-run) | Removed. The command does not exist |
 
-These commands belong to the full ax. Their sections below are marked "Full ax only".
+These commands belong to the full ax. Their sections below are marked "Full ax only" and are kept for installations that still run it.
 
 The headless installer (`install-slim.sh`) installs the binary only. It does not configure agents; run [`ax install`](#ax--ax-install) yourself for that.
 
@@ -996,7 +996,7 @@ Example workflows:
 
 ### `ax share [path]`
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Share Command Center on the LAN with a bearer token (read-only session).
 
@@ -1105,7 +1105,7 @@ ax --version
 
 ### `ax upgrade [version]`
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 To upgrade headless ax, run its installer again or pull a newer image; see [Headless ax](/guides/headless-ax/#install).
 
@@ -1429,13 +1429,13 @@ ax neural export --out neural-feedback.json
 
 ## Web UI
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 For a visual interface next to headless ax, use [`ax-admin`](#ax-admin).
 
 ### `ax web [path]`
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Local web UI — graph browser, policy editor, token usage dashboard, Command Center tab.
 
@@ -1460,7 +1460,7 @@ ax web ./my-repo --port 8080 --open
 
 ### `ax desktop [path]`
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Native wgpu Command Center (egui/eframe). Embeds `ax-web` in-process — same `/api` as the browser UI, no browser required. See [Desktop Client](/guides/desktop-client/).
 
@@ -1481,7 +1481,7 @@ ax desktop ./my-repo --port 17070 --bind 127.0.0.1
 
 ### Desktop client binary (`ax-desktop`)
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Standalone binary from `crates/ax-desktop-client` (same UI as `ax desktop`):
 
@@ -2112,7 +2112,7 @@ Approving a new spec body marks selections of plans written against the previous
 
 `ax spec-policy` records which policy revision applies. A `body` field is rejected. The stored link has the revision id and content hash, not the rule text. Sending the same link again keeps the one row.
 
-A stale `basedOn` on `ax spec-revise` or `ax spec-amend` comes back as an error containing `conflict`, with `base` (the revision you named), `head` (the current revision), and `incoming` (the body that was not stored). Nothing is merged. An empty spec body is rejected. Approval reads the member's role. A `roles` field in the JSON is ignored. The command binds the active owner and forces the actor to be human, so it only runs in an interactive terminal: it shows what will be approved and in whose name, and records the approval only after you type `approve`. Run without a terminal (an agent's shell tool, a script, a pipe), it is refused before anything is read. The full ax, which is being phased out, can also approve in its Command Center; see [Command Center](/guides/command-center/).
+A stale `basedOn` on `ax spec-revise` or `ax spec-amend` comes back as an error containing `conflict`, with `base` (the revision you named), `head` (the current revision), and `incoming` (the body that was not stored). Nothing is merged. An empty spec body is rejected. Approval reads the member's role. A `roles` field in the JSON is ignored. The command binds the active owner and forces the actor to be human, so it only runs in an interactive terminal: it shows what will be approved and in whose name, and records the approval only after you type `approve`. Run without a terminal (an agent's shell tool, a script, a pipe), it is refused before anything is read. The full ax, which is no longer released, can also approve in its Command Center; see [Command Center](/guides/command-center/).
 
 ```bash
 ax spec-approve '{"projectId":"ax","artifactKind":"plan","artifactId":"ledger","version":1,"reason":"Ready to build."}'
@@ -2220,7 +2220,7 @@ ax-admin version
 
 ## `ax server sync`, `apply` and `run`
 
-Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
 An enrolled Replica contributes native and locally edited knowledge to the configured Primary and receives the combined cluster snapshot. Empty peers and omitted records cannot delete existing local data. Conflicting origins use separate IDs; prior accepted revisions remain retained. Both nodes must support protocol 3. Full graph, indexed source, logs and project-scoped conversation history travel in verified chunks alongside the knowledge exchange.
 

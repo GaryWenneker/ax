@@ -12,7 +12,7 @@
 # AX_GITHUB_REPO, AX_SLIM_DOWNLOAD_BASE, AX_GITHUB_API.
 #
 # Installs %LOCALAPPDATA%\ax-slim\bin\ax.exe and adds that folder to the user
-# PATH. A full ax from install.ps1 lives in another folder and is not touched.
+# PATH. An older full ax lives in another folder and is not touched.
 # No agent configuration, no ~/.ax install tree and no self-update: run this
 # script again to upgrade.
 param(
@@ -209,7 +209,7 @@ if (-not ($entries | Where-Object { $_.TrimEnd('\') -eq $binDir.TrimEnd('\') }))
   Set-UserPathEntries ($entries + $binDir)
   Say "added $binDir to the user PATH; open a new terminal, then run: ax"
 }
-# Another ax earlier on PATH (a full ax from install.ps1) would still win.
+# Another ax earlier on PATH (an older full ax) would still win.
 $first = Get-Command ax -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($first -and $first.Source -and ($first.Source -ne $exe)) {
   Say "note: 'ax' on PATH is $($first.Source), not $exe; remove the other ax or put $binDir before it in PATH"

@@ -137,7 +137,7 @@ For the full lines, with arguments, previews, and domain events, read the dated 
 grep "inbound tool=ax_explore" .ax/mcp-verbose-*.log
 ```
 
-The full ax, which is being phased out, also has a live Logging page with kind filters, a Call Inspector, and a Quality slide-out in its Command Center; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also has a live Logging page with kind filters, a Call Inspector, and a Quality slide-out in its Command Center; see [Command Center](/guides/command-center/).
 
 ## 3. Audit with `ax mcp audit`
 

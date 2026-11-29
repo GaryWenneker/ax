@@ -72,186 +72,92 @@ A phrase, a CSS class, a regex, or a name that is not in the graph is not blocke
 
 The MCP server auto-syncs on save (wait a couple of seconds). Run `ax sync` manually if needed. Check that the file's language is [supported](/reference/languages/) and isn't excluded via `.gitignore`, built-in skip dirs (`node_modules`, `target`, …), or `ax.json` `exclude`.
 
-## `ax upgrade` hangs on "Do you want to continue? [Y/n]"
+## `ax upgrade` does not upgrade
 
-This applies to the full ax. Headless ax has no `ax upgrade`: the command exits with a message, and you upgrade by running `install-slim.sh` again.
+Headless ax has no `ax upgrade`: the command exits with a message. Upgrade by running the installer again:
 
-You are on **ax 0.1.x** installed via `cargo install`. That version uses the `self_update` crate, which waits for keyboard input and looks stuck on `Checking for updates…`.
-
-**Fix:** install the current release non-interactively (no prompt):
+```bash
+# Linux, macOS, WSL2
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
+```
 
 ```powershell
 # Windows
-irm https://getax.wenneker.io/install.ps1 | iex
+irm https://getax.wenneker.io/install-slim.ps1 | iex
 ```
 
-```bash
-# macOS / Linux / WSL2
-curl -fsSL https://getax.wenneker.io/install.sh | sh
-```
-
-Open a **new terminal** so PATH picks up `%LOCALAPPDATA%\ax\current\bin` (Windows) or `~/.local/bin` (Unix). Then `ax version` should show **2.0.0+** and `ax upgrade` runs without prompts.
-
-See [Existing installations](/troubleshooting/#existing-installations) if you still get an old version after reinstall.
+An `ax` that does have `ax upgrade` is an older full ax. The full ax is no longer released, so that command finds nothing newer; see [Existing installations](#existing-installations).
 
 ## Wrong or old version
 
-See **[Existing installations](#existing-installations)** below for the full upgrade path (multiple `ax` copies, stale installers, PATH).
-
-Quick check:
-
 ```bash
 ax version
-ax upgrade --check      # full ax only
 ```
 
-For headless ax, compare `ax version` with [latest.txt](https://getax.wenneker.io/releases/latest.txt) and run `install-slim.sh` again to upgrade; `--version vX.Y.Z` (or `AX_VERSION`) pins a release. See [Headless ax](/guides/headless-ax/#install).
-
-For the full ax, pin and reinstall when you need a specific release:
+Compare the output with [latest.txt](https://getax.wenneker.io/releases/latest.txt) and run the installer again to upgrade. `--version vX.Y.Z` (or `AX_VERSION`) installs a specific release:
 
 ```bash
-# macOS / Linux / WSL2
-AX_VERSION=v2.0.14 curl -fsSL https://getax.wenneker.io/install.sh | sh
-
-# Windows (PowerShell)
-$env:AX_VERSION = 'v2.0.14'; irm https://getax.wenneker.io/install.ps1 | iex
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v10.1.4
 ```
 
-Compare with [latest.txt](https://getax.wenneker.io/releases/latest.txt).
+See [Headless ax](/guides/headless-ax/#install) for every installer option. When the version stays the same after installing, another `ax` comes first on `PATH`; see below.
 
 ## Existing installations
 
-You already have ax installed but `ax version` shows an old release (e.g. **2.0.10** while [latest.txt](https://getax.wenneker.io/releases/latest.txt) says **v2.0.14**), or `irm …/install.ps1 | iex` prints `Installing ax v2.0.10 — latest available`. This section covers diagnosis and fix. It describes the full ax from `install.sh` / `install.ps1`. Headless ax is one binary in `/usr/local/bin` or `~/.local/bin`; `which -a ax` shows which copy runs, and running `install-slim.sh` again replaces it.
-
-### Symptoms
-
-| What you see | Likely cause |
-|---|---|
-| `Installing ax v2.0.10 … latest available` while newer tags exist on GitHub | Stale install script or version resolver skipped newer releases (fixed in install **schema 2** — see below) |
-| `ax upgrade --check` shows `2.0.10 → 2.0.14` but install still picks 2.0.10 | Same — asset probe failed on your network; use schema 2 script or pin `AX_VERSION` |
-| Multiple paths under “Synced local instances” | Normal on Windows — see [Which binary is active](#which-binary-is-active) |
-| `cargo install` build overwritten after `install.ps1` | Installer syncs to `~/.cargo/bin/ax` by default |
-| `cargo install` → **Access is denied** replacing `ax.exe` | Cursor MCP (or `ax web` in the full ax) respawned during the long rebuild — use `.\scripts\release-local.ps1` (copy-sync; no second cargo install) |
+`ax version` of headless ax ends in `(headless)`. An `ax` without that ending is the full ax, which is no longer released: `install.sh` and `install.ps1` install nothing and print the commands for headless ax and `ax-admin`. An installed full ax keeps running and receives no updates.
 
 ### Which binary is active
 
 ax can exist in more than one place. **The first match on `PATH` wins** in the current shell.
 
-**Windows** (typical layout after `install.ps1`):
-
-| Path | Role |
-|---|---|
-| `%LOCALAPPDATA%\ax\current\bin\ax.exe` | Canonical install (user PATH entry) |
-| `%LOCALAPPDATA%\ax\current\ax.exe` | Copy synced by installer |
-| `%USERPROFILE%\.cargo\bin\ax.exe` | Also synced unless you opt out |
-
-```powershell
-Get-Command ax -All | Format-Table Source
-ax version
-```
-
-**macOS / Linux / WSL2:**
-
 ```bash
+# macOS / Linux / WSL2
 which -a ax
 ax version
 ```
 
-Open a **new terminal** after install so PATH picks up the updated entry (`%LOCALAPPDATA%\ax\current\bin` on Windows, `~/.local/bin` on Unix).
-
-### Fix: reinstall latest (recommended)
-
-1. Close ax MCP, terminals running ax, and `ax web` if it is running.
-2. Confirm you fetch the **current** install script (schema 2):
-
-```powershell
-# Windows — first line should mention "resolver schema: 2"
-(irm https://getax.wenneker.io/install.ps1).Split("`n")[0..2]
-```
-
-```bash
-# macOS / Linux / WSL2
-curl -fsSL https://getax.wenneker.io/install.sh | head -n 3
-```
-
-3. Reinstall:
-
 ```powershell
 # Windows
-irm https://getax.wenneker.io/install.ps1 | iex
+Get-Command ax -All | Format-Table Source
+ax version
 ```
+
+Headless ax is one program: `/usr/local/bin/ax` or `~/.local/bin/ax` on Linux, WSL2 and macOS, and `%LOCALAPPDATA%\ax-slim\bin\ax.exe` on Windows. Other paths in the list are an older full ax (for example under `%LOCALAPPDATA%\ax\current`, in `~/.cargo/bin`, or from Homebrew).
+
+### Move from the full ax to headless ax
+
+1. Close your agent's ax MCP server, terminals running ax, and `ax web` if it is running.
+2. Install headless ax. Its installer names the `ax` your shell will run when another one comes first on `PATH`. It refuses to replace a full ax at the same path unless you pass `--force`:
 
 ```bash
-# macOS / Linux / WSL2
-curl -fsSL https://getax.wenneker.io/install.sh | sh
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --force
 ```
 
-4. New terminal → `ax version` should match [latest.txt](https://getax.wenneker.io/releases/latest.txt).
+3. Remove the other copies that `which -a ax` or `Get-Command ax -All` lists, or put the headless directory first on `PATH`.
+4. Open a new terminal. `ax version` ends in `(headless)`.
+5. Run `ax install` again so your agents start the new program.
 
-### Fix: pin a version
-
-When GitHub API is rate-limited or you need a specific tag:
-
-```powershell
-# Windows
-$env:AX_VERSION = 'v2.0.14'
-irm https://getax.wenneker.io/install.ps1 | iex
-```
-
-```bash
-# macOS / Linux / WSL2
-AX_VERSION=v2.0.14 curl -fsSL https://getax.wenneker.io/install.sh | sh
-```
-
-### Fix: upgrade in place (`ax upgrade`)
-
-Full ax only. On **ax 2.0.0+** (non-interactive, no prompts):
-
-```bash
-ax upgrade              # latest installable release
-ax upgrade --check      # compare only
-ax upgrade v2.0.14      # pin
-```
-
-If `ax upgrade` refuses to downgrade, you are already on a newer build than the resolver found — run `ax version` and compare with [latest.txt](https://getax.wenneker.io/releases/latest.txt).
-
-Legacy **0.1.x** from `cargo install` may hang on prompts — use the install scripts above instead of old `ax upgrade`.
-
-### Developers: keep `cargo install` binary
-
-`install.ps1` copies the downloaded release to `~/.cargo/bin/ax.exe` so all local copies match. To **avoid overwriting** a dev build from `cargo install --path crates/ax-cli`:
-
-```powershell
-$env:AX_KEEP_CARGO_BIN = '1'
-irm https://getax.wenneker.io/install.ps1 | iex
-```
-
-Use `.\scripts\release-local.ps1` (build + copy-sync) or `.\scripts\reinstall-cli.ps1` (copy-sync only) for ax repo development — these avoid a second `cargo install` that often hits **Access is denied** when Cursor MCP respawns `ax.exe`. Use `install.ps1` for the released binary under `%LOCALAPPDATA%\ax`.
+Project data in each project's `.ax/` directory and user data in `~/.ax/` stay as they are. For the visual interface, install [`ax-admin`](/guides/remote-admin/#install); see [Headless ax and ax-admin](/guides/phase-out/) for what replaces each Command Center page.
 
 ### Still stuck?
 
 1. Check [latest.txt](https://getax.wenneker.io/releases/latest.txt) and [GitHub Releases](https://github.com/GaryWenneker/ax/releases/latest).
-2. Pin with `AX_VERSION` (see above).
-3. From source: `cargo install --git https://github.com/GaryWenneker/ax ax-cli --force`
-4. Report version + `Get-Command ax -All` (Windows) or `which -a ax` (Unix) when opening an issue.
+2. Install a specific release with `--version` (see above).
+3. Report `ax version` and the output of `which -a ax` (Unix) or `Get-Command ax -All` (Windows) when opening an issue.
 
 ## Reinstall the CLI
 
 ```bash
-# Linux, headless ax
+# Linux, macOS, WSL2: headless ax
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
-
-# macOS / Linux, full ax
-curl -fsSL https://getax.wenneker.io/install.sh | sh
-
-# Windows, full ax
-irm https://getax.wenneker.io/install.ps1 | iex
-
-# npm, full ax
-npm i -g @garywenneker/ax@latest
 ```
 
-`install-slim.sh` refuses to replace a full ax at the same path unless you pass `--force`. Reinstall `ax-admin` with its own installer; see [ax-admin](/guides/remote-admin/#install).
+```powershell
+# Windows: headless ax
+irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+Reinstall `ax-admin` with its own installer; see [ax-admin](/guides/remote-admin/#install).
 
 ## Sharing one checkout between Windows and WSL
 

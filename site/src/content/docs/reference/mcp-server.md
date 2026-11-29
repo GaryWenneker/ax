@@ -477,7 +477,7 @@ To watch what each tool receives, how preflight enrichment builds the inject blo
 5. Score the session with `ax mcp audit`: correlation, enrichment, tool mix and findings, saved to `.ax/audit/latest.json`. Install `ax savings hook install` for `session=` tags.
 6. In Cursor, optionally also use **View → Output → ax / MCP Logs**.
 
-The full ax, which is being phased out, also has a live Logging page and a Quality slide-out in its Command Center; see [MCP Logging & Quality](/guides/mcp-quality/).
+The full ax, which is no longer released, also has a live Logging page and a Quality slide-out in its Command Center; see [MCP Logging & Quality](/guides/mcp-quality/).
 
 MCP lines are prefixed with `[ax-mcp]`. From **ax 8.4.4**, matching CLI graph/policy/memory commands write the same `inbound tool=` / `outbound tool=` bodies with an `[ax]` brand into the same daily file, so Logging is not MCP-only. Lines never append debug text to `content.text` or `structuredContent`. When a Cursor session id is known, lines also include `session=<uuid>` so `ax mcp audit --session <uuid>` can filter the verbose log.
 
