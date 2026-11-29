@@ -61,10 +61,11 @@ fn find(root: &Path, id: &str, kind: Option<&str>) -> Result<PendingItem, String
 }
 
 async fn queue(store: &PolicyStore, text: String) -> Result<Value, String> {
-    let pending = ax_policy::list_pending(store.project_root())
+    let root = store.project_root();
+    let report = ax_policy::list_pending_report(root)
         .map_err(|_| "The review queue could not be read".to_string())?;
-    let mut items = Vec::with_capacity(pending.len());
-    for item in &pending {
+    let mut items = Vec::with_capacity(report.items.len());
+    for item in &report.items {
         let mut value = details(store, item).await?;
         if let Some(object) = value.as_object_mut() {
             // The texts are for `show`: a queue can be long.
@@ -73,12 +74,20 @@ async fn queue(store: &PolicyStore, text: String) -> Result<Value, String> {
         }
         items.push(value);
     }
+    // A staged file that is not a valid rule or skill cannot be decided on,
+    // but it must not be invisible either. Its path stays on the server.
+    let folder = root.display().to_string();
+    let invalid: Vec<Value> = report
+        .invalid
+        .iter()
+        .map(|bad| json!({ "kind": bad.kind, "id": bad.id, "error": bad.error.replace(&folder, "<project>") }))
+        .collect();
     let text = if text.is_empty() {
         format!("{} items wait for review", items.len())
     } else {
         text
     };
-    Ok(json!({ "text": text, "items": items }))
+    Ok(json!({ "text": text, "items": items, "invalid": invalid }))
 }
 
 /// Runs `ax_policy_review` for the project at `root`. `pool` is the project

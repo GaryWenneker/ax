@@ -920,7 +920,15 @@ async fn policy_review_call(
     for row in audit {
         let mut details = row.details;
         details["project"] = json!(project.id);
-        admin_audit(principal, None, "policy_review", &row.id, row.event, details).await;
+        admin_audit(
+            principal,
+            None,
+            "policy_review",
+            &row.id,
+            row.event,
+            details,
+        )
+        .await;
     }
     let result = match result {
         Ok(mut value) => {

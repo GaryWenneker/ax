@@ -4241,6 +4241,39 @@ async fn received_rules_are_reviewed_by_the_admin_grant_on_the_text_that_was_sho
         );
     }
     assert!(!body.to_string().contains(&here), "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["invalid"],
+        json!([]),
+        "{body}"
+    );
+
+    // A staged file that is not a valid rule is not hidden: it is listed as unreadable.
+    let broken = ax_policy::ensure_pending_dirs(&root)
+        .unwrap()
+        .join("rules/broken-rule.mdc");
+    std::fs::write(&broken, "---\nid: broken-rule\nlevel: NOPE\n---\nBody.\n").unwrap();
+    let body = ask(json!({})).await;
+    let invalid = body["result"]["structuredContent"]["invalid"].clone();
+    assert_eq!(invalid.as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(
+        (invalid[0]["kind"].clone(), invalid[0]["id"].clone()),
+        (json!("rule"), json!("broken-rule")),
+        "{body}"
+    );
+    assert!(
+        invalid[0]["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "{body}"
+    );
+    assert!(
+        invalid[0].get("path").is_none() && !body.to_string().contains(&here),
+        "{body}"
+    );
+    assert_eq!(
+        items(&body).as_array().map(Vec::len),
+        Some(1),
+        "the valid item is still listed"
+    );
+    std::fs::remove_file(&broken).unwrap();
 
     // One item: the received text, and nothing active yet.
     let body = ask(json!({"action":"show","id":"launch-rule"})).await;
