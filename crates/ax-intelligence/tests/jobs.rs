@@ -647,7 +647,7 @@ async fn i10_two_runners_never_run_a_job_twice() {
     for runner in runners {
         runner.await.unwrap();
     }
-    let runs = runs.lock().unwrap();
+    let runs = runs.lock().unwrap().clone();
     assert_eq!(runs.len(), 200, "one job per minute");
     assert!(
         runs.values().all(|count| *count == 1),
