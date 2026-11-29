@@ -8,7 +8,7 @@ banner:
 
 Ax can run independently of an IDE. A **primary** maintains an enrolled Ax project; one or more **replicas** contribute their existing knowledge and receive the combined cluster state. Native records remain intact, and received policy stays in review. The optional LAN notification channel makes synchronization responsive, while HTTPS polling catches missed notifications.
 
-> **Availability:** Standalone server mode is available in the current `main` source. [Build the CLI from main](/getting-started/installation/#build-ax-yourself) until downloadable releases include it. CLI `sync` stages a mirror; Settings pairing and CLI `apply` apply the received graph, indexed source, logs, conversation history and memories. Policies require separate review.
+> **Availability:** `ax server` is part of headless ax and of the full ax. On a headless server, set a node up from [`ax-admin`](/guides/remote-admin/#this-node) or with the commands below; the Settings pages named on this page belong to the Command Center of the full ax. Standalone server mode is available in the current `main` source. [Build the CLI from main](/getting-started/installation/#build-ax-yourself) until downloadable releases include it. CLI `sync` stages a mirror; Settings pairing and CLI `apply` apply the received graph, indexed source, logs, conversation history and memories. Policies require separate review.
 
 ## Choose your setup
 

@@ -1,13 +1,13 @@
 //! Detailed help text and clap color styles.
 
-use clap::builder::styling::{AnsiColor, Effects, Styles};
+use clap::builder::styling::{AnsiColor, Effects, Style, Styles};
 
 pub fn styles() -> Styles {
     Styles::styled()
-        .header(AnsiColor::Green.on_default().effects(Effects::BOLD))
-        .usage(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
-        .literal(AnsiColor::Cyan.on_default())
-        .placeholder(AnsiColor::Cyan.on_default())
+        .header(Style::new().effects(Effects::BOLD))
+        .usage(Style::new().effects(Effects::BOLD))
+        .literal(AnsiColor::BrightGreen.on_default())
+        .placeholder(AnsiColor::Green.on_default())
         .valid(AnsiColor::Green.on_default())
         .invalid(AnsiColor::Red.on_default().effects(Effects::BOLD))
         .error(AnsiColor::Red.on_default().effects(Effects::BOLD))
@@ -18,7 +18,8 @@ pub const ROOT_LONG: &str = "Structured context for AI agents — entirely on yo
 Graph it. Remember it. Ship it. Knowledge graph (.ax/), memory vault, team policy
 (.ax/policy/), and Command Center — one Rust binary, CLI + MCP.
 
-Run `ax` with no arguments to install into detected agents (Cursor, Claude Code, etc.).";
+Run `ax install` to connect ax to your agents (Cursor, Claude Code, etc.), then `ax init`
+inside a project. `ax` with no arguments shows where to start.";
 
 pub const ROOT_AFTER: &str = "Examples:
   ax init                  Initialize and index the current project
@@ -30,7 +31,8 @@ Environment:
   AX_FORCE_COLOR=1   Force colors (overrides NO_COLOR from Cursor/CI shells)
   AX_UNICODE=1       Force Unicode glyphs (spinners, checkmarks) on Windows
   AX_ASCII=1         Force ASCII glyphs everywhere
-  NO_COLOR           Disable ANSI colors (also respected by owo-colors)
+  NO_COLOR           Disable ANSI colors
+  AX_NO_BANNER=1     Hide the logo in help, install and version output
 
 Docs: https://getax.wenneker.io/";
 
@@ -44,8 +46,7 @@ Does not index a project — run `ax init` inside a repo after install.
 Examples:
   ax install               Run the interactive installer
   ax install --yes         Non-interactive (detected agents)
-  ax install --yes --all   Configure every supported agent
-  ax                       Same as `ax install` (default when no subcommand)";
+  ax install --yes --all   Configure every supported agent";
 
 pub const UNINSTALL_LONG: &str = "Remove ax entries from agent MCP configuration files.
 

@@ -377,6 +377,36 @@ pub struct RestoredItem {
 
 /// Write one removed bundled rule or skill back and record `restored`.
 pub fn restore_removed_item(project_root: &Path, id: &str) -> std::io::Result<RestoredItem> {
+    if let Some(restored) = restore_project_template(project_root, id)? {
+        return Ok(restored);
+    }
+    let (wanted_kind, bare_id) = match id.split_once(':') {
+        Some((kind @ ("rule" | "skill"), rest)) => (Some(kind), rest),
+        _ => (None, id),
+    };
+    restore_global_rule(id, wanted_kind, bare_id)
+}
+
+/// As [`restore_removed_item`], but only for the project at `project_root`:
+/// a rule of the machine's global policy is never written. For callers that
+/// act for one project only, such as the remote server.
+pub fn restore_removed_project_item(
+    project_root: &Path,
+    id: &str,
+) -> std::io::Result<RestoredItem> {
+    restore_project_template(project_root, id)?.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no bundled rule or skill of this project matches '{id}'"),
+        )
+    })
+}
+
+/// The project half of a restore. `None` when no bundled template matches.
+fn restore_project_template(
+    project_root: &Path,
+    id: &str,
+) -> std::io::Result<Option<RestoredItem>> {
     let ax_dir = project_root.join(".ax");
     let policy = shareable_policy_root(&ax_dir);
     let (wanted_kind, bare_id) = match id.split_once(':') {
@@ -418,14 +448,23 @@ pub fn restore_removed_item(project_root: &Path, id: &str) -> std::io::Result<Re
             kind,
             template.rel,
         )?;
-        return Ok(RestoredItem {
+        return Ok(Some(RestoredItem {
             ok: true,
             id: template.rel.to_string(),
             kind: kind.to_string(),
             action: "restored".into(),
             path: dest.display().to_string(),
-        });
+        }));
     }
+    Ok(None)
+}
+
+/// The machine half of a restore: a bundled rule of the global policy.
+fn restore_global_rule(
+    id: &str,
+    wanted_kind: Option<&str>,
+    bare_id: &str,
+) -> std::io::Result<RestoredItem> {
     if let Some(home) = crate::paths::home_dir() {
         let rules = home.join(".ax").join("global_policy").join("rules");
         if let Some(template) = GLOBAL_RULE_TEMPLATES.iter().find(|template| {
@@ -1223,6 +1262,33 @@ mod tests {
         assert_eq!(restored.kind, "rule");
         assert!(rule.is_file());
         assert!(restore_removed_item(dir.path(), "SKILL").is_err());
+    }
+
+    #[test]
+    fn a_project_restore_writes_a_project_item_and_never_a_global_rule() {
+        let dir = tempdir().unwrap();
+        let ax = dir.path().join(".ax");
+        seed_default_policy(&ax).unwrap();
+        let rule = dir.path().join(".agents/rules/utf8-no-bom.mdc");
+        std::fs::remove_file(&rule).unwrap();
+        let restored = restore_removed_project_item(dir.path(), "rules/utf8-no-bom.mdc").unwrap();
+        assert_eq!(restored.kind, "rule");
+        assert!(rule.is_file());
+        // A rule of the machine's global policy is not this project's to restore.
+        for id in [
+            GLOBAL_RULE_TEMPLATES[0].rel,
+            global_rule_id(GLOBAL_RULE_TEMPLATES[0].rel),
+        ] {
+            if TEMPLATES
+                .iter()
+                .any(|t| t.rel == id || template_id(t.rel).1 == id)
+            {
+                continue;
+            }
+            let err = restore_removed_project_item(dir.path(), id).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{id}: {err}");
+        }
+        assert!(restore_removed_project_item(dir.path(), "no-such-item").is_err());
     }
 
     #[test]

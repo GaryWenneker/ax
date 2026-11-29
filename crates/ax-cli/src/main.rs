@@ -2,28 +2,35 @@
 
 const _AX_SHIP_MARKER: &str = "ax-ship-marker-v1";
 
+/// What `ax version` adds after the number. Installers and the build rules
+/// read `(headless)` to tell this build from the full ax.
+#[cfg(not(feature = "web"))]
+const BUILD_SUFFIX: &str = " (headless)";
+#[cfg(feature = "web")]
+const BUILD_SUFFIX: &str = "";
+
 mod commands;
 mod help_text;
 mod installer;
-#[cfg(feature = "web")]
-use ax_web::server_config;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
+use ax_replication_setup::server_config;
+#[cfg(feature = "replication")]
 mod server_apply;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_cli;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_data;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_exchange;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_http;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_replica;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_snapshot;
-#[cfg(feature = "web")]
-use ax_web::server_discovery;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
+use ax_replication_setup::server_discovery;
+#[cfg(feature = "replication")]
 mod server_push;
 #[cfg(test)]
 mod test_env;
@@ -758,7 +765,7 @@ enum Commands {
         action: PluginsAction,
     },
     /// Configure and inspect a standalone Ax node
-    #[cfg(feature = "web")]
+    #[cfg(feature = "replication")]
     Server {
         #[command(subcommand)]
         action: ServerAction,
@@ -871,7 +878,7 @@ enum DocsCatalogAction {
     },
 }
 
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 #[derive(Subcommand)]
 enum ServerAction {
     /// Create a standalone node configuration (will never overwrite)
@@ -1033,9 +1040,15 @@ enum BudgetAction {
     },
     /// Store budget fields in ~/.ax/config.json (or the project's ax.json with --project)
     Set {
-        #[arg(long, help = "Write to this project's ax.json instead of ~/.ax/config.json")]
+        #[arg(
+            long,
+            help = "Write to this project's ax.json instead of ~/.ax/config.json"
+        )]
         project: bool,
-        #[arg(long, help = "true | false: check spend against the budget (saving switches it on)")]
+        #[arg(
+            long,
+            help = "true | false: check spend against the budget (saving switches it on)"
+        )]
         enabled: Option<bool>,
         #[arg(long)]
         monthly: Option<f64>,
@@ -1895,6 +1908,12 @@ enum PolicyCommands {
         #[arg(long)]
         json: bool,
     },
+    /// List agent definitions (policy, next to rules and skills)
+    Agents {
+        path: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show one skill body
     Skill { name: String, path: Option<String> },
     /// Audit one rule and store the report. The rule stays enabled.
@@ -1983,15 +2002,15 @@ enum PolicyCommands {
         #[command(subcommand)]
         action: PolicyShareCommands,
     },
-    /// Enable a rule or skill (matcher/preflight include it)
+    /// Enable a rule, skill or agent (matcher/preflight include a rule or skill; an agent is written to the IDE folder)
     Enable {
-        /// Rule id or skill name
+        /// Rule id, skill name or agent name (`agent:<name>` when a rule or skill shares it)
         id: String,
         path: Option<String>,
     },
-    /// Disable a rule or skill (kept on disk/DB, skipped by matcher)
+    /// Disable a rule, skill or agent (kept on disk/DB; a rule or skill is skipped by the matcher, an agent's IDE file is removed)
     Disable {
-        /// Rule id or skill name
+        /// Rule id, skill name or agent name (`agent:<name>` when a rule or skill shares it)
         id: String,
         path: Option<String>,
     },
@@ -2360,20 +2379,16 @@ async fn async_main() {
     let cmd_name = cli_command_name(&cli.command);
     let should_check_update = should_notify_update(&cli.command);
     let started = std::time::Instant::now();
+    let busy_notice = spawn_busy_notice(&cli.command);
     let result = match cli.command {
-        None | Some(Commands::Install { .. }) => {
-            let (yes, all, targets, mode, path) = match &cli.command {
-                Some(Commands::Install {
-                    yes,
-                    all,
-                    target,
-                    mode,
-                    path,
-                }) => (*yes, *all, target.clone(), *mode, path.clone()),
-                _ => (false, false, Vec::new(), None, None),
-            };
-            commands::install::run(yes, all, targets, mode, path)
-        }
+        None => commands::welcome::run(),
+        Some(Commands::Install {
+            yes,
+            all,
+            target,
+            mode,
+            path,
+        }) => commands::install::run(yes, all, target, mode, path),
         Some(Commands::Uninstall) => commands::uninstall::run(),
         Some(Commands::Init {
             path,
@@ -2852,6 +2867,7 @@ async fn async_main() {
             } => commands::policy::run_dedup(path, dry_run, json).await,
             PolicyCommands::Rules { path, json } => commands::policy::run_rules(path, json).await,
             PolicyCommands::Skills { path, json } => commands::policy::run_skills(path, json).await,
+            PolicyCommands::Agents { path, json } => commands::policy::run_agents(path, json).await,
             PolicyCommands::Skill { name, path } => commands::policy::run_skill(path, name).await,
             PolicyCommands::Quality {
                 id,
@@ -3052,7 +3068,10 @@ async fn async_main() {
             dest,
         }) => commands::upgrade::run_upgrade_apply(parent_pid, staging, dest),
         Some(Commands::Version) => {
-            println!("{} {}", ui::accent("ax"), env!("CARGO_PKG_VERSION"));
+            let version = format!("{}{}", env!("CARGO_PKG_VERSION"), BUILD_SUFFIX);
+            if !ui::print_banner(&version) {
+                println!("{} {version}", ui::accent("ax"));
+            }
             Ok(())
         }
         Some(Commands::Upgrade {
@@ -3197,7 +3216,7 @@ async fn async_main() {
                 commands::plugins_cmd::run_trust(path, names, true)
             }
         },
-        #[cfg(feature = "web")]
+        #[cfg(feature = "replication")]
         Some(Commands::Server { action }) => match action {
             ServerAction::Init {
                 config,
@@ -3317,6 +3336,10 @@ async fn async_main() {
         Some(Commands::Serve { .. }) => Err("use ax serve --mcp".to_string()),
     };
 
+    if let Some(notice) = busy_notice {
+        notice.abort();
+    }
+
     if result.is_ok() && should_check_update {
         version_check::maybe_notify_update().await;
     }
@@ -3362,19 +3385,89 @@ async fn async_main() {
     }
 
     if let Err(e) = result {
-        eprintln!("{}", ui::err_line(e));
+        let root = commands::resolve_project_root(None);
+        let holder =
+            ax_utils::file_lock::live_lock_holder(&ax_context::directory::get_ax_dir(&root));
+        eprintln!("{}", ui::err_line(explain_busy_error(&e, holder)));
         std::process::exit(1);
     }
 }
 
-/// Start configured knowledge replication for a project. Replication lives in
-/// ax-web, so headless builds without the `web` feature skip it.
+/// How long a command may run silently before a person is told that another
+/// ax process holds the index.
+const BUSY_NOTICE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Tell a person at the terminal when this command is still running while
+/// another ax process updates the index. Hooks, servers and `--quiet` runs
+/// stay silent, and so does any run whose stderr is not a terminal.
+fn spawn_busy_notice(cmd: &Option<Commands>) -> Option<tokio::task::JoinHandle<()>> {
+    use std::io::IsTerminal;
+    if !wants_busy_notice(cmd) || !std::io::stderr().is_terminal() {
+        return None;
+    }
+    let ax_dir = ax_context::directory::get_ax_dir(&commands::resolve_project_root(None));
+    Some(tokio::spawn(async move {
+        tokio::time::sleep(BUSY_NOTICE_AFTER).await;
+        let me = std::process::id();
+        if let Some(pid) = ax_utils::file_lock::live_lock_holder(&ax_dir).filter(|p| *p != me) {
+            eprintln!("{}", ui::dim(busy_notice_text(pid)));
+        }
+    }))
+}
+
+fn wants_busy_notice(cmd: &Option<Commands>) -> bool {
+    cmd.is_some()
+        && !is_hidden_helper(cmd)
+        && !matches!(
+            cmd,
+            Some(Commands::Serve { .. })
+                | Some(Commands::Web { .. })
+                | Some(Commands::Desktop { .. })
+                | Some(Commands::Daemon { .. })
+                | Some(Commands::Unlock { .. })
+                | Some(Commands::Version)
+                | Some(Commands::Install { .. })
+                | Some(Commands::Uninstall)
+                | Some(Commands::Upgrade { .. })
+                | Some(Commands::Index { quiet: true, .. })
+                | Some(Commands::Sync { quiet: true, .. })
+                | Some(Commands::Watch { .. })
+        )
+}
+
+fn busy_notice_text(pid: u32) -> String {
+    format!(
+        "Another ax process (PID {pid}) is updating the index; this command may wait for it. Ctrl-C stops waiting."
+    )
+}
+
+/// A SQLite "database is locked" error says nothing a person can act on. Name
+/// the process that holds the index instead; any other error passes through.
+fn explain_busy_error(error: &str, holder: Option<u32>) -> String {
+    if !(error.contains("database is locked") || error.contains("SQLITE_BUSY")) {
+        return error.to_string();
+    }
+    match holder.filter(|pid| *pid != std::process::id()) {
+        Some(pid) => format!(
+            "The index is busy: another ax process (PID {pid}) is writing to it. Try again when it finishes, or run `ax daemon restart` if it is stuck."
+        ),
+        None => "The index is busy: another process is writing to it. Try again in a moment, or run `ax daemon restart` if this keeps happening.".to_string(),
+    }
+}
+
+/// Start configured knowledge replication for a project. The full build also
+/// brings the Command Center's remote host back; a build without the
+/// `replication` feature skips it.
 async fn start_replication(root: &std::path::Path) {
     #[cfg(feature = "web")]
-    if let Err(error) = ax_web::replication_setup::auto_start(root).await {
+    let started = ax_web::replication_setup::auto_start(root).await;
+    #[cfg(all(feature = "replication", not(feature = "web")))]
+    let started = ax_replication_setup::setup::auto_start(root).await;
+    #[cfg(feature = "replication")]
+    if let Err(error) = started {
         tracing::warn!("replication automatic startup failed: {error}");
     }
-    #[cfg(not(feature = "web"))]
+    #[cfg(not(feature = "replication"))]
     let _ = root;
 }
 
@@ -3382,7 +3475,9 @@ async fn start_replication(root: &std::path::Path) {
 /// current project. Hidden hook and helper commands run on every agent tool
 /// call and stay side-effect free; uninstall and uninit remove those files.
 fn should_refresh_ide_files(cmd: &Option<Commands>) -> bool {
-    !is_hidden_helper(cmd)
+    // Bare `ax` only prints the welcome screen.
+    cmd.is_some()
+        && !is_hidden_helper(cmd)
         && !matches!(
             cmd,
             Some(Commands::Version) | Some(Commands::Uninstall) | Some(Commands::Uninit { .. })
@@ -3415,7 +3510,7 @@ fn is_hidden_helper(cmd: &Option<Commands>) -> bool {
 /// match is exhaustive, so every new command must decide here.
 fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
     match cmd {
-        None => Some("install".into()),
+        None => Some("welcome".into()),
         Some(Commands::Install { .. }) => Some("install".into()),
         Some(Commands::Uninstall) => Some("uninstall".into()),
         Some(Commands::Init { .. }) => Some("init".into()),
@@ -3492,7 +3587,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Bootstrap { .. }) => Some("bootstrap".into()),
         Some(Commands::DocsCatalog { .. }) => Some("docs-catalog".into()),
         Some(Commands::Plugins { .. }) => Some("plugins".into()),
-        #[cfg(feature = "web")]
+        #[cfg(feature = "replication")]
         Some(Commands::Server { .. }) => Some("server".into()),
         Some(Commands::Global { .. }) => Some("global".into()),
         Some(Commands::Mcp { .. }) => Some("mcp".into()),
@@ -3830,5 +3925,73 @@ mod neural_request_tests {
         let models = models["models"].as_array().unwrap();
         assert_eq!(models.len(), 2);
         assert!(models.iter().all(|model| model["promoted"] == false));
+    }
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use super::{explain_busy_error, wants_busy_notice, Cli};
+    use clap::Parser;
+
+    /// Parse on a roomy stack, like `ax` itself does: the command enum is large.
+    fn with_command<T: Send + 'static>(
+        argv: &'static [&'static str],
+        check: impl FnOnce(&Option<super::Commands>) -> T + Send + 'static,
+    ) -> T {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || check(&Cli::try_parse_from(argv).unwrap().command))
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn locked_database_error_names_the_holder() {
+        let raw =
+            "database error: (code: 5) database is locked: INSERT OR IGNORE INTO schema_versions";
+        let text = explain_busy_error(raw, Some(u32::MAX));
+        assert!(text.contains(&format!("PID {}", u32::MAX)), "{text}");
+        assert!(!text.contains("INSERT"), "{text}");
+        let unknown = explain_busy_error(raw, None);
+        assert!(unknown.starts_with("The index is busy"), "{unknown}");
+    }
+
+    #[test]
+    fn own_pid_is_not_reported_as_the_holder() {
+        let text = explain_busy_error("database is locked", Some(std::process::id()));
+        assert!(!text.contains("PID"), "{text}");
+    }
+
+    #[test]
+    fn other_errors_pass_through_unchanged() {
+        assert_eq!(
+            explain_busy_error("project not initialized - run ax init", Some(1)),
+            "project not initialized - run ax init"
+        );
+    }
+
+    #[test]
+    fn quiet_and_helper_commands_get_no_busy_notice() {
+        assert!(with_command(&["ax", "status"], wants_busy_notice));
+        assert!(with_command(&["ax", "sync"], wants_busy_notice));
+        assert!(!with_command(&["ax", "sync", "--quiet"], wants_busy_notice));
+        assert!(!with_command(
+            &["ax", "turn-hook", "end"],
+            wants_busy_notice
+        ));
+        assert!(!with_command(&["ax"], wants_busy_notice));
+    }
+
+    #[test]
+    fn bare_ax_is_the_welcome_screen_and_refreshes_nothing() {
+        let (name, refreshes) = with_command(&["ax"], |cmd| {
+            (
+                super::cli_command_name(cmd),
+                super::should_refresh_ide_files(cmd),
+            )
+        });
+        assert_eq!(name.as_deref(), Some("welcome"));
+        assert!(!refreshes);
     }
 }

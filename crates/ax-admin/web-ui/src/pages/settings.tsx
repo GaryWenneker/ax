@@ -20,6 +20,7 @@ import { AccessPanel, accessSections, type AccessSection } from './settingsAcces
 import { API_KEYS_SECTION, ApiKeysPanel } from './settingsApiKeys';
 import { KNOWLEDGE_SECTION, KnowledgePanel } from './settingsKnowledge';
 import { PLUGINS_SECTION, PluginsPanel } from './settingsPlugins';
+import { SIGN_INS_SECTION, SignInsPanel } from './settingsSignIns';
 import { parseNeural, type NeuralFacts } from '../neuralModel';
 import '../styles/pages/settings.css';
 
@@ -35,13 +36,11 @@ type Load =
   | { state: 'error'; message: string }
   | { state: 'ready'; data: SettingsData };
 
-/** Settings that stay on the machine itself, so nobody looks for them here. */
+/** What is done on the machine itself, with the command line of Ax there. */
 const LOCAL_ONLY: readonly { icon: string; label: string; why: string }[] = [
-  { icon: 'device-desktop', label: 'IDE installers, trusting a plugin, and the vault mount', why: 'They install, run or mount things on that machine.' },
-  { icon: 'broadcast', label: 'Sharing the Command Center on the local network', why: 'It belongs to the Command Center process, which this server does not run.' },
-  { icon: 'export', label: 'Publishing knowledge to a wiki, and moving the rules folder', why: 'They send data outward or move a folder on that machine.' },
-  { icon: 'shield', label: 'Passkeys and member passwords', why: 'They protect the Command Center login.' },
-  { icon: 'broadcast', label: 'Sharing, policy sharing and policy sync', why: 'They start and stop services on that machine.' },
+  { icon: 'device-desktop', label: 'IDE installers and the vault mount', why: 'They install or mount things on that machine: ax install.' },
+  { icon: 'export', label: 'Moving the rules folder', why: 'It moves a folder on that machine.' },
+  { icon: 'broadcast', label: 'Policy sharing', why: 'It starts and stops a service on that machine: ax policy share.' },
   { icon: 'remote', label: 'Starting and stopping this server', why: 'Stopping it from here would cut this connection.' },
 ];
 
@@ -210,7 +209,7 @@ function StatusPanel({ data, connection, neural }: { data: SettingsData; connect
         </>
       )}
       <h3 className="stg-sub">Managed on the machine itself</h3>
-      <p className="stg-panel-about">These stay in the Command Center (<code>ax web</code>) on the machine that runs Ax.</p>
+      <p className="stg-panel-about">These are done with the <code>ax</code> command on the machine that runs Ax.</p>
       <ul className="stg-local">
         {LOCAL_ONLY.map((item) => (
           <li key={item.label}>
@@ -305,6 +304,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const hasReplication = tools.some((tool) => tool.name === 'ax_replication');
   const hasKnowledge = tools.some((tool) => tool.name === 'ax_knowledge_export');
   const hasPlugins = tools.some((tool) => tool.name === 'ax_plugins');
+  const hasSignIns = tools.some((tool) => tool.name === 'ax_sign_ins');
   const hasNeural = tools.some((tool) => tool.name === 'ax_neural_status');
   const [neural, setNeural] = useState<NeuralFacts | null>(null);
   const connection = useActiveConnection();
@@ -506,6 +506,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const accessItems: { id: string; label: string; icon: string }[] = [
     ...accessSections(access),
     ...(hasKeys ? [{ id: API_KEYS_SECTION, label: 'API keys', icon: 'lock' }] : []),
+    ...(hasSignIns ? [{ id: SIGN_INS_SECTION, label: 'Sign-ins', icon: 'sign-in' }] : []),
   ];
   const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
@@ -579,6 +580,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <PluginsPanel />
           ) : shownSection === API_KEYS_SECTION ? (
             <ApiKeysPanel />
+          ) : shownSection === SIGN_INS_SECTION ? (
+            <SignInsPanel />
           ) : accessSection && access ? (
             <AccessPanel key={accessSection} section={accessSection} info={access} localNode={hasReplication} />
           ) : shownSection === CONNECT ? (

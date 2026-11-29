@@ -232,6 +232,12 @@ fn same_file(_file: &File, path: &Path) -> bool {
     path.exists()
 }
 
+/// PID of the live process that stamped `.ax/ax.lock`, if any. The stamp is
+/// cleared on release, so `Some` means an index or sync is running right now.
+pub fn live_lock_holder(ax_dir: &Path) -> Option<u32> {
+    read_lock_pid(&ax_dir.join("ax.lock")).filter(|pid| is_pid_alive(*pid))
+}
+
 fn read_lock_pid(path: &Path) -> Option<u32> {
     let raw = std::fs::read_to_string(path).ok()?;
     raw.trim().parse().ok()

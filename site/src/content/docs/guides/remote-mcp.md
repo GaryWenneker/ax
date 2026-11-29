@@ -105,7 +105,7 @@ The `oauth` block is required. A server that only hands out API keys names the b
 }
 ```
 
-With `"built_in": true`, `issuer` must be `<public_url>/oauth` and `jwks_uri` must be `<public_url>/oauth/jwks`. `subjects` may not be empty. Browser sign-ins at the built-in authorization server are approved in the Command Center of the full ax. A headless Ax has no place to approve them, so with this configuration only the API keys get in. The `-server` container image writes a configuration of this shape.
+With `"built_in": true`, `issuer` must be `<public_url>/oauth` and `jwks_uri` must be `<public_url>/oauth/jwks`. `subjects` may not be empty. Browser sign-ins at the built-in authorization server are approved by a connection with the admin grant: in `ax-admin` under [Settings → Sign-ins](/guides/remote-admin/#sign-ins), or with the `ax_sign_ins` tool. The first admin connection is an API key, so a headless Ax needs at least one key with the admin grant before a browser sign-in can be approved. The `-server` container image writes a configuration of this shape.
 
 `sha256` is the SHA-256 of the key in hexadecimal, never the key itself. One command creates a key and adds its hash to the configuration:
 

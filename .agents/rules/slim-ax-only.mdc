@@ -1,0 +1,99 @@
+---
+id: slim-ax-only
+level: CRITICAL
+alwaysApply: true
+tags: ["captured","scope","headless","ax-admin"]
+priority: 1000
+enabled: true
+status: approved
+scope: project
+---
+
+# Position 0: build only on slim ax and its admin
+
+Captured from the owner on 2026-11-29: "nieuwe rule op positie 0 moet altijd gelden en mag niet meer geschreven worden naar de oude ax-versie. momenteel geldt dat dit verboden gebied is tenzij je gaat lezen en bepaalde functionaliteit gaat overnemen. slim ax. en dat is dus de headless versie en de headless admin zijn momenteel nu de onderdelen waar aan gebouwd mag worden."
+
+This rule comes first and always applies. Where another rule asks for work on the old ax, this rule wins.
+
+## Terms
+
+- Slim ax: the headless build of ax (`ax-cli` built with `--no-default-features`, the `slim/` directory, `ax mcp remote serve`) and the crates that build links.
+- Headless admin: `crates/ax-admin`, with its `web-ui`.
+- Old ax: the full distribution's own surface. That is `crates/ax-web` (the Command Center, `ax web`), `crates/ax-desktop-client` (`ax desktop`), and the code in other crates that only compiles with the `web` or `desktop` feature.
+
+## Required
+
+1. New functionality, fixes and refactors go to slim ax or to the headless admin.
+2. Before a write, check that the file belongs to slim ax or the headless admin. A file that is old ax is not written.
+3. A request that names an old ax surface (Command Center, `ax web`, `ax desktop`) is built in the headless admin. Say so before starting.
+4. Taking functionality over from old ax means writing it anew in slim ax or the headless admin. The old code stays as it is.
+
+## Forbidden
+
+1. Creating, editing, moving or deleting files of old ax.
+2. Changing old ax "on the side" to keep it in step with a slim ax change.
+3. Making slim ax or the headless admin depend on `ax-web` or `ax-desktop-client`.
+
+## Exceptions
+
+1. Reading old ax is allowed, to understand it or to take functionality over.
+2. A shared crate that both builds link is slim ax; change it there. When that change breaks the old ax build, stop and ask the owner. Do not fix old ax.
+3. Only the owner lifts this rule, in their own words, for a named piece of work.
+
+## Builds and disk space
+
+Added by the owner on 2026-11-29: "remote niet gebuild moet worden, maar altijd lokaal en ook de lokale versie moet draaien. [...] als er builds gemaakt worden en caches en dergelijke, dat die altijd weggegooid worden, want ik wil dat je zorgt dat de schijfruimte zoveel mogelijk vrij blijft. je moet me altijd vragen of je lokaal mag builden."
+
+### Required
+
+1. Ask the owner before every local build, and wait for a yes. Name what will be built and roughly how much disk space it takes. A yes covers that build only.
+2. Build on this machine. The version that runs for testing is the local build.
+3. After a build, throw away what it left behind: intermediate build output (`deps`, `build`, `incremental`, `.fingerprint`), test and coverage output, logs, and caches the work created. Keep only the binaries that are running or that the owner is about to test.
+4. When a kept binary is replaced by a newer one or is no longer needed, delete it.
+5. Report after the cleanup how much space was freed and what was kept.
+
+### Forbidden
+
+1. Building on a remote machine, in the cloud or in CI to get a binary to run or test.
+2. Running or testing a remotely built or downloaded ax or ax-admin in place of the local build.
+3. Starting a build without the owner's yes, also when another rule says to build right away.
+4. Leaving build output or caches behind "for the next build".
+
+### Exceptions
+
+1. Checks that write no build output (reading code, `cargo metadata`) need no question.
+2. Deleting a binary that a running process uses needs the owner's OK, as does stopping that process.
+
+## Installed and running on this machine
+
+Added by the owner on 2026-11-29: "ik wil dat je de oude ax deïnstalleert en enkel alleen nog maar draait op de slim headless ax en de headless admin." and "enkel de slim ax-versie en de ax remote admin zijn nu de onderdelen waar we in werken."
+
+State since 2026-11-29: the old ax is uninstalled. `~/.local/bin/ax` is the slim ax and `~/.local/bin/ax-admin` is the headless admin, both real binaries built from this checkout. The launch agent `dev.ax.remote-local` runs `ax mcp remote serve` on `127.0.0.1:7081` for the admin. Every hook and MCP configuration calls `~/.local/bin/ax`.
+
+### Required
+
+1. The only ax programs installed and running on this machine are the slim ax and ax-admin.
+2. A new `ax` for this machine is built with `slim/build.sh native` (`--no-default-features --features "minimal-grammars mimalloc replication"`, profile `release-slim`) and placed at `~/.local/bin/ax` as a new file: copy beside it, remove the old one, rename.
+3. Hooks, MCP entries, launch agents and scripts name `~/.local/bin/ax` or `~/.local/bin/ax-admin`, never a path inside a build folder.
+4. Before finishing work that built or installed an ax, check that `ax version` ends in `(headless)`. When it does not, the binary is a full ax: replace it and tell the owner. `ax server --help` works in the slim ax: replication is part of it.
+
+### Forbidden
+
+1. Building, installing or downloading the full ax: `cargo build -p ax-cli` with default features or with `web` or `desktop`, `scripts/reinstall-cli.sh`, `install.sh`, Homebrew, `cargo install`.
+2. Starting `ax web`, `ax desktop`, `ax share` or `ax ship --watch`, also for a test or a gauntlet.
+3. Installing the Command Center extension in an IDE.
+4. `install.sh --uninstall`: it deletes all of `~/.ax`. Remove a binary by hand.
+5. Pointing a shim, hook or configuration back at `target-dev/release/ax`.
+
+### Exceptions
+
+1. Only the owner lifts this, in their own words, for a named piece of work.
+
+### Replication is slim ax
+
+Changed by the owner on 2026-11-29 ("Approve D1–D5", on `docs/specs/headless-replication/SPEC.md`): the node server (`ax server`, the `server_*.rs` modules of `ax-cli`) and `ax-replication-setup` compile with the `replication` feature, which the slim build switches on. They are slim ax. `ax version` ending in `(headless)` replaced `ax server --help` failing as the check for a slim ax (the owner's choice "`ax version` says headless", same day), and `ax server` left the list of commands that may not be started.
+
+## Related
+
+- [[rebuild-headless-and-admin-after-feature]]: rebuild both right after a feature, after the owner's yes
+- [[test-admin-fixed-port]]: the owner's admin always runs on port 58784

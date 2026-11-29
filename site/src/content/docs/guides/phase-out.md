@@ -70,4 +70,4 @@ See [Limits](/guides/remote-admin/#limits) in the `ax-admin` guide for the curre
 
 This documentation is written for headless ax and `ax-admin`: each guide leads with the CLI command or MCP tool and names the `ax-admin` page where there is one.
 
-The pages under **Full ax (not released)** in the sidebar describe what only the full ax has: the Command Center, the desktop client, `ax share`, the Cloudflare tunnel for the Command Center, the Obsidian vault and the standalone server with replicas. They carry a notice at the top and stay available for installations that still run the full ax.
+The pages under **Full ax (not released)** in the sidebar describe what only the full ax has: the Command Center, the desktop client, `ax share`, the Cloudflare tunnel for the Command Center, the Obsidian vault and the Command Center pages for the standalone server with replicas (the server itself, `ax server`, is part of headless ax). They carry a notice at the top and stay available for installations that still run the full ax.

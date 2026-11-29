@@ -16,7 +16,7 @@ Open source, MIT, native Rust. No cloud index and no API keys. The source stays 
 |---|---|
 | **Knowledge graph** | Tree-sitter parsing into a SQLite index of symbols, calls, imports, and routes |
 | **Memory** | Working notes, named long-term memories, and a permanent archive bound to the code graph. [Memory](#memory) |
-| **Policy engine** | IDE-agnostic rules and skills in `.agents/`, matched and injected each turn |
+| **Policy engine** | IDE-agnostic rules and skills in `.agents/`, matched and injected each turn; agent definitions in `.agents/agents/`, written to `.claude/agents/` for Claude Code (`ax policy agents`, MCP `ax_agents`) |
 | **Command Center** | Policy, memory, graph, quality gates, token savings, MCP Logging and Quality, draft PRs |
 | **CLI-only mode** | Same preflight/session/durable/turn engines without MCP, plugins, hooks, or daemons (`ax install --mode cli-only`) |
 
@@ -97,7 +97,7 @@ The site is the product guide. This README follows that map.
 - [Obsidian vault](https://getax.wenneker.io/guides/obsidian-vault/)
 - [Token savings](https://getax.wenneker.io/guides/token-savings/)
 - [Smart Output](https://getax.wenneker.io/guides/smart-output/)
-- [Standalone server and replicas](https://getax.wenneker.io/guides/standalone-ax/)
+- [Standalone server and replicas](https://getax.wenneker.io/guides/standalone-ax/) — `ax server`: a Primary and its Replicas, also in headless ax
 - [Headless ax](https://getax.wenneker.io/guides/headless-ax/) — a smaller CLI + MCP binary for Linux, macOS, Windows, WSL2, sandboxes and containers (`slim/`)
 - [Deployment Center](https://getax.wenneker.io/deploy/) — every way to run ax (Docker, Podman, Kubernetes, Helm, VMs, NAS, Azure, AWS, Google Cloud and more) with its compatibility status, templates in [`deploy/`](deploy/README.md) and a configurator
 - [Remote MCP and OAuth](https://getax.wenneker.io/guides/remote-mcp/)

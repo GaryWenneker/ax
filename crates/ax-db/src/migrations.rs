@@ -4,12 +4,22 @@ use sqlx::{Connection, SqlitePool};
 
 use ax_utils::errors::{AxError, DatabaseError};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 47;
+pub const CURRENT_SCHEMA_VERSION: i32 = 49;
 
 struct Migration {
     version: i32,
     description: &'static str,
     sql: &'static str,
+}
+
+/// Feeds every migration (version, description, SQL) to a hasher, for the
+/// schema fingerprint in `Database::open`.
+pub(crate) fn feed_fingerprint(feed: &mut impl FnMut(&[u8])) {
+    for m in MIGRATIONS {
+        feed(&m.version.to_le_bytes());
+        feed(m.description.as_bytes());
+        feed(m.sql.as_bytes());
+    }
 }
 
 const MIGRATIONS: &[Migration] = &[
@@ -690,6 +700,16 @@ const MIGRATIONS: &[Migration] = &[
         version: 47,
         description: "Index generation: one counter bumped by every write to files",
         sql: include_str!("index_state.sql"),
+    },
+    Migration {
+        version: 48,
+        description: "Agent definitions as the third kind of policy",
+        sql: include_str!("policy_agents.sql"),
+    },
+    Migration {
+        version: 49,
+        description: "Agent definitions: the hash of the policy file as Ax last wrote or read it",
+        sql: include_str!("policy_agents_file_hash.sql"),
     },
 ];
 

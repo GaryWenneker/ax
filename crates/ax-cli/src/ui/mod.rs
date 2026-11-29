@@ -1,13 +1,17 @@
 //! Styled terminal output: glyphs, colors, and progress spinners.
 
+mod banner;
 mod glyphs;
 pub mod install_log;
+mod paint;
 mod progress;
 mod spinner;
 mod style;
 mod terminal;
 mod update_notice;
 
+pub use banner::print_banner;
+pub use paint::Paint;
 pub use progress::{
     finish_progress_bar, format_duration_ms, index_progress_bar, index_progress_callback,
 };

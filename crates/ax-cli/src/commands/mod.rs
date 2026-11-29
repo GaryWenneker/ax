@@ -71,6 +71,7 @@ pub mod unlock;
 pub mod upgrade;
 pub mod validate;
 pub mod web;
+pub mod welcome;
 
 use std::path::{Path, PathBuf};
 

@@ -24,6 +24,8 @@ export interface LogEntry {
   counterfactualExactFiles: number | null;
   /** Set when the row came from another machine. */
   replicaOrigin: string;
+  /** The session (chat) the call belongs to; null when the environment did not record one. */
+  sessionId: string | null;
 }
 
 export interface LogPage {
@@ -55,6 +57,7 @@ export function logPageFrom(structured: unknown): LogPage | null {
         counterfactualTokens: num(r.counterfactualTokens),
         counterfactualExactFiles: num(r.counterfactualExactFiles),
         replicaOrigin: typeof r.replicaOrigin === 'string' ? r.replicaOrigin : '',
+        sessionId: typeof r.sessionId === 'string' && r.sessionId ? r.sessionId : null,
       };
     })
     .filter((e): e is LogEntry => e !== null);

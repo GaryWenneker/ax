@@ -326,3 +326,164 @@ export function readOnlyReason(item: Pick<PolicyItem, 'scope' | 'kind'>): string
     : `the ${item.scope} scope`;
   return `This ${what} is in ${where}. From here only project ${what}s can be changed; change it with ax on the computer it belongs to.`;
 }
+
+// ---------- Agents: the third kind of policy ----------
+
+export type ExportState = 'written' | 'none' | 'conflict';
+
+/** One agent definition as `ax_agents` lists it. */
+export interface AgentItem {
+  name: string;
+  description: string;
+  model: string;
+  /** Tool names, whether the file writes them as one text or as a list. */
+  tools: string[];
+  maxTurns: number | null;
+  enabled: boolean;
+  status: string;
+  scope: string;
+  /** The copy in the IDE folder: written by Ax, absent, or a file Ax may not touch. */
+  exportState: ExportState;
+  exportPath: string;
+  exportReason: string;
+}
+
+/** A file in the IDE folder that no agent in policy is named after. */
+export interface UnmanagedAgent { name: string; path: string }
+
+/** A policy file Ax could not use: its path in the project and why. */
+export interface AgentProblem { path: string; reason: string }
+
+export interface AgentList { agents: AgentItem[]; unmanaged: UnmanagedAgent[]; problems: AgentProblem[] }
+
+/** Tool names from `Read, Grep` or from `["Read", "Grep"]`. */
+export function toolsOf(v: unknown): string[] {
+  if (typeof v === 'string') return list(v);
+  return strings(v).map((s) => s.trim()).filter(Boolean);
+}
+
+const exportStateOf = (v: unknown): ExportState => (v === 'written' || v === 'conflict' ? v : 'none');
+
+export function agentFrom(value: unknown): AgentItem | null {
+  const f = fields(value);
+  const name = str(f.name);
+  if (!name) return null;
+  const exported = fields(f.export);
+  const turns = typeof f.maxTurns === 'number' && Number.isInteger(f.maxTurns) && f.maxTurns > 0 ? f.maxTurns : null;
+  return {
+    name,
+    description: str(f.description),
+    model: str(f.model),
+    tools: toolsOf(f.tools),
+    maxTurns: turns,
+    enabled: f.enabled !== false,
+    status: str(f.status, 'approved'),
+    scope: str(f.scope, 'project'),
+    exportState: exportStateOf(exported.state),
+    exportPath: str(exported.path),
+    exportReason: str(exported.reason),
+  };
+}
+
+/** The answer of `ax_agents` without a name. Malformed rows are left out. */
+export function agentsFrom(structured: unknown): AgentList {
+  const f = fields(structured);
+  const agents = (Array.isArray(f.agents) ? f.agents : []).map(agentFrom).filter((a): a is AgentItem => a !== null);
+  const unmanaged = (Array.isArray(f.unmanaged) ? f.unmanaged : [])
+    .map((v) => { const u = fields(v); return { name: str(u.name), path: str(u.path) }; })
+    .filter((u) => u.name !== '');
+  const problems = (Array.isArray(f.problems) ? f.problems : [])
+    .map((v) => { const p = fields(v); return { path: str(p.path), reason: str(p.reason) }; })
+    .filter((p) => p.path !== '' || p.reason !== '');
+  return { agents, unmanaged, problems };
+}
+
+/** What a change did to the agent's file in the IDE folder, in words, from the server's `export`. */
+export function exportNote(structured: unknown): { conflict: boolean; text: string } {
+  const exported = fields(fields(structured).export);
+  const state = exportStateOf(exported.state);
+  const reason = str(exported.reason);
+  if (state === 'conflict') return { conflict: true, text: reason || 'A file Ax does not manage is in the way in the IDE folder.' };
+  if (state === 'written') return { conflict: false, text: `It is in ${str(exported.path) || 'the IDE folder'}.` };
+  return { conflict: false, text: reason ? `Not in the IDE folder: ${reason}.` : 'It is not in the IDE folder.' };
+}
+
+export type AgentStateFilter = 'all' | 'enabled' | 'disabled';
+
+/** Agents that match the text (name, description, model or a tool) and the state, by name. */
+export function filterAgents(agents: readonly AgentItem[], text: string, state: AgentStateFilter, keep: ReadonlySet<string> = new Set()): AgentItem[] {
+  const needle = text.trim().toLowerCase();
+  return agents
+    .filter((a) => state === 'all' || keep.has(a.name) || (state === 'enabled') === a.enabled)
+    .filter((a) => !needle || [a.name, a.description, a.model, ...a.tools].some((s) => s.toLowerCase().includes(needle)))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export interface AgentCounts { total: number; enabled: number; disabled: number; conflicts: number }
+
+export function countAgents(agents: readonly AgentItem[]): AgentCounts {
+  const enabled = agents.filter((a) => a.enabled).length;
+  return { total: agents.length, enabled, disabled: agents.length - enabled, conflicts: agents.filter((a) => a.exportState === 'conflict').length };
+}
+
+export interface AgentDraft {
+  name: string;
+  description: string;
+  model: string;
+  tools: string;
+  maxTurns: string;
+  enabled: boolean;
+  body: string;
+  /** True when the file writes its tools as a list; saved the same way. */
+  toolsAsList: boolean;
+  /** The list as it came, so an untouched list keeps items that hold a comma. */
+  toolsList: string[];
+  /** Frontmatter keys this form does not show. They are saved back as they came. */
+  extra: Record<string, unknown>;
+}
+
+const AGENT_FORM_KEYS = ['name', 'description', 'model', 'tools', 'maxTurns', 'enabled', 'status', 'scope'];
+
+/** A draft from the frontmatter `ax_policy_manage` get returns, or an empty one. */
+export function agentDraftFrom(frontmatter: unknown, body: string): AgentDraft {
+  const f = fields(frontmatter);
+  const extra: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(f)) if (!AGENT_FORM_KEYS.includes(key)) extra[key] = value;
+  if (typeof f.status === 'string') extra.status = f.status;
+  return {
+    name: str(f.name),
+    description: str(f.description),
+    model: str(f.model),
+    tools: toolsOf(f.tools).join(', '),
+    maxTurns: typeof f.maxTurns === 'number' ? String(f.maxTurns) : '',
+    enabled: f.enabled !== false,
+    body,
+    toolsAsList: Array.isArray(f.tools),
+    toolsList: Array.isArray(f.tools) ? strings(f.tools) : [],
+    extra,
+  };
+}
+
+/** An error message, or null when the draft can be saved. The server checks the same. */
+export function agentDraftProblem(draft: AgentDraft): string | null {
+  const name = draft.name.trim();
+  if (!name) return 'Give the agent a name.';
+  if (name.length > 64 || !/^[a-z0-9-]+$/.test(name)) return 'A name is 1 to 64 characters: a-z, 0-9 and -.';
+  if (!draft.description.trim()) return 'Say when to use this agent: the description is required.';
+  const turns = draft.maxTurns.trim();
+  if (turns && !/^[1-9][0-9]{0,8}$/.test(turns)) return 'Max turns is a positive whole number, or empty.';
+  if (!draft.body.trim()) return 'The instructions cannot be empty.';
+  return null;
+}
+
+/** The `item` argument of `ax_policy_manage` save with kind agent. */
+export function agentArgument(draft: AgentDraft): { frontmatter: Record<string, unknown>; body: string } {
+  const frontmatter: Record<string, unknown> = { ...draft.extra, name: draft.name.trim(), description: draft.description.trim(), enabled: draft.enabled, scope: 'project' };
+  const tools = list(draft.tools);
+  const untouched = draft.toolsAsList && draft.tools === draft.toolsList.join(', ');
+  if (untouched && draft.toolsList.length > 0) frontmatter.tools = draft.toolsList;
+  else if (tools.length > 0) frontmatter.tools = draft.toolsAsList ? tools : tools.join(', ');
+  if (draft.model.trim()) frontmatter.model = draft.model.trim();
+  if (draft.maxTurns.trim()) frontmatter.maxTurns = Number(draft.maxTurns.trim());
+  return { frontmatter, body: draft.body };
+}

@@ -22,7 +22,6 @@ Every command on this page is in headless ax, except these:
 | [`ax desktop`](#ax-desktop-path) | Exits with a message that it is not part of this build |
 | [`ax ship --watch`](#ax-ship-path) | Exits with a message that it is not part of this build. `ax ship --evaluate`, `--ci` and `--draft` work |
 | [`ax upgrade`](#ax-upgrade-version) | Exits with a message that self-update is disabled. Run the installer again to upgrade. The update notice after other commands is off too |
-| [`ax server`](#ax-server-sync-apply-and-run) | Removed. The command does not exist |
 
 These commands belong to the full ax. Their sections below are marked "Full ax only" and are kept for installations that still run it.
 
@@ -35,7 +34,7 @@ The headless installer (`install-slim.sh`) installs the binary only. It does not
 | `-h`, `--help` | Print help for `ax` or a subcommand |
 | `-V`, `--version` | Print installed version (same as `ax version`) |
 
-Running `ax` with **no subcommand** starts the interactive installer (same as `ax install`).
+Running `ax` with **no subcommand** prints the logo, whether the current directory is indexed, and the commands to start with. It changes nothing; the installer is `ax install`.
 
 ## Which project a command uses
 
@@ -51,6 +50,7 @@ A command given a `path` uses that path. Without one, a command that reads or up
 | `AX_UNICODE=1` | Force Unicode spinners/glyphs on Windows |
 | `AX_ASCII=1` | Force ASCII glyphs everywhere |
 | `NO_COLOR` | Disable ANSI colors |
+| `AX_NO_BANNER=1` | Hide the logo in `ax`, `ax --help`, `ax install` and `ax version` |
 | `AX_NO_UPDATE_CHECK=1` | Skip background upgrade notices after commands |
 | `AX_NO_POLICY=1` | Skip policy injection in prompt-hook |
 | `AX_NO_POLICY_CAPTURE=1` | Skip directive capture hints in prompt-hook |
@@ -779,7 +779,7 @@ ax session get --session "$SESSION"
 
 ### `ax sessions list|get`
 
-Every agent session of this project, newest first, with its objective, agent, model and counts (`list`), or one session with its working context, the memories it left behind and its recent activity (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
+Every agent session of this project, newest first, with its objective, agent, model and counts (`list`), or one session with its working context, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
 
 ```bash
 ax sessions list --limit 20
@@ -1102,6 +1102,8 @@ Print installed version. Aliases: `ax -V`, `ax --version`.
 ax version
 ax --version
 ```
+
+Headless ax adds the build to `ax version`: `ax 10.1.4 (headless)`. `ax --version` prints the version only.
 
 ### `ax upgrade [version]`
 
@@ -1605,6 +1607,21 @@ ax policy skills
 ax policy skill startup
 ```
 
+### `ax policy agents [path]`
+
+List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Files in `.claude/agents/` that no agent is named after are listed as `not managed`.
+
+| Flag | Description |
+|---|---|
+| `--json` | `{ agents, unmanaged }`, the same rows as the MCP tool `ax_agents` |
+
+```bash
+ax policy agents
+ax policy agents --json
+```
+
+`ax policy index` reads the agent files too and names them in its count line (`Indexed 12 rules, 4 skills, 2 agents`). A file with broken frontmatter is reported by path and skipped.
+
 ### `ax skill`
 
 Skill search. `ax skill search <query>` queries the public skills catalog. Install a skill from GitHub, GitLab, Azure Repos, a well-known URL, or a local directory. Publish sends one named skill. Searching rules and skills already in the project is [`ax policy match`](#ax-policy-match-prompt-path).
@@ -1774,18 +1791,20 @@ ax policy storage set-item mobile-first database --keep-file --json
 
 ### `ax policy enable <id> [path]`
 
-Enable a rule or skill so matcher/preflight include it again. When a rule and a skill share the name, pass `rule:<id>` or `skill:<name>`; a bare name that matches both is refused.
+Enable a rule or skill so matcher/preflight include it again. When a rule and a skill share the name, pass `rule:<id>` or `skill:<name>`; a bare name that matches both is refused. A name that is no rule or skill is looked up as an agent; `agent:<name>` names an agent directly. An enabled agent is written to `.claude/agents/<name>.md` when that file is absent or was written by Ax.
 
 ```bash
 ax policy enable mobile-first
+ax policy enable agent:spec-validator
 ```
 
 ### `ax policy disable <id> [path]`
 
-Disable a rule or skill without deleting it (frontmatter `enabled: false` + DB column). As with `enable`, use `rule:<id>` or `skill:<name>` when both kinds share the name.
+Disable a rule or skill without deleting it (frontmatter `enabled: false` + DB column). As with `enable`, use `rule:<id>` or `skill:<name>` when both kinds share the name, and `agent:<name>` for an agent. A disabled agent keeps its file in `.agents/agents/`; the copy Ax wrote in `.claude/agents/` is removed.
 
 ```bash
 ax policy disable mobile-first
+ax policy disable agent:spec-validator
 ```
 
 ### `ax policy agents-dir [name] [path]`
@@ -2220,7 +2239,7 @@ ax-admin version
 
 ## `ax server sync`, `apply` and `run`
 
-Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
+In headless ax and in the full ax. A headless build made without the `replication` feature does not have the command.
 
 An enrolled Replica contributes native and locally edited knowledge to the configured Primary and receives the combined cluster snapshot. Empty peers and omitted records cannot delete existing local data. Conflicting origins use separate IDs; prior accepted revisions remain retained. Both nodes must support protocol 3. Full graph, indexed source, logs and project-scoped conversation history travel in verified chunks alongside the knowledge exchange.
 

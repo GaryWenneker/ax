@@ -113,7 +113,7 @@ fn set(root: &Path, params: &Value, global: Option<&str>) -> Result<Value, Strin
             .is_some_and(port_in_use);
         if listening {
             return Err(format!(
-                "{WEB_PORT} cannot change while a program listens on the current port; stop the Command Center on that machine first"
+                "{WEB_PORT} cannot change while a program listens on the current port; stop that program on the server machine first"
             ));
         }
     }
@@ -472,8 +472,8 @@ const SCHEMA: &[Def] = &[
     Def { key: AZDO_PROJECT, group: "provider", label: "Project", description: "Azure DevOps project name.", kind: "string", default: || json!(""), options: NO_OPTIONS },
     Def { key: AZDO_REPO, group: "provider", label: "Repository ID", description: "UUID of the Azure DevOps repository.", kind: "string", default: || json!(""), options: NO_OPTIONS },
     Def { key: AZDO_TOKEN_ENV, group: "provider", label: "Token variable", description: "Name of the environment variable on the server that holds the Azure DevOps token. The token itself is never shown or stored here.", kind: "envName", default: || json!(DEFAULT_AZDO_TOKEN_ENV), options: NO_OPTIONS },
-    Def { key: WEB_PORT, group: "command-center", label: "Dashboard port", description: "Local port of the Command Center on that machine. It cannot change while the Command Center runs on the current port.", kind: "integer", default: || json!(7070), options: NO_OPTIONS },
-    Def { key: GIT_ROOTS, group: "command-center", label: "Git repositories", description: "Folders with a git repository that the Command Center found in this project, one per line. Ship compares each of them.", kind: "text", default: || json!(""), options: NO_OPTIONS },
+    Def { key: WEB_PORT, group: "ship", label: "Dashboard port", description: "Local port for the ship dashboard on the server machine. A headless Ax has no dashboard and only keeps the number. It cannot change while a program listens on the current port.", kind: "integer", default: || json!(7070), options: NO_OPTIONS },
+    Def { key: GIT_ROOTS, group: "ship", label: "Git repositories", description: "Folders with a git repository that were found in this project, one per line. Ship compares each of them.", kind: "text", default: || json!(""), options: NO_OPTIONS },
     Def { key: POLICY_SYNC, group: "policy", label: "Policy sync", description: "Keep rules and skills in step between this project and its policy roots. Hooks pick a change up at the next sync.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: POLICY_REVIEW, group: "policy", label: "Review required", description: "A new or changed rule or skill waits for approval before agents receive it.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: POLICY_STORAGE, group: "policy", label: "Default storage", description: "Where a new rule or skill is kept. Existing ones stay where they are.", kind: "enum", default: || json!("files"), options: STORAGES },
@@ -966,7 +966,7 @@ mod tests {
         let err = set_one(dir.path(), WEB_PORT, json!(free_port())).unwrap_err();
         assert_eq!(
             err,
-            "ship.web_port cannot change while a program listens on the current port; stop the Command Center on that machine first"
+            "ship.web_port cannot change while a program listens on the current port; stop that program on the server machine first"
         );
         assert_eq!(ship_text(dir.path()), before);
         // Saving the same port, or another setting, is not a change of the port.
@@ -1045,7 +1045,7 @@ mod tests {
                 .clone()
         };
         let port = def(WEB_PORT);
-        assert_eq!(port["group"], "command-center");
+        assert_eq!(port["group"], "ship");
         assert_eq!(port["type"], "integer");
         assert_eq!(
             (port["min"].clone(), port["max"].clone()),
@@ -1053,7 +1053,7 @@ mod tests {
         );
         assert!(port.get("nullable").is_none());
         let roots = def(GIT_ROOTS);
-        assert_eq!(roots["group"], "command-center");
+        assert_eq!(roots["group"], "ship");
         assert_eq!(roots["type"], "text");
         assert_eq!(roots["readOnly"], json!(true));
         assert_eq!(def(POLICY_SYNC).get("readOnly"), None);

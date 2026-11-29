@@ -65,8 +65,13 @@ done
 case "$BIN_DIR" in /*) ;; *) BIN_DIR="$(pwd)/$BIN_DIR" ;; esac
 TARGET_BIN="$BIN_DIR/ax"
 
-# A full ax build has `ax server`; the headless build does not.
-is_full_ax() { [ -x "$1" ] && "$1" server --help >/dev/null 2>&1; }
+# A headless build says so in `ax version`. One from before that existed has no
+# `ax server`; a full ax has it and does not say headless.
+is_full_ax() {
+  [ -x "$1" ] || return 1
+  "$1" version 2>/dev/null | grep -q '(headless)' && return 1
+  "$1" server --help >/dev/null 2>&1
+}
 
 if [ "$UNINSTALL" = 1 ]; then
   if [ ! -e "$TARGET_BIN" ]; then say "nothing to remove at $TARGET_BIN"; exit 0; fi

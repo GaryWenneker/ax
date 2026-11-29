@@ -125,11 +125,14 @@ The **Logging** page in [ax-admin](/guides/remote-admin/) lists the MCP calls th
 
 Logging is a management page. It appears only when the connection has the admin grant; see [Give a key the admin grant](/guides/remote-admin/#give-a-key-the-admin-grant).
 
-The page reads the `ax_logs` MCP tool, which a credential with the admin grant can also call directly. `limit` (default 100, maximum 500), `before` (the previous page's `nextBefore`), and `tool` (only that tool) are optional:
+The page reads the `ax_logs` MCP tool, which a credential with the admin grant can also call directly. `limit` (default 100, maximum 500), `before` (the previous page's `nextBefore`), `tool` (only that tool), and `fromSession` (only the calls of that session) are optional:
 
 ```text
 ax_logs({ "limit": 50, "tool": "ax_explore" })
+ax_logs({ "fromSession": "axs_4f2a9c" })
 ```
+
+Each row carries `sessionId`, the session (chat) the call belongs to. A CLI call takes the session of the turn that is open in the project. A call outside a session, and a call recorded before ax kept the session, has no `sessionId`. On the page a call names its session; click it to see only that session's calls, or open the call to jump to the session or to the memories it left in the Vault.
 
 For the full lines, with arguments, previews, and domain events, read the dated log file on the machine that runs ax:
 

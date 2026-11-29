@@ -106,3 +106,99 @@ test('the active-today count comes from the server when it sends one', () => {
   assert.equal(sessionListFrom({ total: 691, activeToday: 74, sessions: [] }).activeToday, 74);
   assert.equal(sessionListFrom({ total: 1, sessions: [] }).activeToday, null);
 });
+
+// ---------- Context from ax (docs/specs/admin-session-context) ----------
+
+import { CONTEXT_SEGMENT_MIN_PX, contextPartTone, contextShares, sessionContextFrom, tokenLabel } from './memoryModel.ts';
+
+test('sessionContextFrom reads a full answer', () => {
+  const ctx = sessionContextFrom({
+    totalTokens: 9750, calls: 3, shortenedCalls: 1,
+    parts: [
+      { id: 'code', label: 'Code graph', tokens: 9000, calls: 1, tools: [{ tool: 'ax_explore', tokens: 9000, calls: 1 }] },
+      { id: 'policy', label: 'Policy', tokens: 750, calls: 2, tools: [{ tool: 'ax_preflight', tokens: 700, calls: 1 }, { tool: 'ax_skill', tokens: 50, calls: 1 }] },
+    ],
+  });
+  assert.ok(ctx);
+  assert.equal(ctx.totalTokens, 9750);
+  assert.equal(ctx.calls, 3);
+  assert.equal(ctx.shortenedCalls, 1);
+  assert.deepEqual(ctx.parts.map((p) => [p.id, p.label, p.tokens, p.calls]), [['code', 'Code graph', 9000, 1], ['policy', 'Policy', 750, 2]]);
+  assert.deepEqual(ctx.parts[1]?.tools[1], { tool: 'ax_skill', tokens: 50, calls: 1 });
+  assert.equal(sessionDetailFrom({ session: { id: 'axs_1' }, context: { totalTokens: 5, calls: 1, parts: [{ id: 'other', label: 'Other', tokens: 5, calls: 1 }] } })?.context?.totalTokens, 5);
+});
+
+test('sessionContextFrom returns null for a missing or zero context', () => {
+  assert.equal(sessionContextFrom(undefined), null);
+  assert.equal(sessionContextFrom(null), null);
+  assert.equal(sessionContextFrom('nope'), null);
+  assert.equal(sessionContextFrom({ totalTokens: 0, calls: 0, shortenedCalls: 0, parts: [] }), null);
+  assert.equal(sessionContextFrom({ totalTokens: 0, calls: 2, parts: [{ id: 'policy', label: 'Policy', tokens: 0, calls: 2 }] }), null);
+  // An older server sends no context at all.
+  assert.equal(sessionDetailFrom({ session: { id: 'axs_1' } })?.context, null);
+});
+
+test('sessionContextFrom survives malformed fields', () => {
+  const ctx = sessionContextFrom({
+    totalTokens: '12', calls: 'x', shortenedCalls: -3,
+    parts: [
+      { id: 'brand-new', label: 'Brand new', tokens: 40, calls: 1, tools: 'none' },
+      { id: 'policy', tokens: '9', calls: null, tools: [{ tool: 'ax_rules', tokens: -4, calls: 'y' }, { tokens: 3 }, 7] },
+      { tokens: 60 },
+      42,
+      null,
+    ],
+  });
+  assert.ok(ctx);
+  // A total that is not a number is the sum of the parts.
+  assert.equal(ctx.totalTokens, 100);
+  assert.equal(ctx.calls, 0);
+  assert.equal(ctx.shortenedCalls, 0);
+  assert.equal(ctx.parts.length, 3);
+  assert.deepEqual(ctx.parts[0], { id: 'brand-new', label: 'Brand new', tokens: 40, calls: 1, tools: [] });
+  assert.deepEqual(ctx.parts[1], { id: 'policy', label: 'policy', tokens: 0, calls: 0, tools: [{ tool: 'ax_rules', tokens: 0, calls: 0 }] });
+  assert.deepEqual(ctx.parts[2], { id: 'other', label: 'Other', tokens: 60, calls: 0, tools: [] });
+  assert.equal(contextPartTone('brand-new'), 'other');
+  assert.equal(contextPartTone('policy'), 'policy');
+  for (const id of ['policy', 'code', 'memory', 'session', 'cache', 'specs', 'other']) assert.equal(contextPartTone(id), id);
+});
+
+test('tokenLabel formats 0, 999, 1 000, 743 900, 1 200 000', () => {
+  assert.equal(tokenLabel(0), '0');
+  assert.equal(tokenLabel(999), '999');
+  assert.equal(tokenLabel(1000), '1.0K');
+  assert.equal(tokenLabel(12_449), '12.4K');
+  assert.equal(tokenLabel(743_900), '743.9K');
+  assert.equal(tokenLabel(999_949), '999.9K');
+  assert.equal(tokenLabel(999_950), '1.0M');
+  assert.equal(tokenLabel(1_200_000), '1.2M');
+  assert.equal(tokenLabel(-5), '0');
+  assert.equal(tokenLabel(Number.NaN), '0');
+});
+
+test('contextShares keeps shares summing to 100.0 and applies the 2px floor', () => {
+  const part = (tokens: number) => ({ tokens });
+  const sum = (shares: { percent: number }[]) => Math.round(shares.reduce((s, x) => s + x.percent, 0) * 10) / 10;
+  const thirds = contextShares([part(1), part(1), part(1)]);
+  assert.deepEqual(thirds.map((s) => s.percent), [33.4, 33.3, 33.3]);
+  assert.equal(sum(thirds), 100);
+  const seven = contextShares([part(694_301), part(34_196), part(27_190), part(12_425), part(2_939), part(1_277), part(141)]);
+  assert.equal(sum(seven), 100);
+  assert.equal(seven[0]?.percent, 89.9);
+  assert.ok(seven.every((s) => Math.round(s.percent * 10) === s.percent * 10 || Math.abs(s.percent * 10 - Math.round(s.percent * 10)) < 1e-9));
+  // A tiny part is still drawn; a part without tokens is not.
+  const tiny = contextShares([part(1_000_000), part(1), part(0)]);
+  assert.equal(CONTEXT_SEGMENT_MIN_PX, 2);
+  assert.deepEqual(tiny.map((s) => s.minPx), [2, 2, 0]);
+  assert.deepEqual(tiny.map((s) => s.percent), [100, 0, 0]);
+  assert.deepEqual(tiny.map((s) => s.grow), [1_000_000, 1, 0]);
+  assert.deepEqual(contextShares([]), []);
+  assert.deepEqual(contextShares([part(0), part(0)]).map((s) => s.percent), [0, 0]);
+});
+
+test('turn and list contextTokens are parsed', () => {
+  const list = sessionListFrom({ sessions: [{ id: 'a', contextTokens: 12_400 }, { id: 'b' }, { id: 'c', contextTokens: 0 }, { id: 'd', contextTokens: 'many' }] });
+  assert.deepEqual(list.sessions.map((s) => s.contextTokens), [12_400, null, null, null]);
+  const detail = sessionDetailFrom({ session: { id: 'x' }, turns: [{ id: 'turn-2', contextTokens: 305 }, { id: 'turn-1' }, { id: 'turn-0', contextTokens: -1 }] });
+  assert.deepEqual(detail?.turns.map((t) => t.contextTokens), [305, null, null]);
+});

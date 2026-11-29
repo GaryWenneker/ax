@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 
 use crate::budget::{
-    currency_label, display_amount, format_money, load_settings, project_budget, BudgetSettings,
-    BudgetSnapshot, Currency, DaySpend,
+    currency_label, display_amount, effective_reset, format_money, load_settings, project_budget,
+    project_budget_since, BudgetSettings, BudgetSnapshot, Currency, DaySpend,
 };
 use crate::cost::{calculate, Cost, CostConfidence, CostUsage};
 use crate::period::{resolve_period, UsagePeriod};
@@ -711,6 +711,39 @@ pub fn color_cost_banner(text: &str, color: bool) -> String {
     out
 }
 
+/// The budget numbers of the month that starts on `month` (at `month_from_ms`),
+/// from that month's usage events and imported sessions. With a reset in this
+/// month, only spend from the reset on is compared with the budget; the rest is
+/// reported as `spend_before_reset_usd`.
+pub fn month_budget(
+    settings: &BudgetSettings,
+    month: NaiveDate,
+    today: NaiveDate,
+    month_from_ms: i64,
+    rows: &[RecordedUsage],
+    sessions: &crate::savings::SessionCostCoverage,
+    price_of: impl Fn(Option<&str>) -> Option<ModelPricing> + Copy,
+) -> BudgetSnapshot {
+    let mut whole = build_report(rows, price_of, 0, 0.0);
+    apply_session_cost(&mut whole, sessions);
+    let all = project_budget(settings, month, today, &whole.by_day);
+    let Some(reset) = effective_reset(settings.reset_at_ms, month_from_ms) else {
+        return all;
+    };
+    let kept: Vec<RecordedUsage> = rows
+        .iter()
+        .filter(|row| row.created_at >= reset)
+        .cloned()
+        .collect();
+    let mut counted = build_report(&kept, price_of, 0, 0.0);
+    apply_session_cost(&mut counted, &sessions.since(reset));
+    let mut snapshot =
+        project_budget_since(settings, month, today, &counted.by_day, local_day(reset));
+    snapshot.reset_at_ms = Some(reset);
+    snapshot.spend_before_reset_usd = (all.current_spend_usd - snapshot.current_spend_usd).max(0.0);
+    snapshot
+}
+
 pub async fn collect_report(
     query: &SavingsQuery,
     project: Option<&std::path::Path>,
@@ -732,24 +765,27 @@ pub async fn collect_report(
     let month = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
     let month_range = resolve_period(UsagePeriod::MonthToDate, None, None)?;
     let month_rows = load_events(month_range.from_ms, month_range.to_ms).await?;
-    let mut month_report = build_report(
+    let month_sessions =
+        if range.from_ms == month_range.from_ms && range.to_ms == month_range.to_ms {
+            summary.session_cost
+        } else {
+            query_savings_summary(&SavingsQuery {
+                period: UsagePeriod::MonthToDate,
+                from: None,
+                to: None,
+            })
+            .await?
+            .session_cost
+        };
+    let snapshot = month_budget(
+        &settings,
+        month,
+        today,
+        month_range.from_ms,
         &month_rows,
+        &month_sessions,
         |model| model.and_then(|name| price_for_cost(name).map(|(pricing, _)| pricing)),
-        0,
-        0.0,
     );
-    if range.from_ms == month_range.from_ms && range.to_ms == month_range.to_ms {
-        apply_session_cost(&mut month_report, &summary.session_cost);
-    } else {
-        let month_summary = query_savings_summary(&SavingsQuery {
-            period: UsagePeriod::MonthToDate,
-            from: None,
-            to: None,
-        })
-        .await?;
-        apply_session_cost(&mut month_report, &month_summary.session_cost);
-    }
-    let snapshot = project_budget(&settings, month, today, &month_report.by_day);
     Ok((report, snapshot, settings))
 }
 
@@ -838,6 +874,213 @@ pub async fn load_events(from_ms: i64, to_ms: i64) -> Result<Vec<RecordedUsage>,
             },
         )
         .collect())
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+    use crate::budget::{banner, BudgetDecision};
+    use crate::savings::{SessionCostCoverage, SessionCostEntry};
+    use chrono::TimeZone;
+
+    /// Noon local time on a day of November 2026, in Unix milliseconds.
+    fn noon(day: u32) -> i64 {
+        Local
+            .with_ymd_and_hms(2026, 11, day, 12, 0, 0)
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    fn date(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, day).unwrap()
+    }
+
+    /// One dollar per million input tokens.
+    fn dollar(_: Option<&str>) -> Option<ModelPricing> {
+        Some(ModelPricing {
+            input_per_mtok: 1.0,
+            output_per_mtok: 0.0,
+            cache_read_per_mtok: Some(0.0),
+            cache_write_per_mtok: Some(0.0),
+        })
+    }
+
+    fn event(session: &str, at: i64, usd: i64) -> RecordedUsage {
+        RecordedUsage {
+            agent: "claude".into(),
+            session_id: session.into(),
+            turn_id: at.to_string(),
+            project: None,
+            provider: None,
+            model: Some("m".into()),
+            input_tokens: Some(usd * 1_000_000),
+            output_tokens: Some(0),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: Some(0),
+            created_at: at,
+        }
+    }
+
+    fn session(id: &str, started_at: i64, usd: f64) -> SessionCostEntry {
+        SessionCostEntry {
+            agent: "cursor".into(),
+            session_id: id.into(),
+            model: "m".into(),
+            usd,
+            day: DateTime::from_timestamp_millis(started_at)
+                .map(|t| t.with_timezone(&Local).format("%Y-%m-%d").to_string()),
+            input_tokens: Some(7),
+            output_tokens: Some(3),
+            started_at: Some(started_at),
+        }
+    }
+
+    fn coverage(sessions: Vec<SessionCostEntry>) -> SessionCostCoverage {
+        // Only `sessions` is read once the report has usage events; `since` rebuilds the totals.
+        SessionCostCoverage {
+            sessions,
+            ..SessionCostCoverage::default()
+        }
+        .since(0)
+    }
+
+    fn budget(monthly: f64, reset_at_ms: Option<i64>) -> BudgetSettings {
+        BudgetSettings {
+            enabled: true,
+            monthly,
+            reset_at_ms,
+            ..BudgetSettings::default()
+        }
+    }
+
+    fn events() -> Vec<RecordedUsage> {
+        vec![event("a", noon(10), 10), event("a", noon(20), 4)]
+    }
+
+    fn snapshot(settings: &BudgetSettings, sessions: &SessionCostCoverage) -> BudgetSnapshot {
+        month_budget(settings, date(1), date(20), noon(1) - 43_200_000, &events(), sessions, dollar)
+    }
+
+    #[test]
+    fn without_a_reset_the_whole_month_counts() {
+        let snap = snapshot(&budget(100.0, None), &SessionCostCoverage::default());
+        assert_eq!(snap.current_spend_usd, 14.0);
+        assert_eq!(snap.spend_before_reset_usd, 0.0);
+        assert_eq!(snap.reset_at_ms, None);
+        let percent = snap.usage_percent.unwrap();
+        assert!((percent - 14.0).abs() < 1e-9, "{percent}");
+    }
+
+    #[test]
+    fn spend_before_the_reset_is_not_compared_with_the_budget() {
+        let reset = noon(15);
+        let snap = snapshot(&budget(100.0, Some(reset)), &SessionCostCoverage::default());
+        assert_eq!(snap.current_spend_usd, 4.0);
+        assert_eq!(snap.spend_before_reset_usd, 10.0);
+        assert_eq!(snap.reset_at_ms, Some(reset));
+        assert_eq!(snap.usage_percent, Some(4.0));
+        assert_eq!(snap.remaining_budget_usd, Some(96.0));
+    }
+
+    #[test]
+    fn an_event_at_the_reset_moment_counts() {
+        let snap = snapshot(&budget(100.0, Some(noon(20))), &SessionCostCoverage::default());
+        assert_eq!(snap.current_spend_usd, 4.0);
+        let snap = snapshot(&budget(100.0, Some(noon(20) + 1)), &SessionCostCoverage::default());
+        assert_eq!(snap.current_spend_usd, 0.0);
+        assert_eq!(snap.spend_before_reset_usd, 14.0);
+    }
+
+    #[test]
+    fn the_decision_and_the_banner_follow_the_counted_spend() {
+        let whole = snapshot(&budget(5.0, None), &SessionCostCoverage::default());
+        assert_eq!(whole.decision, BudgetDecision::Deny);
+        assert!(banner(&whole, &budget(5.0, None)).unwrap().contains("280% of monthly budget"));
+
+        let settings = budget(5.0, Some(noon(15)));
+        let reset = snapshot(&settings, &SessionCostCoverage::default());
+        assert_eq!(reset.decision, BudgetDecision::Warn);
+        let text = banner(&reset, &settings).unwrap();
+        assert!(text.contains("80% of monthly budget"), "{text}");
+    }
+
+    #[test]
+    fn an_imported_session_counts_only_when_it_started_at_or_after_the_reset() {
+        let reset = noon(15);
+        let sessions = coverage(vec![
+            session("before", noon(12), 2.0),
+            session("at", reset, 0.5),
+            session("after", noon(18), 1.0),
+        ]);
+        let whole = snapshot(&budget(100.0, None), &sessions);
+        assert_eq!(whole.current_spend_usd, 17.5);
+        let snap = snapshot(&budget(100.0, Some(reset)), &sessions);
+        assert_eq!(snap.current_spend_usd, 5.5);
+        assert_eq!(snap.spend_before_reset_usd, 12.0);
+    }
+
+    #[test]
+    fn a_session_with_priced_events_after_the_reset_is_counted_once_by_its_events() {
+        // Session "a" has the priced events; its session row must not add to them.
+        let sessions = coverage(vec![session("a", noon(18), 50.0)]);
+        let mut entry = sessions.sessions[0].clone();
+        entry.agent = "claude".into();
+        let sessions = coverage(vec![entry]);
+        let snap = snapshot(&budget(100.0, Some(noon(15))), &sessions);
+        assert_eq!(snap.current_spend_usd, 4.0);
+    }
+
+    #[test]
+    fn a_reset_from_before_this_month_is_ignored() {
+        let month_from = noon(1) - 43_200_000;
+        let old = budget(100.0, Some(month_from - 1));
+        let snap = snapshot(&old, &SessionCostCoverage::default());
+        assert_eq!(snap, snapshot(&budget(100.0, None), &SessionCostCoverage::default()));
+        assert_eq!(snap.reset_at_ms, None);
+    }
+
+    #[test]
+    fn the_projection_counts_working_days_from_the_reset_day() {
+        // Reset on Thursday 19th at noon; $4 on Friday 20th. 6 working days remain.
+        let snap = snapshot(&budget(100.0, Some(noon(19))), &SessionCostCoverage::default());
+        // Run rate 4 + 4/2 * 6 = 16; trailing 4 + (4/2) * 6 = 16.
+        assert!((snap.projected_spend_usd - 16.0).abs() < 1e-9, "{}", snap.projected_spend_usd);
+    }
+
+    #[test]
+    fn since_keeps_later_sessions_and_rebuilds_the_totals() {
+        let all = coverage(vec![
+            session("old", noon(3), 2.0),
+            session("new", noon(9), 1.5),
+        ]);
+        assert_eq!(all.spend_usd, 3.5);
+        let later = all.since(noon(9));
+        assert_eq!(later.sessions.len(), 1);
+        assert_eq!(later.sessions[0].session_id, "new");
+        assert_eq!(later.spend_usd, 1.5);
+        assert_eq!(later.models.len(), 1);
+        assert_eq!((later.models[0].label.as_str(), later.models[0].usd), ("m", 1.5));
+        assert_eq!((later.agents[0].label.as_str(), later.agents[0].usd), ("cursor", 1.5));
+        assert_eq!(later.by_day.len(), 1);
+        assert_eq!((later.by_day[0].day.as_str(), later.by_day[0].usd), ("2026-11-09", 1.5));
+        assert_eq!((later.input_tokens, later.input_known), (7, true));
+        assert_eq!((later.output_tokens, later.output_known), (3, true));
+        assert_eq!(later.minutes, 0);
+    }
+
+    #[test]
+    fn since_leaves_out_a_session_without_a_start_time() {
+        let mut entry = session("x", noon(9), 1.0);
+        entry.started_at = None;
+        let cov = SessionCostCoverage {
+            sessions: vec![entry],
+            ..SessionCostCoverage::default()
+        };
+        let later = cov.since(0);
+        assert!(later.sessions.is_empty());
+        assert_eq!(later.spend_usd, 0.0);
+        assert!(!later.input_known && !later.output_known);
+    }
 }
 
 #[cfg(test)]
@@ -952,6 +1195,7 @@ mod tests {
             day: Some("2026-10-05".into()),
             input_tokens: input,
             output_tokens: None,
+            started_at: None,
         }
     }
 

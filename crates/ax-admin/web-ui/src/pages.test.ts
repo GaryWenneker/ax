@@ -123,3 +123,15 @@ test('Settings is also offered to a credential that only manages access', () => 
   // ...or only the API keys of the server.
   assert.deepEqual(visiblePages(['ax_api_keys'], 'pro').map((p) => p.id), ['system-settings']);
 });
+
+test('the navigation has Agents after Skills, in the Policy group', () => {
+  const policy = PAGES.filter((p) => p.group === 'policy').map((p) => p.id);
+  assert.equal(policy.indexOf('shared-agents'), policy.indexOf('shared-skills') + 1);
+  // A server that offers ax_agents shows it; one that offers neither tool does not.
+  assert.ok(visiblePages(['ax_agents']).some((p) => p.id === 'shared-agents'));
+  assert.ok(!visiblePages(CONTEXT).some((p) => p.id === 'shared-agents'));
+  // An admin of an older server keeps the page, which then says what it needs.
+  assert.ok(visiblePages(['ax_policy_manage']).some((p) => p.id === 'shared-agents'));
+  assert.ok(!visiblePages(['ax_agents'], 'novice').some((p) => p.id === 'shared-agents'));
+  assert.deepEqual(routeFromHash('#/shared/agents/spec-validator', visiblePages(['ax_agents'])), { page: 'shared-agents', item: 'spec-validator' });
+});

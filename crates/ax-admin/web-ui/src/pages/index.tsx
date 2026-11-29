@@ -1,5 +1,6 @@
 import type { Tool } from '../api';
 import type { PageId } from '../pages';
+import { AgentsPage } from './agents';
 import { CapturePage } from './capture';
 import { ArchitecturePage } from './architecture';
 import { ExplorePage } from './explore';
@@ -20,8 +21,8 @@ import { ToolsPage } from './tools';
 export function PageView({ page, tools, pages }: { page: PageId; tools: readonly Tool[]; pages: readonly PageId[] }) {
   switch (page) {
     case 'overview': return <OverviewPage tools={tools} pages={pages} />;
-    case 'memory-vault': return <VaultPage tools={tools} />;
-    case 'memory-sessions': return <AgentSessionsPage tools={tools} />;
+    case 'memory-vault': return <VaultPage tools={tools} pages={pages} />;
+    case 'memory-sessions': return <AgentSessionsPage tools={tools} pages={pages} />;
     case 'activity-stats': return <StatsPage tools={tools} />;
     case 'code-search': return <SearchPage />;
     case 'code-symbol': return <SymbolPage tools={tools} />;
@@ -29,13 +30,14 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'code-architecture': return <ArchitecturePage tools={tools} />;
     case 'shared-rules': return <PolicyPage kind="rule" tools={tools} />;
     case 'shared-skills': return <PolicyPage kind="skill" tools={tools} />;
+    case 'shared-agents': return <AgentsPage tools={tools} />;
     case 'policy-specs': return <SpecsPage tools={tools} />;
     case 'shared-capture': return <CapturePage tools={tools} />;
     case 'system-operations': return <OperationsPage tools={tools} />;
     case 'system-settings': return <SettingsPage tools={tools} />;
     case 'code-files': return <FilesPage />;
     case 'activity-usage': return <UsagePage tools={tools} />;
-    case 'activity-logs': return <LogsPage />;
+    case 'activity-logs': return <LogsPage pages={pages} />;
     case 'tools': return <ToolsPage tools={tools} />;
     default: {
       // A page added to `PageId` must be given a view here.

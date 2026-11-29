@@ -52,6 +52,8 @@ const ADMIN_TOOLS: &[&str] = &[
 /// context grant.
 const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_affected",
+    // SPEC-1B of docs/specs/agent-orchestration: agents are read as skills are.
+    "ax_agents",
     "ax_api",
     "ax_cache_status",
     "ax_callees",
@@ -573,12 +575,62 @@ async fn e7_logs_are_newest_first_paged_bounded_scoped_and_without_bodies() {
                 "responseChars",
                 "responseTokens",
                 "savingsEligible",
+                "sessionId",
                 "tokensSaved",
                 "tool",
                 "transport",
             ]
         );
     }
+    // Every call carries the session it belongs to, and the log filters on it.
+    let of_search = entries
+        .iter()
+        .find(|e| e["tool"] == "ax_search")
+        .and_then(|e| e["sessionId"].as_str())
+        .expect("the search call has a session")
+        .to_string();
+    let (_, scoped) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_logs",
+        json!({"fromSession": of_search}),
+    )
+    .await;
+    let scoped = scoped["result"]["structuredContent"]["entries"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(!scoped.is_empty());
+    assert!(
+        scoped.iter().all(|e| e["sessionId"] == json!(of_search)),
+        "{scoped:?}"
+    );
+    let (_, nobody) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_logs",
+        json!({"fromSession": "no-such-session"}),
+    )
+    .await;
+    assert_eq!(
+        nobody["result"]["structuredContent"]["entries"],
+        json!([]),
+        "{nobody}"
+    );
+    let (_, bad) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_logs",
+        json!({"fromSession": "../other"}),
+    )
+    .await;
+    assert_eq!(bad["result"]["isError"], json!(true), "{bad}");
     // Paging: one entry, then the next older one.
     let (_, page) = call(
         &app,
@@ -746,10 +798,10 @@ async fn e2_an_admin_subject_needs_the_scope_and_the_grant() {
 }
 
 #[tokio::test]
-async fn policy_reload_is_the_only_policy_action_available_remotely() {
-    let (_dir, app) = fixture().await;
+async fn policy_reload_history_and_project_restore_are_the_policy_actions_available_remotely() {
+    let (dir, app) = fixture().await;
     let session = open(&app, "alpha", ADMIN_KEY).await;
-    for action in ["restore", "history", "audit", "anything"] {
+    for action in ["audit", "anything"] {
         let (status, body) = call(
             &app,
             "alpha",
@@ -760,7 +812,10 @@ async fn policy_reload_is_the_only_policy_action_available_remotely() {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{action}");
-        assert_eq!(body["error"], "Only action=index is available remotely");
+        assert_eq!(
+            body["error"],
+            "Only action=index, history and restore are available remotely"
+        );
     }
     let (status, body) = call(
         &app,
@@ -785,6 +840,92 @@ async fn policy_reload_is_the_only_policy_action_available_remotely() {
         assert_eq!(status, StatusCode::OK);
         assert_ne!(body["result"]["isError"], json!(true), "{body}");
     }
+
+    // A bundled rule that was removed from the project shows in the history
+    // and is written back by a restore, without a path of the server machine.
+    let root = dir.path().join("alpha");
+    let rule = root.join(".agents/rules/utf8-no-bom.mdc");
+    let _ = std::fs::remove_file(&rule);
+    ax_policy::history::note_removed(
+        &ax_policy::history::project_history_path(&root),
+        "rule",
+        "rules/utf8-no-bom.mdc",
+    )
+    .unwrap();
+    assert!(!rule.exists());
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_policy_index",
+        json!({"action": "history"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entries = structured(&body)["entries"].as_array().unwrap().clone();
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["item_id"] == "rules/utf8-no-bom.mdc" && e["action"] == "removed"),
+        "{entries:?}"
+    );
+    assert!(!body.to_string().contains(dir.path().to_str().unwrap()));
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_policy_index",
+        json!({"action": "restore", "id": "rules/utf8-no-bom.mdc"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    assert!(rule.is_file(), "the rule is back");
+    assert_eq!(structured(&body)["action"], "restored");
+    assert!(structured(&body).get("path").is_none(), "{body}");
+    assert!(!body.to_string().contains(dir.path().to_str().unwrap()));
+
+    // A rule of the machine's global policy is not restored through a project
+    // connection, also not when the caller sends the server's own switch.
+    let home = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap());
+    let global = home.join(".ax/global_policy/rules/old-coder-mandatory.mdc");
+    let _ = std::fs::remove_file(&global);
+    for arguments in [
+        json!({"action": "restore", "id": "old-coder-mandatory"}),
+        json!({"action": "restore", "id": "rules/old-coder-mandatory.mdc", "__axProjectOnly": false}),
+    ] {
+        let (_, body) = call(
+            &app,
+            "alpha",
+            ADMIN_KEY,
+            &session,
+            "ax_policy_index",
+            arguments.clone(),
+        )
+        .await;
+        assert!(is_error(&body), "{arguments}: {body}");
+        assert!(!global.exists(), "{arguments}: a global rule was written");
+    }
+
+    // The other grants reach none of it.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        let other = open(&app, "alpha", secret).await;
+        for action in ["history", "restore"] {
+            let (status, _) = call(
+                &app,
+                "alpha",
+                secret,
+                &other,
+                "ax_policy_index",
+                json!({"action": action, "id": "rules/utf8-no-bom.mdc"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{secret} {action}");
+        }
+    }
+
     // Discovery shows the same restriction.
     let (_, _, body) = send(
         &app,
@@ -803,9 +944,12 @@ async fn policy_reload_is_the_only_policy_action_available_remotely() {
         .clone();
     assert_eq!(
         tool["inputSchema"]["properties"]["action"]["enum"],
-        json!(["index"])
+        json!(["index", "history", "restore"])
     );
-    assert!(tool["inputSchema"]["properties"].get("id").is_none());
+    assert!(tool["inputSchema"]["properties"].get("id").is_some());
+    assert!(tool["inputSchema"]["properties"]
+        .get("__axProjectOnly")
+        .is_none());
 }
 
 #[tokio::test]
@@ -1380,7 +1524,8 @@ async fn f4_policy_manage_refuses_non_admins_other_scopes_roots_paths_and_bad_id
     assert_eq!(tool["annotations"]["readOnlyHint"], json!(false));
     assert_eq!(
         tool["inputSchema"]["properties"]["action"]["enum"],
-        json!(["get", "save", "set_enabled", "delete"])
+        // `import` is for kind agent only (docs/specs/agent-orchestration/SPEC-1B.md, C6).
+        json!(["get", "save", "set_enabled", "delete", "import"])
     );
 }
 
@@ -3263,8 +3408,8 @@ async fn neural_status_is_read_by_the_admin_grant_only() {
     assert_eq!(tool["annotations"]["readOnlyHint"], json!(true), "{tool}");
 }
 
-// Slice F: the plugins of the project are listed for the admin grant, read-only,
-// without a command line or a path of the server machine.
+// Slice F: the plugins of the project are listed for the admin grant, without a
+// command line or a path of the server machine. The same grant trusts one by name.
 #[tokio::test]
 async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
     let (dir, app) = fixture().await;
@@ -3324,11 +3469,12 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
         assert!(!whole.contains(hidden), "{hidden} in {whole}");
     }
 
-    // It takes no argument: nothing can be asked of it but the list.
+    // What it does not know is refused, and nothing is trusted by it.
     for arguments in [
-        json!({"action":"trust","name":"proto"}),
         json!({"trust":"proto"}),
         json!({"name":"proto"}),
+        json!({"action":"run","name":"proto"}),
+        json!({"action":"trust","name":"absent"}),
     ] {
         let (_, body) = call(
             &app,
@@ -3344,7 +3490,76 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
             json!(true),
             "{arguments}: {body}"
         );
-        assert_eq!(text(&body), "ax_plugins takes no arguments: it only lists");
+    }
+    // The other grants cannot trust a plugin either.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        let other = open(&app, "alpha", secret).await;
+        let (status, _) = call(
+            &app,
+            "alpha",
+            secret,
+            &other,
+            "ax_plugins",
+            json!({"action":"trust","name":"proto"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{secret}");
+    }
+    // The admin grant trusts one plugin by name, and takes that away again.
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_plugins",
+        json!({"action":"trust","name":"proto"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(text(&body), "Trusted proto");
+    let after = structured(&body);
+    assert_eq!(after["trustedCount"], json!(1), "{body}");
+    assert_eq!(after["plugins"][0]["trusted"], json!(true));
+    assert_eq!(after["plugins"][1]["trusted"], json!(false));
+    let whole = body.to_string();
+    for hidden in ["secret-tools", "hunter2", dir.path().to_str().unwrap()] {
+        assert!(!whole.contains(hidden), "{hidden} in {whole}");
+    }
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_plugins",
+        json!({"action":"untrust","name":"proto"}),
+    )
+    .await;
+    assert_eq!(text(&body), "Untrusted proto");
+    assert_eq!(structured(&body)["trustedCount"], json!(0));
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT event_type, subject_id, details FROM security_audit_log WHERE subject_type = 'plugin' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.0.as_str(), r.1.as_str()))
+            .collect::<Vec<_>>(),
+        [("plugin.trust", "proto"), ("plugin.untrust", "proto")]
+    );
+    for row in &rows {
+        assert!(
+            row.2.contains("key:adm") && row.2.contains("alpha"),
+            "{}",
+            row.2
+        );
+        assert!(
+            !row.2.contains("hunter2") && !row.2.contains("secret-tools"),
+            "{}",
+            row.2
+        );
     }
     let (_, body) = call(
         &app,
@@ -3376,17 +3591,16 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
         .find(|t| t["name"] == "ax_plugins")
         .unwrap()
         .clone();
-    assert_eq!(tool["annotations"]["readOnlyHint"], json!(true), "{tool}");
-    // Only the chat id the server adds to every tool: nothing of its own.
-    assert_eq!(
-        tool["inputSchema"]["properties"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .collect::<Vec<_>>(),
-        ["session"],
-        "{tool}"
-    );
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(false), "{tool}");
+    // Its own two arguments and the chat id the server adds to every tool.
+    let mut keys: Vec<_> = tool["inputSchema"]["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    assert_eq!(keys, ["action", "name", "session"], "{tool}");
     let (_, body) = call(
         &app,
         "alpha",
@@ -3407,4 +3621,301 @@ async fn plugins_are_listed_for_the_admin_grant_without_commands_or_paths() {
     )
     .await;
     assert_ne!(body["result"]["isError"], json!(true), "{body}");
+}
+
+/// alpha and beta behind a server that runs the built-in sign-in.
+async fn sign_in_fixture() -> (tempfile::TempDir, Router, ax_mcp::remote::oauth::OAuthStore) {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let store = ax_mcp::remote::oauth::OAuthStore::with_pool(pool, "https://ax.example")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO remote_oauth_clients VALUES ('https://ax.example','c1','Laptop IDE','[]',0,0)",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    for (id, project) in [("req-alpha", "alpha"), ("req-beta", "beta")] {
+        sqlx::query("INSERT INTO remote_oauth_requests(origin,id,nonce_hash,client_id,redirect,state,challenge,scope,project,resource,expires) VALUES ('https://ax.example',?,?,'c1','http://127.0.0.1:8765/callback','state-secret','challenge-secret','ax:context',?,'https://ax.example',?)")
+            .bind(id)
+            .bind(format!("nonce-{id}"))
+            .bind(project)
+            .bind(chrono_now() + 600)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+    }
+    isolate_usage_db();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = vec![
+        project(dir.path(), "alpha").await,
+        project(dir.path(), "beta").await,
+    ];
+    let mut config = base_config(
+        projects,
+        vec![
+            key("ctx", CONTEXT_KEY, "alpha", false, false),
+            key("wr", WRITE_KEY, "alpha", true, false),
+            key("adm", ADMIN_KEY, "alpha", true, true),
+            key("beta", BETA_KEY, "beta", false, false),
+        ],
+    );
+    config.validate().unwrap();
+    let config = Arc::new(config);
+    let verifier = TokenVerifier::with_keys(
+        config.clone(),
+        common::signing().jwks.clone(),
+        reqwest::Client::new(),
+    )
+    .with_oauth_store(store.clone());
+    (dir, router(RemoteState::new(config, verifier)), store)
+}
+
+// A headless Ax has no Command Center to approve a browser sign-in in: the
+// admin grant decides it through the remote server.
+#[tokio::test]
+async fn sign_ins_are_decided_by_the_admin_grant_where_the_built_in_sign_in_runs() {
+    // Without the built-in sign-in the tool does not exist.
+    let (_plain_dir, plain) = fixture().await;
+    assert!(!tool_names(&plain, "alpha", ADMIN_KEY)
+        .await
+        .contains(&"ax_sign_ins".to_string()));
+    let session = open(&plain, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(
+        &plain,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_sign_ins",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (_dir, app, store) = sign_in_fixture().await;
+    for (project, secret) in [
+        ("alpha", CONTEXT_KEY),
+        ("alpha", WRITE_KEY),
+        ("beta", BETA_KEY),
+    ] {
+        assert!(!tool_names(&app, project, secret)
+            .await
+            .contains(&"ax_sign_ins".to_string()));
+        let session = open(&app, project, secret).await;
+        for arguments in [json!({}), json!({"action":"approve","id":"req-alpha"})] {
+            let (status, body) =
+                call(&app, project, secret, &session, "ax_sign_ins", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{secret}: {body}");
+            assert_eq!(body["error"], "Tool is unavailable remotely");
+        }
+    }
+    let waiting: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM remote_oauth_requests WHERE status='pending'")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(waiting, 2, "a refused call decided nothing");
+
+    assert!(tool_names(&app, "alpha", ADMIN_KEY)
+        .await
+        .contains(&"ax_sign_ins".to_string()));
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_sign_ins", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let list = structured(&body);
+    assert_eq!(list["count"], json!(1), "{body}");
+    assert_eq!(list["requests"][0]["id"], "req-alpha");
+    assert_eq!(list["requests"][0]["status"], "pending");
+    let whole = body.to_string();
+    for hidden in ["req-beta", "nonce-", "state-secret", "challenge-secret"] {
+        assert!(!whole.contains(hidden), "{hidden} in {whole}");
+    }
+    // The sign-in of another project cannot be decided from this connection.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_sign_ins",
+        json!({"action":"approve","id":"req-beta"}),
+    )
+    .await;
+    assert!(is_error(&body), "{body}");
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_sign_ins",
+        json!({"action":"approve","id":"req-alpha","projectPath":"/tmp"}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_sign_ins",
+        json!({"action":"approve","id":"req-alpha"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(text(&body), "Sign-in approved");
+    assert_eq!(structured(&body)["requests"][0]["status"], "approved");
+    let states: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, status FROM remote_oauth_requests ORDER BY id")
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        states,
+        [
+            ("req-alpha".to_string(), "approved".to_string()),
+            ("req-beta".to_string(), "pending".to_string())
+        ]
+    );
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_sign_ins",
+        json!({"action":"revoke","id":"req-alpha"}),
+    )
+    .await;
+    assert_eq!(text(&body), "Sign-in revoked");
+
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT event_type, subject_id, details FROM security_audit_log WHERE subject_type = 'sign_in' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.0.as_str(), r.1.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("sign_in.approve", "req-alpha"),
+            ("sign_in.revoke", "req-alpha")
+        ]
+    );
+    for row in &rows {
+        assert!(
+            row.2.contains("key:adm") && row.2.contains("Laptop IDE"),
+            "{}",
+            row.2
+        );
+        assert!(!row.2.contains("secret"), "{}", row.2);
+    }
+
+    // It is described as an admin tool that changes something.
+    let (_, _, list) = send(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "ax_sign_ins")
+        .unwrap()
+        .clone();
+    assert_eq!(tool["annotations"]["readOnlyHint"], json!(false), "{tool}");
+    assert!(
+        tool["securitySchemes"][0]["scopes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ax:admin")),
+        "{tool}"
+    );
+}
+
+/// SPEC-1B B1, B2: reading agents is for every credential, as reading skills
+/// is; changing them needs the admin grant, as changing rules does.
+#[tokio::test]
+async fn agents_need_the_admin_grant_to_change_and_not_to_read() {
+    let (dir, app) = fixture().await;
+    let save = json!({
+        "action": "save",
+        "kind": "agent",
+        "item": {
+            "frontmatter": {
+                "name": "spec-validator",
+                "description": "Validates implementation against specifications.",
+                "tools": "Read, Grep, Glob",
+                "model": "sonnet",
+                "maxTurns": 30
+            },
+            "body": "You are a validator."
+        }
+    });
+
+    // Without the admin grant: ax_agents is listed, ax_policy_manage is not, and a call is refused.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        let names = tool_names(&app, "alpha", secret).await;
+        assert!(names.contains(&"ax_agents".to_owned()), "{secret}");
+        assert!(!names.contains(&"ax_policy_manage".to_owned()), "{secret}");
+        let session = open(&app, "alpha", secret).await;
+        let (_, refused) = call(&app, "alpha", secret, &session, "ax_policy_manage", save.clone()).await;
+        assert!(is_error(&refused), "{refused}");
+        let (status, listed) = call(&app, "alpha", secret, &session, "ax_agents", json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!is_error(&listed), "{listed}");
+        assert_eq!(structured(&listed)["agents"], json!([]));
+    }
+    assert!(!dir.path().join("alpha/.agents/agents/spec-validator.md").exists());
+
+    // With it: the save works and every credential reads the result.
+    let admin = open(&app, "alpha", ADMIN_KEY).await;
+    let (_, saved) = manage(&app, &admin, save).await;
+    assert!(!is_error(&saved), "{saved}");
+    assert_eq!(structured(&saved)["kind"], "agent");
+    assert!(text(&saved).contains("agent spec-validator created"), "{saved}");
+    assert!(dir.path().join("alpha/.agents/agents/spec-validator.md").is_file());
+
+    let reader = open(&app, "alpha", CONTEXT_KEY).await;
+    let (_, listed) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_agents", json!({})).await;
+    let agents = structured(&listed)["agents"].as_array().cloned().unwrap();
+    assert_eq!(agents.len(), 1, "{listed}");
+    assert_eq!(agents[0]["name"], "spec-validator");
+    assert!(agents[0].get("body").is_none(), "no bodies in the list");
+    let (_, one) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &reader,
+        "ax_agents",
+        json!({ "name": "spec-validator" }),
+    )
+    .await;
+    assert_eq!(structured(&one)["body"], "You are a validator.");
+
+    // Another project never sees it.
+    let other = open(&app, "beta", BETA_KEY).await;
+    let (_, beta) = call(&app, "beta", BETA_KEY, &other, "ax_agents", json!({})).await;
+    assert_eq!(structured(&beta)["agents"], json!([]));
+
+    // The other write actions are refused without the grant, too.
+    for arguments in [
+        json!({"action":"set_enabled","kind":"agent","id":"spec-validator","enabled":false}),
+        json!({"action":"delete","kind":"agent","id":"spec-validator"}),
+        json!({"action":"import","kind":"agent","id":"spec-validator"}),
+    ] {
+        let (_, refused) = call(&app, "alpha", WRITE_KEY, &reader, "ax_policy_manage", arguments.clone()).await;
+        assert!(is_error(&refused), "{arguments}");
+    }
+    let (_, deleted) = manage(&app, &admin, json!({"action":"delete","kind":"agent","id":"spec-validator"})).await;
+    assert!(!is_error(&deleted), "{deleted}");
 }

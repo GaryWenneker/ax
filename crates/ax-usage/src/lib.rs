@@ -42,10 +42,11 @@ pub use activity::{
     ActivityRecord, ActivitySource, ActivityStatus, TokenMetrics, ACTIVITY_SCHEMA_VERSION,
 };
 pub use budget::{
-    banner, cycle_stats, daily_plan, display_amount, format_money, fx_known, global_config_path,
-    level_for, load_settings, load_settings_with_diagnostics, monthly_budget_usd, parse_mode,
-    parse_settings, parse_settings_with_diagnostics, price_band, project_budget,
-    save_global_budget, save_project_budget, save_project_context_budget, simulate,
+    banner, cycle_stats, daily_plan, display_amount, effective_reset, format_money, fx_known,
+    global_config_path, level_for, load_settings, load_settings_with_diagnostics,
+    monthly_budget_usd, parse_mode, parse_settings, parse_settings_with_diagnostics, price_band,
+    project_budget, project_budget_since, save_global_budget, save_global_budget_reset,
+    save_project_budget, save_project_budget_reset, save_project_context_budget, simulate,
     validate_budget_patch, working_schedule, BudgetDecision, BudgetLevel, BudgetMode,
     BudgetSectionPatch, BudgetSettings, BudgetSnapshot, Currency, CycleStats, DailyPlan,
     DaySpend, PriceBand, Simulation,
@@ -77,8 +78,8 @@ pub use continuity::{
 };
 pub use cost::{calculate, Cost, CostComponent, CostConfidence, CostUsage};
 pub use cost_report::{
-    budget_check, budget_status, build_report, collect_report, color_cost_banner, format_summary, load_events,
-    quote_recorded, today_iso, CostReport, RecordedUsage,
+    budget_check, budget_status, build_report, collect_report, color_cost_banner, format_summary,
+    load_events, month_budget, quote_recorded, today_iso, CostReport, RecordedUsage,
 };
 pub use cursor_state::{
     active_cursor_session_path, bound_cursor_session_path, cursor_state_vscdb_path,
@@ -165,8 +166,9 @@ pub use spec_registry::{
     SpecListItem, SpecPointer, SpecRevision,
 };
 pub use session_turns::{
-    group_session_turns, session_index_events, session_turns, session_turns_many, SessionIndexEvent,
-    SessionTurn,
+    context_part_of, group_session_calls, group_session_turns, session_calls, session_calls_many,
+    session_context, session_index_events, session_turns, session_turns_many, ContextPart,
+    ContextTool, SessionCall, SessionContext, SessionIndexEvent, SessionTurn,
 };
 pub use store::{open_pool, usage_db_path};
 pub use tokenizer::{

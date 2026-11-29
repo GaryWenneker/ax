@@ -121,6 +121,8 @@ jobs:
         with:
           shared-key: ci-headless
       - name: The headless feature set compiles on this system
+        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication"
+      - name: It also compiles without replication
         run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc"
 
   admin-ui:

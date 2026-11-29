@@ -1,5 +1,5 @@
 // What the Plugins section of Settings knows without React: how an
-// `ax_plugins` answer reads. The list is read-only.
+// `ax_plugins` answer reads, and what trusting a plugin asks first.
 
 export interface PluginRow {
   name: string;
@@ -35,4 +35,21 @@ export function pluginsSummary(rows: readonly PluginRow[]): string {
   const trusted = rows.filter((row) => row.trusted).length;
   if (rows.length === 1) return `1 plugin, ${trusted === 1 ? 'trusted' : 'not trusted'} to run.`;
   return `${rows.length} plugins, ${trusted === 0 ? 'none' : trusted} trusted to run.`;
+}
+
+/** What trusting or untrusting a plugin asks before it is done. */
+export function trustAsk(row: PluginRow, environment: string): { title: string; message: string; label: string } {
+  if (row.trusted) {
+    return {
+      title: `Stop trusting ${row.name}?`,
+      message: `${row.name} no longer runs on ${environment}. Its file types get no symbols from the next index on.`,
+      label: 'Stop trusting',
+    };
+  }
+  const what = row.kind === 'Program' ? 'a program' : row.kind === 'WebAssembly' ? 'a WebAssembly module' : 'code';
+  return {
+    title: `Trust ${row.name} to run?`,
+    message: `${row.name} is ${what} in the project folder on the machine behind ${environment}. Trusting it lets Ax run it there during every index, with the files it has right now. This page cannot show what it runs: check the plugin folder in the project first. If its files change later, it has to be trusted again.`,
+    label: 'Trust plugin',
+  };
 }

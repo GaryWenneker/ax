@@ -71,17 +71,19 @@ Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror hig
 | `ax_ship` | Quality-gate pipeline: `mode: "evaluate"` (default) or `"ci"`. Returns the ship report JSON. For `ci`, MCP `isError` is set when the gate fails — **never** exits the MCP process |
 | `ax_policy_index` | Re-index / import rules and skills from `.agents/` (`force` optional) |
 | `ax_diagnostics` | Correlate editor/linter diagnostics with the graph |
-| `ax_policy_manage` | Manage this project's own rules and skills (see [Managing rules and skills](#managing-rules-and-skills-ax_policy_manage)) |
+| `ax_policy_manage` | Manage this project's own rules, skills and agents (see [Managing rules and skills](#managing-rules-and-skills-ax_policy_manage) and [Agents](#agents-ax_agents)) |
+| `ax_agents` | The project's agent definitions: list them without bodies, or load one with its body (see [Agents](#agents-ax_agents)) |
 | `ax_memory_manage` | Browse, edit, switch off and forget this project's memories (see [Managing memories](#managing-memories-ax_memory_manage)) |
 | `ax_sessions` | The agents' sessions in this project: working context, memories and activity (see [Sessions](#sessions-ax_sessions)) |
 | `ax_specs` | The project's specs and plans: list, read revisions, save a draft, approve (see [Specs](#specs-ax_specs)) |
-| `ax_logs` | Read-only MCP call log of this project, newest first: time, tool, transport, outcome, duration, response size and the savings estimate (`savingsEligible`, `tokensSaved`, `counterfactualFiles`, `counterfactualTokens`, `counterfactualExactFiles`; `replicaOrigin` for a row copied from another machine). Numbers only: no arguments or result bodies. `limit` (default 100, maximum 500), `before` (the previous page's `nextBefore`) and `tool` (only that tool) are optional |
+| `ax_logs` | Read-only MCP call log of this project, newest first: time, tool, transport, outcome, duration, response size and the savings estimate (`savingsEligible`, `tokensSaved`, `counterfactualFiles`, `counterfactualTokens`, `counterfactualExactFiles`; `replicaOrigin` for a row copied from another machine) and `sessionId`, the session the call belongs to, when ax knows it. Numbers only: no arguments or result bodies. `limit` (default 100, maximum 500), `before` (the previous page's `nextBefore`), `tool` (only that tool) and `fromSession` (only the calls of that session, an id from `ax_sessions`) are optional |
 | `ax_settings` | Read or change the project settings an admin manages. `action: "get"` (default) returns every value with its schema (type, allowed values, default, group). `action: "set"` with `values` changes only the keys it names. One invalid value fails the whole call and nothing is written. Keys: `ui.verbose_mcp`, `context.budgetTokens`, `ui.timezone`, `reviews.commentLanguage`, `ship.target_branch`, `quality_gate.tests.runner`, `quality_gate.index_mode`, `remote.provider` and `remote.azure_devops.org`, `.project`, `.repo_id`, `.token_env`, `ship.web_port` and the read-only `ship.git_roots`, `policy.sync`, `policy.requireReview`, `policy.storage` (`files` or `database`) and the read-only `policy.agentsDir`. The token setting holds the name of an environment variable, never the token. `ship.web_port` (1 to 65535) is refused while a program listens on the current port on that machine. Over remote MCP the answer also holds `status.remote`: the server's public address, the project and its address, how people sign in, and whether replication can run there; never a key, a key hash or a path. |
 | `ax_access` | Remote MCP only. Manage who may use this Ax machine: members and roles, client applications and scopes, client tokens, and replication nodes (see [Access](#access-ax_access)) |
 | `ax_api_keys` | Remote MCP only. The API keys of the server for the project of the connection: list, create, change grants, remove (see [API keys](#api-keys-ax_api_keys)) |
-| `ax_replication` | Remote MCP only, full build only. Set this Ax up as a replication Primary or Replica for the project of the connection (see [Replication setup](#replication-setup-ax_replication)) |
+| `ax_replication` | Remote MCP only. Set this Ax up as a replication Primary or Replica for the project of the connection (see [Replication setup](#replication-setup-ax_replication)) |
 | `ax_knowledge_export` | Remote MCP only. The Open Knowledge Format bundle of the project of the connection: status, export, validate (see [Knowledge export](#knowledge-export-ax_knowledge_export)) |
-| `ax_plugins` | Remote MCP only, read-only. The extractor plugins of the project of the connection: `name`, `extensions`, `mode` (`process` or `wasm`) and `trusted` per plugin, with `count` and `trustedCount`. It takes no argument and never returns a command line, a module file or a path. A plugin is trusted on the machine itself with `ax plugins trust` |
+| `ax_plugins` | Remote MCP only. The extractor plugins of the project of the connection: `name`, `extensions`, `mode` (`process` or `wasm`) and `trusted` per plugin, with `count` and `trustedCount`. `action: "trust"` or `"untrust"` with `name` changes whether that plugin may run on the server machine, for its files as they are then, and writes an audit row. It never returns a command line, a module file or a path |
+| `ax_sign_ins` | Remote MCP only, on a server with the built-in sign-in. The browser sign-ins for the project of the connection: `id`, `clientName`, `scope`, `status`, `expires`, `revoked` and `redirectUri` per request, with `count` and `pending`. `action: "approve"` or `"deny"` decides a waiting request by `id`; `"revoke"` ends an approved one; `"remove"` deletes a revoked, denied or expired one. For an API key or external subject with the admin grant; each decision writes an audit row |
 
 `ax_sync` is **not** in this list — it is advertised by default, because `prefer-mcp-ops` requires agents to call it after edits rather than running `ax sync` in a shell.
 
@@ -92,6 +94,7 @@ ax_lsp({ "action": "enrich", "limit": 200 })
 ax_ship({ "mode": "ci" })
 ax_policy_index({ "force": true })
 ax_logs({ "limit": 50, "tool": "ax_explore" })
+ax_logs({ "fromSession": "axs_4f2a9c" })
 ax_policy_manage({ "action": "set_enabled", "kind": "skill", "id": "review-loop", "enabled": false })
 ax_memory_manage({ "action": "list", "text": "cache" })
 ax_sessions({ "action": "list" })
@@ -101,7 +104,7 @@ ax_settings({ "action": "set", "values": { "ship.target_branch": "main", "review
 
 ### Management tools over remote MCP
 
-The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export` and `ax_plugins`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
+The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export` and `ax_plugins`, whatever `AX_MCP_TOOLS` is set to. A server with the built-in sign-in also offers it `ax_sign_ins`. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts `action: "index"`, `"history"` (what was removed from and restored to this project) and `"restore"` (writes one removed bundled rule or skill of this project back; never a rule of the machine's global policy, and the answer names no path). One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index` except `action: "history"`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
 
 ## Policy tools
 
@@ -149,6 +152,44 @@ ax_skill({})
 ax_policy_manage({ "action": "get", "kind": "rule", "id": "english-only" })
 ax_policy_manage({ "action": "save", "kind": "skill", "item": { "frontmatter": { "name": "release-notes", "description": "Write release notes", "triggers": ["release notes"] }, "body": "# Release notes\n..." } })
 ax_policy_manage({ "action": "delete", "kind": "skill", "id": "release-notes" })
+```
+
+### Agents: `ax_agents`
+
+An agent definition is the third kind of policy, next to rules and skills. It is a file `.agents/agents/<name>.md` with frontmatter in the format Claude Code uses (`name`, `description`, `tools`, `model`, `maxTurns`), the fields every policy item has (`enabled`, `status`, `scope`) and a body with the agent's instructions. Frontmatter keys Ax does not know are kept as they are. Agents are project scope only, and `ax_preflight` does not inject them: the IDE loads an agent from its own folder.
+
+`ax_agents` only reads. Over remote MCP it is offered to every credential, as `ax_skill` is.
+
+| Call | Result |
+|---|---|
+| `ax_agents({})` | `agents`: every agent as `{ name, description, model, tools, maxTurns, enabled, status, scope, export }`, no bodies. `unmanaged`: files in `.claude/agents/` that no agent is named after, as `{ name, path }` |
+| `ax_agents({ "name": "spec-validator" })` | That agent with its `body`. An unknown name answers `agent not found: <name>` |
+
+`export` says what the copy in the IDE folder is:
+
+| `export.state` | Meaning |
+|---|---|
+| `written` | `.claude/agents/<name>.md` was written by Ax and still has the content Ax wrote |
+| `none` | There is no such file. `reason` says so when the project has no `.claude` folder; Ax never creates that folder |
+| `conflict` | A file with that name is there that Ax did not write, or that was changed since. Ax leaves it alone; `path` and `reason` name it |
+
+Agents are changed with `ax_policy_manage` and `kind: "agent"`:
+
+| `action` | Arguments | Result |
+|---|---|---|
+| `get` | `id` | `item`: `frontmatter`, `body`, `raw`; and `export` |
+| `save` | `item: { frontmatter, body }` | Creates or replaces `.agents/agents/<name>.md`. An enabled agent is also written to `.claude/agents/<name>.md` when that file is absent or was written by Ax |
+| `set_enabled` | `id`, `enabled` | A disabled agent keeps its policy file with `enabled: false`; the IDE file Ax wrote is removed |
+| `delete` | `id` | Removes the policy file and the IDE file Ax wrote |
+| `import` | `id` | Makes an agent from the unmanaged file `.claude/agents/<id>.md`. The file is not changed; Ax owns it from then on. A name that is already in policy is refused |
+
+Refused: a `name` that is not 1 to 64 characters of `a-z`, `0-9` and `-`; a missing `description`; a `maxTurns` that is not a positive whole number; a `scope` other than `project`; a `rootId`. Ax never reads or writes through a symbolic link in `.claude/agents/`. A save whose IDE file is a conflict still saves the policy file and says which path it left alone.
+
+```json
+ax_agents({})
+ax_policy_manage({ "action": "save", "kind": "agent", "item": { "frontmatter": { "name": "spec-validator", "description": "Validates implementation against specifications.", "tools": "Read, Grep, Glob", "model": "sonnet", "maxTurns": 30 }, "body": "You are ..." } })
+ax_policy_manage({ "action": "import", "kind": "agent", "id": "website-maintainer" })
+ax_policy_manage({ "action": "set_enabled", "kind": "agent", "id": "spec-validator", "enabled": false })
 ```
 
 ### Managing memories: `ax_memory_manage`
@@ -200,7 +241,7 @@ ax_knowledge_export({ "action": "validate" })
 
 `ax_replication` sets the Ax on the server machine up as a replication Primary or Replica for **the project of the connection**, and starts, stops and removes that service. It runs the same setup as **Settings → Replication** in the Command Center, and both control the same service: one started here shows as running there and can be stopped there, and the other way round.
 
-It exists only on a remote MCP server that can run the service: a full build of `ax`. The headless build does not list it.
+It exists only on a remote MCP server that can run the service: headless ax or the full ax, started from the `ax` executable. A headless build made without the `replication` feature does not list it.
 
 It is offered to a credential with the project admin grant, and to a client token (`axc_…`) that carries `admin:nodes`.
 
@@ -302,10 +343,12 @@ Lists the sessions that wrote working context (`ax_session`) in this project, an
 
 | `action` | Arguments | Result |
 |---|---|---|
-| `list` (default) | `limit` (default 50, maximum 100), `offset` | `{ total, sessions: [{ id, objective, updatedAt, counts: { facts, decisions, openQuestions, files, symbols }, memories, agent?, model?, calls?, lastActivityAt?, turns? }] }`, newest first |
-| `get` | `id` | `{ session: { id, objective, facts, files, symbols, decisions, openQuestions, updatedAt, agent?, model?, turnCount? }, memories: [memory rows], calls: [{ tool, at, ok, durationMs? }], turns: [{ id, number, startedAt, endedAt?, summary?, status, calls, tools: [{ tool, count }], memories: [{ id, kind, title }] }] }` |
+| `list` (default) | `limit` (default 50, maximum 100), `offset` | `{ total, sessions: [{ id, objective, updatedAt, counts: { facts, decisions, openQuestions, files, symbols }, memories, agent?, model?, calls?, lastActivityAt?, turns?, contextTokens? }] }`, newest first |
+| `get` | `id` | `{ session: { id, objective, facts, files, symbols, decisions, openQuestions, updatedAt, agent?, model?, turnCount? }, memories: [memory rows], calls: [{ tool, at, ok, durationMs? }], turns: [{ id, number, startedAt, endedAt?, summary?, status, calls, tools: [{ tool, count }], memories: [{ id, kind, title }], contextTokens? }], context: { totalTokens, calls, shortenedCalls, parts: [{ id, label, tokens, calls, tools: [{ tool, tokens, calls }] }] } }` |
 
 `turns` lists the session's turns, newest first, at most 50 (`turns` in `list` and `turnCount` in `get` count all of them). They come from the session's MCP call index: a turn starts at a prompt the prompt hook recorded, or at an `ax_preflight` once the current turn already ran one. `summary` is the one-line prompt summary the hook stored (at most 120 characters, never the full prompt) and is left out when there is none. `status` is `active` for the newest turn while it had a call in the last 10 minutes, otherwise `finished`; an active turn has no `endedAt`. A turn's `memories` are the session's memories created between its start and the next turn's start.
+
+`context` is what ax put into the session's context: the tokens of every ax reply in the session's MCP call index (its newest 5000 rows), grouped into parts. The parts are `policy` (`ax_preflight`, `ax_rules`, `ax_skill`, `ax_guard`, `ax_policy_capture`, `ax_policy_index`, `ax_policy_manage`), `code` (`ax_explore`, `ax_search`, `ax_node`, `ax_callers`, `ax_callees`, `ax_impact`, `ax_affected`, `ax_context`, `ax_path`, `ax_cycles`, `ax_insights`, `ax_report`, `ax_files`, `ax_api`), `memory` (`ax_recall`, `ax_remember`, `ax_history`, `ax_memory_manage`), `session` (`ax_session`, `ax_sessions`, `ax_durable`, `ax_stash`), `cache` (`ax_expand`, `ax_cache_status`), `specs` (`ax_specs`) and `other` (every other tool). Parts and the tools inside a part are ordered by tokens, largest first; a part without calls is left out, and `totalTokens` is the sum of the parts. A reply that was shortened into the context cache counts at its full size and adds one to `shortenedCalls`. Prompt rows are not counted. A session without calls has `totalTokens` 0 and no parts. `contextTokens` on a turn is the same count for that turn's calls, and on a `list` row for the whole session; it is left out when the turn added nothing or the session has no calls. The numbers are ax's share only: the agent's own messages, system prompt and tools are not known to ax. The text answer of `get` ends with `Context from ax: N tokens over M calls.`
 
 `memories` counts the memories stored in that session. `agent` and `model` come from the agent session log, `calls`, `lastActivityAt` and the `calls` list from the activity log (turn and hook events of this project, latest 50), each only where the session id is the same; a field that is not known is left out. Times are Unix milliseconds. An unknown id answers `session not found in this project`.
 

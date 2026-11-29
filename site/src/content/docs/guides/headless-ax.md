@@ -19,7 +19,8 @@ It keeps the CLI, MCP over stdio (`ax serve --mcp`), `ax mcp remote serve`, inde
 | MCP over stdio (`ax serve --mcp`) and `ax mcp remote serve` (HTTP) | `ax desktop` (native desktop client) |
 | Policy, skills, specs, memory vault, sessions, `preflight` | `ax ship --watch` (dashboard) |
 | `ax ship --evaluate` / `--ci`, `diff`, `affected` (need `git`) | `ax upgrade` and the update notice |
-| Neural ranking (pure-Rust runtime) | `ax server` (standalone knowledge node) |
+| Neural ranking (pure-Rust runtime) | |
+| `ax server` (replication Primary or Replica) and the `ax_replication` tool | |
 | Core tree-sitter languages (see [Languages](#languages)) | Grammars for Kotlin, C#, C++, Swift, Dart, Scala, Luau, Objective-C, R, Razor and Pascal |
 
 ## Size
@@ -35,7 +36,7 @@ The headless binary is about five times smaller than the full ax. Sizes in megab
 | Container image, distroless (`ax-slim:<version>`) | about 41 MB |
 | Container image, Ubuntu 26.04 with `git` (`ax-slim:<version>-ubuntu`) | about 268 MB |
 
-Most of the saving comes from leaving out the built-in web interface, the desktop client and the less common language grammars. Grammar parse tables make up most of a binary's data, so a headless build with every language (`AX_FEATURES=mimalloc slim/build.sh`) is about 71 MB.
+Most of the saving comes from leaving out the built-in web interface, the desktop client and the less common language grammars. Grammar parse tables make up most of a binary's data, so a headless build with every language (`AX_FEATURES="mimalloc replication" slim/build.sh`) is about 71 MB.
 
 Indexing is as fast as with the full ax; see [Speed](#speed).
 
@@ -153,8 +154,10 @@ COPY --from=ghcr.io/garywenneker/ax-slim:<version> /usr/local/bin/ax /usr/local/
 By default headless ax links only the core tree-sitter grammars: Rust, Python, Go, Java, JavaScript/JSX, TypeScript/TSX, C, PHP, Ruby, Lua, YAML, XML, Vue, Svelte, Astro, Properties, Liquid and Twig. Files in other languages (Kotlin, C#, C++, Swift, Dart, Scala, Luau, Objective-C, R, Razor, Pascal) are listed as files but get no symbols. Those grammars account for most of the binary size. To keep every language:
 
 ```bash
-AX_FEATURES=mimalloc slim/build.sh
+AX_FEATURES="mimalloc replication" slim/build.sh
 ```
+
+`AX_FEATURES` replaces the whole feature list. Leave `replication` out and the build has no `ax server` and no replication in ax-admin.
 
 ## Build it yourself
 
@@ -181,7 +184,7 @@ slim/build.sh linux/amd64
 `slim/build.sh native` runs this cargo command, which you can also run directly; on Windows it is the way to build:
 
 ```bash
-cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc" --profile release-slim
+cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication" --profile release-slim
 ```
 
 `--no-default-features` turns off the `web`, `desktop` and `self-update` features of `ax-cli`; `minimal-grammars` links only the core grammars, and `mimalloc` replaces the platform allocator (musl's malloc is slow under parallel indexing). The `release-slim` profile optimizes for size with fat LTO, one codegen unit, `panic = "abort"` and stripped symbols.

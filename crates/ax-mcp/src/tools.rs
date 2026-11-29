@@ -60,6 +60,7 @@ impl ToolHandler {
             "ax_skill" => skill(ax, params).await,
             "ax_policy_capture" => policy_capture(ax, params).await,
             "ax_policy_manage" => policy_manage(ax, params).await,
+            "ax_agents" => agents(ax, params).await,
             "ax_memory_manage" => memory_manage(ax, params).await,
             "ax_sessions" => sessions_tool(ax, params).await,
             "ax_specs" => specs_tool(ax, params).await,
@@ -475,8 +476,17 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|name| !name.is_empty());
+    // Not `session`: that argument names the caller's own chat on every tool.
+    let session = match params
+        .get("fromSession")
+        .and_then(Value::as_str)
+        .map(str::trim)
+    {
+        Some(id) if !id.is_empty() => Some(session_id_checked(id)?),
+        _ => None,
+    };
     let project = ax.project_root().display().to_string();
-    let entries = ax_usage::recent_mcp_calls(&project, Some(limit), before, tool).await?;
+    let entries = ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?;
     let text = ax_usage::format_mcp_call_log(&entries);
     // A full page may have older rows behind it; a short page is the end.
     let next_before = (entries.len() as i64 == limit)
@@ -511,18 +521,22 @@ async fn budget_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         "enforced": false,
         "note": "Ax did not block a provider API call. deny is advice for an integration that asked.",
         "settings": budget_settings_json(&settings, root),
-        "month": {
-            "spentUsd": snapshot.current_spend_usd,
-            "projectedUsd": snapshot.projected_spend_usd,
-            "budgetUsd": snapshot.monthly_budget_usd,
-            "remainingUsd": snapshot.remaining_budget_usd,
-            "recommendedDailyUsd": snapshot.recommended_daily_usd,
-            "usagePercent": snapshot.usage_percent,
-            "workingDays": snapshot.working_days,
-            "elapsedWorkingDays": snapshot.elapsed_working_days,
-            "fxKnown": snapshot.fx_known,
-        },
+        "month": budget_month_json(&snapshot),
     }))
+}
+
+fn budget_month_json(snapshot: &ax_usage::BudgetSnapshot) -> Value {
+    json!({
+        "spentUsd": snapshot.current_spend_usd,
+        "projectedUsd": snapshot.projected_spend_usd,
+        "budgetUsd": snapshot.monthly_budget_usd,
+        "remainingUsd": snapshot.remaining_budget_usd,
+        "recommendedDailyUsd": snapshot.recommended_daily_usd,
+        "usagePercent": snapshot.usage_percent,
+        "workingDays": snapshot.working_days,
+        "elapsedWorkingDays": snapshot.elapsed_working_days,
+        "fxKnown": snapshot.fx_known,
+    })
 }
 
 fn budget_settings_json(settings: &ax_usage::BudgetSettings, root: &std::path::Path) -> Value {
@@ -888,6 +902,10 @@ async fn ship_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     }))
 }
 
+/// Argument of `ax_policy_index action=restore` that keeps a restore inside the
+/// project. The remote server sets it on every restore it passes on.
+pub const PROJECT_ONLY: &str = "__axProjectOnly";
+
 async fn policy_index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     match params.get("action").and_then(Value::as_str) {
         Some("history") => {
@@ -905,16 +923,26 @@ async fn policy_index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or("id is required")?;
-            let restored = ax_policy::restore_removed_item(ax.project_root(), id)
-                .map_err(|err| err.to_string())?;
+            // Set by the remote server: only this project is restored, and the
+            // answer names no path of the server machine.
+            let project_only = params.get(PROJECT_ONLY) == Some(&Value::Bool(true));
+            let restored = if project_only {
+                ax_policy::restore_removed_project_item(ax.project_root(), id)
+            } else {
+                ax_policy::restore_removed_item(ax.project_root(), id)
+            }
+            .map_err(|err| err.to_string())?;
             let _ = ax_policy::history::mirror_project(ax.db_pool(), ax.project_root()).await;
-            return Ok(json!({
+            let mut answer = json!({
                 "ok": restored.ok,
                 "id": restored.id,
                 "kind": restored.kind,
                 "action": restored.action,
-                "path": restored.path,
-            }));
+            });
+            if !project_only {
+                answer["path"] = json!(restored.path);
+            }
+            return Ok(answer);
         }
         _ => {}
     }
@@ -949,11 +977,12 @@ async fn policy_index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
             result.rules_indexed, result.skills_indexed
         ),
     );
+    let agents = ax_policy::index_agents(ax.db_pool(), &root, force).await?;
     let mut text = format!(
-        "Policy indexed: {} rules, {} skills (force={force})",
-        result.rules_indexed, result.skills_indexed
+        "Policy indexed: {} rules, {} skills, {} agents (force={force})",
+        result.rules_indexed, result.skills_indexed, agents.agents_indexed
     );
-    for skip in &result.skipped {
+    for skip in result.skipped.iter().chain(&agents.skipped) {
         text.push_str(&format!(
             "\nSkipped {} ({}): {}",
             skip.path,
@@ -965,7 +994,8 @@ async fn policy_index_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
         "text": text,
         "rulesIndexed": result.rules_indexed,
         "skillsIndexed": result.skills_indexed,
-        "skipped": result.skipped,
+        "agentsIndexed": agents.agents_indexed,
+        "skipped": result.skipped.iter().chain(&agents.skipped).collect::<Vec<_>>(),
         "force": force,
     }))
 }
@@ -2659,6 +2689,179 @@ fn writable_project_item(kind: PolicyKind, id: &str, item: &ManagedItem) -> Resu
     Ok(())
 }
 
+/// One agent as `ax_agents` lists it: no body.
+fn agent_summary(root: &std::path::Path, agent: &ax_policy::PolicyAgent) -> Value {
+    let fm = &agent.frontmatter;
+    json!({
+        "name": fm.name,
+        "description": fm.description,
+        "model": fm.model,
+        "tools": fm.tools,
+        "maxTurns": fm.max_turns,
+        "enabled": fm.enabled,
+        "status": fm.status,
+        "scope": fm.scope,
+        "export": ax_policy::agent_export_state(root, agent),
+    })
+}
+
+/// `ax_agents`: every agent definition of the project without bodies, or one
+/// agent with its body. Read-only.
+async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    let root = ax.project_root().to_path_buf();
+    if let Some(name) = params.get("name").filter(|v| !v.is_null()) {
+        let name = name.as_str().ok_or("name must be text")?;
+        let agent = ax_policy::get_agent(ax.db_pool(), &root, policy_item_id(name)?)
+            .await?
+            .ok_or_else(|| format!("agent not found: {name}"))?;
+        let mut value = agent_summary(&root, &agent);
+        value["body"] = json!(agent.body);
+        value["text"] = json!(format!("agent {name} ({})", agent.frontmatter.scope));
+        return Ok(value);
+    }
+    let ax_policy::AgentList {
+        agents,
+        unmanaged,
+        problems,
+    } = ax_policy::list_agents(ax.db_pool(), &root).await?;
+    let mut text = format!("{} agents. Load one with ax_agents(name).\n", agents.len());
+    for agent in &agents {
+        let fm = &agent.frontmatter;
+        let state = if fm.enabled { "" } else { ", disabled" };
+        text.push_str(&format!(
+            "- {} ({}{state}): {}\n",
+            fm.name,
+            fm.scope,
+            fm.description.lines().next().unwrap_or("")
+        ));
+    }
+    for file in &unmanaged {
+        text.push_str(&format!("Not managed by Ax: {}\n", file.path));
+    }
+    for problem in &problems {
+        text.push_str(&format!("Not used: {} ({})\n", problem.path, problem.reason));
+    }
+    let rows: Vec<Value> = agents.iter().map(|a| agent_summary(&root, a)).collect();
+    // Paths are inside the project; the server's own folders are not named.
+    let problems: Vec<Value> = problems
+        .iter()
+        .map(|p| json!({ "path": p.path, "reason": p.reason }))
+        .collect();
+    Ok(json!({ "text": text, "agents": rows, "unmanaged": unmanaged, "problems": problems }))
+}
+
+/// `ax_policy_manage` with `kind: "agent"`: the same actions as for a rule or
+/// a skill, and `import` for a file found in the IDE folder.
+async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value, String> {
+    let root = ax.project_root().to_path_buf();
+    let pool = ax.db_pool().clone();
+    let id_param = || -> Result<String, String> {
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("id is required")?;
+        policy_item_id(id).map(str::to_owned)
+    };
+    let answer = |text: String, id: &str, saved: Option<&ax_policy::SavedAgent>| {
+        // A file in the IDE folder that Ax may not touch is said in the text.
+        let conflict = saved
+            .filter(|s| s.export.state == "conflict")
+            .and_then(|s| s.export.reason.as_deref());
+        let text = match conflict {
+            Some(reason) => format!("{text}. {reason}"),
+            None => text,
+        };
+        let mut value = json!({ "text": text, "ok": true, "kind": "agent", "id": id });
+        if let Some(saved) = saved {
+            value["item"] = saved.agent.item_json();
+            value["export"] = json!(saved.export);
+        }
+        value
+    };
+    match action {
+        "get" => {
+            let id = id_param()?;
+            let agent = ax_policy::get_agent(&pool, &root, &id)
+                .await?
+                .ok_or_else(|| format!("agent not found: {id}"))?;
+            Ok(json!({
+                "text": format!("agent {id} ({})", agent.frontmatter.scope),
+                "ok": true,
+                "kind": "agent",
+                "id": id,
+                "item": agent.item_json(),
+                "export": ax_policy::agent_export_state(&root, &agent),
+            }))
+        }
+        "save" => {
+            let item = params.get("item").ok_or("item is required")?;
+            let fm = item
+                .get("frontmatter")
+                .filter(|fm| fm.is_object())
+                .ok_or("item.frontmatter is required")?;
+            let body = item
+                .get("body")
+                .and_then(Value::as_str)
+                .ok_or("item.body is required")?;
+            if fm
+                .get("scope")
+                .is_some_and(|s| !s.is_null() && s.as_str() != Some("project"))
+            {
+                return Err("only project scope can be saved here".into());
+            }
+            if fm.get("rootId").is_some_and(|v| !v.is_null())
+                || fm.get("root_id").is_some_and(|v| !v.is_null())
+            {
+                return Err("rootId is not accepted; only project scope can be saved".into());
+            }
+            let frontmatter = ax_policy::AgentFrontmatter::from_json(fm)?;
+            let id = frontmatter.name.clone();
+            let saved = ax_policy::save_agent(&pool, &root, frontmatter, body).await?;
+            let verb = if saved.created { "created" } else { "updated" };
+            Ok(answer(format!("agent {id} {verb}"), &id, Some(&saved)))
+        }
+        "set_enabled" => {
+            let id = id_param()?;
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or("enabled (true or false) is required")?;
+            let saved = ax_policy::set_agent_enabled(&pool, &root, &id, enabled)
+                .await?
+                .ok_or_else(|| format!("agent not found: {id}"))?;
+            let state = if enabled { "enabled" } else { "disabled" };
+            Ok(answer(format!("agent {id} {state}"), &id, Some(&saved)))
+        }
+        "delete" => {
+            let id = id_param()?;
+            let deleted = ax_policy::delete_agent(&pool, &root, &id)
+                .await?
+                .ok_or_else(|| format!("agent not found: {id}"))?;
+            let export = &deleted.export;
+            // Every file Ax had to leave in place is named in the text.
+            let mut text = format!("agent {id} deleted");
+            if let Some(reason) = export.reason.as_deref().filter(|_| export.state == "conflict") {
+                text.push_str(&format!(". {reason}"));
+            }
+            if let Some(reason) = &deleted.policy_file_left {
+                text.push_str(&format!(". {reason}"));
+            }
+            let mut value = answer(text, &id, None);
+            value["export"] = json!(export);
+            value["policyFileLeft"] = json!(deleted.policy_file_left);
+            Ok(value)
+        }
+        "import" => {
+            let id = id_param()?;
+            let saved = ax_policy::import_agent(&pool, &root, &id).await?;
+            Ok(answer(format!("agent {id} imported"), &id, Some(&saved)))
+        }
+        other => Err(format!(
+            "unknown action {other}: use get, save, set_enabled, delete or import"
+        )),
+    }
+}
+
 /// Create, read, enable/disable and delete project rules and skills, the same
 /// way the Command Center does through `PolicyStore`. Each store write updates
 /// the policy index row itself, so the next `ax_rules`, `ax_skill` and
@@ -2669,15 +2872,20 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .ok_or("action is required: get, save, set_enabled or delete")?;
     let kind = match params.get("kind").and_then(Value::as_str) {
-        Some("rule") => PolicyKind::Rule,
-        Some("skill") => PolicyKind::Skill,
-        _ => return Err("kind must be rule or skill".into()),
+        Some("rule") => Some(PolicyKind::Rule),
+        Some("skill") => Some(PolicyKind::Skill),
+        Some("agent") => None,
+        _ => return Err("kind must be rule, skill or agent".into()),
     };
     if params.get("rootId").is_some_and(|v| !v.is_null())
         || params.get("root_id").is_some_and(|v| !v.is_null())
     {
         return Err("rootId is not accepted; only project scope can be managed".into());
     }
+    // An agent has its own store; a rule and a skill share the one below.
+    let Some(kind) = kind else {
+        return agent_manage(ax, action, &params).await;
+    };
     let store = PolicyStore::new(ax.db_pool().clone(), ax.project_root().to_path_buf());
     let label = kind.label();
     let id_param = || -> Result<String, String> {
@@ -3236,9 +3444,54 @@ fn session_turns_json(
             if let Some(title) = &turn.title {
                 item["summary"] = json!(title);
             }
+            if turn.context_tokens > 0 {
+                item["contextTokens"] = json!(turn.context_tokens);
+            }
             item
         })
         .collect()
+}
+
+/// What ax put into a session's context, as `ax_sessions get` returns it.
+fn session_context_json(context: &ax_usage::SessionContext) -> Value {
+    let parts: Vec<Value> = context
+        .parts
+        .iter()
+        .map(|part| {
+            let tools: Vec<Value> = part
+                .tools
+                .iter()
+                .map(|t| json!({ "tool": t.tool, "tokens": t.tokens, "calls": t.calls }))
+                .collect();
+            json!({
+                "id": part.id,
+                "label": part.label,
+                "tokens": part.tokens,
+                "calls": part.calls,
+                "tools": tools,
+            })
+        })
+        .collect();
+    json!({
+        "totalTokens": context.total_tokens,
+        "calls": context.calls,
+        "shortenedCalls": context.shortened_calls,
+        "parts": parts,
+    })
+}
+
+/// The last line of the `ax_sessions get` text.
+fn session_context_line(context: &ax_usage::SessionContext) -> String {
+    format!(
+        "Context from ax: {} tokens over {} calls.\n",
+        context.total_tokens, context.calls
+    )
+}
+
+/// `contextTokens` of a list row: only a session with calls has one.
+fn list_context_tokens(calls: &[ax_usage::SessionCall]) -> Option<i64> {
+    let context = ax_usage::session_context(calls);
+    (context.calls > 0).then_some(context.total_tokens)
 }
 
 /// The working-context sessions of this project, with their memories and activity.
@@ -3337,7 +3590,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             // One store connection for the whole page: opening it per row runs the schema each time.
             let page_ids: Vec<String> = page.iter().map(|entry| entry.id.clone()).collect();
             let mut activities = ax_usage::session_activity_many(&root, &page_ids).await?;
-            let turn_lists = ax_usage::session_turns_many(&page_ids).await?;
+            let call_lists = ax_usage::session_calls_many(&page_ids).await?;
             for entry in page {
                 let ctx = entry.stored.map(|row| &row.context).unwrap_or(&empty);
                 let memories = memory_counts.get(&entry.id).copied().unwrap_or(0);
@@ -3370,9 +3623,13 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 if last > 0 {
                     item["lastActivityAt"] = json!(last);
                 }
-                let turn_count = turn_lists.get(&entry.id).map_or(0, Vec::len);
+                let index_rows = call_lists.get(&entry.id).map_or(&[][..], Vec::as_slice);
+                let turn_count = ax_usage::group_session_calls(index_rows).len();
                 if turn_count > 0 {
                     item["turns"] = json!(turn_count);
+                }
+                if let Some(tokens) = list_context_tokens(index_rows) {
+                    item["contextTokens"] = json!(tokens);
                 }
                 let objective = if ctx.objective.is_empty() {
                     "(no objective)"
@@ -3387,7 +3644,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 ));
                 sessions.push(item);
             }
-            Ok(json!({ "text": text, "total": total, "activeToday": active_today, "sessions": sessions }))
+            Ok(
+                json!({ "text": text, "total": total, "activeToday": active_today, "sessions": sessions }),
+            )
         }
         "get" => {
             let id = params
@@ -3402,16 +3661,34 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .into_iter()
                 .find(|a| a.session_id == id)
                 .map(|a| a.last_at_ms);
-            if row.is_none() && last_active.is_none() {
+            let (rows, _) = ax_memory::list_filtered(
+                pool,
+                &ax_memory::MemoryListFilter {
+                    session: Some(id.clone()),
+                    ..Default::default()
+                },
+                MANAGE_MAX_LIMIT as usize,
+                0,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            // A session that only left memories still belongs here: the Vault links to it.
+            if row.is_none() && last_active.is_none() && rows.is_empty() {
                 return Err(format!("session not found in this project: {id}"));
             }
             let empty = ax_usage::WorkingContext::default();
             let ctx = row.as_ref().map(|r| &r.context).unwrap_or(&empty);
+            let newest_memory = rows
+                .iter()
+                .map(|m| seconds_to_ms(m.updated_at.max(m.created_at)))
+                .max()
+                .unwrap_or(0);
             let updated = row
                 .as_ref()
                 .map(|r| seconds_to_ms(r.updated_at))
                 .unwrap_or(0)
-                .max(last_active.unwrap_or(0));
+                .max(last_active.unwrap_or(0))
+                .max(newest_memory);
             let mut session = json!({
                 "id": id,
                 "objective": ctx.objective,
@@ -3430,17 +3707,6 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             if let Some(model) = &activity.model {
                 session["model"] = json!(model);
             }
-            let (rows, _) = ax_memory::list_filtered(
-                pool,
-                &ax_memory::MemoryListFilter {
-                    session: Some(id.clone()),
-                    ..Default::default()
-                },
-                MANAGE_MAX_LIMIT as usize,
-                0,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
             let memories = memory_rows_with_sessions(pool, &rows).await?;
             let events = ax_usage::list_activity(&root, None, Some(&id), 50).await?;
             let calls: Vec<Value> = events
@@ -3479,7 +3745,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     }
                 }
             }
-            let all_turns = ax_usage::session_turns(&id).await?;
+            let index_rows = ax_usage::session_calls(&id).await?;
+            let all_turns = ax_usage::group_session_calls(&index_rows);
+            let context = ax_usage::session_context(&index_rows);
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
@@ -3494,12 +3762,14 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 calls.len(),
                 all_turns.len()
             ));
+            text.push_str(&session_context_line(&context));
             Ok(json!({
                 "text": text,
                 "session": session,
                 "memories": memories,
                 "calls": calls,
                 "turns": turns,
+                "context": session_context_json(&context),
             }))
         }
         other => Err(format!("unknown action {other}: use list or get")),
@@ -4170,29 +4440,30 @@ fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_logs",
-            "description": "Read-only MCP call log of this project, newest first: time, tool, transport, outcome, duration and response size. Contains no arguments or result bodies.",
+            "description": "Read-only MCP call log of this project, newest first: time, tool, transport, outcome, duration, response size and the session (chat) the call belongs to. Contains no arguments or result bodies.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "limit": { "type": "number", "description": "Rows per page (default 100, maximum 500)" },
                     "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore" },
-                    "tool": { "type": "string", "description": "Only calls of this tool, for example ax_explore" }
+                    "tool": { "type": "string", "description": "Only calls of this tool, for example ax_explore" },
+                    "fromSession": { "type": "string", "description": "Only calls of this session: an id from ax_sessions or a row's sessionId" }
                 }
             }
         }),
         json!({
             "name": "ax_policy_manage",
-            "description": "Manage this project's own rules and skills: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill and ax_preflight.",
+            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["get", "save", "set_enabled", "delete"] },
-                    "kind": { "type": "string", "enum": ["rule", "skill"] },
-                    "id": { "type": "string", "description": "Rule id or skill name (get, set_enabled, delete)" },
+                    "action": { "type": "string", "enum": ["get", "save", "set_enabled", "delete", "import"] },
+                    "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
+                    "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)" },
                     "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
                     "item": {
                         "type": "object",
-                        "description": "save: frontmatter (rule: id, level, ...; skill: name, description, ...) and body. scope must be project or absent.",
+                        "description": "save: frontmatter (rule: id, level, ...; skill: name, description, ...; agent: name, description, tools, model, maxTurns, ...) and body. scope must be project or absent.",
                         "properties": {
                             "frontmatter": { "type": "object" },
                             "body": { "type": "string" }
@@ -4201,6 +4472,14 @@ fn extra_tools() -> Vec<Value> {
                     }
                 },
                 "required": ["action", "kind"]
+            }
+        }),
+        json!({
+            "name": "ax_agents",
+            "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) and the files in .claude/agents that Ax does not manage. With name: that agent with its body. Read-only; change agents with ax_policy_manage kind=agent.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "name": { "type": "string", "description": "Agent to load; omit to list all agents" } }
             }
         }),
         json!({
@@ -5489,6 +5768,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_session_that_only_left_memories_opens() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let get = json!({"action": "get", "id": "chat-memories-only"});
+        assert!(ToolHandler::call_tool(&mut ax, "ax_sessions", get.clone())
+            .await
+            .is_err());
+        let stored = ToolHandler::call_tool(
+            &mut ax,
+            "ax_remember",
+            json!({"title": "Kept", "body": "A decision.", "kind": "decision"}),
+        )
+        .await
+        .expect("remember");
+        let memory = stored["structuredContent"]["id"]
+            .as_str()
+            .or_else(|| stored["id"].as_str())
+            .expect("memory id")
+            .to_string();
+        sqlx::query("UPDATE memories SET session_id = 'chat-memories-only' WHERE id = ?")
+            .bind(&memory)
+            .execute(ax.db_pool())
+            .await
+            .unwrap();
+        let found = ToolHandler::call_tool(&mut ax, "ax_sessions", get)
+            .await
+            .expect("a session with memories opens");
+        let found = found.get("structuredContent").unwrap_or(&found);
+        assert_eq!(found["session"]["id"], "chat-memories-only");
+        assert_eq!(found["session"]["notes"], false);
+        assert!(found["session"]["updatedAt"].as_i64().unwrap() > 0);
+        assert_eq!(found["memories"][0]["id"], json!(memory));
+    }
+
     #[test]
     fn session_turns_carry_tools_memories_and_status() {
         let event = |tool: &str, at_s: i64, summary: Option<&str>| ax_usage::SessionIndexEvent {
@@ -5589,6 +5905,124 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn budget_reset_stores_the_moment_and_undo_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let file = dir.path().join("ax.json");
+        std::fs::write(
+            &file,
+            r#"{"name":"keep","budget":{"enabled":false,"monthly":180.0}}"#,
+        )
+        .unwrap();
+        let before = chrono::Utc::now().timestamp_millis();
+        let reset = ToolHandler::call_tool(&mut ax, "ax_budget", json!({"action": "reset"}))
+            .await
+            .unwrap();
+        let after = chrono::Utc::now().timestamp_millis();
+        assert_eq!(reset["saved"], json!(true));
+        let at = reset["resetAt"].as_i64().unwrap();
+        assert!(
+            (before..=after).contains(&at),
+            "{before} <= {at} <= {after}"
+        );
+        assert_eq!(reset["settings"]["resetAt"], json!(at));
+        assert!(
+            reset["text"].as_str().unwrap().contains("not counted"),
+            "{reset}"
+        );
+        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            stored,
+            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0, "resetAt": at}})
+        );
+
+        let undone = ToolHandler::call_tool(
+            &mut ax,
+            "ax_budget",
+            json!({"action": "reset", "undo": true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(undone["saved"], json!(true));
+        assert_eq!(undone["resetAt"], Value::Null);
+        assert_eq!(undone["settings"]["resetAt"], Value::Null);
+        let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            stored,
+            json!({"name": "keep", "budget": {"enabled": false, "monthly": 180.0}})
+        );
+
+        // Undo with nothing to undo succeeds and changes nothing.
+        let again = ToolHandler::call_tool(
+            &mut ax,
+            "ax_budget",
+            json!({"action": "reset", "undo": true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(again["saved"], json!(true));
+        let unchanged: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(unchanged, stored);
+    }
+
+    #[tokio::test]
+    async fn budget_reset_rejects_a_bad_undo_and_an_unknown_action_names_the_valid_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let err = ToolHandler::call_tool(
+            &mut ax,
+            "ax_budget",
+            json!({"action": "reset", "undo": "yes"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("undo must be true or false"), "{err}");
+        assert!(!dir.path().join("ax.json").exists());
+        let err = ToolHandler::call_tool(&mut ax, "ax_budget", json!({"action": "wipe"}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("check, set or reset"), "{err}");
+        assert!(BUDGET_WRITE_ACTIONS.contains(&"reset"));
+    }
+
+    #[test]
+    fn budget_month_json_reports_the_reset_and_the_spend_before_it() {
+        let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+        let settings = ax_usage::BudgetSettings {
+            enabled: true,
+            monthly: 100.0,
+            ..Default::default()
+        };
+        let mut snapshot = ax_usage::project_budget(
+            &settings,
+            day(1),
+            day(20),
+            &[ax_usage::DaySpend {
+                date: day(20),
+                usd: 4.0,
+            }],
+        );
+        let plain = budget_month_json(&snapshot);
+        assert_eq!(plain["spentUsd"], json!(4.0));
+        assert_eq!(plain["resetAt"], Value::Null);
+        assert_eq!(plain["spentBeforeResetUsd"], json!(0.0));
+        assert_eq!(plain["budgetUsd"], json!(100.0));
+        assert_eq!(plain["remainingUsd"], json!(96.0));
+        assert_eq!(plain["usagePercent"], json!(4.0));
+        assert_eq!(plain["workingDays"], json!(21));
+        assert_eq!(plain["elapsedWorkingDays"], json!(15));
+        assert_eq!(plain["fxKnown"], json!(true));
+        snapshot.reset_at_ms = Some(1_795_000_000_000);
+        snapshot.spend_before_reset_usd = 10.0;
+        let reset = budget_month_json(&snapshot);
+        assert_eq!(reset["resetAt"], json!(1_795_000_000_000i64));
+        assert_eq!(reset["spentBeforeResetUsd"], json!(10.0));
+    }
+
+    #[tokio::test]
     async fn specs_start_empty_and_reject_bad_ids_and_actions() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
@@ -5666,6 +6100,75 @@ mod tests {
         assert_eq!(after["specs"][0]["approvedVersion"], json!(version));
     }
 
+    fn index_call(tool: &str, at_s: i64, tokens: i64) -> ax_usage::SessionCall {
+        ax_usage::SessionCall {
+            tool: tool.into(),
+            summary: None,
+            at_ms: at_s * 1000,
+            tokens,
+            shortened: false,
+        }
+    }
+
+    #[test]
+    fn session_context_json_carries_parts_tools_and_the_text_line() {
+        let mut big = index_call("ax_explore", 3, 9000);
+        big.shortened = true;
+        let calls = [
+            index_call("ax_preflight", 1, 700),
+            index_call("ax_skill", 2, 50),
+            big,
+            index_call("user_prompt", 4, 40),
+        ];
+        let context = ax_usage::session_context(&calls);
+        let json = session_context_json(&context);
+        assert_eq!(json["totalTokens"], json!(9750));
+        assert_eq!(json["calls"], json!(3));
+        assert_eq!(json["shortenedCalls"], json!(1));
+        assert_eq!(
+            json["parts"][0],
+            json!({
+                "id": "code", "label": "Code graph", "tokens": 9000, "calls": 1,
+                "tools": [{ "tool": "ax_explore", "tokens": 9000, "calls": 1 }],
+            })
+        );
+        assert_eq!(json["parts"][1]["id"], json!("policy"));
+        assert_eq!(json["parts"][1]["tools"][1], json!({ "tool": "ax_skill", "tokens": 50, "calls": 1 }));
+        assert_eq!(json["parts"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            session_context_line(&context),
+            "Context from ax: 9750 tokens over 3 calls.\n"
+        );
+        let empty = session_context_json(&ax_usage::session_context(&[]));
+        assert_eq!(
+            empty,
+            json!({ "totalTokens": 0, "calls": 0, "shortenedCalls": 0, "parts": [] })
+        );
+    }
+
+    #[test]
+    fn list_carries_context_tokens_only_for_sessions_with_calls() {
+        assert_eq!(list_context_tokens(&[]), None);
+        assert_eq!(list_context_tokens(&[index_call("user_prompt", 1, 40)]), None);
+        let calls = [index_call("ax_preflight", 1, 700), index_call("ax_node", 2, 200)];
+        assert_eq!(list_context_tokens(&calls), Some(900));
+        assert_eq!(list_context_tokens(&[index_call("ax_guard", 1, 0)]), Some(0));
+    }
+
+    #[test]
+    fn session_turns_json_carries_context_tokens_per_turn() {
+        let calls = [
+            index_call("ax_preflight", 100, 700),
+            index_call("ax_guard", 101, 0),
+            index_call("user_prompt", 200, 40),
+            index_call("ax_guard", 201, 0),
+        ];
+        let turns = ax_usage::group_session_calls(&calls);
+        let json = session_turns_json(&turns, &[], 999_000_000);
+        assert!(json[0].get("contextTokens").is_none(), "a turn without tokens has no field");
+        assert_eq!(json[1]["contextTokens"], json!(700));
+    }
+
     #[test]
     fn sessions_without_notes_are_listed_by_their_latest_activity() {
         let stored = vec![ax_usage::StoredWorkingContext {
@@ -5674,8 +6177,16 @@ mod tests {
             updated_at: 100,
         }];
         let active = vec![
-            ax_usage::ProjectSessionActivity { session_id: "axs_busy".into(), last_at_ms: 500_000, events: 29 },
-            ax_usage::ProjectSessionActivity { session_id: "axs_notes".into(), last_at_ms: 200_000, events: 3 },
+            ax_usage::ProjectSessionActivity {
+                session_id: "axs_busy".into(),
+                last_at_ms: 500_000,
+                events: 29,
+            },
+            ax_usage::ProjectSessionActivity {
+                session_id: "axs_notes".into(),
+                last_at_ms: 200_000,
+                events: 3,
+            },
         ];
         let merged = merge_sessions(&stored, &active);
         let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
@@ -5794,6 +6305,262 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    async fn manage_tool(ax: &mut Ax, args: Value) -> Result<Value, String> {
+        ToolHandler::call_tool(ax, "ax_policy_manage", args).await
+    }
+
+    fn agent_save(description: &str) -> Value {
+        json!({
+            "action": "save",
+            "kind": "agent",
+            "item": {
+                "frontmatter": {
+                    "name": "spec-validator",
+                    "description": description,
+                    "tools": "Read, Grep, Glob",
+                    "model": "sonnet",
+                    "maxTurns": 30,
+                    "color": "blue"
+                },
+                "body": "You are a validator."
+            }
+        })
+    }
+
+    /// SPEC-1B A1, A2, A5 to A9.
+    #[tokio::test]
+    async fn policy_manage_handles_agents_like_rules_and_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let saved = ToolHandler::call_tool(&mut ax, "ax_policy_manage", agent_save("Validates."))
+            .await
+            .unwrap();
+        assert_eq!(saved["text"], "agent spec-validator created");
+        assert_eq!(saved["ok"], true);
+        assert_eq!(saved["kind"], "agent");
+        assert_eq!(saved["id"], "spec-validator");
+        let fm = &saved["item"]["frontmatter"];
+        assert_eq!(fm["tools"], "Read, Grep, Glob");
+        assert_eq!(fm["model"], "sonnet");
+        assert_eq!(fm["maxTurns"], 30);
+        assert_eq!(fm["color"], "blue");
+        assert_eq!(fm["scope"], "project");
+        assert_eq!(saved["item"]["body"], "You are a validator.");
+        let file = dir.path().join(".agents/agents/spec-validator.md");
+        let on_disk = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(saved["item"]["raw"], on_disk);
+        assert!(on_disk.contains("color: blue"), "{on_disk}");
+
+        let again =
+            ToolHandler::call_tool(&mut ax, "ax_policy_manage", agent_save("Another description."))
+                .await
+                .unwrap();
+        assert_eq!(again["text"], "agent spec-validator updated");
+        assert_eq!(std::fs::read_dir(dir.path().join(".agents/agents")).unwrap().count(), 1);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Another description."));
+
+        let got = manage_tool(&mut ax, json!({"action":"get","kind":"agent","id":"spec-validator"}))
+            .await
+            .unwrap();
+        assert_eq!(got["item"]["frontmatter"]["color"], "blue");
+        assert_eq!(got["item"]["frontmatter"]["description"], "Another description.");
+
+        // A6: other scopes and roots, with the messages rules and skills give.
+        let mut company = agent_save("d");
+        company["item"]["frontmatter"]["scope"] = json!("company");
+        assert_eq!(
+            manage_tool(&mut ax, company).await.unwrap_err(),
+            "only project scope can be saved here"
+        );
+        let mut rooted = agent_save("d");
+        rooted["item"]["frontmatter"]["rootId"] = json!("team");
+        assert_eq!(
+            manage_tool(&mut ax, rooted).await.unwrap_err(),
+            "rootId is not accepted; only project scope can be saved"
+        );
+        assert_eq!(
+            manage_tool(&mut ax, json!({"action":"get","kind":"agent","id":"spec-validator","rootId":"team"}))
+                .await
+                .unwrap_err(),
+            "rootId is not accepted; only project scope can be managed"
+        );
+
+        // A3, A4: refused input writes no file.
+        for (key, value, message) in [
+            ("name", json!(""), ax_policy::AGENT_NAME_RULE),
+            ("name", json!("Has Upper"), ax_policy::AGENT_NAME_RULE),
+            ("name", json!("a".repeat(65)), ax_policy::AGENT_NAME_RULE),
+            ("description", Value::Null, "description is required"),
+            ("maxTurns", json!(0), "maxTurns must be a positive whole number"),
+            ("maxTurns", json!("many"), "maxTurns must be a positive whole number"),
+        ] {
+            let mut bad = agent_save("d");
+            bad["item"]["frontmatter"]["name"] = json!("refused");
+            bad["item"]["frontmatter"][key] = value;
+            assert_eq!(manage_tool(&mut ax, bad).await.unwrap_err(), message, "{key}");
+        }
+        assert_eq!(std::fs::read_dir(dir.path().join(".agents/agents")).unwrap().count(), 1);
+
+        // A8: disabled, the file stays with enabled: false.
+        let off = manage_tool(
+            &mut ax,
+            json!({"action":"set_enabled","kind":"agent","id":"spec-validator","enabled":false}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(off["text"], "agent spec-validator disabled");
+        assert_eq!(off["item"]["frontmatter"]["enabled"], false);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("enabled: false"));
+
+        // A7: a name that does not exist.
+        for args in [
+            json!({"action":"get","kind":"agent","id":"nobody"}),
+            json!({"action":"set_enabled","kind":"agent","id":"nobody","enabled":true}),
+            json!({"action":"delete","kind":"agent","id":"nobody"}),
+        ] {
+            assert_eq!(manage_tool(&mut ax, args).await.unwrap_err(), "agent not found: nobody");
+        }
+
+        // A9: delete, and a second delete.
+        let delete = json!({"action":"delete","kind":"agent","id":"spec-validator"});
+        let deleted = manage_tool(&mut ax, delete.clone()).await.unwrap();
+        assert_eq!(deleted["text"], "agent spec-validator deleted");
+        assert!(!file.exists());
+        assert_eq!(
+            manage_tool(&mut ax, delete).await.unwrap_err(),
+            "agent not found: spec-validator"
+        );
+        assert!(manage_tool(&mut ax, json!({"action":"import","kind":"rule","id":"x"}))
+            .await
+            .is_err());
+    }
+
+    /// SPEC-1B A10, A11, C1, C4 to C6 through the tools.
+    #[tokio::test]
+    async fn ax_agents_lists_without_bodies_and_gets_one_with_its_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let empty = ToolHandler::call_tool(&mut ax, "ax_agents", json!({})).await.unwrap();
+        assert_eq!(empty["agents"], json!([]));
+        assert_eq!(empty["unmanaged"], json!([]));
+
+        std::fs::create_dir_all(dir.path().join(".claude/agents")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude/agents/website-maintainer.md"),
+            "---\nname: website-maintainer\ndescription: Keeps the site right.\n---\n\nYou maintain the site.\n",
+        )
+        .unwrap();
+        let saved = ToolHandler::call_tool(&mut ax, "ax_policy_manage", agent_save("Validates."))
+            .await
+            .unwrap();
+        assert_eq!(saved["export"]["state"], "written");
+        assert!(dir.path().join(".claude/agents/spec-validator.md").is_file());
+
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({})).await.unwrap();
+        let agents = listed["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 1);
+        let row = &agents[0];
+        assert_eq!(row["name"], "spec-validator");
+        assert_eq!(row["description"], "Validates.");
+        assert_eq!(row["model"], "sonnet");
+        assert_eq!(row["tools"], "Read, Grep, Glob");
+        assert_eq!(row["enabled"], true);
+        assert_eq!(row["scope"], "project");
+        assert_eq!(row["export"]["state"], "written");
+        assert_eq!(row["export"]["path"], ".claude/agents/spec-validator.md");
+        assert!(row.get("body").is_none(), "no bodies in the list");
+        assert_eq!(
+            listed["unmanaged"],
+            json!([{ "name": "website-maintainer", "path": ".claude/agents/website-maintainer.md" }])
+        );
+        assert!(listed["text"].as_str().unwrap().contains("spec-validator"));
+
+        let one = ToolHandler::call_tool(&mut ax, "ax_agents", json!({"name":"spec-validator"}))
+            .await
+            .unwrap();
+        assert_eq!(one["body"], "You are a validator.");
+        assert_eq!(one["name"], "spec-validator");
+        assert_eq!(
+            ToolHandler::call_tool(&mut ax, "ax_agents", json!({"name":"nobody"}))
+                .await
+                .unwrap_err(),
+            "agent not found: nobody"
+        );
+
+        // A file edited by hand is a conflict, said in the answer and in the list.
+        std::fs::write(dir.path().join(".claude/agents/spec-validator.md"), "mine").unwrap();
+        let conflict = ToolHandler::call_tool(&mut ax, "ax_policy_manage", agent_save("Changed."))
+            .await
+            .unwrap();
+        assert_eq!(conflict["export"]["state"], "conflict");
+        assert!(conflict["text"].as_str().unwrap().contains(".claude/agents/spec-validator.md"));
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({})).await.unwrap();
+        assert_eq!(listed["agents"][0]["export"]["state"], "conflict");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".claude/agents/spec-validator.md")).unwrap(),
+            "mine"
+        );
+
+        // Import takes over the unmanaged file; a second import is refused.
+        let import = json!({"action":"import","kind":"agent","id":"website-maintainer"});
+        let imported = ToolHandler::call_tool(&mut ax, "ax_policy_manage", import.clone())
+            .await
+            .unwrap();
+        assert_eq!(imported["text"], "agent website-maintainer imported");
+        assert_eq!(imported["item"]["body"], "You maintain the site.");
+        assert!(dir.path().join(".agents/agents/website-maintainer.md").is_file());
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({})).await.unwrap();
+        assert_eq!(listed["unmanaged"], json!([]));
+        assert_eq!(listed["agents"].as_array().unwrap().len(), 2);
+        assert!(ToolHandler::call_tool(&mut ax, "ax_policy_manage", import)
+            .await
+            .is_err());
+        for bad in ["../x", "a/b"] {
+            assert!(ToolHandler::call_tool(
+                &mut ax,
+                "ax_policy_manage",
+                json!({"action":"import","kind":"agent","id":bad})
+            )
+            .await
+            .is_err());
+        }
+    }
+
+    /// SPEC-1B P6: an agent is not matched to a prompt and adds nothing to preflight.
+    #[tokio::test]
+    async fn preflight_is_unchanged_by_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let prompt = json!({ "prompt": "check the implementation against the specification" });
+        let ids = |value: &Value, list: &str, key: &str| -> Vec<String> {
+            value[list]
+                .as_array()
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| row[key].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let before = ToolHandler::call_tool(&mut ax, "ax_preflight", prompt.clone())
+            .await
+            .unwrap();
+        let mut save = agent_save("Checks the implementation against the specification, marker-zq7.");
+        save["item"]["body"] = json!("Agent body marker-zq8.");
+        ToolHandler::call_tool(&mut ax, "ax_policy_manage", save)
+            .await
+            .unwrap();
+        let after = ToolHandler::call_tool(&mut ax, "ax_preflight", prompt)
+            .await
+            .unwrap();
+        assert_eq!(ids(&before, "rules", "id"), ids(&after, "rules", "id"));
+        assert_eq!(ids(&before, "skills", "name"), ids(&after, "skills", "name"));
+        let text = after.to_string();
+        for marker in ["marker-zq7", "marker-zq8", "spec-validator"] {
+            assert!(!text.contains(marker), "{marker} in {text}");
+        }
     }
 
     #[tokio::test]

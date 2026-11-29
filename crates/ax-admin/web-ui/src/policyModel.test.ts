@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   NO_FILTER, countItems, draftFrom, draftProblem, filterFrom, filterItems, groupOptions, groupsFrom, itemArgument, resolveGroup, rulesFrom,
-  sectionsOf, skillsFrom, sortItems, summaryOf, withGroups, readOnlyReason } from './policyModel.ts';
+  sectionsOf, skillsFrom, sortItems, summaryOf, withGroups, readOnlyReason, agentArgument, agentDraftFrom, agentDraftProblem, agentsFrom, countAgents, exportNote, filterAgents, toolsOf } from './policyModel.ts';
 
 const RULES = {
   audits: {},
@@ -131,4 +131,82 @@ test('only project items can be changed remotely', () => {
   assert.equal(readOnlyReason({ scope: 'project', kind: 'rule' }), null);
   assert.match(readOnlyReason({ scope: 'private_user', kind: 'rule' }) ?? '', /private scope \(private_user\)/);
   assert.match(readOnlyReason({ scope: 'company', kind: 'skill' }) ?? '', /company scope.*project skills/);
+});
+
+test('agentsFrom reads a full answer and survives malformed fields', () => {
+  const full = agentsFrom({
+    agents: [
+      { name: 'spec-validator', description: 'Validates.', model: 'sonnet', tools: 'Read, Grep, Glob', maxTurns: 30, enabled: true, status: 'approved', scope: 'project', export: { state: 'written', path: '.claude/agents/spec-validator.md' } },
+      { name: 'clash', description: 'In the way.', tools: ['Read', ' Edit '], enabled: false, export: { state: 'conflict', path: '.claude/agents/clash.md', reason: 'not written by Ax' } },
+    ],
+    unmanaged: [{ name: 'website-maintainer', path: '.claude/agents/website-maintainer.md' }],
+    problems: [{ path: '.agents/agents/broken.md', reason: 'frontmatter: bad' }, null, { path: 7 }],
+  });
+  assert.deepEqual(full.problems, [{ path: '.agents/agents/broken.md', reason: 'frontmatter: bad' }]);
+  assert.equal(full.agents.length, 2);
+  assert.deepEqual(full.agents[0], { name: 'spec-validator', description: 'Validates.', model: 'sonnet', tools: ['Read', 'Grep', 'Glob'], maxTurns: 30, enabled: true, status: 'approved', scope: 'project', exportState: 'written', exportPath: '.claude/agents/spec-validator.md', exportReason: '' });
+  assert.deepEqual(full.agents[1]?.tools, ['Read', 'Edit']);
+  assert.equal(full.agents[1]?.exportState, 'conflict');
+  assert.equal(full.agents[1]?.exportReason, 'not written by Ax');
+  assert.equal(full.agents[1]?.enabled, false);
+  assert.deepEqual(full.unmanaged, [{ name: 'website-maintainer', path: '.claude/agents/website-maintainer.md' }]);
+  assert.deepEqual(countAgents(full.agents), { total: 2, enabled: 1, disabled: 1, conflicts: 1 });
+
+  // Malformed: nothing throws, bad rows are left out, bad fields take a default.
+  for (const bad of [null, undefined, 'text', 42, [], { agents: 'no', unmanaged: 7 }]) assert.deepEqual(agentsFrom(bad), { agents: [], unmanaged: [], problems: [] });
+  const odd = agentsFrom({ agents: [null, 3, {}, { name: 7 }, { name: 'ok', description: 5, model: {}, tools: 9, maxTurns: '30', enabled: 'yes', export: 'written' }], unmanaged: [null, { path: 'x' }, { name: 'a' }] });
+  assert.deepEqual(odd.agents, [{ name: 'ok', description: '', model: '', tools: [], maxTurns: null, enabled: true, status: 'approved', scope: 'project', exportState: 'none', exportPath: '', exportReason: '' }]);
+  assert.deepEqual(odd.unmanaged, [{ name: 'a', path: '' }]);
+  assert.deepEqual(agentsFrom({ agents: [{ name: 'x', export: { state: 'weird' } }, { name: 'y', maxTurns: 1.5 }, { name: 'z', maxTurns: 0 }] }).agents.map((a) => [a.exportState, a.maxTurns]), [['none', null], ['none', null], ['none', null]]);
+  assert.deepEqual(toolsOf('Read,  Grep ,'), ['Read', 'Grep']);
+});
+
+test('agents filter by text and state, and keep a row that was just switched', () => {
+  const { agents } = agentsFrom({ agents: [
+    { name: 'b-agent', description: 'Reviews code', model: 'opus', tools: 'Read', enabled: true },
+    { name: 'a-agent', description: 'Writes docs', tools: 'Edit', enabled: false },
+  ] });
+  assert.deepEqual(filterAgents(agents, '', 'all').map((a) => a.name), ['a-agent', 'b-agent']);
+  assert.deepEqual(filterAgents(agents, 'OPUS', 'all').map((a) => a.name), ['b-agent']);
+  assert.deepEqual(filterAgents(agents, 'edit', 'all').map((a) => a.name), ['a-agent']);
+  assert.deepEqual(filterAgents(agents, '', 'enabled').map((a) => a.name), ['b-agent']);
+  assert.deepEqual(filterAgents(agents, '', 'disabled').map((a) => a.name), ['a-agent']);
+  assert.deepEqual(filterAgents(agents, '', 'enabled', new Set(['a-agent'])).map((a) => a.name), ['a-agent', 'b-agent']);
+});
+
+test('an agent draft keeps the keys the form does not show and refuses bad input', () => {
+  const draft = agentDraftFrom({ name: 'spec-validator', description: 'Validates.', tools: ['Read', 'Grep'], model: 'sonnet', maxTurns: 30, enabled: false, status: 'approved', scope: 'project', color: 'blue', nested: { a: 1 } }, 'You are ...');
+  assert.equal(draft.tools, 'Read, Grep');
+  assert.equal(draft.maxTurns, '30');
+  assert.equal(draft.enabled, false);
+  assert.equal(agentDraftProblem(draft), null);
+  const arg = agentArgument({ ...draft, tools: 'Read, Glob', description: ' Checks. ' });
+  assert.deepEqual(arg, { frontmatter: { color: 'blue', nested: { a: 1 }, status: 'approved', name: 'spec-validator', description: 'Checks.', enabled: false, scope: 'project', tools: ['Read', 'Glob'], model: 'sonnet', maxTurns: 30 }, body: 'You are ...' });
+
+  // Tools written as one text stay one text; empty fields are left out.
+  const plain = agentArgument({ ...agentDraftFrom({ name: 'x', description: 'd', tools: 'Read, Grep' }, 'b'), model: ' ', maxTurns: '' });
+  assert.deepEqual(plain.frontmatter, { name: 'x', description: 'd', enabled: true, scope: 'project', tools: 'Read, Grep' });
+  assert.deepEqual(agentArgument({ ...agentDraftFrom(null, 'b'), name: 'x', description: 'd' }).frontmatter, { name: 'x', description: 'd', enabled: true, scope: 'project' });
+
+  const base = { ...agentDraftFrom(null, 'text'), name: 'ok', description: 'd' };
+  assert.equal(agentDraftProblem(base), null);
+  assert.match(agentDraftProblem({ ...base, name: ' ' }) ?? '', /name/);
+  for (const name of ['Upper', 'has space', 'under_score', '../x', 'a/b', 'x'.repeat(65)]) assert.match(agentDraftProblem({ ...base, name }) ?? '', /a-z, 0-9 and -/, name);
+  assert.equal(agentDraftProblem({ ...base, name: 'x'.repeat(64) }), null);
+  assert.match(agentDraftProblem({ ...base, description: ' ' }) ?? '', /description/);
+  for (const maxTurns of ['0', '-1', '1.5', 'ten', '1e3']) assert.match(agentDraftProblem({ ...base, maxTurns }) ?? '', /Max turns/, maxTurns);
+  assert.equal(agentDraftProblem({ ...base, maxTurns: ' 12 ' }), null);
+  assert.match(agentDraftProblem({ ...base, body: '  ' }) ?? '', /instructions/);
+});
+
+test('an untouched tools list keeps items with a comma; the change notes follow the server', () => {
+  const draft = agentDraftFrom({ name: 'x', description: 'd', tools: ['Bash(git log, git diff)', 'Read'] }, 'b');
+  assert.deepEqual(agentArgument(draft).frontmatter.tools, ['Bash(git log, git diff)', 'Read']);
+  assert.deepEqual(agentArgument({ ...draft, tools: 'Read, Grep' }).frontmatter.tools, ['Read', 'Grep']);
+
+  assert.deepEqual(exportNote({ export: { state: 'written', path: '.claude/agents/x.md' } }), { conflict: false, text: 'It is in .claude/agents/x.md.' });
+  assert.deepEqual(exportNote({ export: { state: 'none', reason: 'no Claude Code folder in this project' } }), { conflict: false, text: 'Not in the IDE folder: no Claude Code folder in this project.' });
+  assert.deepEqual(exportNote({ export: { state: 'none' } }), { conflict: false, text: 'It is not in the IDE folder.' });
+  assert.deepEqual(exportNote({ export: { state: 'conflict', reason: 'mine' } }), { conflict: true, text: 'mine' });
+  assert.equal(exportNote(null).conflict, false);
 });

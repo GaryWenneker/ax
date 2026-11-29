@@ -15,6 +15,7 @@ import { Segmented } from '../ui/Controls';
 import CountUp from '../ui/CountUp';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
+import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 
 const LIST_ARGS = { action: 'list' };
@@ -60,6 +61,9 @@ export function SpecsPage({ tools }: { tools: readonly Tool[] }) {
     () => specRows(specs, { needle: text, state, collapsed, openPlanSpecId: openPlanId ? openSpecId : null }),
     [specs, text, state, collapsed, openSpecId, openPlanId],
   );
+  // Arriving with nothing open shows the first spec on screen (a spec, not one of its plans).
+  const firstSpecs = useMemo(() => rows.filter((row) => row.kind === 'spec').map((row) => row.spec.id), [rows]);
+  useFirstRow(firstSpecs, list.result !== null && !list.loading && !list.refreshing, nav.item);
   // Opening a plan, by a click or by its address, opens its spec for good.
   useEffect(() => {
     if (openPlanId && openSpecId) setCollapsed((old) => (old.includes(openSpecId) ? old.filter((id) => id !== openSpecId) : old));

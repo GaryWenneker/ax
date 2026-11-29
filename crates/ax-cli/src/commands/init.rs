@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use owo_colors::OwoColorize;
+use crate::ui::Paint;
 
 use ax_context::directory::is_initialized;
 use ax_extraction::orchestrator::IndexOptions;
@@ -572,7 +572,12 @@ fn menu_lines(items: &[MenuItem], checked: &[bool], cursor: usize) -> Vec<StackM
         };
         lines.push(StackMenuLine {
             item: Some(index),
-            text: format!("{pointer} {mark} {:<12} {}", id, item.note.dimmed()),
+            // Pad on the plain id: escape codes must not count toward the width.
+            text: format!(
+                "{pointer} {mark} {id}{} {}",
+                " ".repeat(12usize.saturating_sub(item.id.chars().count())),
+                item.note.dimmed()
+            ),
         });
     }
     lines
@@ -1013,10 +1018,10 @@ mod tests {
             text,
             vec![
                 (None, "  Systems".to_string()),
-                (Some(0), "  [x] rust Rust rules".to_string()),
-                (Some(1), "❯ [ ] go Go rules".to_string()),
+                (Some(0), "  [x] rust         Rust rules".to_string()),
+                (Some(1), "❯ [ ] go           Go rules".to_string()),
                 (None, "  Web".to_string()),
-                (Some(2), "  [ ] typescript TS rules".to_string()),
+                (Some(2), "  [ ] typescript   TS rules".to_string()),
             ]
         );
     }

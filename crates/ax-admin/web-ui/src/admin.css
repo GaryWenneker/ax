@@ -163,3 +163,7 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .admin-copy-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .admin-copy-button { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; }
 .admin-copy-code { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-input); color: var(--text); font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+/* Shell commands in a copy block: program name blue, flags and quoted text green. */
+.admin-sh-command { color: var(--info); font-weight: 600; }
+.admin-sh-flag { color: var(--ok); }
+.admin-sh-string { color: var(--ok); }

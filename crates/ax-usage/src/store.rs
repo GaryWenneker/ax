@@ -226,6 +226,9 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_mcp_session_index_project ON mcp_session_index(project, session_id)",
     // Linking older session events to a project looks up calls by tool and time.
     "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_tool_time ON mcp_call_log(tool, created_at)",
+    // The chat a call belongs to, so the call log and a session link to each other.
+    "ALTER TABLE mcp_call_log ADD COLUMN session_id TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_session ON mcp_call_log(session_id, id)",
 ];
 
 const PRICING_SCHEMA: &str = "

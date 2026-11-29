@@ -39,6 +39,7 @@ const CONTEXT_TOOLS: &[&str] = &[
     "ax_preflight",
     "ax_rules",
     "ax_skill",
+    "ax_agents",
     "ax_guard",
     "ax_explore",
     "ax_search",
@@ -714,15 +715,31 @@ fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin
     client.is_none() && admin
 }
 
-/// Runs `ax_plugins`: reads the plugin folders of the project and the trust
-/// store of this machine. It changes nothing.
-async fn plugins_call(id: Option<Value>, project: &Project, args: Value) -> Response {
-    let root = project.root.clone();
-    let Ok(result) = tokio::task::spawn_blocking(move || super::plugins::tool(&root, &args)).await
-    else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "Plugins unavailable");
+/// One audit row for a change an admin tool made. Best effort: the change
+/// stands without its row.
+async fn admin_audit(
+    principal: &Principal,
+    event: &str,
+    subject_type: &str,
+    subject_id: &str,
+    mut details: Value,
+) {
+    let Ok(path) = ax_global_db::global_db_path() else {
+        return;
     };
-    let result = match result {
+    let Ok(pool) = ax_global_db::open_and_init(&path).await else {
+        return;
+    };
+    details["actor"] = json!(principal.id);
+    details["via"] = json!("remote-mcp");
+    let _ =
+        ax_global_db::access::audit(&pool, None, None, event, subject_type, subject_id, &details)
+            .await;
+}
+
+/// The answer of a tool that is answered here, not by the project engine.
+fn direct_answer(result: Result<Value, String>) -> Value {
+    match result {
         Ok(mut value) => {
             let text = value
                 .as_object_mut()
@@ -732,8 +749,90 @@ async fn plugins_call(id: Option<Value>, project: &Project, args: Value) -> Resp
             json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
         }
         Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    }
+}
+
+/// Runs `ax_plugins`: reads the plugin folders of the project and the trust
+/// store of this machine, and trusts or untrusts one plugin by name.
+async fn plugins_call(
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let root = project.root.clone();
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .to_owned();
+    let Ok(result) = tokio::task::spawn_blocking(move || super::plugins::tool(&root, &args)).await
+    else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Plugins unavailable");
     };
-    rpc(id, Ok(result))
+    if let Ok(value) = &result {
+        if let Some(name) = value.get("changed").and_then(Value::as_str) {
+            admin_audit(
+                principal,
+                &format!("plugin.{action}"),
+                "plugin",
+                name,
+                json!({"project": project.id}),
+            )
+            .await;
+        }
+    }
+    rpc(id, Ok(direct_answer(result)))
+}
+
+/// Who may use `ax_sign_ins`: a credential with the project admin grant, on a
+/// server that runs the built-in sign-in. `None` otherwise.
+fn sign_ins_store(
+    state: &RemoteState,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> Option<super::oauth::OAuthStore> {
+    if client.is_some() || !admin {
+        return None;
+    }
+    state.verifier.oauth_store()
+}
+
+/// Runs `ax_sign_ins`. Answered before the project engine, so a decision on a
+/// sign-in never reaches a trace or the call log.
+async fn sign_ins_call(
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    store: super::oauth::OAuthStore,
+    args: Value,
+) -> Response {
+    let result = super::sign_ins::tool(&store, &project.id, &args).await;
+    if let Ok(value) = &result {
+        if let (Some(request), Some(decision)) = (
+            value.get("changed").and_then(Value::as_str),
+            value.get("decision").and_then(Value::as_str),
+        ) {
+            let subject = value["requests"]
+                .as_array()
+                .and_then(|all| all.iter().find(|r| r["id"] == request))
+                .cloned()
+                .unwrap_or(Value::Null);
+            admin_audit(
+                principal,
+                &format!("sign_in.{decision}"),
+                "sign_in",
+                request,
+                json!({
+                    "project": project.id,
+                    "client": subject["clientName"],
+                    "scope": subject["scope"],
+                }),
+            )
+            .await;
+        }
+    }
+    rpc(id, Ok(direct_answer(result)))
 }
 
 /// One audit row for `ax_knowledge_export`. Best effort: the answer stands
@@ -986,6 +1085,9 @@ fn remote_rule_frontmatter_allowed(frontmatter: &Value) -> bool {
 
 /// Whether this admin call changes the project (see `ADMIN_MUTATING_TOOLS`).
 fn admin_call_mutates(name: &str, args: &Value) -> bool {
+    if name == "ax_policy_index" && args.get("action").and_then(Value::as_str) == Some("history") {
+        return false;
+    }
     if name == "ax_policy_manage" && args.get("action").and_then(Value::as_str) == Some("get") {
         return false;
     }
@@ -1017,6 +1119,8 @@ fn client_tool_permitted(
         "ax_knowledge_export" => return true,
         // Decided by `plugins_allowed`.
         "ax_plugins" => return true,
+        // Decided by `sign_ins_store`.
+        "ax_sign_ins" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -1030,9 +1134,8 @@ fn client_tool_permitted(
         }
         "ax_specs" if specs_writes(args) => "share:write",
         "ax_specs" => "share:read",
-        "ax_rules" | "ax_skill" | "ax_guard" | "ax_policy_capture" | "ax_policy_manage" => {
-            "share:read"
-        }
+        "ax_rules" | "ax_skill" | "ax_agents" | "ax_guard" | "ax_policy_capture"
+        | "ax_policy_manage" => "share:read",
         _ => "context:read",
     };
     client.allows(scope)
@@ -1275,8 +1378,15 @@ async fn post(
                     )),
                 );
             }
-            return api_keys_call(&state, request.id, &principal, client.as_ref(), caller, args)
-                .await;
+            return api_keys_call(
+                &state,
+                request.id,
+                &principal,
+                client.as_ref(),
+                caller,
+                args,
+            )
+            .await;
         }
         if name == "ax_plugins" {
             if !plugins_allowed(client.as_ref(), admin) {
@@ -1291,7 +1401,22 @@ async fn post(
                     )),
                 );
             }
-            return plugins_call(request.id, &project, args).await;
+            return plugins_call(request.id, &principal, &project, args).await;
+        }
+        if name == "ax_sign_ins" {
+            let Some(store) = sign_ins_store(&state, client.as_ref(), admin) else {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            };
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return sign_ins_call(request.id, &principal, &project, store, args).await;
         }
         if name == "ax_knowledge_export" {
             if !knowledge_export_allowed(client.as_ref(), admin) {
@@ -1364,17 +1489,18 @@ async fn post(
         }
         if admin_tool_permitted(&name, admin) {
             timeout = state.admin_timeout;
-            // Remotely this tool only re-imports the project's own policy files.
-            // Its other actions (restore, history, audit) can write or reveal
-            // policy that belongs to every project on this host.
+            // Remotely this tool re-imports the project's own policy files, lists
+            // the project's removal history and restores a removed item of the
+            // project. `audit`, and a restore of the machine's global policy,
+            // reach policy that belongs to every project on this host.
             if name == "ax_policy_index"
-                && args
-                    .get("action")
-                    .is_some_and(|action| action.as_str() != Some("index"))
+                && args.get("action").is_some_and(|action| {
+                    !matches!(action.as_str(), Some("index" | "history" | "restore"))
+                })
             {
                 return error(
                     StatusCode::FORBIDDEN,
-                    "Only action=index is available remotely",
+                    "Only action=index, history and restore are available remotely",
                 );
             }
             if admin_call_mutates(&name, &args) {
@@ -1637,14 +1763,14 @@ async fn post(
                         &Value::Null,
                     )
             });
-            // Outside the local default catalog, but a context tool remotely.
-            if tool_permitted("ax_memory_manage", &Value::Null, write)
-                && client_tool_permitted(client.as_ref(), "ax_memory_manage", &Value::Null)
-                && !tools.iter().any(|t| t["name"] == "ax_memory_manage")
-            {
-                tools.extend(crate::tools::ToolHandler::tool_definitions(&[
-                    "ax_memory_manage",
-                ]));
+            // Outside the local default catalog, but context tools remotely.
+            for name in ["ax_memory_manage", "ax_agents"] {
+                if tool_permitted(name, &Value::Null, write)
+                    && client_tool_permitted(client.as_ref(), name, &Value::Null)
+                    && !tools.iter().any(|t| t["name"] == name)
+                {
+                    tools.extend(crate::tools::ToolHandler::tool_definitions(&[name]));
+                }
             }
             if admin {
                 // The local catalog hides heavy tools unless AX_MCP_TOOLS lists them.
@@ -1667,6 +1793,9 @@ async fn post(
             if plugins_allowed(client.as_ref(), admin) {
                 tools.push(super::plugins::definition());
             }
+            if sign_ins_store(&state, client.as_ref(), admin).is_some() {
+                tools.push(super::sign_ins::definition());
+            }
             for tool in tools {
                 let name = tool["name"].as_str().unwrap_or("").to_owned();
                 let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
@@ -1677,6 +1806,7 @@ async fn post(
                             | "ax_replication"
                             | "ax_knowledge_export"
                             | "ax_plugins"
+                            | "ax_sign_ins"
                     );
                 let requires_write = WRITE_TOOLS.contains(&name.as_str())
                     || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
@@ -1704,6 +1834,8 @@ async fn post(
                             | "ax_api_keys"
                             | "ax_replication"
                             | "ax_knowledge_export"
+                            | "ax_plugins"
+                            | "ax_sign_ins"
                     );
                 // ax_remember action=purge deletes a memory permanently.
                 let destructive = name == "ax_remember";
@@ -1716,11 +1848,10 @@ async fn post(
                     props.remove("project_path");
                     props.remove("window_id");
                     if name == "ax_policy_index" {
-                        // Discovery shows the one action that is allowed remotely.
-                        props.remove("id");
+                        // Discovery shows the actions that are allowed remotely.
                         if let Some(action) = props.get_mut("action") {
-                            action["enum"] = json!(["index"]);
-                            action["description"] = json!("Re-import the project's policy files");
+                            action["enum"] = json!(["index", "history", "restore"]);
+                            action["description"] = json!("index re-imports the project's policy files. history lists what was removed from and restored to this project. restore writes one removed bundled rule or skill of this project back; pass id.");
                         }
                     }
                     if !write && (policy_capture || memory_manage) {
@@ -1995,7 +2126,12 @@ async fn serve_with_launch(
     // bring back the services saved for these projects, as `ax web` does.
     #[cfg(feature = "replication")]
     if ax_replication_setup::setup::executable().is_ok() {
-        let roots: Vec<_> = state.config.projects.iter().map(|p| p.root.clone()).collect();
+        let roots: Vec<_> = state
+            .config
+            .projects
+            .iter()
+            .map(|p| p.root.clone())
+            .collect();
         state = state.with_replication(super::replication::Host::new());
         tokio::spawn(async move {
             for root in roots {
@@ -2422,5 +2558,17 @@ mod client_scope_tests {
             "ax_budget",
             &json!({"action":"set","monthly":50})
         ));
+    }
+
+    #[test]
+    fn a_budget_reset_and_its_undo_are_changes_only_an_admin_may_make() {
+        for write in [
+            json!({"action":"reset"}),
+            json!({"action":"reset","undo":true}),
+        ] {
+            assert!(admin_call_mutates("ax_budget", &write), "{write}");
+            assert!(!tool_permitted("ax_budget", &write, true), "{write}");
+            assert!(!tool_permitted("ax_budget", &write, false), "{write}");
+        }
     }
 }

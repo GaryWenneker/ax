@@ -4,6 +4,7 @@ import { ErrorBoundary } from './ui/ErrorBoundary';
 import { PageCard, PageLoading } from './ui/Layout';
 import { disconnectConnection, listConnections, remoteInfo, type Connection, type RemoteInfo } from './api';
 import ConnectionForm from './components/ConnectionForm';
+import QuickStart from './components/QuickStart';
 import ConnectionsPanel from './components/ConnectionsPanel';
 import GridBackdrop from './components/GridBackdrop';
 import SavedConnections from './components/SavedConnections';
@@ -153,6 +154,9 @@ export default function App() {
               </PageCard>
             </ErrorBoundary>
           )}
+          <ErrorBoundary fallbackTitle="The quick start failed to render">
+            <QuickStart />
+          </ErrorBoundary>
         </div>
         {connectionsPanel}
       </main>

@@ -103,7 +103,7 @@ done
 echo "ax-admin: $(printf '%s\n' "$TREE" | wc -l | tr -d ' ') crates, none of the engine (control found them in ax-mcp)"
 
 step "L8 E8: headless build of ax with the admin extension"
-CARGO_TARGET_DIR="$HEADLESS_DIR" show '^error|Finished' cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc"
+CARGO_TARGET_DIR="$HEADLESS_DIR" show '^error|Finished' cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication"
 HEADLESS_AX="$HEADLESS_DIR/debug/ax"
 # `ax web` exits with an error in the headless build; its message is the check.
 WEB_ANSWER="$("$HEADLESS_AX" web 2>&1 || true)"

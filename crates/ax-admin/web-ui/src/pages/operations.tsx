@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import type { Tool } from '../api';
+import { ApiError, callTool, type Tool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
 import ToolResultView from '../components/ToolResult';
 import { configuredBySource, exclusionCount, exclusionsFrom, ignoreKindLabel, shortIgnorePath, type Exclusions } from '../exclusionsModel';
 import { ago } from '../memoryModel';
+import { removedItems, removedSummary, type RemovedItem } from '../policyHistoryModel';
 import { bytes, indexStatsFrom, outcomeLine, runOutcomeFrom, type RunOutcome } from '../statsModel';
-import { useQuery } from '../store/hooks';
+import { useQuery, useToast } from '../store/hooks';
 import CountUp from '../ui/CountUp';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
@@ -299,6 +300,89 @@ function ExclusionsCard() {
   );
 }
 
+// ---------- Removed policy ----------
+
+/**
+ * The bundled rules and skills that were removed from the project, each with a
+ * way back: `ax_policy_index` with `history` and `restore`. An environment
+ * that does not offer these remotely shows no card.
+ */
+function RemovedPolicyCard({ onRestored }: { onRestored: () => void }) {
+  const connection = useActiveConnection();
+  const { id: connectionId, changed: connectionChanged } = connection;
+  const toast = useToast();
+  const now = useNow(60_000);
+  const [items, setItems] = useState<RemovedItem[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [ask, setAsk] = useState<RemovedItem | null>(null);
+
+  const read = useCallback(async () => {
+    try {
+      const result = await callTool(connectionId, 'ax_policy_index', { action: 'history' });
+      setItems(result.isError ? null : removedItems(result.structuredContent));
+    } catch {
+      // An older environment refuses the action: there is nothing to show.
+      setItems(null);
+    }
+  }, [connectionId]);
+  useEffect(() => { void read(); }, [read]);
+
+  const restore = async (item: RemovedItem) => {
+    setBusy(item.id);
+    setError(null);
+    try {
+      const result = await callTool(connectionId, 'ax_policy_index', { action: 'restore', id: item.id });
+      if (result.isError) {
+        setError(result.text || `${item.name} could not be restored.`);
+        return;
+      }
+      // The file is back; a reload gives it to the agents.
+      const reload = await callTool(connectionId, 'ax_policy_index', {});
+      if (reload.isError) setError(`${item.name} is restored, but the policy reload failed: ${reload.text}. Use Reload policy.`);
+      else toast('ok', `The ${item.kind} ${item.name} is restored on ${connection.name}.`);
+      onRestored();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'connection_changed') {
+        connectionChanged('Another window switched ax-admin to a different environment, so this page now shows that one. Nothing was restored.');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'The call failed.');
+    } finally {
+      setBusy(null);
+      await read();
+    }
+  };
+
+  if (!items) return null;
+  return (
+    <PageCard title="Removed policy" description={removedSummary(items)} className="env-removed-card">
+      {error && <div className="card-body"><p className="hint" role="alert"><Icon name="error" /> {error}</p></div>}
+      {items.length > 0 && (
+        <ul className="env-removed" data-testid="removed-policy">
+          {items.map((item) => (
+            <li key={`${item.kind}:${item.id}`} className="env-removed-row">
+              <Badge icon={item.kind === 'rule' ? 'law' : 'mortar-board'} label={item.kind} />
+              <span className="env-removed-name mono">{item.name}</span>
+              <span className="hint" title={item.at ? new Date(item.at).toLocaleString() : undefined}>{item.at ? `removed ${ago(item.at, now)}` : 'removed'}</span>
+              <button type="button" className="btn btn-subtle" disabled={busy !== null} aria-label={`Restore the ${item.kind} ${item.name}`} onClick={() => setAsk(item)}>{busy === item.id ? 'Restoring…' : 'Restore'}</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {ask && (
+        <ConfirmDialog
+          title={`Restore the ${ask.kind} ${ask.name}?`}
+          message={`Ax writes the ${ask.kind} that came with it back into the policy files of ${connection.name} and reloads the policy. Every agent that connects to this project receives it again.`}
+          confirmLabel="Restore"
+          onCancel={() => setAsk(null)}
+          onConfirm={() => { const item = ask; setAsk(null); void restore(item); }}
+        />
+      )}
+    </PageCard>
+  );
+}
+
 // ---------- The page ----------
 
 /** Sync, rebuild and reload policy, each asked first, with the index status and this session's runs beside them. */
@@ -328,6 +412,7 @@ export function OperationsPage({ tools }: { tools: readonly Tool[] }) {
           {has('ax_sync') && <Operation tool="ax_sync" title="Sync" icon="sync" about="Re-indexes only the files that changed since the last run. Quick, and safe to run at any time." button="Sync" runs={runs} onFinished={onFinished} />}
           {has('ax_index') && <Operation tool="ax_index" title="Rebuild index" icon="debug-restart" about="Clears the index and indexes every file again. Use it when results look wrong or after a large move." args={REBUILD} button="Rebuild" runs={runs} onFinished={onFinished} />}
           {has('ax_policy_index') && <Operation tool="ax_policy_index" title="Reload policy" icon="law" about="Reads rules and skills from the project's policy files into the environment." button="Reload" runs={runs} onFinished={onFinished} />}
+          {has('ax_policy_index') && <RemovedPolicyCard onRestored={onFinished} />}
           {has('ax_files') && <ExclusionsCard />}
         </div>
 
