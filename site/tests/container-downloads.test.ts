@@ -84,3 +84,18 @@ test('the headless ax guide links every download', () => {
   const compose = guide.split('### Docker or Podman Compose')[1]?.split('### Podman as a systemd service')[0] ?? '';
   assert.match(compose, /net\.ipv4\.ip_unprivileged_port_start=80/);
 });
+
+test('the compose healthchecks survive Podman splitting the command on spaces', () => {
+  // Podman stores a CMD healthcheck split on spaces, so a script with a space
+  // would run only up to it and report healthy while ax is not listening.
+  for (const name of ['docker/compose.yaml', 'portainer/compose.yaml']) {
+    const compose = readFileSync(path.join(site, '..', 'deploy', name), 'utf8');
+    const line = compose.match(/^\s*test: (\[.*\])$/m)?.[1];
+    assert.ok(line, `${name} has a healthcheck test`);
+    const command: string[] = JSON.parse(line);
+    assert.deepEqual(command.slice(0, 4), ['CMD', 'perl', '-MIO::Socket::INET', '-e'], name);
+    for (const arg of command) assert.doesNotMatch(arg, /\s/, `${name}: "${arg}" contains whitespace`);
+    assert.match(command[4], /GET\\x20\/health\\x20/, `${name} asks /health`);
+    assert.match(command[4], /"ready":true/, `${name} needs ready:true`);
+  }
+});
