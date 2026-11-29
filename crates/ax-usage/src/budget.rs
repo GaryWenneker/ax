@@ -1111,6 +1111,46 @@ mod reset_tests {
     }
 
     #[test]
+    fn a_null_reset_at_is_no_reset_and_no_complaint() {
+        let (settings, diags) =
+            parse_settings_with_diagnostics(None, Some(r#"{"budget":{"resetAt":null}}"#));
+        assert_eq!(settings.reset_at_ms, None);
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn a_reset_into_a_file_without_a_budget_section_adds_only_reset_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ax.json");
+        std::fs::write(&path, r#"{"policy":{"x":1}}"#).unwrap();
+        save_project_budget_reset(dir.path(), Some(42)).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            after,
+            serde_json::json!({"policy": {"x": 1}, "budget": {"resetAt": 42}})
+        );
+        // No `enabled` was written, so a reset alone does not switch a budget on.
+        assert!(!parse_settings(None, Some(&after.to_string())).enabled);
+    }
+
+    #[test]
+    fn a_reset_is_refused_when_budget_is_not_an_object_and_the_file_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ax.json");
+        std::fs::write(&path, r#"{"budget":"sixty"}"#).unwrap();
+        let err = save_project_budget_reset(dir.path(), Some(42)).unwrap_err();
+        assert!(err.contains("budget is not an object"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"budget":"sixty"}"#
+        );
+        // Undo has nothing to remove there and leaves the file alone.
+        save_project_budget_reset(dir.path(), None).unwrap();
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(kept, serde_json::json!({"budget": "sixty"}));
+    }
+
+    #[test]
     fn the_project_reset_overrides_the_global_one() {
         let settings = parse_settings(
             Some(r#"{"budget":{"resetAt":100}}"#),

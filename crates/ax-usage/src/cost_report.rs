@@ -973,6 +973,66 @@ pub async fn load_events(from_ms: i64, to_ms: i64) -> Result<Vec<RecordedUsage>,
 }
 
 #[cfg(test)]
+mod database_tests {
+    use super::*;
+    use crate::store::UsageDbEnv;
+
+    async fn event(pool: &sqlx::SqlitePool, turn: &str, input: i64, at: i64) {
+        sqlx::query(
+            "INSERT INTO agent_usage_event (agent, session_id, turn_id, model, input_tokens, output_tokens, confidence, created_at)
+             VALUES ('claude', 's', ?, 'a-model-no-catalog-prices', ?, 5, 'estimated', ?)",
+        )
+        .bind(turn)
+        .bind(input)
+        .bind(at)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn project(budget: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            format!(r#"{{"budget":{budget}}}"#),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn month_usage_counts_the_recorded_events_and_a_reset_does_not_change_it() {
+        let _env = UsageDbEnv::new().await;
+        let pool = open_pool().await.unwrap();
+        let now = Local::now().timestamp_millis();
+        event(&pool, "t1", 100, now).await;
+        event(&pool, "t2", 40, now).await;
+
+        let plain = project(r#"{"enabled":true,"monthly":100}"#);
+        let usage = month_usage(Some(plain.path())).await.unwrap();
+        assert_eq!(usage["period"], "month_to_date");
+        assert_eq!(usage["events"], 2);
+        assert_eq!(usage["unpricedEvents"], 2);
+        assert_eq!(usage["pricedEvents"], 0);
+        assert_eq!(usage["tokens"]["input"], 140);
+        assert_eq!(usage["tokens"]["output"], 10);
+        assert_eq!(usage["tokens"]["cacheRead"], serde_json::Value::Null);
+        assert_eq!(usage["from"].as_str().unwrap().len(), 10);
+        assert_eq!(usage["to"], today_iso());
+
+        let reset = project(&format!(
+            r#"{{"enabled":true,"monthly":100,"resetAt":{now}}}"#
+        ));
+        assert_eq!(month_usage(Some(reset.path())).await.unwrap(), usage);
+        let (_, _, snapshot, settings) = budget_status(Some(reset.path())).await.unwrap();
+        assert_eq!(settings.reset_at_ms, Some(now));
+        assert_eq!(snapshot.reset_at_ms, Some(now));
+        let (_, _, snapshot, _) = budget_status(Some(plain.path())).await.unwrap();
+        assert_eq!(snapshot.reset_at_ms, None);
+    }
+}
+
+#[cfg(test)]
 mod usage_tests {
     use super::*;
     use serde_json::json;

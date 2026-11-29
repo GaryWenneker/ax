@@ -157,3 +157,73 @@ async fn a_guarded_read_of_a_missing_file_and_a_search_stay_unmeasured() {
     }
     assert!(text.contains("size not measured"), "{text}");
 }
+
+#[tokio::test]
+async fn a_guarded_read_of_a_folder_stays_unmeasured() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+    let db = dir.path().join(".ax/ax.db");
+    std::fs::write(&db, "").unwrap();
+    guarded_read(&db, dir.path()).await;
+
+    let (_, json) = ax_pi::read_optimization(&db).await.unwrap();
+    let item = &json["items"][0];
+    assert_eq!(item["label"], "read");
+    assert_eq!(item["tokens"], 0);
+    assert_eq!(item["measured"], false);
+}
+
+/// The only test in this file that reads the usage database, so it may point
+/// `AX_USAGE_DB` at its own file for the life of the process.
+#[tokio::test]
+async fn read_advice_joins_the_stored_advice_with_the_call_log() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+    let db = dir.path().join(".ax/ax.db");
+    std::fs::write(&db, "").unwrap();
+    let big = dir.path().join("big.rs");
+    std::fs::write(&big, "x".repeat(8_000)).unwrap();
+    guarded_read(&db, &big).await;
+
+    std::env::set_var("AX_USAGE_DB", dir.path().join("usage.db"));
+    let pool = ax_usage::open_pool().await.unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    sqlx::query(
+        "INSERT INTO mcp_call_log (tool, project, response_chars, response_tokens_est, ok, created_at)
+         VALUES ('ax_explore', '/p', 0, 6000, 1, ?)",
+    )
+    .bind(now - 1_000)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (text, json, error) = ax_pi::read_advice(&db, "/p").await.unwrap();
+    assert_eq!(error, None);
+    let seen: Vec<(&str, &str, u64)> = json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["label"].as_str().unwrap(),
+                i["source"].as_str().unwrap(),
+                i["avoidable_tokens"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("ax_explore", "call-log", 4_000),
+            ("read", "read-guard", 1_360)
+        ]
+    );
+    assert_eq!(json["total_estimated_avoidable_tokens"], 5_360);
+    assert!(
+        text.contains("1. ax_explore") && text.contains("2. read"),
+        "{text}"
+    );
+}

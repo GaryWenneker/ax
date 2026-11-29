@@ -62,4 +62,7 @@ fi
 step "mutants"
 bash "$HERE/mutants.sh"
 
+step "changed-line coverage, fails under 90%"
+bash "$HERE/coverage.sh"
+
 printf '\nGAUNTLET PASSED\n'

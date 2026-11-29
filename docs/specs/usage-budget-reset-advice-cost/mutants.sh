@@ -137,6 +137,19 @@ else
     ".sort((a, b) => b.calls - a.calls || a.label.localeCompare(b.label));" 1 node web
   mutant "M31 the undo call is a plain reset" "$W/src/usageModel.ts" \
     "return undo ? { action: 'reset', undo: true } : { action: 'reset' };" "return { action: 'reset' };" 1 node web
+  mutant "M34 the advice window reaches back forever" "$U/advice.rs" \
+    "let from_ms = now_ms - ADVICE_WINDOW_DAYS * 86_400_000;" "let from_ms = 0 * now_ms;" 1 rust usage advice
+  mutant "M35 the month usage follows the budget reset" "$U/cost_report.rs" \
+    "    let (report, _, settings) = collect_report(&query, project).await?;
+    let range = resolve_period(UsagePeriod::MonthToDate, None, None)?;" \
+    "    let (mut report, snapshot, settings) = collect_report(&query, project).await?;
+    if snapshot.reset_at_ms.is_some() { report.events = 0; }
+    let range = resolve_period(UsagePeriod::MonthToDate, None, None)?;" 1 rust usage database_tests
+  mutant "M36 a reset alone switches the budget on" "$U/budget.rs" \
+    'budget.insert("resetAt".into(), serde_json::json!(ms));' \
+    'budget.insert("resetAt".into(), serde_json::json!(ms)); budget.insert("enabled".into(), Value::Bool(true));' 1 rust usage reset_tests
+  mutant "M37 read_advice drops the call log" "$P/integration.rs" \
+    "let call_log = ax_usage::call_log_advice(project, now).await;" "let call_log = { let _ = (project, now); Ok(Vec::new()) };" 1 rust pi read_advice
   mutant "M33 tenths of the multiple are rounded to the nearest" "$W/src/usageModel.ts" \
     "Math.floor(percent / 10) / 10" "Math.round(percent / 10) / 10" 1 node web
   mutant "M32 a session with only output tokens has no use" "$W/src/usageModel.ts" \

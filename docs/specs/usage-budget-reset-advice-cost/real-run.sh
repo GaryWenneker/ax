@@ -54,6 +54,8 @@ for n in $(seq 100 299); do printf 'pub fn value_%s() -> u32 { %s + 100 }\n' "$n
 (cd "$P" && "$AX_BIN" init . </dev/null >/dev/null 2>&1 && "$AX_BIN" index . </dev/null >/dev/null 2>&1)
 [[ -f "$P/.ax/ax.db" ]] || { echo "ax init failed" >&2; exit 1; }
 (cd "$P" && "$AX_BIN" budget set --project --monthly 180 --currency eur --usd-per-eur 1.08 --working-days 22 >/dev/null)
+# `ax costs` reads the budget of ~/.ax/config.json (here the sandbox home), the remote tool the project's.
+(cd "$P" && "$AX_BIN" budget set --monthly 180 --currency eur --usd-per-eur 1.08 --working-days 22 >/dev/null)
 
 # The usage database gets its schema from the first command that opens it.
 (cd "$P" && "$AX_BIN" costs month >/dev/null 2>&1) || true
@@ -87,21 +89,21 @@ guard "{\"session_id\":\"conv-2\",\"cwd\":\"$P\",\"tool_name\":\"Grep\",\"tool_i
 
 show() { printf '\n--- %s ---\n' "$1"; }
 show "ax costs month, before the reset (budget lines)"
-(cd "$P" && "$AX_BIN" costs month 2>/dev/null | grep -E "^(Budget|Spent|Remaining|Projected|Known events|Unknown events)")
+(cd "$P" && "$AX_BIN" costs month 2>/dev/null | grep -E "^(Budget|Spent|Remaining|Projected|Not counted|Known events|Unknown events)")
 show "ax agent optimize"
 (cd "$P" && "$AX_BIN" agent optimize)
 
 if [[ "$MODE" != "--serve" ]]; then
-  show "ax budget reset --project"
-  (cd "$P" && "$AX_BIN" budget reset --project)
-  grep -n "resetAt" "$P/ax.json"
+  show "ax budget reset (global) and --project"
+  (cd "$P" && "$AX_BIN" budget reset && "$AX_BIN" budget reset --project)
+  grep -c "resetAt" "$HOME/.ax/config.json" "$P/ax.json"
   show "ax costs month, after the reset"
-  (cd "$P" && "$AX_BIN" costs month 2>/dev/null | grep -E "^(Budget|Spent|Remaining|Projected|Known events|Unknown events)")
-  show "ax budget reset --project --undo"
-  (cd "$P" && "$AX_BIN" budget reset --project --undo)
-  if grep -q "resetAt" "$P/ax.json"; then echo "resetAt is still in ax.json" >&2; exit 1; fi
+  (cd "$P" && "$AX_BIN" costs month 2>/dev/null | grep -E "^(Budget|Spent|Remaining|Projected|Not counted|Known events|Unknown events)")
+  show "ax budget reset --undo (global) and --project --undo"
+  (cd "$P" && "$AX_BIN" budget reset --undo && "$AX_BIN" budget reset --project --undo)
+  if grep -q "resetAt" "$P/ax.json" "$HOME/.ax/config.json"; then echo "resetAt is still stored" >&2; exit 1; fi
   show "ax costs month, after the undo"
-  (cd "$P" && "$AX_BIN" costs month 2>/dev/null | grep -E "^(Budget|Spent|Remaining|Projected)")
+  (cd "$P" && "$AX_BIN" costs month 2>/dev/null | grep -E "^(Budget|Spent|Remaining|Projected|Not counted)")
   exit 0
 fi
 

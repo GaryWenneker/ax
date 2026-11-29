@@ -340,6 +340,27 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn call_log_advice_reads_the_last_thirty_days_of_the_usage_database() {
+        let _env = crate::store::UsageDbEnv::new().await;
+        let pool = crate::store::open_pool().await.unwrap();
+        let now = 100 * 86_400_000;
+        let window_start = now - ADVICE_WINDOW_DAYS * 86_400_000;
+        log(&pool, "ax_explore", "/p", 5_000, true, window_start).await;
+        log(&pool, "ax_explore", "/p", 90_000, true, window_start - 1).await;
+        log(&pool, "ax_explore", "/other", 90_000, true, now).await;
+
+        let items = call_log_advice("/p", now).await.unwrap();
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].label, "ax_explore");
+        assert_eq!(items[0].rule, "large-answer");
+        assert_eq!(
+            (items[0].calls, items[0].tokens, items[0].avoidable_tokens),
+            (1, 5_000, 3_000)
+        );
+        assert!(call_log_advice("/nobody", now).await.unwrap().is_empty());
+    }
+
     async fn log(pool: &SqlitePool, tool: &str, project: &str, tokens: i64, ok: bool, at: i64) {
         sqlx::query(
             "INSERT INTO mcp_call_log (tool, project, response_chars, response_tokens_est, ok, created_at)
