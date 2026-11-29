@@ -1,6 +1,6 @@
-import { Fragment, useMemo, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import JsonTree from '../components/JsonTree';
-import { compact, duration, logPageFrom, logStats, savedBy, type LogEntry } from '../logModel';
+import { arrivedIds, compact, duration, logPageFrom, logStats, savedBy, type LogEntry } from '../logModel';
 import { ago } from '../memoryModel';
 import { useModeAllows, usePersistentState, useQuery, useStore } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -9,6 +9,9 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 
 const LIMIT = 200;
+/** How long a row that just arrived keeps its mark; the sweep in shell.css fits inside it. */
+const ARRIVED_MS = 1800;
+const NONE_ARRIVED: ReadonlySet<number> = new Set();
 
 /** Every MCP call this environment handled for the project: what, when, how long, how big, what it saved. Never the content. */
 export function LogsPage() {
@@ -32,6 +35,21 @@ export function LogsPage() {
   const stats = useMemo(() => logStats(page?.entries ?? []), [page]);
   const maxMs = useMemo(() => Math.max(1, ...entries.map((e) => e.durationMs ?? 0)), [entries]);
   const maxCalls = Math.max(1, ...stats.tools.map((t) => t.calls));
+
+  // A call that was not in the previous answer for this same list has arrived:
+  // its row gets a mark for a moment. Another filter or page starts over.
+  const list = `${tool}|${cursor ?? ''}`;
+  const seen = useRef<{ list: string; ids: ReadonlySet<number> } | null>(null);
+  const [arrived, setArrived] = useState(NONE_ARRIVED);
+  useEffect(() => {
+    if (!page) return undefined;
+    const fresh = arrivedIds(seen.current?.list === list ? seen.current.ids : null, page.entries);
+    seen.current = { list, ids: new Set(page.entries.map((e) => e.id)) };
+    setArrived(fresh.size ? fresh : NONE_ARRIVED);
+    if (!fresh.size) return undefined;
+    const timer = window.setTimeout(() => setArrived(NONE_ARRIVED), ARRIVED_MS);
+    return () => window.clearTimeout(timer);
+  }, [page, list]);
 
   const apply = (next: string) => {
     setTool(next);
@@ -153,7 +171,7 @@ export function LogsPage() {
                     return (
                       <Fragment key={e.id}>
                         <tr
-                          className={`log-row${isOpen ? ' is-open' : ''}${e.ok ? '' : ' is-failed'}`}
+                          className={`log-row${isOpen ? ' is-open' : ''}${e.ok ? '' : ' is-failed'}${arrived.has(e.id) ? ' is-arrived' : ''}`}
                           style={{ animationDelay: `${Math.min(index, 16) * 10}ms` }}
                           onClick={() => setOpen(isOpen ? null : e.id)}
                         >
