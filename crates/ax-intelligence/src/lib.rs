@@ -9,6 +9,7 @@ pub mod cache;
 pub mod config;
 pub mod contract;
 pub mod credentials;
+pub mod dispatch;
 pub mod endpoint;
 pub mod engine;
 pub mod error;

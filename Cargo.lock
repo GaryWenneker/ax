@@ -834,6 +834,7 @@ version = "10.1.4"
 dependencies = [
  "async-trait",
  "ax-db",
+ "ax-utils",
  "blake3",
  "keyring",
  "regex",

@@ -8,8 +8,10 @@ use crate::contract::{
 };
 use crate::error::IntelligenceError;
 
+pub mod dialect;
 pub mod http;
 pub mod mock;
+pub mod remote;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
