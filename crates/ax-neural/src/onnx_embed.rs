@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 const MODEL_FILE: &str = "all-MiniLM-L6-v2.onnx";
 const TOKENIZER_FILE: &str = "tokenizer.json";
-const MODEL_ID: &str = "onnx-minilm-l6-v2";
+const MODEL_ID: &str = crate::learning::MEASURABLE_MODEL_ID;
 
 /// Only a successful load is cached; a failed load is retried on the next call.
 static LOADED: OnceLock<Mutex<Option<OnnxMiniLm>>> = OnceLock::new();
@@ -35,6 +35,43 @@ pub fn model_checksum(path: &Path) -> Result<String, String> {
         .update_reader(file)
         .map_err(|e| format!("read model: {e}"))?;
     Ok(format!("blake3:{}", hasher.finalize().to_hex()))
+}
+
+/// What the loaded backend is compared with to see whether the files on disk changed: the
+/// model checksum plus a hash of the tokenizer, so replacing either file reloads the backend.
+/// The registered checksum stays the model file's own.
+fn files_fingerprint(model_path: &Path, tokenizer_path: &Path) -> Result<String, String> {
+    let tokenizer = std::fs::read(tokenizer_path).map_err(|e| format!("read tokenizer: {e}"))?;
+    Ok(fingerprint(&model_checksum(model_path)?, &tokenizer))
+}
+
+fn fingerprint(model_checksum: &str, tokenizer: &[u8]) -> String {
+    format!(
+        "{model_checksum}+tokenizer:{}",
+        blake3::hash(tokenizer).to_hex()
+    )
+}
+
+/// The model and tokenizer read once, with the hashes of exactly these bytes, so the session
+/// that is built and the checksum that is recorded come from the same file contents.
+struct ModelFiles {
+    model: Vec<u8>,
+    tokenizer: Vec<u8>,
+    checksum: String,
+    fingerprint: String,
+}
+
+fn read_model_files(model_path: &Path, tokenizer_path: &Path) -> Result<ModelFiles, String> {
+    let model = std::fs::read(model_path).map_err(|e| format!("read model: {e}"))?;
+    let tokenizer = std::fs::read(tokenizer_path).map_err(|e| format!("read tokenizer: {e}"))?;
+    let checksum = format!("blake3:{}", blake3::hash(&model).to_hex());
+    let fingerprint = fingerprint(&checksum, &tokenizer);
+    Ok(ModelFiles {
+        model,
+        tokenizer,
+        checksum,
+        fingerprint,
+    })
 }
 
 /// Path and checksum of the loaded model, loading it when needed.
@@ -72,6 +109,47 @@ fn try_backend() -> Result<MutexGuard<'static, Option<OnnxMiniLm>>, String> {
     load_cached(&LOADED, OnnxMiniLm::load)
 }
 
+/// Hashes the model and tokenizer on disk and reloads the cached backend when either is a
+/// different file from the loaded one, so files replaced while the process runs are the ones
+/// measured. Returns the checksum of the model that is loaded afterwards: a reload hashes the
+/// bytes it builds the session from, so the checksum always belongs to the loaded model.
+pub fn reload_if_model_changed() -> Result<String, String> {
+    let (model_path, tokenizer_path) = model_paths()?;
+    let on_disk = files_fingerprint(&model_path, &tokenizer_path)?;
+    let guard = reload_when_changed(
+        &LOADED,
+        |backend| backend.fingerprint.as_str(),
+        &on_disk,
+        OnnxMiniLm::load,
+    )?;
+    let backend = guard.as_ref().ok_or("onnx backend not loaded")?;
+    Ok(backend.checksum.clone())
+}
+
+/// [`load_cached`], but a cached value whose checksum is not `on_disk` is dropped and loaded
+/// again first.
+fn reload_when_changed<T>(
+    slot: &'static OnceLock<Mutex<Option<T>>>,
+    checksum_of: impl Fn(&T) -> &str,
+    on_disk: &str,
+    load: impl FnOnce() -> Result<T, String>,
+) -> Result<MutexGuard<'static, Option<T>>, String> {
+    let mut guard = slot
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if guard
+        .as_ref()
+        .is_some_and(|loaded| checksum_of(loaded) != on_disk)
+    {
+        *guard = None;
+    }
+    if guard.is_none() {
+        *guard = Some(load()?);
+    }
+    Ok(guard)
+}
+
 /// Locks `slot` and fills it with `load` when it is empty. A failed load leaves the slot empty
 /// so the next call tries again, and a lock poisoned by a panic is recovered. On `Ok` the slot
 /// holds a value.
@@ -91,6 +169,8 @@ fn load_cached<T>(
 
 pub struct OnnxMiniLm {
     pub checksum: String,
+    /// [`files_fingerprint`] of the model and tokenizer this backend was built from.
+    fingerprint: String,
     pub model_path: PathBuf,
     _env: ort::environment::Environment,
     tokenizer: tokenizers::Tokenizer,
@@ -110,8 +190,10 @@ impl OnnxMiniLm {
         if !tok_path.is_file() {
             return Err(format!("missing tokenizer {}", tok_path.display()));
         }
-        let checksum = model_checksum(&model_path)?;
-        let tokenizer = tokenizers::Tokenizer::from_file(&tok_path)
+        // One read of each file: the session, the tokenizer and both hashes come from the
+        // same bytes, so a file replaced during the load cannot be recorded as the other.
+        let files = read_model_files(&model_path, &tok_path)?;
+        let tokenizer = tokenizers::Tokenizer::from_bytes(&files.tokenizer)
             .map_err(|e| format!("tokenizer load: {e}"))?;
         let env = ort::init()
             .with_name("ax-neural")
@@ -120,7 +202,7 @@ impl OnnxMiniLm {
             .map_err(|e| format!("ort env: {e}"))?;
         let session = ort::session::Session::builder(&env)
             .map_err(|e| format!("ort session builder: {e}"))?
-            .commit_from_file(&model_path)
+            .commit_from_memory(&files.model)
             .map_err(|e| format!("ort load model: {e}"))?;
 
         let mut input_ids_name = None;
@@ -147,7 +229,8 @@ impl OnnxMiniLm {
             .ok_or_else(|| "onnx model has no outputs".to_string())?;
 
         Ok(Self {
-            checksum,
+            checksum: files.checksum,
+            fingerprint: files.fingerprint,
             model_path,
             _env: env,
             tokenizer,
@@ -328,6 +411,72 @@ mod tests {
         .join();
         let guard = load_cached(&SLOT, || Ok(3)).expect("poisoned lock recovered");
         assert_eq!(*guard, Some(1));
+    }
+
+    #[test]
+    fn a_model_replaced_on_disk_is_reloaded_before_it_is_used() {
+        static SLOT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+        fn checksum_of(loaded: &String) -> &str {
+            loaded
+        }
+        drop(load_cached(&SLOT, || Ok("blake3:old".to_string())));
+        let same = reload_when_changed(&SLOT, checksum_of, "blake3:old", || {
+            Ok("blake3:reloaded-without-need".to_string())
+        })
+        .expect("unchanged model");
+        assert_eq!(same.as_deref(), Some("blake3:old"));
+        drop(same);
+        let swapped = reload_when_changed(&SLOT, checksum_of, "blake3:new", || {
+            Ok("blake3:new".to_string())
+        })
+        .expect("replaced model");
+        assert_eq!(swapped.as_deref(), Some("blake3:new"));
+        drop(swapped);
+        let failed = reload_when_changed(&SLOT, checksum_of, "blake3:newer", || {
+            Err("ort load model: bad file".to_string())
+        });
+        assert!(failed.is_err());
+        drop(failed);
+        let guard = SLOT.get().unwrap().lock().unwrap();
+        assert_eq!(
+            *guard, None,
+            "a stale model is not kept after a failed reload"
+        );
+    }
+
+    #[test]
+    fn a_replaced_tokenizer_changes_the_fingerprint_but_not_the_model_checksum() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = dir.path().join("m.onnx");
+        let tokenizer = dir.path().join("tokenizer.json");
+        std::fs::write(&model, b"model bytes").expect("write model");
+        std::fs::write(&tokenizer, br#"{"v":1}"#).expect("write tokenizer");
+        let before = files_fingerprint(&model, &tokenizer).unwrap();
+        let checksum = model_checksum(&model).unwrap();
+        std::fs::write(&tokenizer, br#"{"v":2}"#).expect("replace tokenizer");
+        assert_ne!(files_fingerprint(&model, &tokenizer).unwrap(), before);
+        assert_eq!(model_checksum(&model).unwrap(), checksum);
+    }
+
+    #[test]
+    fn the_loaded_bytes_are_the_bytes_that_are_hashed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = dir.path().join("m.onnx");
+        let tokenizer = dir.path().join("tokenizer.json");
+        std::fs::write(&model, b"model bytes").expect("write model");
+        std::fs::write(&tokenizer, br#"{"v":1}"#).expect("write tokenizer");
+        let files = read_model_files(&model, &tokenizer).unwrap();
+        assert_eq!(files.model, b"model bytes");
+        assert_eq!(files.tokenizer, br#"{"v":1}"#);
+        assert_eq!(
+            files.checksum,
+            format!("blake3:{}", blake3::hash(b"model bytes").to_hex())
+        );
+        assert_eq!(files.checksum, model_checksum(&model).unwrap());
+        assert_eq!(
+            files.fingerprint,
+            files_fingerprint(&model, &tokenizer).unwrap()
+        );
     }
 
     #[test]

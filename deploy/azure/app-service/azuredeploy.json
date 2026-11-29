@@ -1,0 +1,198 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "3092405386435252056"
+    },
+    "description": "ax remote MCP server on Azure App Service for Containers (Linux), HTTPS only, one instance, no persistent storage. Generated from main.bicep; https://getax.wenneker.io/deploy/"
+  },
+  "parameters": {
+    "name": {
+      "type": "string",
+      "defaultValue": "[format('ax-{0}', uniqueString(resourceGroup().id))]",
+      "minLength": 2,
+      "maxLength": 60,
+      "metadata": {
+        "description": "Name of the Web App; the endpoint is https://<name>.azurewebsites.net. Must be globally unique."
+      }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Azure region. Defaults to the resource group's region."
+      }
+    },
+    "sku": {
+      "type": "string",
+      "defaultValue": "B1",
+      "allowedValues": [
+        "B1",
+        "B2",
+        "B3",
+        "S1",
+        "S2",
+        "P0v3",
+        "P1v3",
+        "P1mv3"
+      ],
+      "metadata": {
+        "description": "App Service plan SKU. Free and Shared plans do not run containers."
+      }
+    },
+    "axVersion": {
+      "type": "string",
+      "defaultValue": "10.1.2",
+      "metadata": {
+        "description": "Published ax release; the image is ghcr.io/garywenneker/ax-slim:<axVersion>-server."
+      }
+    },
+    "repoUrl": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Git URL of the repository to serve. May carry a read token for a private repository."
+      }
+    },
+    "apiKey": {
+      "type": "securestring",
+      "minLength": 32,
+      "metadata": {
+        "description": "Bearer key clients send: at least 32 characters of letters, digits and ._~+/=- (openssl rand -hex 32)."
+      }
+    },
+    "apiKeyWrite": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Let the key write memories and policy. Off: read-only context."
+      }
+    },
+    "projectId": {
+      "type": "string",
+      "defaultValue": "project",
+      "metadata": {
+        "description": "Project ID in the MCP URL: <origin>/projects/<projectId>/mcp."
+      }
+    }
+  },
+  "variables": {
+    "publicUrl": "[format('https://{0}.azurewebsites.net', parameters('name'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Web/serverfarms",
+      "apiVersion": "2023-12-01",
+      "name": "[format('{0}-plan', parameters('name'))]",
+      "location": "[parameters('location')]",
+      "kind": "linux",
+      "sku": {
+        "name": "[parameters('sku')]",
+        "capacity": 1
+      },
+      "properties": {
+        "reserved": true
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2023-12-01",
+      "name": "[parameters('name')]",
+      "location": "[parameters('location')]",
+      "kind": "app,linux,container",
+      "properties": {
+        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', format('{0}-plan', parameters('name')))]",
+        "httpsOnly": true,
+        "clientAffinityEnabled": false,
+        "siteConfig": {
+          "linuxFxVersion": "[format('DOCKER|ghcr.io/garywenneker/ax-slim:{0}-server', parameters('axVersion'))]",
+          "alwaysOn": true,
+          "http20Enabled": true,
+          "minTlsVersion": "1.2",
+          "scmMinTlsVersion": "1.2",
+          "ftpsState": "Disabled",
+          "healthCheckPath": "/health",
+          "numberOfWorkers": 1,
+          "appSettings": [
+            {
+              "name": "DOCKER_REGISTRY_SERVER_URL",
+              "value": "https://ghcr.io"
+            },
+            {
+              "name": "WEBSITES_PORT",
+              "value": "8080"
+            },
+            {
+              "name": "WEBSITES_ENABLE_APP_SERVICE_STORAGE",
+              "value": "false"
+            },
+            {
+              "name": "WEBSITES_CONTAINER_START_TIME_LIMIT",
+              "value": "1800"
+            },
+            {
+              "name": "AX_PUBLIC_URL",
+              "value": "[variables('publicUrl')]"
+            },
+            {
+              "name": "AX_REPO_URL",
+              "value": "[parameters('repoUrl')]"
+            },
+            {
+              "name": "AX_API_KEY",
+              "value": "[parameters('apiKey')]"
+            },
+            {
+              "name": "AX_API_KEY_WRITE",
+              "value": "[if(parameters('apiKeyWrite'), '1', '0')]"
+            },
+            {
+              "name": "AX_PROJECT_ID",
+              "value": "[parameters('projectId')]"
+            },
+            {
+              "name": "PORT",
+              "value": "8080"
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/serverfarms', format('{0}-plan', parameters('name')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies",
+      "apiVersion": "2023-12-01",
+      "name": "[format('{0}/{1}', parameters('name'), 'ftp')]",
+      "properties": {
+        "allow": false
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', parameters('name'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Web/sites/basicPublishingCredentialsPolicies",
+      "apiVersion": "2023-12-01",
+      "name": "[format('{0}/{1}', parameters('name'), 'scm')]",
+      "properties": {
+        "allow": false
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/sites', parameters('name'))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "mcpUrl": {
+      "type": "string",
+      "metadata": {
+        "description": "MCP endpoint; send Authorization: Bearer <apiKey>."
+      },
+      "value": "[format('{0}/projects/{1}/mcp', variables('publicUrl'), parameters('projectId'))]"
+    }
+  }
+}

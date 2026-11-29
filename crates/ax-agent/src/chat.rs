@@ -66,23 +66,40 @@ impl ChatRunner {
 }
 
 pub fn chunk_text(text: &str, chunk_size: usize) -> Vec<String> {
+    // A zero size would never move forward.
+    let chunk_size = chunk_size.max(1);
     if text.len() <= chunk_size {
         return vec![text.to_string()];
     }
     let mut chunks = Vec::new();
     let mut start = 0;
     while start < text.len() {
-        let end = (start + chunk_size).min(text.len());
-        // Avoid splitting multibyte chars
-        let mut end = end;
-        while end > start && !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        if end == start {
-            end = (start + chunk_size).min(text.len());
+        // Never split a multibyte char: cut at the last boundary within the
+        // size, or, when the size is smaller than the char, after the char.
+        let mut end = ax_utils::floor_char_boundary(text, start + chunk_size);
+        if end <= start {
+            end = ax_utils::ceil_char_boundary(text, start + 1);
         }
         chunks.push(text[start..end].to_string());
         start = end;
     }
     chunks
+}
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::chunk_text;
+
+    #[test]
+    fn chunks_smaller_than_a_character_never_split_it() {
+        let chunks = chunk_text("héllo", 1);
+        assert_eq!(chunks.concat(), "héllo");
+        assert!(chunks.contains(&"é".to_string()), "{chunks:?}");
+    }
+
+    #[test]
+    fn a_zero_chunk_size_still_ends() {
+        let chunks = chunk_text("abc", 0);
+        assert_eq!(chunks.concat(), "abc");
+    }
 }

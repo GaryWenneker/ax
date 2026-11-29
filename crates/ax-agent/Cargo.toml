@@ -1,6 +1,6 @@
 [package]
 name = "ax-agent"
-version = "10.1.2"
+version = "10.1.4"
 edition = "2021"
 
 [dependencies]
@@ -16,3 +16,6 @@ ax-installer = { workspace = true }
 ax-mcp = { workspace = true }
 ax-policy = { workspace = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"

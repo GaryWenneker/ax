@@ -25,6 +25,8 @@ Each concept page includes:
 - Signature (when known)
 - Calls / Called by Markdown links
 
+Pages live at `<kind>/<qualified name>.md`. When two symbols of one kind would get the same file name (overloads, names that differ only in characters a file name cannot hold, or only in case), the later one gets a short hash of its id appended (and a counter after that when even that name is taken), so every symbol keeps its own page and its links point at the right one. A link to a symbol that is not exported (filtered out by `kinds` or over the limit) is plain text instead of a dead link. Each export removes the pages an earlier export wrote for symbols that no longer exist; Markdown files you put in the folder yourself are left alone.
+
 ## Configure (`ax.json`)
 
 ```json

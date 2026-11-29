@@ -12,7 +12,7 @@ Ax is two programs:
 
 ![ax-admin — sync and rebuild index on a connected environment](/screenshots/ax-admin-operations.png)
 
-The full ax, with its built-in Command Center, is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). The headless build is released for Linux today. On macOS and Windows you install the full ax, whose CLI and MCP server are the same commands. See [Installation](/getting-started/installation/).
+The full ax, with its built-in Command Center, is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS and Windows, and runs in WSL2 and in containers. The full ax has the same CLI and MCP server commands. See [Installation](/getting-started/installation/).
 
 The first three layers are in `ax` and work together in every project. The fourth is `ax-admin`:
 

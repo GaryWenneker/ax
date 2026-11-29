@@ -18,16 +18,6 @@ const POLICY_PACK_IMPORT_REST: &str = "policy pack import --quiet";
 const SHEBANG: &str = "#!/bin/sh";
 const EXE_NAME: &str = if cfg!(windows) { "ax.exe" } else { "ax" };
 const MISSING_BIN: &str = "ax binary not found; run ax install or repair hooks from a working ax";
-/// Bare `ax …` lines and resolved-binary lines for stripping and repair detection.
-const AX_MARKERS: [&str; 7] = [
-    "ax sync",
-    "ax ship",
-    "ax capture-git",
-    "ax memory export",
-    "ax memory import",
-    "ax policy pack export",
-    "ax policy pack import",
-];
 const MANAGED_RESTS: [&str; 9] = [
     SYNC_REST,
     SHIP_REST,
@@ -101,11 +91,9 @@ fn shell_bin(path: &Path) -> String {
     } else {
         raw.into_owned()
     };
-    if normalized.contains(char::is_whitespace) {
-        format!("\"{normalized}\"")
-    } else {
-        normalized
-    }
+    // Single quotes keep every byte literal in /bin/sh, so `$`, backticks,
+    // `;` or `(` in the install path can neither break nor run anything.
+    format!("'{}'", normalized.replace('\'', r"'\''"))
 }
 
 fn format_ax_line(bin: &str, rest: &str) -> String {
@@ -164,15 +152,37 @@ fn line_is_ax_invoke(line: &str, rest: &str) -> bool {
     if !line.ends_with(&suffix) {
         return false;
     }
-    let prefix = line[..line.len() - suffix.len()].trim_end();
-    prefix == "ax"
-        || prefix.ends_with("/ax")
-        || prefix.ends_with("\\ax")
-        || prefix.ends_with("/ax.exe")
-        || prefix.ends_with("\\ax.exe")
-        || (prefix.starts_with('"')
-            && prefix.ends_with('"')
-            && prefix[1..prefix.len() - 1].ends_with("ax"))
+    is_binary_word(line[..line.len() - suffix.len()].trim_end())
+}
+
+/// One shell word that runs the ax binary: `ax`, or a path or whole
+/// single- or double-quoted path (as `shell_bin` writes it) whose last
+/// component is an ax program (`ax`, `ax-*` or `ax_*`, with an optional
+/// `.exe`; a test binary such as `ax_sync-<hash>` counts too). `echo x`,
+/// `pnpm lint &&` or `/usr/local/bin/mytool` are not, so user lines that end
+/// in the same words stay.
+fn is_binary_word(prefix: &str) -> bool {
+    let quoted_by = |q: char| {
+        prefix.len() >= 2
+            && prefix.starts_with(q)
+            && prefix.ends_with(q)
+            && (q == '\'' || !prefix[1..prefix.len() - 1].contains(q))
+    };
+    if quoted_by('\'') || quoted_by('"') {
+        return names_ax(&prefix[1..prefix.len() - 1]);
+    }
+    if prefix.contains(char::is_whitespace) {
+        return false;
+    }
+    let is_path = prefix.contains(['/', '\\']);
+    prefix == "ax" || prefix == "ax.exe" || (is_path && names_ax(prefix))
+}
+
+/// A path (or bare name) whose last component is an ax program.
+fn names_ax(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    name == "ax" || name.starts_with("ax-") || name.starts_with("ax_")
 }
 
 fn rewrite_ax_binary_paths(content: &str, bin: &str) -> String {
@@ -259,23 +269,130 @@ fn write_hook(path: &Path, existing: Option<&str>, content: &str) -> Result<(), 
     ensure_executable(path)
 }
 
-pub fn install_git_sync_hooks(project_root: &Path) -> Result<(), AxError> {
-    let hooks_dir = project_root.join(".git").join("hooks");
-    if !hooks_dir.exists() {
-        return Ok(());
+/// Where `ax install` put its hooks, or why it did not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookInstall {
+    /// The hooks were written (or were already current) in this directory.
+    Installed(PathBuf),
+    /// The project root is not the top of a Git checkout.
+    NotARepo,
+    /// `core.hooksPath` points Git at this directory, which another tool
+    /// (husky, lefthook, ...) manages, so ax wrote nothing.
+    ManagedElsewhere(PathBuf),
+}
+
+/// Run git in `root` and return its trimmed stdout when it succeeds.
+fn git_stdout(root: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
     }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+fn absolute_from(root: &Path, path: &str) -> PathBuf {
+    let p = PathBuf::from(path);
+    if p.is_absolute() {
+        p
+    } else {
+        root.join(p)
+    }
+}
+
+/// The `hooks` folder in the common Git dir of the checkout at
+/// `project_root`. In a linked worktree or submodule `.git` is a file, and
+/// Git reads hooks from the common dir, not from `.git/hooks`.
+fn default_hooks_dir(project_root: &Path) -> Option<PathBuf> {
+    let dot_git = project_root.join(".git");
+    if !dot_git.exists() {
+        return None;
+    }
+    if let Some(common) = git_stdout(project_root, &["rev-parse", "--git-common-dir"]) {
+        return Some(absolute_from(project_root, &common).join("hooks"));
+    }
+    // No usable git binary: read the layout by hand.
+    if dot_git.is_dir() {
+        return Some(dot_git.join("hooks"));
+    }
+    let text = fs::read_to_string(&dot_git).ok()?;
+    let git_dir = absolute_from(project_root, text.trim().strip_prefix("gitdir:")?.trim());
+    let common = match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(c) => absolute_from(&git_dir, c.trim()),
+        Err(_) => git_dir,
+    };
+    Some(common.join("hooks"))
+}
+
+/// `core.hooksPath`, when the checkout (or the user's Git config) sets it
+/// to a folder other than `default_hooks`. `--path` makes Git expand a
+/// leading `~` the way it does when it runs hooks. A value that names the
+/// default hooks folder (some templates set `.git/hooks` explicitly) is not
+/// another tool's folder, so it returns `None`.
+fn custom_hooks_path(project_root: &Path, default_hooks: &Path) -> Option<PathBuf> {
+    git_stdout(project_root, &["rev-parse", "--git-dir"])?;
+    let path = git_stdout(
+        project_root,
+        &["config", "--path", "--get", "core.hooksPath"],
+    )?;
+    let custom = absolute_from(project_root, &path);
+    let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    (canonical(&custom) != canonical(default_hooks)).then_some(custom)
+}
+
+/// The hook's text. A file that exists but cannot be read as UTF-8 text is
+/// an error: rewriting it would destroy the user's script.
+fn read_existing_hook(path: &Path) -> Result<Option<String>, AxError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(AxError::File(FileError::with_path(
+            format!("cannot read this hook as UTF-8 text ({e}); left it unchanged"),
+            path.display().to_string(),
+        ))),
+    }
+}
+
+/// Run `apply` for every hook and keep going past a failing one; the first
+/// error is returned once all hooks were tried.
+fn for_each_hook(
+    hooks_dir: &Path,
+    mut apply: impl FnMut(&Path) -> Result<(), AxError>,
+) -> Result<(), AxError> {
+    let mut first_error = None;
+    for name in ["post-commit", "post-merge", "post-checkout"] {
+        if let Err(e) = apply(&hooks_dir.join(name)) {
+            first_error.get_or_insert(e);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+pub fn install_git_sync_hooks(project_root: &Path) -> Result<HookInstall, AxError> {
+    let Some(hooks_dir) = default_hooks_dir(project_root) else {
+        return Ok(HookInstall::NotARepo);
+    };
+    if let Some(custom) = custom_hooks_path(project_root, &hooks_dir) {
+        return Ok(HookInstall::ManagedElsewhere(custom));
+    }
+    fs::create_dir_all(&hooks_dir).map_err(|e| file_error(e, &hooks_dir))?;
     let bin = shell_bin(&resolve_ax_binary()?);
     let memory_sync = root_bool_flag(project_root, "memorySync");
     let policy_sync = root_bool_flag(project_root, "policySync");
-    for name in ["post-commit", "post-merge", "post-checkout"] {
-        let hook_path = hooks_dir.join(name);
+    for_each_hook(&hooks_dir, |hook_path| {
+        let name = hook_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
         let required = hook_lines(name, memory_sync, policy_sync, &bin);
         let required_refs: Vec<&str> = required.iter().map(String::as_str).collect();
-        let existing = if hook_path.exists() {
-            Some(fs::read_to_string(&hook_path).unwrap_or_default())
-        } else {
-            None
-        };
+        let existing = read_existing_hook(hook_path)?;
         let upgraded = existing
             .as_deref()
             .map(|e| upgrade_legacy_lines(e, &bin))
@@ -285,48 +402,42 @@ pub fn install_git_sync_hooks(project_root: &Path) -> Result<(), AxError> {
             Some(e) => with_shebang(&merge_hook_content(e, &required_refs)),
             None => with_shebang(&(required.join("\n") + "\n")),
         };
-        write_hook(&hook_path, existing.as_deref(), &content)?;
-    }
-    Ok(())
+        write_hook(hook_path, existing.as_deref(), &content)
+    })?;
+    Ok(HookInstall::Installed(hooks_dir))
 }
 
 /// Give hooks that ax wrote a shebang and execute bit. Hooks without an ax line are left alone.
 pub fn repair_git_hooks(project_root: &Path) -> Result<(), AxError> {
-    let hooks_dir = project_root.join(".git").join("hooks");
-    if !hooks_dir.exists() {
+    let Some(hooks_dir) = default_hooks_dir(project_root) else {
+        return Ok(());
+    };
+    if !hooks_dir.is_dir() {
         return Ok(());
     }
     let bin = shell_bin(&resolve_ax_binary()?);
-    for name in ["post-commit", "post-merge", "post-checkout"] {
-        let hook_path = hooks_dir.join(name);
-        let Ok(existing) = fs::read_to_string(&hook_path) else {
-            continue;
+    for_each_hook(&hooks_dir, |hook_path| {
+        let Some(existing) = read_existing_hook(hook_path)? else {
+            return Ok(());
         };
         if !existing.lines().any(is_ax_line) {
-            continue;
+            return Ok(());
         }
         let body = rewrite_ax_binary_paths(&upgrade_legacy_lines(&existing, &bin), &bin);
         let content = with_shebang(&body);
-        write_hook(&hook_path, Some(&existing), &content)?;
-    }
-    Ok(())
-}
-
-fn is_resolved_ax_command(line: &str) -> bool {
-    MANAGED_RESTS.iter().any(|rest| {
-        line.ends_with(rest)
-            && line.len() > rest.len() + 1
-            && line.as_bytes()[line.len() - rest.len() - 1] == b' '
+        write_hook(hook_path, Some(&existing), &content)
     })
 }
 
+/// A line ax manages: an ax binary (bare, by path or quoted) followed by
+/// exactly one of the managed argument lists. A user's own variant such as
+/// `ax ship --evaluate --open`, or text that merely mentions `ax sync`, is
+/// not one.
 fn is_ax_line(line: &str) -> bool {
     let trimmed = line.trim();
-    AX_MARKERS.iter().any(|m| line.contains(m))
-        || MANAGED_RESTS
-            .iter()
-            .any(|rest| line_is_ax_invoke(trimmed, rest))
-        || is_resolved_ax_command(trimmed)
+    MANAGED_RESTS
+        .iter()
+        .any(|rest| line_is_ax_invoke(trimmed, rest))
 }
 
 fn root_bool_flag(project_root: &Path, key: &str) -> bool {
@@ -344,29 +455,56 @@ fn root_bool_flag(project_root: &Path, key: &str) -> bool {
     false
 }
 
-pub fn remove_git_sync_hooks(project_root: &Path) -> Result<(), AxError> {
-    let hooks_dir = project_root.join(".git").join("hooks");
-    if !hooks_dir.exists() {
-        return Ok(());
+/// What `remove_git_sync_hooks` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookRemoval {
+    /// The ax lines are gone from the hooks (or there was nothing to remove).
+    Removed,
+    /// The hooks folder is shared with another checkout of the same
+    /// repository that still has `.ax/` (the path here), so the ax lines stay.
+    KeptShared(PathBuf),
+}
+
+/// Another checkout (`git worktree list`) of the repository at
+/// `project_root` that still has `.ax/`. All worktrees share one hooks
+/// folder, so removing the ax lines would stop sync there too.
+fn other_initialized_worktree(project_root: &Path) -> Option<PathBuf> {
+    let list = git_stdout(project_root, &["worktree", "list", "--porcelain"])?;
+    let me = fs::canonicalize(project_root).ok()?;
+    list.lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .filter(|p| fs::canonicalize(p).map_or(true, |c| c != me))
+        .find(|p| p.join(".ax").is_dir())
+}
+
+/// Remove the ax lines from the git hooks. When another worktree of the
+/// same repository still has `.ax/`, the shared hooks are left as they are.
+pub fn remove_git_sync_hooks(project_root: &Path) -> Result<HookRemoval, AxError> {
+    let Some(hooks_dir) = default_hooks_dir(project_root) else {
+        return Ok(HookRemoval::Removed);
+    };
+    if let Some(other) = other_initialized_worktree(project_root) {
+        return Ok(HookRemoval::KeptShared(other));
     }
-    for name in ["post-commit", "post-merge", "post-checkout"] {
-        let hook_path = hooks_dir.join(name);
-        if hook_path.exists() {
-            let content = fs::read_to_string(&hook_path).unwrap_or_default();
-            let filtered: String = content
-                .lines()
-                .filter(|l| !is_ax_line(l))
-                .collect::<Vec<_>>()
-                .join("\n");
-            fs::write(&hook_path, filtered).map_err(|e| {
-                AxError::File(FileError::with_path(
-                    e.to_string(),
-                    hook_path.display().to_string(),
-                ))
-            })?;
+    for_each_hook(&hooks_dir, |hook_path| {
+        let Some(content) = read_existing_hook(hook_path)? else {
+            return Ok(());
+        };
+        let mut filtered = content
+            .lines()
+            .filter(|l| !is_ax_line(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if content.ends_with('\n') && !filtered.is_empty() {
+            filtered.push('\n');
         }
-    }
-    Ok(())
+        if filtered == content {
+            return Ok(());
+        }
+        fs::write(hook_path, filtered).map_err(|e| file_error(e, hook_path))
+    })?;
+    Ok(HookRemoval::Removed)
 }
 
 #[cfg(test)]
@@ -608,7 +746,7 @@ mod tests {
         );
         write_hook(&dir, "post-commit", &content, 0o755);
         remove_git_sync_hooks(dir.path()).unwrap();
-        assert_eq!(read(&hook(&dir, "post-commit")), "#!/bin/sh\necho mine");
+        assert_eq!(read(&hook(&dir, "post-commit")), "#!/bin/sh\necho mine\n");
     }
 
     #[test]
@@ -698,8 +836,229 @@ mod tests {
     #[test]
     fn missing_hooks_dir_is_a_no_op() {
         let dir = tempfile::tempdir().unwrap();
-        install_git_sync_hooks(dir.path()).unwrap();
+        assert_eq!(
+            install_git_sync_hooks(dir.path()).unwrap(),
+            HookInstall::NotARepo
+        );
         repair_git_hooks(dir.path()).unwrap();
         assert!(!dir.path().join(".git").exists());
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    fn git_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"]);
+        git(dir.path(), &["config", "user.email", "t@example.com"]);
+        git(dir.path(), &["config", "user.name", "t"]);
+        git(dir.path(), &["config", "commit.gpgsign", "false"]);
+        fs::write(dir.path().join("a.txt"), "a").unwrap();
+        git(dir.path(), &["add", "a.txt"]);
+        git(dir.path(), &["commit", "-q", "-m", "init"]);
+        dir
+    }
+
+    #[test]
+    fn linked_worktree_gets_hooks_in_the_common_git_dir() {
+        let main = git_repo();
+        let wt = main.path().join("wt");
+        git(
+            main.path(),
+            &["worktree", "add", "-q", wt.to_str().unwrap()],
+        );
+        assert!(wt.join(".git").is_file());
+        install_git_sync_hooks(&wt).unwrap();
+        let hook = main.path().join(".git").join("hooks").join("post-commit");
+        assert!(hook.is_file(), "no hook in the common git dir");
+        assert!(read(&hook).contains(&line(SYNC_REST)));
+    }
+
+    #[test]
+    fn uninit_in_a_worktree_keeps_hooks_another_initialized_checkout_shares() {
+        let main = git_repo();
+        fs::create_dir_all(main.path().join(".ax")).unwrap();
+        let wt = main.path().join("wt");
+        git(
+            main.path(),
+            &["worktree", "add", "-q", wt.to_str().unwrap()],
+        );
+        fs::create_dir_all(wt.join(".ax")).unwrap();
+        install_git_sync_hooks(&wt).unwrap();
+        let hook = main.path().join(".git").join("hooks").join("post-commit");
+        let before = read(&hook);
+        let report = remove_git_sync_hooks(&wt).unwrap();
+        assert!(
+            matches!(report, HookRemoval::KeptShared(ref p) if p.join(".ax").is_dir()),
+            "{report:?}"
+        );
+        assert_eq!(read(&hook), before, "shared hooks lost their ax lines");
+    }
+
+    #[test]
+    fn uninit_in_a_worktree_removes_shared_hooks_when_no_other_checkout_uses_ax() {
+        let main = git_repo();
+        let wt = main.path().join("wt");
+        git(
+            main.path(),
+            &["worktree", "add", "-q", wt.to_str().unwrap()],
+        );
+        fs::create_dir_all(wt.join(".ax")).unwrap();
+        install_git_sync_hooks(&wt).unwrap();
+        let report = remove_git_sync_hooks(&wt).unwrap();
+        assert_eq!(report, HookRemoval::Removed);
+        let hook = main.path().join(".git").join("hooks").join("post-commit");
+        assert!(!read(&hook).contains(&line(SYNC_REST)));
+    }
+
+    #[test]
+    fn uninit_in_the_main_checkout_keeps_hooks_an_initialized_worktree_shares() {
+        let main = git_repo();
+        fs::create_dir_all(main.path().join(".ax")).unwrap();
+        let wt = main.path().join("wt");
+        git(
+            main.path(),
+            &["worktree", "add", "-q", wt.to_str().unwrap()],
+        );
+        fs::create_dir_all(wt.join(".ax")).unwrap();
+        install_git_sync_hooks(main.path()).unwrap();
+        let report = remove_git_sync_hooks(main.path()).unwrap();
+        assert!(matches!(report, HookRemoval::KeptShared(_)), "{report:?}");
+        let hook = main.path().join(".git").join("hooks").join("post-commit");
+        assert!(read(&hook).contains(&line(SYNC_REST)));
+    }
+
+    #[test]
+    fn hooks_managed_by_core_hooks_path_are_not_written() {
+        let repo = git_repo();
+        fs::create_dir_all(repo.path().join(".husky")).unwrap();
+        git(repo.path(), &["config", "core.hooksPath", ".husky"]);
+        let report = install_git_sync_hooks(repo.path()).unwrap();
+        assert_eq!(
+            report,
+            HookInstall::ManagedElsewhere(repo.path().join(".husky"))
+        );
+        assert!(!repo.path().join(".husky").join("post-commit").exists());
+        assert!(!repo
+            .path()
+            .join(".git")
+            .join("hooks")
+            .join("post-commit")
+            .exists());
+    }
+
+    #[test]
+    fn core_hooks_path_set_to_the_default_folder_still_installs() {
+        let repo = git_repo();
+        git(repo.path(), &["config", "core.hooksPath", ".git/hooks"]);
+        let report = install_git_sync_hooks(repo.path()).unwrap();
+        assert!(matches!(report, HookInstall::Installed(_)), "{report:?}");
+        let hook = repo.path().join(".git").join("hooks").join("post-commit");
+        assert!(read(&hook).contains(&line(SYNC_REST)));
+    }
+
+    #[test]
+    fn core_hooks_path_with_a_tilde_is_expanded_like_git_does() {
+        let repo = git_repo();
+        git(
+            repo.path(),
+            &["config", "core.hooksPath", "~/ax-test-hooks"],
+        );
+        let report = install_git_sync_hooks(repo.path()).unwrap();
+        let HookInstall::ManagedElsewhere(dir) = report else {
+            panic!("{report:?}");
+        };
+        assert!(!dir.to_string_lossy().contains('~'), "{dir:?}");
+        assert!(dir.ends_with("ax-test-hooks"), "{dir:?}");
+    }
+
+    #[test]
+    fn unreadable_hook_is_never_overwritten() {
+        let dir = repo_with_hooks();
+        let latin1: &[u8] = b"#!/bin/sh\n# Pr\xFCfung\nmake lint\n";
+        let path = hook(&dir, "post-commit");
+        fs::write(&path, latin1).unwrap();
+        assert!(install_git_sync_hooks(dir.path()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), latin1);
+        assert!(remove_git_sync_hooks(dir.path()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), latin1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn binary_path_with_shell_metacharacters_is_quoted() {
+        let path = Path::new("/Users/o'brien/$(echo sub)/a b/`echo x`;&/ax");
+        let quoted = shell_bin(path);
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf %s {quoted}"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), path.to_str().unwrap());
+        assert!(line_is_ax_invoke(
+            &format_ax_line(&quoted, SYNC_REST),
+            SYNC_REST
+        ));
+    }
+
+    #[test]
+    fn a_line_from_another_program_with_the_same_arguments_is_not_ax() {
+        for rest in MANAGED_RESTS {
+            for bin in [
+                "/usr/local/bin/mytool",
+                "'/opt/x/tool'",
+                "\"/opt/x/tool\"",
+                "C:/tools/mytool.exe",
+                "/usr/bin/relax",
+            ] {
+                let line = format_ax_line(bin, rest);
+                assert!(!is_ax_line(&line), "{line}");
+            }
+            for bin in [
+                "ax",
+                "/usr/local/bin/ax",
+                "'/Users/o b/ax'",
+                "\"C:/Program Files/ax/ax.exe\"",
+                "/repo/target/debug/deps/ax_sync-0123abcd",
+            ] {
+                let line = format_ax_line(bin, rest);
+                assert!(is_ax_line(&line), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn remove_keeps_user_lines_that_only_mention_ax() {
+        let dir = repo_with_hooks();
+        let content = format!(
+            "#!/bin/sh\npnpm lint && relax sync-check\nax ship --evaluate --open\necho \"run ax sync later\"\n{}\n",
+            line(SYNC_REST)
+        );
+        write_hook(&dir, "post-commit", &content, 0o755);
+        remove_git_sync_hooks(dir.path()).unwrap();
+        assert_eq!(
+            read(&hook(&dir, "post-commit")),
+            "#!/bin/sh\npnpm lint && relax sync-check\nax ship --evaluate --open\necho \"run ax sync later\"\n"
+        );
+    }
+
+    #[test]
+    fn remove_does_not_touch_a_hook_without_ax_lines() {
+        let dir = repo_with_hooks();
+        write_hook(&dir, "post-commit", "echo mine\n", 0o755);
+        let path = hook(&dir, "post-commit");
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        remove_git_sync_hooks(dir.path()).unwrap();
+        assert_eq!(read(&path), "echo mine\n");
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
     }
 }

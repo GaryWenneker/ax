@@ -1159,6 +1159,35 @@ enum RemoteMcpAction {
         #[arg(long, help = "Optional stable Unix socket upstream for Cloudflare")]
         socket: Option<std::path::PathBuf>,
     },
+    /// Create an API key: print the token once and its SHA-256, and add the hash to a configuration
+    Key {
+        #[arg(
+            long,
+            help = "Remote MCP configuration to add the key to; without it the key is only printed"
+        )]
+        config: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            default_value = "admin",
+            help = "Name of the key in the configuration"
+        )]
+        id: String,
+        #[arg(
+            long,
+            default_value = "admin",
+            value_parser = ["read", "write", "admin"],
+            help = "read: context; write: also memory and policy; admin: also the admin tools ax-admin uses"
+        )]
+        grant: String,
+        #[arg(
+            long = "project",
+            value_name = "ID",
+            help = "Project the key may use; repeat for more (default: every project in the configuration)"
+        )]
+        projects: Vec<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
     /// Connect using the system browser (Authorization Code + PKCE)
     Login {
         #[arg(long)]
@@ -1474,8 +1503,9 @@ enum NeuralCommands {
         #[arg(long, help = "File to write")]
         out: std::path::PathBuf,
     },
-    /// Promote a registered model. Requires --explicit and bake-off evidence
-    /// registered with the version (metrics.bakeoff.families) that beats hash-v1.
+    /// Promote a registered model. Requires --explicit. Only the installed ONNX
+    /// model (onnx-minilm-l6-v2) can be promoted: ax runs it through the bake-off
+    /// and its file must have the registered checksum. Any other model is refused.
     Promote {
         model_id: String,
         version: String,
@@ -3007,6 +3037,7 @@ async fn async_main() {
                         Err(error) => Err(error),
                     }
                 }
+                RemoteMcpAction::Key { config, id, grant, projects, json } => commands::mcp::run_remote_key(config, id, grant, projects, json),
                 RemoteMcpAction::Login { url, client_id, write } => ax_mcp::remote::client::login(url, client_id, write).await,
                 RemoteMcpAction::Status => ax_mcp::remote::credentials::connections().map(|connections| {
                     let rows: Vec<_> = connections.into_iter().map(|c| serde_json::json!({"url":c.url,"issuer":c.issuer,"expires_at":c.expires_at,"state":if c.expires_at > ax_mcp::remote::credentials::now() { "stored" } else { "expired" }})).collect();
@@ -3551,21 +3582,26 @@ mod neural_request_tests {
             .await
             .unwrap();
         let metrics = r#"{"precision":0.8,"bakeoff":{"families":{"named_trigger":{"scored":1,"hits":1},"paraphrase":{"scored":1,"hits":1},"abstention":{"scored":1,"hits":1},"delivery_budget":{"scored":1,"hits":1}}}}"#;
-        let flags = ["--explicit"];
         for (version, checksum) in [("1", "aaa"), ("2", "bbb")] {
             let words = ["register", "m", version, checksum, "--metrics", metrics];
             send(root, &db, &words).await;
         }
-        send(root, &db, &[&["promote", "m", "1"][..], &flags].concat()).await;
-        send(root, &db, &[&["promote", "m", "2"][..], &flags].concat()).await;
+        // Registered metrics are claims: a model ax cannot run is never promoted.
+        let (name, args) = request(&["promote", "m", "2", "--explicit"]).unwrap();
+        let error = ax_neural::dispatch::handle(root, name, &args, Some(db.pool()))
+            .await
+            .unwrap_err();
+        assert!(error.contains("cannot be run by ax"), "{error}");
         let status = send(root, &db, &["model-status", "m"]).await;
-        assert_eq!(status["promotedChecksum"], "bbb");
-
-        let back = send(root, &db, &["rollback", "m"]).await;
-        assert_eq!(back["rolledBackTo"], "1");
-        let status = send(root, &db, &["model-status", "m"]).await;
-        assert_eq!(status["promotedChecksum"], "aaa");
+        assert_eq!(status["promotedChecksum"], Value::Null);
+        let (name, args) = request(&["rollback", "m"]).unwrap();
+        let error = ax_neural::dispatch::handle(root, name, &args, Some(db.pool()))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "no promoted model to roll back");
         let models = send(root, &db, &["models"]).await;
-        assert_eq!(models["models"].as_array().unwrap().len(), 2);
+        let models = models["models"].as_array().unwrap();
+        assert_eq!(models.len(), 2);
+        assert!(models.iter().all(|model| model["promoted"] == false));
     }
 }

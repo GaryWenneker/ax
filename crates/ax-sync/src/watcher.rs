@@ -1,20 +1,24 @@
 //! File watcher with debounce and pending file tracking.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use ax_types::PendingFile;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::{mpsc, Mutex};
 
 pub const WATCH_DEBOUNCE_ENV: &str = "AX_WATCH_DEBOUNCE_MS";
 const DEFAULT_WATCH_DEBOUNCE_MS: u64 = 2000;
+/// Longest wait between two failed catch-up syncs.
+const RESCAN_BACKOFF_MAX_MS: i64 = 5 * 60 * 1000;
 const MIN_WATCH_DEBOUNCE_MS: u64 = 100;
 const MAX_WATCH_DEBOUNCE_MS: u64 = 60_000;
 
 pub struct WatcherOptions {
+    /// How long a file must stay quiet before it is ready to index.
     pub debounce_ms: u64,
 }
 
@@ -28,12 +32,48 @@ impl Default for WatcherOptions {
 
 /// Debounce window for file-watcher auto-sync (`AX_WATCH_DEBOUNCE_MS`, default 2000ms).
 pub fn resolve_watch_debounce_ms() -> u64 {
-    match std::env::var(WATCH_DEBOUNCE_ENV) {
-        Ok(s) if !s.trim().is_empty() => {
-            let parsed = s.trim().parse::<u64>().unwrap_or(DEFAULT_WATCH_DEBOUNCE_MS);
-            parsed.clamp(MIN_WATCH_DEBOUNCE_MS, MAX_WATCH_DEBOUNCE_MS)
-        }
+    parse_watch_debounce_ms(std::env::var(WATCH_DEBOUNCE_ENV).ok().as_deref())
+}
+
+/// The debounce for a raw `AX_WATCH_DEBOUNCE_MS` value: the default when it
+/// is unset, empty or not a number, else clamped to 100..=60000 ms.
+pub fn parse_watch_debounce_ms(raw: Option<&str>) -> u64 {
+    match raw.map(str::trim) {
+        Some(s) if !s.is_empty() => s
+            .parse::<u64>()
+            .unwrap_or(DEFAULT_WATCH_DEBOUNCE_MS)
+            .clamp(MIN_WATCH_DEBOUNCE_MS, MAX_WATCH_DEBOUNCE_MS),
         _ => DEFAULT_WATCH_DEBOUNCE_MS,
+    }
+}
+
+/// What the notify callback hands to the event task.
+enum WatchMsg {
+    Event(Event),
+    /// The OS dropped events (queue overflow, FSEvents MustScanSubDirs) or
+    /// the backend failed: changes may have been missed.
+    Lost(String),
+}
+
+/// Degraded state shared by the watcher and its event task.
+#[derive(Default)]
+struct Health {
+    degraded: AtomicBool,
+    rescan: AtomicBool,
+    /// Catch-up syncs that failed in a row.
+    rescan_failures: AtomicU32,
+    /// No rescan is handed out before this time (ms since the epoch).
+    retry_at_ms: AtomicI64,
+    reason: std::sync::Mutex<Option<String>>,
+}
+
+impl Health {
+    fn lost_events(&self, reason: String) {
+        if let Ok(mut r) = self.reason.lock() {
+            *r = Some(reason);
+        }
+        self.degraded.store(true, Ordering::SeqCst);
+        self.rescan.store(true, Ordering::SeqCst);
     }
 }
 
@@ -41,8 +81,8 @@ pub struct FileWatcher {
     project_root: PathBuf,
     pending: Arc<Mutex<HashMap<String, PendingFile>>>,
     active: Arc<Mutex<bool>>,
-    degraded: Arc<Mutex<bool>>,
-    degraded_reason: Arc<Mutex<Option<String>>>,
+    health: Arc<Health>,
+    debounce_ms: u64,
     watcher: Option<RecommendedWatcher>,
 }
 
@@ -52,20 +92,25 @@ impl FileWatcher {
             project_root,
             pending: Arc::new(Mutex::new(HashMap::new())),
             active: Arc::new(Mutex::new(false)),
-            degraded: Arc::new(Mutex::new(false)),
-            degraded_reason: Arc::new(Mutex::new(None)),
+            health: Arc::new(Health::default()),
+            debounce_ms: DEFAULT_WATCH_DEBOUNCE_MS,
             watcher: None,
         }
     }
 
-    pub async fn start(&mut self, _opts: WatcherOptions) -> Result<(), ax_utils::errors::AxError> {
+    pub async fn start(&mut self, opts: WatcherOptions) -> Result<(), ax_utils::errors::AxError> {
         let (tx, mut rx) = mpsc::channel(256);
-        let pending = self.pending.clone();
+        self.debounce_ms = opts.debounce_ms;
 
         let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            if let Ok(event) = res {
-                let _ = tx.blocking_send(event);
-            }
+            let msg = match res {
+                Ok(event) if event.need_rescan() => {
+                    WatchMsg::Lost("the OS dropped file events; a full sync is needed".into())
+                }
+                Ok(event) => WatchMsg::Event(event),
+                Err(e) => WatchMsg::Lost(format!("file watcher error: {e}")),
+            };
+            let _ = tx.blocking_send(msg);
         })
         .map_err(|e| ax_utils::errors::AxError::Other(e.to_string()))?;
 
@@ -76,21 +121,36 @@ impl FileWatcher {
         self.watcher = Some(watcher);
         *self.active.lock().await = true;
 
-        let pending_clone = pending.clone();
+        let pending = self.pending.clone();
+        let health = self.health.clone();
         let root = self.project_root.clone();
         tokio::spawn(async move {
-            while let Some(event) = rx.recv().await {
-                let now = now_ms();
-                let mut map = pending_clone.lock().await;
-                for path in event.paths {
-                    let rel = path
-                        .strip_prefix(&root)
-                        .map(|p| p.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"));
-                    if !pending_path_is_kept(&root, &rel) {
+            let mut ignores = IgnoreMatcher::new(&root);
+            while let Some(msg) = rx.recv().await {
+                let event = match msg {
+                    WatchMsg::Lost(reason) => {
+                        health.lost_events(reason);
                         continue;
                     }
-                    record_seen(&mut map, &rel, now);
+                    WatchMsg::Event(event) => event,
+                };
+                let rels: Vec<String> = event
+                    .paths
+                    .iter()
+                    .filter_map(|path| relative(&root, path))
+                    .collect();
+                if rels.iter().any(|r| is_ignore_file(r)) {
+                    ignores = IgnoreMatcher::new(&root);
+                }
+                // Filter before taking the lock that the sync loop waits on.
+                let kept: Vec<String> = rels.into_iter().filter(|r| ignores.is_kept(r)).collect();
+                if kept.is_empty() {
+                    continue;
+                }
+                let now = now_ms();
+                let mut map = pending.lock().await;
+                for rel in &kept {
+                    record_seen(&mut map, rel, now);
                 }
                 let snapshot: Vec<PendingFile> = map.values().cloned().collect();
                 drop(map);
@@ -122,12 +182,61 @@ impl FileWatcher {
         *self.active.lock().await
     }
 
+    /// True once the OS dropped events or the backend failed; cleared by
+    /// [`Self::rescan_done`] after a full sync caught up.
     pub async fn is_degraded(&self) -> bool {
-        *self.degraded.lock().await
+        self.health.degraded.load(Ordering::SeqCst)
     }
 
     pub async fn get_degraded_reason(&self) -> Option<String> {
-        self.degraded_reason.lock().await.clone()
+        self.health.reason.lock().ok().and_then(|r| r.clone())
+    }
+
+    /// The debounce window this watcher was started with.
+    pub fn debounce_ms(&self) -> u64 {
+        self.debounce_ms
+    }
+
+    /// True (once) when events were lost and the caller must run a full
+    /// sync, because the pending list cannot name the files that changed.
+    pub fn take_rescan_request(&self) -> bool {
+        self.take_rescan_request_at(now_ms())
+    }
+
+    fn take_rescan_request_at(&self, now: i64) -> bool {
+        if now < self.health.retry_at_ms.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.health.rescan.swap(false, Ordering::SeqCst)
+    }
+
+    /// Call after the full sync that a rescan request asked for. A failed
+    /// sync keeps the degraded state and asks again after a backoff: the
+    /// debounce window, doubled after each failure in a row, at most
+    /// [`RESCAN_BACKOFF_MAX_MS`].
+    pub fn rescan_done(&self, succeeded: bool) {
+        self.rescan_done_at(succeeded, now_ms())
+    }
+
+    fn rescan_done_at(&self, succeeded: bool, now: i64) {
+        if succeeded {
+            self.health.rescan_failures.store(0, Ordering::SeqCst);
+            self.health.retry_at_ms.store(0, Ordering::SeqCst);
+            self.health.degraded.store(false, Ordering::SeqCst);
+            if let Ok(mut r) = self.health.reason.lock() {
+                *r = None;
+            }
+        } else {
+            let failures = self.health.rescan_failures.fetch_add(1, Ordering::SeqCst);
+            let base = (self.debounce_ms as i64).max(1);
+            let wait = base
+                .saturating_mul(1i64 << failures.min(30))
+                .min(RESCAN_BACKOFF_MAX_MS);
+            self.health
+                .retry_at_ms
+                .store(now.saturating_add(wait), Ordering::SeqCst);
+            self.health.rescan.store(true, Ordering::SeqCst);
+        }
     }
 
     pub async fn get_pending_files(&self) -> Vec<PendingFile> {
@@ -197,11 +306,25 @@ impl FileWatcher {
         drop(map);
         self.publish_pending().await;
     }
+}
 
-    pub async fn wait_until_ready(&self, timeout_ms: u64) -> bool {
-        tokio::time::sleep(Duration::from_millis(timeout_ms.min(100))).await;
-        true
-    }
+/// The project-relative path of an event path, or `None` when the path is
+/// not under the root. The root is tried as given and then canonicalized,
+/// because a backend may report the real path of a symlinked root.
+fn relative(root: &Path, path: &Path) -> Option<String> {
+    let rel = path
+        .strip_prefix(root)
+        .ok()
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            let canonical = root.canonicalize().ok()?;
+            path.strip_prefix(&canonical).ok().map(Path::to_path_buf)
+        })?;
+    Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+fn is_ignore_file(rel: &str) -> bool {
+    rel == ".gitignore" || rel.ends_with("/.gitignore") || rel == ".git/info/exclude"
 }
 
 /// Records a file-system event for `rel` at `now`.
@@ -223,31 +346,119 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn pending_path_is_kept(root: &std::path::Path, rel: &str) -> bool {
-    if rel.is_empty() || rel.contains("/.ax/") || rel.starts_with(".ax/") || rel == ".ax" {
-        return false;
-    }
-    for segment in rel.split('/') {
-        if matches!(
-            segment,
-            "target" | "target-dev" | "node_modules" | "dist" | ".git"
-        ) {
-            return false;
+/// Git's ignore rules for watcher events: every `.gitignore` from the root
+/// down to the file's folder (deeper files win), `.git/info/exclude` and the
+/// user's global excludes. Each folder's file is read once and kept until a
+/// `.gitignore` changes, when the event task builds a new matcher.
+pub(crate) struct IgnoreMatcher {
+    root: PathBuf,
+    /// `.git/info/exclude` plus the root `.gitignore` are folded into the
+    /// root folder's entry; `None` means the folder has no ignore file.
+    per_dir: HashMap<String, Option<Gitignore>>,
+    global: Gitignore,
+}
+
+impl IgnoreMatcher {
+    pub(crate) fn new(root: &Path) -> Self {
+        let (global, _) = Gitignore::global();
+        Self {
+            root: root.to_path_buf(),
+            per_dir: HashMap::new(),
+            global,
         }
     }
-    let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
-    let _ = builder.add(root.join(".gitignore"));
-    if let Ok(rules) = builder.build() {
-        if rules.matched(rel, false).is_ignore() {
+
+    fn rules_for(&mut self, dir: &str) -> Option<&Gitignore> {
+        if !self.per_dir.contains_key(dir) {
+            let abs = if dir.is_empty() {
+                self.root.clone()
+            } else {
+                self.root.join(dir)
+            };
+            let mut builder = GitignoreBuilder::new(&abs);
+            let mut any = false;
+            if dir.is_empty() {
+                let exclude = self.root.join(".git").join("info").join("exclude");
+                any |= exclude.is_file() && builder.add(exclude).is_none();
+            }
+            let file = abs.join(".gitignore");
+            any |= file.is_file() && builder.add(file).is_none();
+            let rules = if any { builder.build().ok() } else { None };
+            self.per_dir.insert(dir.to_string(), rules);
+        }
+        self.per_dir.get(dir).and_then(Option::as_ref)
+    }
+
+    pub(crate) fn is_kept(&mut self, rel: &str) -> bool {
+        if rel.is_empty() || rel.contains("/.ax/") || rel.starts_with(".ax/") || rel == ".ax" {
             return false;
         }
+        // The gitignore matcher asserts that a path is under its root; a path
+        // that is not relative to the project is never pending.
+        if Path::new(rel).has_root() || rel.split('/').any(|s| s == "..") {
+            return false;
+        }
+        for segment in rel.split('/') {
+            if matches!(
+                segment,
+                "target" | "target-dev" | "node_modules" | "dist" | ".git"
+            ) {
+                return false;
+            }
+        }
+        // Git never reads the .gitignore files under an excluded folder, so a
+        // deeper `!rule` cannot bring a file back once an ancestor is ignored.
+        // Check the ancestors from the root down before the path itself.
+        let parts: Vec<&str> = rel.split('/').collect();
+        for depth in 1..parts.len() {
+            if self.is_ignored(&parts[..depth].join("/"), true) {
+                return false;
+            }
+        }
+        let is_dir = self.root.join(rel).is_dir();
+        !self.is_ignored(rel, is_dir)
     }
-    true
+
+    /// Whether the rules of the folders above `rel` ignore it: folders from
+    /// the deepest up, the first rule that matches decides, and the user's
+    /// global excludes apply only when no project rule matched.
+    fn is_ignored(&mut self, rel: &str, is_dir: bool) -> bool {
+        let abs = self.root.join(rel);
+        let mut dirs: Vec<String> = Vec::new();
+        let mut parts: Vec<&str> = rel.split('/').collect();
+        parts.pop();
+        while !parts.is_empty() {
+            dirs.push(parts.join("/"));
+            parts.pop();
+        }
+        dirs.push(String::new());
+        for dir in dirs {
+            if let Some(rules) = self.rules_for(&dir) {
+                let m = rules.matched_path_or_any_parents(&abs, is_dir);
+                if m.is_ignore() {
+                    return true;
+                }
+                if m.is_whitelist() {
+                    return false;
+                }
+            }
+        }
+        self.global
+            .matched_path_or_any_parents(rel, is_dir)
+            .is_ignore()
+    }
+}
+
+/// Whether an event for `rel` should make the file pending.
+#[cfg(test)]
+pub(crate) fn pending_path_is_kept(root: &Path, rel: &str) -> bool {
+    IgnoreMatcher::new(root).is_kept(rel)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     async fn insert_pending(watcher: &FileWatcher, path: &str, last_seen_ms: i64) {
         watcher.pending.lock().await.insert(
@@ -365,15 +576,76 @@ mod tests {
     }
 
     #[test]
-    fn watch_debounce_env_is_clamped() {
-        std::env::set_var(WATCH_DEBOUNCE_ENV, "50");
-        assert_eq!(resolve_watch_debounce_ms(), MIN_WATCH_DEBOUNCE_MS);
-        std::env::set_var(WATCH_DEBOUNCE_ENV, "999999");
-        assert_eq!(resolve_watch_debounce_ms(), MAX_WATCH_DEBOUNCE_MS);
-        std::env::set_var(WATCH_DEBOUNCE_ENV, "3000");
-        assert_eq!(resolve_watch_debounce_ms(), 3000);
-        std::env::remove_var(WATCH_DEBOUNCE_ENV);
-        assert_eq!(resolve_watch_debounce_ms(), DEFAULT_WATCH_DEBOUNCE_MS);
+    fn watch_debounce_value_is_clamped() {
+        assert_eq!(parse_watch_debounce_ms(Some("50")), MIN_WATCH_DEBOUNCE_MS);
+        assert_eq!(
+            parse_watch_debounce_ms(Some("999999")),
+            MAX_WATCH_DEBOUNCE_MS
+        );
+        assert_eq!(parse_watch_debounce_ms(Some(" 3000 ")), 3000);
+        assert_eq!(
+            parse_watch_debounce_ms(Some("soon")),
+            DEFAULT_WATCH_DEBOUNCE_MS
+        );
+        assert_eq!(parse_watch_debounce_ms(Some("")), DEFAULT_WATCH_DEBOUNCE_MS);
+        assert_eq!(parse_watch_debounce_ms(None), DEFAULT_WATCH_DEBOUNCE_MS);
+    }
+
+    #[tokio::test]
+    async fn lost_events_degrade_the_watcher_and_ask_for_one_rescan() {
+        let w = FileWatcher::new(PathBuf::from("."));
+        assert!(!w.is_degraded().await);
+        assert!(!w.take_rescan_request());
+        w.health.lost_events("queue overflow".into());
+        assert!(w.is_degraded().await);
+        assert_eq!(
+            w.get_degraded_reason().await.as_deref(),
+            Some("queue overflow")
+        );
+        assert!(w.take_rescan_request());
+        assert!(!w.take_rescan_request(), "one request per loss");
+        w.rescan_done(false);
+        assert!(w.is_degraded().await, "a failed rescan stays degraded");
+        w.health.retry_at_ms.store(0, Ordering::SeqCst);
+        assert!(w.take_rescan_request(), "a failed rescan asks again");
+        w.rescan_done(true);
+        assert!(!w.is_degraded().await);
+        assert_eq!(w.get_degraded_reason().await, None);
+    }
+
+    #[test]
+    fn a_failed_rescan_waits_with_backoff_before_asking_again() {
+        let w = FileWatcher::new(PathBuf::from("."));
+        let base = w.debounce_ms() as i64;
+        w.health.lost_events("overflow".into());
+        assert!(w.take_rescan_request_at(1_000));
+        w.rescan_done_at(false, 1_000);
+        assert!(!w.take_rescan_request_at(1_200), "retried on the next poll");
+        assert!(!w.take_rescan_request_at(1_000 + base - 1));
+        assert!(w.take_rescan_request_at(1_000 + base));
+        // A second failure waits twice as long.
+        w.rescan_done_at(false, 10_000);
+        assert!(!w.take_rescan_request_at(10_000 + 2 * base - 1));
+        assert!(w.take_rescan_request_at(10_000 + 2 * base));
+        // Many failures stop at the cap.
+        for _ in 0..20 {
+            w.rescan_done_at(false, 0);
+        }
+        assert!(!w.take_rescan_request_at(RESCAN_BACKOFF_MAX_MS - 1));
+        assert!(w.take_rescan_request_at(RESCAN_BACKOFF_MAX_MS));
+        // Success resets the backoff.
+        w.rescan_done_at(true, 0);
+        w.health.lost_events("overflow".into());
+        assert!(w.take_rescan_request_at(1));
+    }
+
+    #[tokio::test]
+    async fn start_uses_the_given_debounce() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = FileWatcher::new(dir.path().canonicalize().unwrap());
+        w.start(WatcherOptions { debounce_ms: 321 }).await.unwrap();
+        assert_eq!(w.debounce_ms(), 321);
+        w.stop().await;
     }
 
     #[tokio::test]
@@ -385,10 +657,23 @@ mod tests {
         w.start(WatcherOptions::default()).await.unwrap();
 
         std::fs::write(root.join(".ax/ax.db"), "not really a db").unwrap();
+        // A normal file written after it proves events are flowing, so the
+        // .ax check below is not passing on an idle watcher.
+        std::fs::write(root.join("seen.ts"), "x").unwrap();
 
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        let pending = w.get_pending_files().await;
+        let mut pending = Vec::new();
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            pending = w.get_pending_files().await;
+            if pending.iter().any(|p| p.path == "seen.ts") {
+                break;
+            }
+        }
         w.stop().await;
+        assert!(
+            pending.iter().any(|p| p.path == "seen.ts"),
+            "the watcher delivered no events: {pending:?}"
+        );
         assert!(
             pending.iter().all(|p| !p.path.starts_with(".ax/")),
             "files under .ax/ must not become pending: {pending:?}"
@@ -402,5 +687,73 @@ mod tests {
         assert!(!pending_path_is_kept(dir.path(), "secret.rs"));
         assert!(!pending_path_is_kept(dir.path(), "target-dev/out.rs"));
         assert!(pending_path_is_kept(dir.path(), "src/keep.rs"));
+    }
+
+    #[test]
+    fn nested_gitignore_and_info_exclude_are_respected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("packages/web")).unwrap();
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::write(root.join("packages/web/.gitignore"), "gen.ts\n").unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "local.rs\n").unwrap();
+        assert!(!pending_path_is_kept(root, "packages/web/gen.ts"));
+        assert!(!pending_path_is_kept(root, "local.rs"));
+        assert!(pending_path_is_kept(root, "packages/web/app.ts"));
+        assert!(pending_path_is_kept(root, "gen.ts"));
+    }
+
+    #[test]
+    fn a_path_outside_the_root_is_dropped_without_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        // `relative` used to hand back the absolute path for an event outside
+        // the root; the gitignore matcher asserts on such a path.
+        assert!(!pending_path_is_kept(root, "/elsewhere/src/main.rs"));
+    }
+
+    #[test]
+    fn relative_maps_a_differently_spelled_root_and_drops_outside_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let canonical = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(canonical.join("src")).unwrap();
+        let file = canonical.join("src/a.rs");
+        // The watcher root may be spelled through a symlink (for example
+        // /var vs /private/var on macOS) while events carry the real path.
+        let link_parent = tempfile::tempdir().unwrap();
+        let link = link_parent.path().join("proj");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&canonical, &link).unwrap();
+        #[cfg(unix)]
+        assert_eq!(relative(&link, &file).as_deref(), Some("src/a.rs"));
+        assert_eq!(relative(&canonical, &file).as_deref(), Some("src/a.rs"));
+        assert_eq!(relative(&canonical, Path::new("/elsewhere/a.rs")), None);
+    }
+
+    #[test]
+    fn a_negated_nested_rule_overrides_the_root_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("logs")).unwrap();
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(root.join("logs/.gitignore"), "!keep.log\n").unwrap();
+        assert!(!pending_path_is_kept(root, "a.log"));
+        assert!(pending_path_is_kept(root, "logs/keep.log"));
+    }
+
+    #[test]
+    fn a_nested_whitelist_does_not_reinclude_a_file_under_an_ignored_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("generated/deep")).unwrap();
+        std::fs::write(root.join(".gitignore"), "generated/\n").unwrap();
+        std::fs::write(root.join("generated/.gitignore"), "!keep.ts\n").unwrap();
+        std::fs::write(root.join("generated/deep/.gitignore"), "!*.ts\n").unwrap();
+        // Git never reads .gitignore files under an excluded folder, so their
+        // `!` rules cannot bring a file back.
+        assert!(!pending_path_is_kept(root, "generated/keep.ts"));
+        assert!(!pending_path_is_kept(root, "generated/deep/a.ts"));
+        assert!(pending_path_is_kept(root, "src/keep.ts"));
     }
 }

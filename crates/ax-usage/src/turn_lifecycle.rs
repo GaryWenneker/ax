@@ -757,12 +757,10 @@ async fn note_working_context(
     if (input.decisions.is_empty() && input.open_questions.is_empty()) || !crate::reuse_enabled() {
         return Ok(());
     }
-    let rows: Vec<(String, String)> = sqlx::query_as("SELECT path, content_hash FROM files")
-        .fetch_all(pool)
+    let index = crate::IndexView::of_project(pool)
         .await
         .map_err(|e| format!("index unavailable ({e}); retry after ax_sync"))?;
-    let index: crate::IndexHashes = rows.into_iter().collect();
-    let fingerprint = crate::index_fingerprint(&index);
+    let fingerprint = index.fingerprint();
     crate::working_context_apply(
         root,
         session_id,
@@ -771,7 +769,7 @@ async fn note_working_context(
             "decisions": input.decisions,
             "open_questions": input.open_questions,
         }),
-        &fingerprint,
+        fingerprint,
     )
     .await
     .map(|_| ())
@@ -1130,6 +1128,17 @@ mod tests {
             .await
             .unwrap();
         sqlx::query("INSERT INTO files (path, content_hash) VALUES ('src/a.rs', 'h1')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The index generation row that ax-db's schema v47 keeps.
+        sqlx::query(
+            "CREATE TABLE index_state (id INTEGER PRIMARY KEY, epoch TEXT, generation INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO index_state VALUES (1, 'e', 1)")
             .execute(&pool)
             .await
             .unwrap();

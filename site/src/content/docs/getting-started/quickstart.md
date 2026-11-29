@@ -9,16 +9,22 @@ Install `ax`, connect your agent over MCP, and run `ax init` in your project. `a
 
 No Node.js required. Pick the line for your system.
 
-**Linux** — the headless build (x86_64 and arm64):
+**Linux, macOS and WSL2** — headless ax (x64 and arm64):
 
 ```bash
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 ```
 
-**macOS and Windows** — there is no released headless build for these systems yet, so you install the full ax. Its CLI and MCP server are the same commands. The full ax, with its built-in Command Center, is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+**Windows** — headless ax, in PowerShell:
+
+```powershell
+irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+**The full ax** — with the built-in Command Center. Its CLI and MCP server are the same commands. It is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 ```bash
-# macOS
+# macOS / Linux
 curl -fsSL https://getax.wenneker.io/install.sh | sh
 
 # Windows (PowerShell)
@@ -27,7 +33,7 @@ irm https://getax.wenneker.io/install.ps1 | iex
 
 Have Node? `npx @garywenneker/ax` downloads the native binary of the full ax for your platform. Open a **new terminal** after install so `PATH` updates.
 
-**WSL2:** run the Linux installer inside WSL (not PowerShell). See [Installation](/getting-started/installation/#supported-platforms).
+**WSL2:** to run ax inside WSL, use the shell installer there and keep your projects on the Linux filesystem. See [WSL2 on Windows](/guides/headless-ax/#wsl2-on-windows).
 
 ## 2. Connect your agent over MCP
 

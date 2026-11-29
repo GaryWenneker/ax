@@ -1,0 +1,127 @@
+---
+# ax remote MCP server on Linux hosts (bare metal or VM): installs Podman, the Quadlet units
+# for ax (ghcr.io/garywenneker/ax-slim:10.1.2-server) and Caddy for HTTPS, and
+# /etc/ax-mcp/ax.env, through deploy/scripts/install-host.sh. Run from a checkout of the
+# repository (the playbook copies files from ../podman, ../docker and ../scripts):
+#
+#   ansible-playbook -i inventory.ini deploy/ansible/playbook.yml --ask-vault-pass
+#
+# Variables (put ax_api_key and ax_repo_url in Ansible Vault, see README.md):
+#   ax_domain         DNS name that points at the host; AX_PUBLIC_URL is https://<ax_domain>
+#   ax_repo_url       git URL of the repository to serve (AX_REPO_URL)
+#   ax_api_key        bearer key, at least 32 characters (AX_API_KEY)
+#   ax_project_id     project ID in the MCP URL (default: project)
+#   ax_api_key_write  true lets the key write memories and policy (default: false)
+#   ax_repo_ref       branch or tag to check out (default: the remote's default branch)
+#   ax_reconfigure    true rewrites /etc/ax-mcp/ax.env on hosts that already have it
+#
+# Idempotent: a host that already has /etc/ax-mcp/ax.env keeps it unless ax_reconfigure is
+# true; changed unit files are applied with a restart. Deployment Center:
+# https://getax.wenneker.io/deploy/
+- name: Install the ax remote MCP server
+  hosts: all
+  become: true
+  gather_facts: false
+  vars:
+    ax_deploy_dir: "{{ playbook_dir }}/.."
+    ax_units:
+      - ax-mcp.container
+      - ax-caddy.container
+      - ax-mcp.network
+      - ax-data.volume
+    # Checked through these names so a failed check never prints the secrets.
+    ax_repo_url_valid: "{{ ax_repo_url | default('') is match('^(https://|ssh://|git@)\\S+$') }}"
+    ax_api_key_valid: "{{ ax_api_key | default('') is match('^[A-Za-z0-9._~+/=-]{32,}$') }}"
+  tasks:
+    - name: Check the settings
+      ansible.builtin.assert:
+        that:
+          - ax_domain | default('') is match('^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$')
+          - ax_repo_url_valid | bool
+          - ax_api_key_valid | bool
+          - ax_project_id | default('project') is match('^[A-Za-z0-9_-]+$')
+        fail_msg: >-
+          Set ax_domain (a DNS name such as ax.example.com), ax_repo_url (https://, ssh:// or git@ URL)
+          and ax_api_key (at least 32 characters of letters, digits and ._~+/=-; openssl rand -hex 32).
+        quiet: true
+
+    - name: Look for an existing configuration
+      ansible.builtin.stat:
+        path: /etc/ax-mcp/ax.env
+      register: ax_env
+
+    - name: Create the configuration directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /etc/containers/systemd, mode: "0755" }
+        - { path: /etc/ax-mcp, mode: "0700" }
+
+    - name: Install the Quadlet units
+      ansible.builtin.copy:
+        src: "{{ ax_deploy_dir }}/podman/quadlet/{{ item }}"
+        dest: "/etc/containers/systemd/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ ax_units }}"
+      register: ax_units_copy
+
+    - name: Install the Caddyfile
+      ansible.builtin.copy:
+        src: "{{ ax_deploy_dir }}/docker/Caddyfile"
+        dest: /etc/ax-mcp/Caddyfile
+        owner: root
+        group: root
+        mode: "0644"
+      register: ax_caddyfile_copy
+
+    - name: Install and configure ax
+      when: not ax_env.stat.exists or (ax_reconfigure | default(false) | bool)
+      block:
+        - name: Copy the host install script
+          ansible.builtin.copy:
+            src: "{{ ax_deploy_dir }}/scripts/install-host.sh"
+            dest: /usr/local/sbin/ax-install-host
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Run the host install script
+          ansible.builtin.command:
+            argv:
+              - sh
+              - /usr/local/sbin/ax-install-host
+              - --units-dir
+              - /etc/containers/systemd
+          environment:
+            AX_PUBLIC_URL: "https://{{ ax_domain }}"
+            AX_REPO_URL: "{{ ax_repo_url }}"
+            AX_API_KEY: "{{ ax_api_key }}"
+            AX_PROJECT_ID: "{{ ax_project_id | default('project') }}"
+            AX_API_KEY_WRITE: "{{ '1' if (ax_api_key_write | default(false) | bool) else '0' }}"
+            AX_REPO_REF: "{{ ax_repo_ref | default('') }}"
+          changed_when: true
+          no_log: true
+
+    - name: Restart ax and Caddy after a change
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: restarted
+        daemon_reload: true
+      loop:
+        - ax-mcp.service
+        - ax-caddy.service
+      when:
+        - ax_env.stat.exists
+        - ax_units_copy.changed or ax_caddyfile_copy.changed or (ax_reconfigure | default(false) | bool)
+
+    - name: Show the MCP endpoint
+      ansible.builtin.debug:
+        msg: >-
+          Agents connect to https://{{ ax_domain }}/projects/{{ ax_project_id | default('project') }}/mcp
+          with Authorization: Bearer <ax_api_key>. The first start indexes the repository (up to 15 minutes).
