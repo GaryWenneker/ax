@@ -17,6 +17,7 @@ import { PolicyPage } from './policy';
 import { SettingsPage } from './settings';
 import { SpecsPage } from './specs';
 import { ToolsPage } from './tools';
+import { IntelligencePage } from './intelligence';
 
 export function PageView({ page, tools, pages }: { page: PageId; tools: readonly Tool[]; pages: readonly PageId[] }) {
   switch (page) {
@@ -38,6 +39,23 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'code-files': return <FilesPage />;
     case 'activity-usage': return <UsagePage tools={tools} />;
     case 'activity-logs': return <LogsPage pages={pages} />;
+    case 'intelligence-overview': return <IntelligencePage view="overview" />;
+    case 'intelligence-providers': return <IntelligencePage view="providers" />;
+    case 'intelligence-models': return <IntelligencePage view="models" />;
+    case 'intelligence-credentials': return <IntelligencePage view="credentials" />;
+    case 'intelligence-capabilities': return <IntelligencePage view="capabilities" />;
+    case 'intelligence-routing': return <IntelligencePage view="routing" />;
+    case 'intelligence-policies': return <IntelligencePage view="policies" />;
+    case 'intelligence-budgets': return <IntelligencePage view="budgets" />;
+    case 'intelligence-usage': return <IntelligencePage view="usage" />;
+    case 'intelligence-cache': return <IntelligencePage view="cache" />;
+    case 'intelligence-jobs': return <IntelligencePage view="jobs" />;
+    case 'intelligence-schedules': return <IntelligencePage view="schedules" />;
+    case 'intelligence-evaluations': return <IntelligencePage view="evaluations" />;
+    case 'intelligence-learning': return <IntelligencePage view="learning" />;
+    case 'intelligence-proposals': return <IntelligencePage view="proposals" />;
+    case 'intelligence-audit': return <IntelligencePage view="audit" />;
+    case 'intelligence-settings': return <IntelligencePage view="settings" />;
     case 'tools': return <ToolsPage tools={tools} />;
     default: {
       // A page added to `PageId` must be given a view here.

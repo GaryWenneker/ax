@@ -43,7 +43,7 @@ test('one listed tool is enough for its page, and Tools is always there', () => 
 });
 
 test('the sidebar follows the Command Center: policy, code, reference, activity, system', () => {
-  assert.deepEqual(NAV_GROUPS.map((g) => g.id), ['home', 'policy', 'code', 'reference', 'activity', 'system']);
+  assert.deepEqual(NAV_GROUPS.map((g) => g.id), ['home', 'policy', 'code', 'reference', 'activity', 'intelligence', 'system']);
   // Pages are listed group by group, so the sidebar order is the page order.
   const order = PAGES.map((p) => NAV_GROUPS.findIndex((g) => g.id === p.group));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
@@ -85,7 +85,7 @@ test('hashFor and routeFromHash round-trip', () => {
 });
 
 test('modes show more as they go up, and every page is reachable in hardcore', () => {
-  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status'];
+  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_intelligence'];
   const novice = visiblePages(all, 'novice').map((p) => p.id);
   const pro = visiblePages(all, 'pro').map((p) => p.id);
   const hardcore = visiblePages(all, 'hardcore').map((p) => p.id);
@@ -134,4 +134,19 @@ test('the navigation has Agents after Skills, in the Policy group', () => {
   assert.ok(visiblePages(['ax_policy_manage']).some((p) => p.id === 'shared-agents'));
   assert.ok(!visiblePages(['ax_agents'], 'novice').some((p) => p.id === 'shared-agents'));
   assert.deepEqual(routeFromHash('#/shared/agents/spec-validator', visiblePages(['ax_agents'])), { page: 'shared-agents', item: 'spec-validator' });
+});
+
+test('the Intelligence section is one group of seventeen pages, shown only when the server lists its tool', () => {
+  const ids = PAGES.filter((p) => p.group === 'intelligence').map((p) => p.id);
+  assert.equal(ids.length, 17);
+  assert.deepEqual(ids.slice(0, 3), ['intelligence-overview', 'intelligence-providers', 'intelligence-models']);
+  assert.ok(PAGES.filter((p) => p.group === 'intelligence').every((p) => p.path.startsWith('/intelligence/') && p.tools.length === 1 && p.tools[0] === 'ax_intelligence' && p.section === 'intelligence'));
+  const without = visiblePages(['ax_status', 'ax_search'], 'hardcore');
+  assert.ok(!without.some((p) => p.group === 'intelligence'), 'a server without the tool shows none of them');
+  assert.ok(!visibleGroups(without).some((g) => g.id === 'intelligence'));
+  const withTool = visiblePages(['ax_status', 'ax_intelligence'], 'pro');
+  assert.equal(withTool.filter((p) => p.group === 'intelligence').length, 17);
+  assert.ok(!visiblePages(['ax_intelligence'], 'novice').some((p) => p.group === 'intelligence'), 'not in the novice mode');
+  assert.equal(routeFromHash('#/intelligence/budgets', withTool).page, 'intelligence-budgets');
+  assert.equal(hashFor('intelligence-proposals'), '#/intelligence/proposals');
 });

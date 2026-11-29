@@ -9,9 +9,10 @@ export type PageId =
   | 'code-search' | 'code-symbol' | 'code-explore' | 'code-architecture' | 'code-files'
   | 'memory-vault' | 'memory-sessions'
   | 'activity-logs' | 'activity-stats' | 'activity-usage'
+  | 'intelligence-overview' | 'intelligence-providers' | 'intelligence-models' | 'intelligence-credentials' | 'intelligence-capabilities' | 'intelligence-routing' | 'intelligence-policies' | 'intelligence-budgets' | 'intelligence-usage' | 'intelligence-cache' | 'intelligence-jobs' | 'intelligence-schedules' | 'intelligence-evaluations' | 'intelligence-learning' | 'intelligence-proposals' | 'intelligence-audit' | 'intelligence-settings'
   | 'system-operations' | 'system-settings' | 'tools';
 
-export type SectionId = 'home' | 'memory' | 'code' | 'specs' | 'shared' | 'independence' | 'environment' | 'system';
+export type SectionId = 'home' | 'memory' | 'code' | 'specs' | 'shared' | 'independence' | 'intelligence' | 'environment' | 'system';
 
 export interface SectionDef {
   id: SectionId;
@@ -30,12 +31,13 @@ export const SECTIONS: readonly SectionDef[] = [
   { id: 'memory', label: 'Persistent Memory', icon: 'database', promise: 'Sessions, fixes, decisions and instructions. No agent starts from zero again.' },
   { id: 'specs', label: 'Spec-Driven Development', icon: 'checklist', promise: 'Specs, plans, revision history and validation, connected to the implementation.' },
   { id: 'independence', label: 'AI Independence', icon: 'unlock', promise: 'Not tied to one model, vendor or IDE. The organisation owns its context.' },
+  { id: 'intelligence', label: 'AX Intelligence', icon: 'sparkle', promise: 'Optional analysis of the context Ax delivers, with your own keys and a hard budget.' },
   { id: 'environment', label: 'Environment', icon: 'server-environment' },
   { id: 'system', label: 'System', icon: 'tools' },
 ];
 
 /** The sidebar groups, in the order of the Command Center: what a person manages first. */
-export type NavGroupId = 'home' | 'policy' | 'code' | 'reference' | 'activity' | 'system';
+export type NavGroupId = 'home' | 'policy' | 'code' | 'reference' | 'activity' | 'intelligence' | 'system';
 
 export interface NavGroupDef {
   id: NavGroupId;
@@ -48,6 +50,7 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
   { id: 'code', label: 'Code' },
   { id: 'reference', label: 'Reference' },
   { id: 'activity', label: 'Activity' },
+  { id: 'intelligence', label: 'Intelligence' },
   { id: 'system', label: 'System' },
 ];
 
@@ -119,6 +122,23 @@ export const PAGES: readonly PageDef[] = [
   { id: 'activity-logs', mode: 'pro', label: 'Call log', icon: 'output', section: 'environment', group: 'activity', path: '/activity/logs', tools: ['ax_logs'], hint: 'What was called, never the content' },
   { id: 'activity-stats', mode: 'pro', label: 'Stats', icon: 'pulse', section: 'code', group: 'activity', path: '/activity/stats', tools: ['ax_status', 'ax_cache_status'], hint: 'Index size, languages and caches' },
   { id: 'activity-usage', mode: 'pro', label: 'Usage', icon: 'dashboard', section: 'independence', group: 'activity', path: '/activity/usage', tools: ['ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice'], hint: 'Budget, cost and savings' },
+  { id: 'intelligence-overview', mode: 'pro', label: 'Overview', icon: 'dashboard', section: 'intelligence', group: 'intelligence', path: '/intelligence/overview', tools: ['ax_intelligence'], hint: 'Level, budgets and schema' },
+  { id: 'intelligence-providers', mode: 'pro', label: 'Providers', icon: 'plug', section: 'intelligence', group: 'intelligence', path: '/intelligence/providers', tools: ['ax_intelligence'], hint: 'Where a request may go' },
+  { id: 'intelligence-models', mode: 'pro', label: 'Models', icon: 'chip', section: 'intelligence', group: 'intelligence', path: '/intelligence/models', tools: ['ax_intelligence'], hint: 'Listed models and prices' },
+  { id: 'intelligence-credentials', mode: 'pro', label: 'Credentials', icon: 'key', section: 'intelligence', group: 'intelligence', path: '/intelligence/credentials', tools: ['ax_intelligence'], hint: 'Whether each key is found' },
+  { id: 'intelligence-capabilities', mode: 'pro', label: 'Capabilities', icon: 'symbol-method', section: 'intelligence', group: 'intelligence', path: '/intelligence/capabilities', tools: ['ax_intelligence'], hint: 'Switch each capability' },
+  { id: 'intelligence-routing', mode: 'pro', label: 'Routing', icon: 'git-compare', section: 'intelligence', group: 'intelligence', path: '/intelligence/routing', tools: ['ax_intelligence'], hint: 'Profile per capability' },
+  { id: 'intelligence-policies', mode: 'pro', label: 'Policies', icon: 'shield', section: 'intelligence', group: 'intelligence', path: '/intelligence/policies', tools: ['ax_intelligence'], hint: 'What may leave the machine' },
+  { id: 'intelligence-budgets', mode: 'pro', label: 'Budgets', icon: 'credit-card', section: 'intelligence', group: 'intelligence', path: '/intelligence/budgets', tools: ['ax_intelligence'], hint: 'Limits and what is committed' },
+  { id: 'intelligence-usage', mode: 'pro', label: 'Usage', icon: 'graph-line', section: 'intelligence', group: 'intelligence', path: '/intelligence/usage', tools: ['ax_intelligence'], hint: 'Estimated and reported cost' },
+  { id: 'intelligence-cache', mode: 'pro', label: 'Cache', icon: 'archive', section: 'intelligence', group: 'intelligence', path: '/intelligence/cache', tools: ['ax_intelligence'], hint: 'Kept answers' },
+  { id: 'intelligence-jobs', mode: 'pro', label: 'Jobs', icon: 'run-all', section: 'intelligence', group: 'intelligence', path: '/intelligence/jobs', tools: ['ax_intelligence'], hint: 'Queued and finished work' },
+  { id: 'intelligence-schedules', mode: 'pro', label: 'Schedules', icon: 'calendar', section: 'intelligence', group: 'intelligence', path: '/intelligence/schedules', tools: ['ax_intelligence'], hint: 'When capabilities run' },
+  { id: 'intelligence-evaluations', mode: 'pro', label: 'Evaluations', icon: 'beaker', section: 'intelligence', group: 'intelligence', path: '/intelligence/evaluations', tools: ['ax_intelligence'], hint: 'Stored measurements' },
+  { id: 'intelligence-learning', mode: 'pro', label: 'Learning', icon: 'mortar-board', section: 'intelligence', group: 'intelligence', path: '/intelligence/learning', tools: ['ax_intelligence'], hint: 'Feedback counts' },
+  { id: 'intelligence-proposals', mode: 'pro', label: 'Proposals', icon: 'git-pull-request', section: 'intelligence', group: 'intelligence', path: '/intelligence/proposals', tools: ['ax_intelligence'], hint: 'Changes waiting for a decision' },
+  { id: 'intelligence-audit', mode: 'pro', label: 'Audit', icon: 'checklist', section: 'intelligence', group: 'intelligence', path: '/intelligence/audit', tools: ['ax_intelligence'], hint: 'One row per request' },
+  { id: 'intelligence-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'intelligence', group: 'intelligence', path: '/intelligence/settings', tools: ['ax_intelligence'], hint: 'On, off, level, offline' },
   { id: 'system-operations', mode: 'pro', label: 'Index & sync', icon: 'server-process', section: 'environment', group: 'system', path: '/system/operations', tools: ['ax_sync', 'ax_index', 'ax_policy_index'], hint: 'Re-index and reload policy' },
   { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings', 'ax_access', 'ax_api_keys'], hint: 'Project settings, people, tokens and keys' },
   { id: 'tools', mode: 'hardcore', label: 'Tools', icon: 'tools', section: 'system', group: 'system', path: '/tools', tools: [], hint: 'Run any tool' },

@@ -51,7 +51,7 @@ Mutants: `python3 docs/specs/ax-intelligence/mutants.py` (87 mutants for plans 0
 4. Done in-crate: 14 (reduced), 15, 16, 18, 19, 23. Open from them: prefetch into the cache from predictions (needs the preflight hook), mixed-version and reconnection behaviour on real nodes (plan 23 acceptance), datasets with labels.
 5a. Done: `actions.rs` holds the capability actions (context, memory, spec, plan, replay, code, predict, agent match, evaluate, benchmark, proposals, jobs, schedules, strategies, signals, feedback, shared). Not yet an action: the model-assisted passes through the engine (`context::plan_assisted` exists and is tested; dispatch runs the deterministic part only).
 6. Plan 22: done for CLI and MCP (feature `intelligence` in `ax-cli` and `ax-mcp`, command, tool, docs, tests through the real headless binary). Open: REST routes with an OpenAPI file in `crates/ax-mcp/src/remote/`; the preflight hook for the context capability (A3 holds today because preflight is untouched); `provider test` and `model list` actions that call a provider; the job runner loop in `ax mcp remote serve`; `slim/build.sh`, Dockerfiles and workflows (R13).
-7. Plan 21 admin section.
+7. Plan 21: the section is written (model with 12 tests, one page component, 17 registry entries, styles), type-checks, and the 269 admin unit tests pass. Open: it has never been rendered in a browser; Playwright story; contrast check. The admin unit tests and `tsc` were run with a temporary link to the main tree's `node_modules` (removed again); nothing was downloaded.
 8. Plan 24 gauntlet (`gauntlet.sh`, canary scan, full mutants, existing suites, latency against the plan 01 baseline, which still has to be measured), plan 25 docs and the final report.
 9. Rebuild the headless ax and ax-admin for the owner's test.
 
@@ -65,6 +65,10 @@ Mutants: `python3 docs/specs/ax-intelligence/mutants.py` (87 mutants for plans 0
 | Budget, 50 concurrent requests with room for 10, 100 rounds | exactly 10 reserved each round | `AX_INTELLIGENCE_STRESS_ROUNDS=100` |
 
 The context dataset was written by the same agent as the capability, in the same session. It shows that the measurement runs; it is not independent evidence. No measurement with a real model exists.
+
+## One point that does block the last step
+
+This branch was cut from commit `5116d8f1`. The owner's uncommitted work in the main tree (replication in the headless build, newer admin pages) is not in it. A headless ax or ax-admin built from this branch would lack that work, so installing it over `~/.local/bin/ax` would be a step back. Before the rebuild for the owner's test, the two lines of work have to meet: either the main-tree work is committed and this branch is rebased onto it, or the owner says to build from this branch as it is. The files both sides edit are `crates/ax-cli/Cargo.toml`, `crates/ax-cli/src/main.rs`, `crates/ax-mcp/Cargo.toml`, `crates/ax-mcp/src/tools.rs`, `crates/ax-mcp/src/remote/server.rs`, `crates/ax-admin/web-ui/package.json`, `README.md`, and site pages; the edits here are small and additive.
 
 ## Open points for the owner to read (none blocks the work)
 

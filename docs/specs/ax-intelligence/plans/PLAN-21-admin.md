@@ -9,8 +9,8 @@ Status: **revision 1, 2026-11-29; in force with the spec approval of 2026-11-29.
 
 ## Tasks
 
-- [ ] `pages.ts` section and group, seventeen pages, `PageView` cases
-- [ ] Model files with tests; CSS in `styles/pages/intelligence.css`
+- [x] `pages.ts` section and group, seventeen pages, `PageView` cases
+- [x] Model file with tests (`intelligenceModel.ts`, 12 tests); CSS in `styles/pages/intelligence.css`; one page component driven by the model (`pages/intelligence.tsx`)
 - [ ] Overview dashboard; provider, model, credential, capability, budget, proposal management
 - [ ] Playwright story
 
@@ -19,7 +19,7 @@ Status: **revision 1, 2026-11-29; in force with the spec approval of 2026-11-29.
 A box is checked only with a reference to the test or evidence line that shows it.
 
 - [ ] Every page of K4 renders against a mock-provider server
-- [ ] Section hidden when the tool is not listed
+- [x] Section hidden when the tool is not listed — evidence: `src/pages.test.ts`
 - [ ] No credential value in the DOM (test)
 - [ ] Lists scroll in their panel; badges follow `outline-badges`; contrast AA
 - [ ] Loading, empty and failure states on every page
@@ -33,3 +33,4 @@ A box is checked only with a reference to the test or evidence line that shows i
 | Revision | Date | Change |
 |---|---|---|
 | 1 | 2026-11-29 | First draft |
+| 2 | 2026-11-29 | Written and type-checked; 269 admin unit tests pass. Not yet done: the pages were never rendered in a browser, no Playwright story, no contrast measurement. Those need a built headless ax and ax-admin |
