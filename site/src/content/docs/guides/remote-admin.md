@@ -133,6 +133,8 @@ The Logging page shows what the environment was asked, never the content:
 
 ![The MCP call log of an environment](/screenshots/ax-admin-logging.png)
 
+The list reloads every 15 seconds. A call that arrives while you look has a highlight sweep its text once from left to right; with reduced motion its tool name shows in the accent color for a moment instead.
+
 **Disconnect**, next to Connections, stops using the current environment without removing anything. The connect screen then only lists the saved connections: select one and choose **Connect** (or press Enter). To add, test, edit or remove one, use **Connections** at the top right, the same panel as in the title bar; its **Add connection** also lists the Ax servers found on this computer.
 
 Saved connections stay saved across restarts: names and addresses in `~/.ax-admin/connections.json`, keys in the OS credential store. After a restart, `ax-admin` opens the environment that was active last, also after a Disconnect: Disconnect only lasts until `ax-admin` stops.

@@ -663,7 +663,32 @@ button.tool-bar:hover { background: var(--bg-hover); }
   .page--fill.log-page > .log-card { flex: 0 0 auto; }
   .log-scroll { max-height: 70vh; }
 }
-@media (prefers-reduced-motion: reduce) { .log-row, .log-detail, .log-bytool { animation: none; } }
+
+/* A call that just arrived: its text starts dimmed, one bright band in the
+ * accent color passes from left to right, and behind the band the text has its
+ * own color again. The gradient is three windows wide (own color, band,
+ * dimmed) and is anchored to the window, not to the cell: every cell of the
+ * row shows its own slice of the same band, so it reads as one sweep. The dot
+ * and the duration bar are no text and stay as they are. */
+.log-row.is-arrived { animation: none; }
+.log-row.is-arrived td,
+.log-row.is-arrived td :is(.hint, .mono, .log-flag) {
+  --arrive-dim: color-mix(in srgb, currentColor 45%, transparent);
+  background-image: linear-gradient(90deg, currentColor 0 46%, color-mix(in srgb, var(--accent-text) 80%, currentColor) 50%, var(--arrive-dim) 54% 100%);
+  background-size: 300% 100%;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: arrive-sweep 1100ms linear both;
+}
+@keyframes arrive-sweep { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .log-row, .log-detail, .log-bytool { animation: none; }
+  .log-row.is-arrived td, .log-row.is-arrived td :is(.hint, .mono, .log-flag) { animation: none; background-image: none; -webkit-text-fill-color: currentColor; }
+  .log-row.is-arrived:not(.is-failed) .log-c-tool { color: var(--accent-text); }
+}
 
 /* ---------- Rules and skills: groups ---------- */
 .policy-arrange { gap: 10px; }
