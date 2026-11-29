@@ -1195,6 +1195,30 @@ async fn server_call(
     rpc(id, Ok(result))
 }
 
+/// Who may use `ax_orchestration`: a credential with the project admin grant.
+fn orchestration_allowed(
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> bool {
+    client.is_none() && admin
+}
+
+/// Runs `ax_orchestration`. The server records; a scheduler on the machine executes.
+async fn orchestration_call(id: Option<Value>, project: &Project, args: Value) -> Response {
+    let result = match super::orchestration::tool(&project.root, &args, "admin").await {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
 /// Who may use `ax_plugins`: a credential with the project admin grant. It
 /// may trust a plugin, which lets that plugin's code run on this machine.
 fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {
@@ -1535,6 +1559,8 @@ fn client_tool_permitted(
         "ax_knowledge_export" => return true,
         // Decided by `plugins_allowed`.
         "ax_plugins" => return true,
+        // Decided by `orchestration_allowed`.
+        "ax_orchestration" => return true,
         // Decided by `vault_folders_allowed`.
         "ax_vault_folders" => return true,
         // Decided by `server_stop_allowed`.
@@ -1895,6 +1921,21 @@ async fn post(
                 );
             }
             return vault_folders_call(&state, request.id, &principal, &project, args).await;
+        }
+        if name == "ax_orchestration" {
+            if !orchestration_allowed(client.as_ref(), admin) {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return orchestration_call(request.id, &project, args).await;
         }
         if name == "ax_plugins" {
             if !plugins_allowed(client.as_ref(), admin) {
@@ -2483,6 +2524,9 @@ fn rewrite_tool_list(
         if plugins_allowed(client, admin) {
             tools.push(super::plugins::definition());
         }
+        if orchestration_allowed(client, admin) {
+            tools.push(super::orchestration::definition());
+        }
         if vault_folders_allowed(client, admin) {
             tools.push(super::vault_folders::definition());
         }
@@ -2505,6 +2549,7 @@ fn rewrite_tool_list(
                         | "ax_replication"
                         | "ax_knowledge_export"
                         | "ax_plugins"
+                        | "ax_orchestration"
                         | "ax_vault_folders"
                         | "ax_server"
                         | "ax_policy_review"
@@ -2540,6 +2585,7 @@ fn rewrite_tool_list(
                         | "ax_knowledge_export"
                         | "ax_vault_folders"
                         | "ax_plugins"
+                        | "ax_orchestration"
                         | "ax_server"
                         | "ax_policy_review"
                         | "ax_policy_pack"

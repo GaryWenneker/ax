@@ -7,6 +7,7 @@ pub mod keys;
 pub mod knowledge_export;
 pub mod login;
 pub mod oauth;
+pub mod orchestration;
 pub mod plugins;
 pub mod policy_pack;
 pub mod policy_review;
