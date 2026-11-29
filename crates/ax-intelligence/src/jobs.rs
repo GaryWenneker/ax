@@ -500,6 +500,22 @@ pub async fn finish(
     Ok(done.rows_affected() == 1)
 }
 
+/// End a running job as `failed` with no retry, as its current lease holder.
+pub async fn give_up(pool: &SqlitePool, job: &Job, now_ms: i64) -> Result<bool, IntelligenceError> {
+    let done = sqlx::query(
+        "UPDATE intelligence_jobs SET state = 'failed', lease_until_ms = 0, finished_at_ms = ?
+         WHERE job_id = ? AND state = 'running' AND owner = ? AND fencing = ?",
+    )
+    .bind(now_ms)
+    .bind(&job.job_id)
+    .bind(&job.owner)
+    .bind(job.fencing as i64)
+    .execute(pool)
+    .await
+    .map_err(storage)?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// Cancel a job that has not finished. A running job's worker finds out when
 /// it tries to finish: its result is refused.
 pub async fn cancel(

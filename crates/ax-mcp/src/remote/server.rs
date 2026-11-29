@@ -2226,6 +2226,32 @@ async fn serve_with_launch(
         .iter()
         .map(|project| ax_core::Ax::spawn_background_watch_as(project.root.clone(), "mcp"))
         .collect();
+    // AX Intelligence jobs: once a minute per registered project. The runner
+    // itself does nothing while intelligence is off or on a Replica.
+    #[cfg(feature = "intelligence")]
+    let intelligence_runner = {
+        let roots: Vec<std::path::PathBuf> = config.projects.iter().map(|p| p.root.clone()).collect();
+        let owner = format!("remote:{instance}");
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let Some(paths) = ax_intelligence::dispatch::Paths::from_env() else { continue };
+                for root in &roots {
+                    let db_path = root.join(".ax").join("ax.db");
+                    if !db_path.is_file() {
+                        continue;
+                    }
+                    let Ok(db) = ax_db::Database::open(&db_path).await else { continue };
+                    let now = ax_intelligence::storage::now_ms();
+                    if let Err(error) = ax_intelligence::runner::tick(root, db.pool(), &paths, &owner, now).await {
+                        tracing::warn!("AX Intelligence jobs for {}: {}", root.display(), error.code());
+                    }
+                }
+            }
+        })
+    };
     // Remote engines start no connect-time catch-up, so an empty memory vault
     // is seeded here, once per registered project.
     for project in &config.projects {
@@ -2282,6 +2308,8 @@ async fn serve_with_launch(
         tracing::warn!("remote MCP stopped while an index operation was still running");
     }
     heartbeat.abort();
+    #[cfg(feature = "intelligence")]
+    intelligence_runner.abort();
     drop(announcement);
     if let Err(error) =
         ax_global_db::remote_mcp_publications::stop_lease(&catalogue, &snapshot.id, &instance).await

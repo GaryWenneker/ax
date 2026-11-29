@@ -8,7 +8,7 @@ AX Intelligence is an optional layer on top of ax. It analyses what ax already h
 It is off by default. An ax installation with no intelligence configuration behaves as it did before: no model is called, nothing is spent, no file is created.
 
 :::note[What this page covers]
-The layer is in a build of ax with the `intelligence` cargo feature. This page describes what that build does today from the command line and the `ax_intelligence` MCP tool. Every analysis listed here runs on your machine without a model. Sending a request to a model is built and tested inside ax, and is not yet reachable from a command.
+The layer is in a build of ax with the `intelligence` cargo feature. This page describes what that build does today from the command line and the `ax_intelligence` MCP tool. Every analysis listed here runs on your machine without a model. Sending a request to a model is built and tested inside ax, and is not yet reachable from a command. The same actions are available over REST: see below.
 :::
 
 ## Levels
@@ -183,7 +183,9 @@ ax intelligence job list
 ax intelligence job cancel --set id=job-0123456789abcdef0123
 ```
 
-A schedule is a five-field cron expression, an interval, a time, or an event. Times are UTC with a fixed offset per schedule; daylight saving changes are not followed. A job is claimed under a lease, so two nodes do not run it twice. Schedules and jobs are stored today; nothing runs them in the background yet.
+A schedule is a five-field cron expression, an interval, a time, or an event. Times are UTC with a fixed offset per schedule; daylight saving changes are not followed. A job is claimed under a lease, so two nodes do not run it twice.
+
+`ax mcp remote serve` runs due jobs once a minute for each project it serves, on a Primary or on a node without replication, and only while intelligence is on. It runs `cache_cleanup`, `budget_recover` and `evaluate` itself. A job for another capability fails with that reason: those need data the runner does not read yet.
 
 ## Measuring
 
@@ -194,6 +196,18 @@ ax intelligence evaluation list
 ```
 
 `evaluate` runs the built-in context dataset on its development part and prints completeness and token counts against delivering every block. `benchmark` runs the holdout part and stores the result. The dataset is small and was written together with the feature: it shows that the measurement works, and says so in its output.
+
+## REST
+
+`ax mcp remote serve` also answers AX Intelligence over plain HTTP, under the same bearer tokens, limits and per-project write lock as its MCP endpoint. Every route needs an admin grant on the project.
+
+```bash
+curl -H "Authorization: Bearer $AX_KEY" https://ax.example.com/v1/projects/my-project/intelligence/status
+curl -H "Authorization: Bearer $AX_KEY" -H "Content-Type: application/json" -d '{"limit": 10}' https://ax.example.com/v1/projects/my-project/intelligence/budget_set
+curl https://ax.example.com/v1/openapi/intelligence.json
+```
+
+A read action answers `GET`; an action that changes something needs `POST`. Errors are `{"error": {"code", "message"}}` with a status that fits the code.
 
 ## Storage and rollback
 

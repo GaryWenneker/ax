@@ -14,8 +14,9 @@ Status: **revision 1, 2026-11-29; in force with the spec approval of 2026-11-29.
 - [ ] Event triggers
 - [ ] Lease with fencing counter; idempotency key
 - [ ] Retry, missed-run policy, concurrency and budget limits, cancel
-- [ ] Runner in `ax mcp remote serve`; Primary or unreplicated nodes only
-- [ ] Built-in jobs: cache cleanup, memory quality, spec drift, cost report
+- [x] Runner in `ax mcp remote serve`, once a minute per registered project; Primary or unreplicated nodes only (`runner.rs`, `tests/runner.rs`)
+- [x] Built-in jobs: `cache_cleanup`, `budget_recover`, `evaluate`
+- [ ] Memory quality, spec drift and cost report jobs: they need data from the memory, spec and usage crates, which the runner does not read yet. Such a job fails at once with a clear state instead of waiting
 
 ## Acceptance
 
@@ -36,3 +37,4 @@ A box is checked only with a reference to the test or evidence line that shows i
 | Revision | Date | Change |
 |---|---|---|
 | 1 | 2026-11-29 | First draft |
+| 2 | 2026-11-29 | Jobs, schedules, lease and the runner done |

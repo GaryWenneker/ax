@@ -24,6 +24,7 @@ pub mod privacy;
 pub mod proposals;
 pub mod provider;
 pub mod router;
+pub mod runner;
 pub mod runtime;
 pub mod shared;
 pub mod storage;

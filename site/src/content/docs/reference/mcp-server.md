@@ -52,7 +52,7 @@ In a build with the `intelligence` feature. One tool, with `action` and an `args
 { "action": "spec_validate", "args": { "spec": { "id": "spec-x", "path": "docs/specs/x/SPEC.md", "text": "..." }, "specVersion": 2, "plans": [] } }
 ```
 
-Action names are the CLI's words joined with `_`: `provider_list`, `capability_enable`, `budget_simulate`, `context_analyse`, `memory_propose`, `proposal_approve`, `schedule_add`, `schema_rollback`.
+The same actions are served over REST by the remote server at `/v1/projects/{project}/intelligence/{action}` (`GET` for reads, `POST` for changes), with an OpenAPI 3.1 document at `/v1/openapi/intelligence.json`. Action names are the CLI's words joined with `_`: `provider_list`, `capability_enable`, `budget_simulate`, `context_analyse`, `memory_propose`, `proposal_approve`, `schedule_add`, `schema_rollback`.
 
 ## Opt-in tools
 
