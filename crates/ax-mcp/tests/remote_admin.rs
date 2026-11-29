@@ -3178,11 +3178,18 @@ async fn knowledge_export_is_for_the_admin_grant_and_names_no_server_path() {
         1,
         "{events:?}"
     );
-    assert_eq!(
-        events.iter().filter(|e| **e == "knowledge.denied").count(),
-        6,
-        "{events:?}"
-    );
+    // Other tests of this file are refused too and share the audit table, so
+    // each refusal of this test is looked up by who asked and for what.
+    for actor in ["key:ctx", "key:wr"] {
+        for action in ["status", "export", "validate"] {
+            assert!(
+                rows.iter().any(|r| r.0 == "knowledge.denied"
+                    && r.2.contains(&format!("\"actor\":\"{actor}\""))
+                    && r.2.contains(&format!("\"action\":\"{action}\""))),
+                "no refusal recorded for {actor} {action}: {rows:?}"
+            );
+        }
+    }
     for (event, subject, details) in &rows {
         assert_eq!(subject, "alpha", "{event}");
         assert!(details.contains("\"via\":\"remote-mcp\""), "{details}");
