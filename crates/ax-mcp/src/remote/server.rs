@@ -718,8 +718,7 @@ fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin
 /// store of this machine. It changes nothing.
 async fn plugins_call(id: Option<Value>, project: &Project, args: Value) -> Response {
     let root = project.root.clone();
-    let Ok(result) =
-        tokio::task::spawn_blocking(move || super::plugins::tool(&root, &args)).await
+    let Ok(result) = tokio::task::spawn_blocking(move || super::plugins::tool(&root, &args)).await
     else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "Plugins unavailable");
     };

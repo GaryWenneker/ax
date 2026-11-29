@@ -36,6 +36,8 @@ DESIGN_CSS = f"{UI}/src/styles/design.css"
 EXPORT = "crates/ax-mcp/src/remote/knowledge_export.rs"
 KNOWLEDGE_MODEL = f"{UI}/src/knowledgeModel.ts"
 NEURAL_MODEL = f"{UI}/src/neuralModel.ts"
+PLUGINS = "crates/ax-mcp/src/remote/plugins.rs"
+PLUGINS_MODEL = f"{UI}/src/pluginsModel.ts"
 
 LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "settings_tool"]
 REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin"]
@@ -49,6 +51,9 @@ D_NODE = ["node", "--experimental-strip-types", "--test", "src/settingsModel.tes
 E_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "--", "knowledge_export", "neural_status"]
 E_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::knowledge_export"]
 E_NODE = ["node", "--experimental-strip-types", "--test", "src/knowledgeModel.test.ts", "src/neuralModel.test.ts"]
+F_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "plugins_are_listed"]
+F_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::plugins"]
+F_NODE = ["node", "--experimental-strip-types", "--test", "src/pluginsModel.test.ts"]
 REPL_LIB = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--lib", "remote::replication"]
 
 # (name, file, original text, mutated text, command, working directory)
@@ -179,6 +184,18 @@ MUTANTS = [
     ("E: the question does not say a bundle is replaced", KNOWLEDGE_MODEL, "message: bundle ? `The bundle in ${outDir} on that machine is replaced.` :", "message: false ? `The bundle in ${outDir} on that machine is replaced.` :", E_NODE, UI),
     ("E: anything truthy means ranking is active", NEURAL_MODEL, "ranking: raw.rankingActive === true,", "ranking: Boolean(raw.rankingActive),", E_NODE, UI),
     ("E: a capability is active whatever its status", NEURAL_MODEL, "active: value.status === 'active',", "active: Boolean(value.status),", E_NODE, UI),
+    # The remaining settings, slice F (docs/specs/remote-admin-settings-rest/SPEC-F.md)
+    ("F: any credential reads the plugins", SERVER, "fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {\n    client.is_none() && admin\n", "fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {\n    client.is_none() || admin\n", F_REMOTE, "."),
+    ("F: the plugins tool is described as one that changes things", SERVER, '                            | "ax_knowledge_export"\n                    );\n                // ax_remember', '                            | "ax_knowledge_export"\n                            | "ax_plugins"\n                    );\n                // ax_remember', F_REMOTE, "."),
+    ("F: the answer carries the command a plugin runs", PLUGINS, '                "trusted": trusted,\n', '                "trusted": trusted,\n                "command": plugin.manifest.command,\n', F_REMOTE, "."),
+    ("F: the plugins tool accepts arguments", PLUGINS, 'if arguments.keys().any(|key| key != "session") {', "if false {", F_REMOTE, "."),
+    ("F: every plugin is shown as trusted", PLUGINS, "store.is_some_and(|store| ax_plugins::trust::is_trusted_in(store, plugin));", "store.is_some();", F_LIB, "."),
+    ("F: a program plugin is called WebAssembly", PLUGINS, 'if plugin.manifest.wasm.is_some() {', 'if plugin.manifest.command.is_some() {', F_LIB, "."),
+    ("F: the trusted count counts every plugin", PLUGINS, '.filter(|p| p["trusted"] == json!(true))', ".filter(|_| true)", F_LIB, "."),
+    ("F: anything truthy shows a plugin as trusted", PLUGINS_MODEL, "trusted: p.trusted === true,", "trusted: Boolean(p.trusted),", F_NODE, UI),
+    ("F: the list keeps the order of the answer", PLUGINS_MODEL, "    .sort((a, b) => a.name.localeCompare(b.name));", "    .slice();", F_NODE, UI),
+    ("F: an unknown kind is shown as a program", PLUGINS_MODEL, "KINDS[text(p.mode)] ?? 'Unknown kind'", "KINDS[text(p.mode)] ?? 'Program'", F_NODE, UI),
+    ("F: one untrusted plugin is summed up as trusted", PLUGINS_MODEL, "${trusted === 1 ? 'trusted' : 'not trusted'} to run.", "${trusted !== 1 ? 'trusted' : 'not trusted'} to run.", F_NODE, UI),
 ]
 
 RAN_AND_FAILED = re.compile(r"test result: FAILED|^ℹ fail [1-9]", re.M)
