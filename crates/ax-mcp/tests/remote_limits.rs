@@ -1,4 +1,5 @@
 //! Session and request limits are per principal, so one caller cannot lock out the rest.
+mod common;
 use ax_mcp::remote::{
     auth::TokenVerifier,
     config::{ApiKey, OAuthConfig, Project, RemoteConfig},
@@ -112,6 +113,7 @@ fn tool_call() -> Value {
 
 #[tokio::test]
 async fn one_principal_cannot_use_up_every_session() {
+    common::isolate_process();
     let (_dir, _state, app) = setup();
     let mut first = None;
     for i in 0..130 {
@@ -139,6 +141,7 @@ async fn one_principal_cannot_use_up_every_session() {
 
 #[tokio::test]
 async fn one_principal_cannot_hold_every_request_slot() {
+    common::isolate_process();
     let (_dir, state, app) = setup();
     let mut sessions = Vec::new();
     for _ in 0..8 {
@@ -177,6 +180,7 @@ async fn one_principal_cannot_hold_every_request_slot() {
 
 #[tokio::test]
 async fn callers_without_a_valid_token_never_find_the_server_busy() {
+    common::isolate_process();
     let (_dir, state, app) = setup();
     // Four principals with four calls each fill every shared request slot.
     let mut sessions = Vec::new();
@@ -232,6 +236,7 @@ fn unknown_key_token(kid: &str) -> String {
 
 #[tokio::test]
 async fn tokens_with_unknown_signing_keys_do_not_make_the_server_busy() {
+    common::isolate_process();
     let jwks = slow_jwks(std::time::Duration::from_secs(5)).await;
     let (_dir, _state, app) = setup_with_jwks(&jwks);
     let mut calls = Vec::new();

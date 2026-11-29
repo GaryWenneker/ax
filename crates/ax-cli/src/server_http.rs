@@ -104,41 +104,75 @@ async fn managed_stop(
     Ok(Json(serde_json::json!({"stopped":true})))
 }
 
-/// Register a replica that authenticated with the project bootstrap token.
+/// Grant a pairing node access to one project.
 ///
-/// A replica sends that token with every request (snapshot, exchange, each
-/// chunk, each UDP heartbeat). The registration write and its
-/// `node.registered` audit row happen only when the node is not yet trusted
-/// for the project, its grant was revoked, or its endpoint changed. A trusted
-/// grant is a read and nothing more.
+/// The registration write and its `node.registered` audit row happen only
+/// when the node is not yet trusted for the project. A trusted grant is a
+/// read and nothing more. A revoked node or project grant stays revoked.
 pub(crate) async fn ensure_trusted_replica(
     pool: &SqlitePool,
     node_id: &str,
-    endpoint: Option<&str>,
     project_id: &str,
 ) -> Result<(), String> {
     let granted: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM replication_nodes n
             JOIN node_project_access a ON a.node_id = n.id
          WHERE n.id = ? AND n.trust_state = 'trusted'
-           AND a.project_id = ? AND a.revoked_at IS NULL
-           AND (? IS NULL OR n.endpoint IS ?))",
+           AND a.project_id = ? AND a.revoked_at IS NULL)",
     )
     .bind(node_id)
     .bind(project_id)
-    .bind(endpoint)
-    .bind(endpoint)
     .fetch_one(pool)
     .await
     .map_err(|e| e.to_string())?;
     if granted {
         return Ok(());
     }
-    ax_global_db::access::register_trusted_replica(pool, node_id, node_id, endpoint, project_id)
+    ax_global_db::access::register_trusted_replica(pool, node_id, node_id, None, project_id)
         .await
         .map_err(|e| e.to_string())
 }
 
+/// Record the UDP socket a paired replica sends its heartbeats from.
+pub(crate) async fn record_replica_endpoint(
+    pool: &SqlitePool,
+    node_id: &str,
+    endpoint: &str,
+) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE replication_nodes SET endpoint = ?, last_seen_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND trust_state = 'trusted'",
+    )
+    .bind(endpoint)
+    .bind(node_id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The `x-ax-node-id` header when it is a well-formed node id.
+fn header_node_id(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-ax-node-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 128
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+/// Authenticate a replication data request (snapshot, exchange, chunks).
+///
+/// Only a node's own credential is accepted. The shared project key pairs a
+/// node through `/v1/enrollment` and is refused here, so a holder of that key
+/// cannot act as a paired node or read data without pairing. A revoke blocks
+/// only that node id: the shared key can still pair a new node id, so rotate
+/// the project's pairing key to lock its holder out. Returns the
+/// authenticated node id.
 async fn authorize_project(
     state: &StateData,
     id: &str,
@@ -151,17 +185,7 @@ async fn authorize_project(
         return Err(StatusCode::NOT_FOUND);
     }
     let token = bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let node_id = headers
-        .get("x-ax-node-id")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| {
-            !value.is_empty()
-                && value.len() <= 128
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        });
-
+    let node_id = header_node_id(headers);
     let principal =
         ax_global_db::access::authenticate_node_token_for_project(&state.access_db, token, id)
             .await
@@ -169,34 +193,112 @@ async fn authorize_project(
                 tracing::warn!(project = %id, "node authentication failed: {}", error);
                 StatusCode::INTERNAL_SERVER_ERROR
             })?;
+    let Some(principal) = principal else {
+        if project_bootstrap_token(&state.config, id)
+            .is_some_and(|expected| exact_secret(token, &expected))
+        {
+            tracing::warn!(
+                project = %id,
+                node = node_id.unwrap_or("unknown"),
+                "a replica sent the shared project key on a data route; it must pair again to get its own credential"
+            );
+        }
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    if node_id.is_some_and(|id| id != principal.node_id) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(principal.node_id)
+}
 
-    if let Some(principal) = &principal {
-        if node_id.is_some_and(|id| id != principal.node_id) {
-            return Err(StatusCode::FORBIDDEN);
+/// Outcome of a pairing request for every project the shared key opens.
+struct Enrolled {
+    node_id: String,
+    projects: Vec<String>,
+    credential: Option<String>,
+}
+
+/// Pair a node: the shared project key plus the node id, and the node's
+/// current credential when it has one.
+///
+/// A node id that already holds a live credential can enroll again only with
+/// that credential, so the shared key cannot take over a paired node. A
+/// revoked node stays revoked. A first pairing (or a re-pair after an
+/// operator allowed it) issues a new credential.
+async fn enroll_node(state: &StateData, headers: &HeaderMap) -> Result<Enrolled, StatusCode> {
+    if state.config.role != NodeRole::Primary {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let token = bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    let opened: Vec<&str> = state
+        .config
+        .projects
+        .iter()
+        .filter(|project| {
+            project_bootstrap_token(&state.config, &project.id)
+                .is_some_and(|expected| exact_secret(token, &expected))
+        })
+        .map(|project| project.id.as_str())
+        .collect();
+    if opened.is_empty() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let node_id = header_node_id(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    let internal = |error: String| {
+        tracing::warn!(node = %node_id, "replica enrollment failed: {}", error);
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let presented = match headers
+        .get(ax_replication_setup::server_node_credential::CREDENTIAL_HEADER)
+        .and_then(|value| value.to_str().ok())
+    {
+        Some(credential) => {
+            ax_global_db::access::authenticate_node_token(&state.access_db, credential)
+                .await
+                .map_err(|e| internal(e.to_string()))?
+        }
+        None => None,
+    };
+    let holds_credential = presented.as_ref().is_some_and(|p| p.node_id == node_id);
+    if !holds_credential
+        && ax_global_db::access::node_has_live_credential(&state.access_db, node_id)
+            .await
+            .map_err(|e| internal(e.to_string()))?
+    {
+        tracing::warn!(node = %node_id, "enrollment refused: the node id is already paired");
+        return Err(StatusCode::CONFLICT);
+    }
+    let mut projects = Vec::new();
+    for project in opened {
+        match ensure_trusted_replica(&state.access_db, node_id, project).await {
+            Ok(()) => projects.push(project.to_owned()),
+            Err(error) if error == "replica is blocked" => {
+                tracing::warn!(project = %project, node = %node_id, "enrollment refused: replica is blocked");
+            }
+            Err(error) => return Err(internal(error)),
         }
     }
-    if principal.is_none() {
-        let Some(node_id) = node_id else {
-            return Err(StatusCode::UNAUTHORIZED);
-        };
-        let Some(expected) = project_bootstrap_token(&state.config, id) else {
-            return Err(StatusCode::UNAUTHORIZED);
-        };
-        if !exact_secret(token, &expected) {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-        ensure_trusted_replica(&state.access_db, node_id, None, id)
-        .await
-        .map_err(|error| {
-            tracing::warn!(project = %id, node = %node_id, "replica registration failed: {}", error);
-            if error == "replica is blocked" { StatusCode::FORBIDDEN } else { StatusCode::INTERNAL_SERVER_ERROR }
-        })?;
+    if projects.is_empty() {
+        return Err(StatusCode::FORBIDDEN);
     }
-    principal
-        .as_ref()
-        .map(|p| p.node_id.clone())
-        .or_else(|| node_id.map(str::to_owned))
-        .ok_or(StatusCode::UNAUTHORIZED)
+    let credential = if holds_credential {
+        None
+    } else {
+        // Checked again atomically: a concurrent first pairing may have won.
+        let issued = ax_global_db::access::issue_first_node_credential(&state.access_db, node_id)
+            .await
+            .map_err(|e| internal(e.to_string()))?;
+        let Some(issued) = issued else {
+            tracing::warn!(node = %node_id, "enrollment refused: the node id was paired concurrently");
+            return Err(StatusCode::CONFLICT);
+        };
+        Some(issued.token)
+    };
+    Ok(Enrolled {
+        node_id: node_id.to_owned(),
+        projects,
+        credential,
+    })
 }
 
 async fn snapshot(
@@ -294,19 +396,9 @@ async fn enrollment(
     State(state): State<Arc<StateData>>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    let mut projects = Vec::new();
-    let mut node = None;
-    for project in &state.config.projects {
-        if let Ok(id) = authorize_project(&state, &project.id, &headers).await {
-            projects.push(project.id.clone());
-            node = Some(id);
-        }
-    }
-    if projects.is_empty() {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    let enrolled = enroll_node(&state, &headers).await?;
     Ok(Json(
-        serde_json::json!({"protocol_version":3,"ax_version":env!("CARGO_PKG_VERSION"),"node_id":node,"cluster_id":state.config.cluster_id,"project_ids":projects,"datasets":["graph","source","logs","agent_history","working_context","durable_sessions","structured_logs","memories","rules","skills"]}),
+        serde_json::json!({"protocol_version":3,"ax_version":env!("CARGO_PKG_VERSION"),"node_id":enrolled.node_id,"node_credential":enrolled.credential,"cluster_id":state.config.cluster_id,"project_ids":enrolled.projects,"datasets":["graph","source","logs","agent_history","working_context","durable_sessions","structured_logs","memories","rules","skills"]}),
     ))
 }
 async fn chunk_read(
@@ -894,6 +986,7 @@ mod tests {
             control: None,
             shutdown: None,
         };
+        let state = Arc::new(state);
         let mut headers = HeaderMap::new();
         headers.insert(
             header::AUTHORIZATION,
@@ -908,15 +1001,29 @@ mod tests {
             .await
             .unwrap()
         };
-        // A sync makes many requests (snapshot, exchange, every chunk) with the same token.
+        let credential = enrollment(State(state.clone()), headers.clone())
+            .await
+            .unwrap()
+            .0["node_credential"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        headers.insert("x-ax-node-credential", credential.parse().unwrap());
+        // Enrolling again with the credential is a read.
         for _ in 0..5 {
-            assert_eq!(
-                authorize_project(&state, "project", &headers).await,
-                Ok("replica_1".to_string())
-            );
+            let reply = enrollment(State(state.clone()), headers.clone())
+                .await
+                .unwrap();
+            assert!(reply.0["node_credential"].is_null());
         }
         assert_eq!(audit_rows().await, 1);
-        // A revoked project grant stays revoked: the project token does not
+        let mut data = HeaderMap::new();
+        data.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {credential}").parse().unwrap(),
+        );
+        data.insert("x-ax-node-id", "replica_1".parse().unwrap());
+        // A revoked project grant stays revoked: the project key does not
         // restore it and writes no audit row; only an administrator can.
         sqlx::query(
             "UPDATE node_project_access SET revoked_at=CURRENT_TIMESTAMP WHERE node_id='replica_1'",
@@ -926,8 +1033,14 @@ mod tests {
         .unwrap();
         for _ in 0..2 {
             assert_eq!(
-                authorize_project(&state, "project", &headers).await,
-                Err(StatusCode::FORBIDDEN)
+                enrollment(State(state.clone()), headers.clone())
+                    .await
+                    .unwrap_err(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                authorize_project(&state, "project", &data).await,
+                Err(StatusCode::UNAUTHORIZED)
             );
         }
         assert_eq!(audit_rows().await, 1);
@@ -935,28 +1048,156 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            authorize_project(&state, "project", &headers).await,
+            authorize_project(&state, "project", &data).await,
             Ok("replica_1".to_string())
         );
-        // UDP heartbeats carry the sender socket: same socket is a read, a new one re-registers.
-        let registered = audit_rows().await;
-        for _ in 0..3 {
-            ensure_trusted_replica(&db, "replica_1", Some("192.168.1.9:4000"), "project")
-                .await
-                .unwrap();
-        }
-        assert_eq!(audit_rows().await, registered + 1);
-        ensure_trusted_replica(&db, "replica_1", Some("192.168.1.9:4001"), "project")
+        // A heartbeat records the sender socket of a trusted node only.
+        record_replica_endpoint(&db, "replica_1", "192.168.1.9:4000")
             .await
             .unwrap();
-        assert_eq!(audit_rows().await, registered + 2);
+        record_replica_endpoint(&db, "stranger", "192.168.1.9:4001")
+            .await
+            .unwrap();
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM replication_nodes WHERE endpoint IS NOT NULL")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(rows, 1);
         // A revoked node stays blocked.
         ax_global_db::access::revoke_node(&db, "replica_1")
             .await
             .unwrap();
         assert_eq!(
-            authorize_project(&state, "project", &headers).await,
+            authorize_project(&state, "project", &data).await,
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            enrollment(State(state.clone()), headers.clone())
+                .await
+                .unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_key_only_enrolls_and_cannot_claim_a_paired_node() {
+        use crate::server_config::ProjectRegistration;
+        let dir = tempfile::tempdir().unwrap();
+        let token = "k".repeat(48);
+        let _env = crate::test_env::scoped_env(&[(
+            "AX_TEST_SHARED_KEY_ENROLL_ONLY",
+            std::ffi::OsStr::new(&token),
+        )])
+        .await;
+        let db = ax_global_db::open_and_init(&dir.path().join("access.db"))
+            .await
+            .unwrap();
+        let state = Arc::new(StateData {
+            config: ServerConfig {
+                schema_version: 1,
+                cluster_id: "team".into(),
+                node_id: "primary".into(),
+                role: NodeRole::Primary,
+                primary_url: None,
+                projects: vec![ProjectRegistration {
+                    id: "project".into(),
+                    path: dir.path().into(),
+                    token_env: "AX_TEST_SHARED_KEY_ENROLL_ONLY".into(),
+                }],
+            },
+            access_db: db.clone(),
+            exports: Semaphore::new(4),
+            control: None,
+            shutdown: None,
+        });
+        let headers = |bearer: &str, node: &str, credential: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {bearer}").parse().unwrap(),
+            );
+            headers.insert("x-ax-node-id", node.parse().unwrap());
+            if let Some(credential) = credential {
+                headers.insert("x-ax-node-credential", credential.parse().unwrap());
+            }
+            headers
+        };
+        // First pairing returns a credential for this node.
+        let reply = enrollment(State(state.clone()), headers(&token, "a", None))
+            .await
+            .unwrap()
+            .0;
+        let credential = reply["node_credential"].as_str().unwrap().to_owned();
+        assert!(credential.starts_with("axn_"));
+        assert_eq!(reply["project_ids"], serde_json::json!(["project"]));
+        // The shared key no longer reaches project data, for this id or a new one.
+        assert_eq!(
+            authorize_project(&state, "project", &headers(&token, "a", None)).await,
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            authorize_project(&state, "project", &headers(&token, "fresh", None)).await,
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        // The node's own credential does, under its own id only.
+        assert_eq!(
+            authorize_project(&state, "project", &headers(&credential, "a", None)).await,
+            Ok("a".to_string())
+        );
+        assert_eq!(
+            authorize_project(&state, "project", &headers(&credential, "b", None)).await,
             Err(StatusCode::FORBIDDEN)
+        );
+        // The shared key cannot pair a second node under a paired id.
+        assert_eq!(
+            enrollment(State(state.clone()), headers(&token, "a", None))
+                .await
+                .unwrap_err(),
+            StatusCode::CONFLICT
+        );
+        // The paired node can enroll again with its credential; no new one is issued.
+        let again = enrollment(
+            State(state.clone()),
+            headers(&token, "a", Some(&credential)),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(again["node_credential"].is_null());
+        assert_eq!(
+            authorize_project(&state, "project", &headers(&credential, "a", None)).await,
+            Ok("a".to_string())
+        );
+        // Revoking the node invalidates its credential and blocks re-pairing under that id.
+        ax_global_db::access::revoke_node(&db, "a").await.unwrap();
+        assert_eq!(
+            authorize_project(&state, "project", &headers(&credential, "a", None)).await,
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            enrollment(State(state.clone()), headers(&token, "a", None))
+                .await
+                .unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
+        // A node trusted before credentials existed must pair again: the shared
+        // key alone does not reach its data, and pairing issues a credential.
+        ax_global_db::access::register_trusted_replica(&db, "legacy", "legacy", None, "project")
+            .await
+            .unwrap();
+        assert_eq!(
+            authorize_project(&state, "project", &headers(&token, "legacy", None)).await,
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        let repaired = enrollment(State(state.clone()), headers(&token, "legacy", None))
+            .await
+            .unwrap()
+            .0;
+        let legacy = repaired["node_credential"].as_str().unwrap();
+        assert_eq!(
+            authorize_project(&state, "project", &headers(legacy, "legacy", None)).await,
+            Ok("legacy".to_string())
         );
     }
 
@@ -1132,8 +1373,10 @@ mod tests {
         let usage_home = tempfile::tempdir().unwrap();
         let usage_db = usage_home.path().join("usage.db");
         let token = "x".repeat(64);
+        // Paired replicas keep their credentials under the home directory.
         let _env = crate::test_env::scoped_env(&[
             ("AX_USAGE_DB", usage_db.as_os_str()),
+            ("AX_HOME_DIR", usage_home.path().as_os_str()),
             ("AX_TEST_FULL_SYNC_CREDENTIAL", std::ffi::OsStr::new(&token)),
         ])
         .await;
@@ -1243,6 +1486,18 @@ mod tests {
         assert_eq!(enroll["protocol_version"], 3);
         assert_eq!(enroll["ax_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(enroll["project_ids"], serde_json::json!(["project"]));
+        let a_credential = enroll["node_credential"].as_str().unwrap().to_owned();
+        ax_replication_setup::server_node_credential::save(&format!("http://{address}"), "a_1", &a_credential)
+            .unwrap();
+        // The shared key no longer reaches data once credentials exist.
+        let shared = client
+            .get(format!("http://{address}/v1/projects/project/snapshot"))
+            .bearer_auth(&token)
+            .header("x-ax-node-id", "a_1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(shared.status(), reqwest::StatusCode::UNAUTHORIZED);
         let contribution = crate::server_snapshot::export_native(&a, "project")
             .await
             .unwrap();
@@ -1255,7 +1510,7 @@ mod tests {
             .unwrap();
         let denied = client
             .post(format!("http://{address}/v1/projects/project/exchange"))
-            .bearer_auth(&token)
+            .bearer_auth(&a_credential)
             .header("x-ax-node-id", "a_1")
             .header("x-ax-replication-protocol", "4")
             .header("x-ax-version", "99.0.0")
@@ -1295,6 +1550,14 @@ mod tests {
             crate::server_data::apply(config, &snapshot).await.unwrap();
             crate::server_apply::apply(config, &snapshot).await.unwrap();
         }
+        // A replica that never paired is told to pair, and the primary keeps nothing.
+        let unpaired = crate::server_replica::fetch_snapshot(&client, &b, &b.projects[0])
+            .await
+            .unwrap_err();
+        assert!(unpaired.contains("ax server enroll"), "{unpaired}");
+        ax_replication_setup::server_node_credential::enroll(&format!("http://{address}"), "b", &token)
+            .await
+            .unwrap();
         sync(&client, &a).await;
         sync(&client, &b).await;
         sync(&client, &a).await;
@@ -1346,6 +1609,9 @@ mod tests {
         let mut late = b.clone();
         late.node_id = "late".into();
         late.projects[0].path = late_root.path().into();
+        ax_replication_setup::server_node_credential::enroll(&format!("http://{address}"), "late", &token)
+            .await
+            .unwrap();
         sync(&client, &late).await;
         let late_history:i64=sqlx::query_scalar("SELECT COUNT(*) FROM ax_durable_entry e JOIN ax_durable_scope s ON s.conversation=e.conversation_id WHERE s.project=? AND e.body='Conversation from a'").bind(ax_usage::project_scope(late_root.path())).fetch_one(&usage).await.unwrap();
         assert_eq!(late_history, 1);
@@ -1369,9 +1635,11 @@ mod tests {
             .fetch_one(primary_ax.db_pool())
             .await
             .unwrap();
+        let b_credential =
+            ax_replication_setup::server_node_credential::require(&format!("http://{address}"), "b").unwrap();
         let bad = client
             .post(format!("http://{address}/v1/projects/project/exchange"))
-            .bearer_auth(&token)
+            .bearer_auth(&b_credential)
             .header("x-ax-node-id", "b")
             .json(&native)
             .send()

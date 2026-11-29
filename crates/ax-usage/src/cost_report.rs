@@ -421,7 +421,18 @@ pub fn format_summary(
         .usage_percent
         .map(|p| format!("{p:.0}%"))
         .unwrap_or_else(|| "unknown".into());
-    out.push_str(&format!("Budget usage           {pct}\n\n"));
+    out.push_str(&format!("Budget usage           {pct}\n"));
+    if let Some(at) = snapshot
+        .reset_at_ms
+        .and_then(DateTime::from_timestamp_millis)
+    {
+        out.push_str(&format!(
+            "Budget counts since    {}\nNot counted            {}\n",
+            at.with_timezone(&Local).format("%Y-%m-%d %H:%M"),
+            format_money(snapshot.spend_before_reset_usd, settings)
+        ));
+    }
+    out.push('\n');
     let today_usd = report
         .by_day
         .iter()
@@ -765,18 +776,18 @@ pub async fn collect_report(
     let month = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
     let month_range = resolve_period(UsagePeriod::MonthToDate, None, None)?;
     let month_rows = load_events(month_range.from_ms, month_range.to_ms).await?;
-    let month_sessions =
-        if range.from_ms == month_range.from_ms && range.to_ms == month_range.to_ms {
-            summary.session_cost
-        } else {
-            query_savings_summary(&SavingsQuery {
-                period: UsagePeriod::MonthToDate,
-                from: None,
-                to: None,
-            })
-            .await?
-            .session_cost
-        };
+    let month_sessions = if range.from_ms == month_range.from_ms && range.to_ms == month_range.to_ms
+    {
+        summary.session_cost
+    } else {
+        query_savings_summary(&SavingsQuery {
+            period: UsagePeriod::MonthToDate,
+            from: None,
+            to: None,
+        })
+        .await?
+        .session_cost
+    };
     let snapshot = month_budget(
         &settings,
         month,
@@ -787,6 +798,91 @@ pub async fn collect_report(
         |model| model.and_then(|name| price_for_cost(name).map(|(pricing, _)| pricing)),
     );
     Ok((report, snapshot, settings))
+}
+
+/// A cost report as the `usage` block of `ax_cost`: model calls, tokens and
+/// cost for the period `from`..`to`. Money is in the display currency, or in
+/// USD when a euro display has no rate. A token count is `null` when no event
+/// carried it.
+pub fn month_usage_json(
+    report: &CostReport,
+    settings: &BudgetSettings,
+    from: &str,
+    to: &str,
+) -> serde_json::Value {
+    // A euro display without a rate cannot be computed, so the block stays in USD.
+    let (currency, rate) = match display_amount(1.0, settings) {
+        Some(per_usd) => (currency_label(settings), per_usd),
+        None => ("USD", 1.0),
+    };
+    let known = |n: i64, known: bool| known.then_some(n);
+    let tokens = &report.tokens;
+    serde_json::json!({
+        "period": "month_to_date",
+        "from": from,
+        "to": to,
+        "events": report.events,
+        "pricedEvents": report.known_events,
+        "unpricedEvents": report.unknown_events,
+        "sessionsMerged": report.sessions_merged,
+        "currency": currency,
+        "cost": report.spend_usd * rate,
+        "costUsd": report.spend_usd,
+        "tokens": {
+            "input": known(tokens.input, tokens.input_known),
+            "output": known(tokens.output, tokens.output_known),
+            "cacheRead": known(tokens.cache_read, tokens.cache_read_known),
+            "cacheWrite": known(tokens.cache_write, tokens.cache_write_known),
+        },
+        "models": report.by_model.iter().map(|row| serde_json::json!({
+            "model": row.label,
+            "cost": row.usd * rate,
+            "unpricedEvents": row.unknown_events,
+        })).collect::<Vec<_>>(),
+        "agents": report.by_agent.iter().map(|row| serde_json::json!({
+            "agent": row.label,
+            "cost": row.usd * rate,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// One line for a text report: the period's cost and model calls.
+pub fn month_usage_line(usage: &serde_json::Value) -> String {
+    let cost = usage
+        .get("cost")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
+    let events = usage
+        .get("events")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0);
+    let sign = match usage.get("currency").and_then(serde_json::Value::as_str) {
+        Some("EUR") => "€",
+        _ => "$",
+    };
+    let calls = if events == 1 {
+        "model call"
+    } else {
+        "model calls"
+    };
+    format!("Month to date: {sign}{cost:.2}, {events} {calls}")
+}
+
+/// Month-to-date model use on this machine, for `ax_cost`.
+pub async fn month_usage(project: Option<&std::path::Path>) -> Result<serde_json::Value, String> {
+    let query = SavingsQuery {
+        period: UsagePeriod::MonthToDate,
+        from: None,
+        to: None,
+    };
+    let (report, _, settings) = collect_report(&query, project).await?;
+    let range = resolve_period(UsagePeriod::MonthToDate, None, None)?;
+    Ok(month_usage_json(
+        &report,
+        &settings,
+        &range.from_date,
+        &range.to_date,
+    ))
 }
 
 pub async fn budget_check(project: Option<&std::path::Path>) -> Result<(String, String), String> {
@@ -877,6 +973,253 @@ pub async fn load_events(from_ms: i64, to_ms: i64) -> Result<Vec<RecordedUsage>,
 }
 
 #[cfg(test)]
+mod database_tests {
+    use super::*;
+    use crate::store::UsageDbEnv;
+
+    async fn event(pool: &sqlx::SqlitePool, turn: &str, input: i64, at: i64) {
+        sqlx::query(
+            "INSERT INTO agent_usage_event (agent, session_id, turn_id, model, input_tokens, output_tokens, confidence, created_at)
+             VALUES ('claude', 's', ?, 'a-model-no-catalog-prices', ?, 5, 'estimated', ?)",
+        )
+        .bind(turn)
+        .bind(input)
+        .bind(at)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn project(budget: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            format!(r#"{{"budget":{budget}}}"#),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn month_usage_counts_the_recorded_events_and_a_reset_does_not_change_it() {
+        let _env = UsageDbEnv::new().await;
+        let pool = open_pool().await.unwrap();
+        let now = Local::now().timestamp_millis();
+        event(&pool, "t1", 100, now).await;
+        event(&pool, "t2", 40, now).await;
+
+        let plain = project(r#"{"enabled":true,"monthly":100}"#);
+        let usage = month_usage(Some(plain.path())).await.unwrap();
+        assert_eq!(usage["period"], "month_to_date");
+        assert_eq!(usage["events"], 2);
+        assert_eq!(usage["unpricedEvents"], 2);
+        assert_eq!(usage["pricedEvents"], 0);
+        assert_eq!(usage["tokens"]["input"], 140);
+        assert_eq!(usage["tokens"]["output"], 10);
+        assert_eq!(usage["tokens"]["cacheRead"], serde_json::Value::Null);
+        assert_eq!(usage["from"].as_str().unwrap().len(), 10);
+        assert_eq!(usage["to"], today_iso());
+
+        let reset = project(&format!(
+            r#"{{"enabled":true,"monthly":100,"resetAt":{now}}}"#
+        ));
+        assert_eq!(month_usage(Some(reset.path())).await.unwrap(), usage);
+        let (_, _, snapshot, settings) = budget_status(Some(reset.path())).await.unwrap();
+        assert_eq!(settings.reset_at_ms, Some(now));
+        assert_eq!(snapshot.reset_at_ms, Some(now));
+        let (_, _, snapshot, _) = budget_status(Some(plain.path())).await.unwrap();
+        assert_eq!(snapshot.reset_at_ms, None);
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn priced(model: Option<&str>) -> Option<ModelPricing> {
+        (model == Some("big") || model == Some("small")).then_some(ModelPricing {
+            input_per_mtok: 2.0,
+            output_per_mtok: 10.0,
+            cache_read_per_mtok: Some(0.5),
+            cache_write_per_mtok: Some(4.0),
+        })
+    }
+
+    fn call(model: &str, input: i64, output: i64, cache_read: Option<i64>) -> RecordedUsage {
+        RecordedUsage {
+            agent: "claude".into(),
+            session_id: "s".into(),
+            turn_id: "t".into(),
+            project: None,
+            provider: None,
+            model: Some(model.into()),
+            input_tokens: Some(input),
+            output_tokens: Some(output),
+            cache_read_tokens: cache_read,
+            cache_write_tokens: None,
+            created_at: 1_795_000_000_000,
+        }
+    }
+
+    fn report() -> CostReport {
+        build_report(
+            &[
+                call("big", 1_000_000, 100_000, Some(2_000_000)), // 2 + 1 + 1 = $4, cache write unknown
+                call("small", 500_000, 0, Some(0)),
+                call("mystery", 7, 3, Some(1)),
+            ],
+            priced,
+            0,
+            0.0,
+        )
+    }
+
+    #[test]
+    fn usage_reports_calls_tokens_and_cost_per_model() {
+        // A missing cache-write count makes an event unpriced, so give them one.
+        let rows: Vec<RecordedUsage> = [
+            call("big", 1_000_000, 100_000, Some(2_000_000)),
+            call("small", 500_000, 0, Some(0)),
+            call("mystery", 7, 3, Some(1)),
+        ]
+        .into_iter()
+        .map(|mut row| {
+            row.cache_write_tokens = Some(0);
+            row
+        })
+        .collect();
+        let report = build_report(&rows, priced, 0, 0.0);
+        let usage = month_usage_json(
+            &report,
+            &BudgetSettings::default(),
+            "2026-11-01",
+            "2026-11-29",
+        );
+        assert_eq!(
+            usage,
+            json!({
+                "period": "month_to_date",
+                "from": "2026-11-01",
+                "to": "2026-11-29",
+                "events": 3,
+                "pricedEvents": 2,
+                "unpricedEvents": 1,
+                "sessionsMerged": 0,
+                "currency": "USD",
+                "cost": 5.0,
+                "costUsd": 5.0,
+                "tokens": {"input": 1_500_007, "output": 100_003, "cacheRead": 2_000_001, "cacheWrite": 0},
+                "models": [
+                    {"model": "big", "cost": 4.0, "unpricedEvents": 0},
+                    {"model": "small", "cost": 1.0, "unpricedEvents": 0},
+                    {"model": "mystery", "cost": 0.0, "unpricedEvents": 1}
+                ],
+                "agents": [{"agent": "claude", "cost": 5.0}]
+            })
+        );
+    }
+
+    #[test]
+    fn a_token_class_no_event_carried_is_null() {
+        let usage = month_usage_json(&report(), &BudgetSettings::default(), "a", "b");
+        assert_eq!(usage["tokens"]["cacheWrite"], serde_json::Value::Null);
+        assert_eq!(usage["tokens"]["cacheRead"], json!(2_000_001));
+        let empty = month_usage_json(
+            &build_report(&[], priced, 0, 0.0),
+            &BudgetSettings::default(),
+            "a",
+            "b",
+        );
+        assert_eq!(
+            empty["tokens"],
+            json!({"input": null, "output": null, "cacheRead": null, "cacheWrite": null})
+        );
+        assert_eq!(empty["events"], json!(0));
+        assert_eq!(empty["cost"], json!(0.0));
+        assert_eq!(empty["models"], json!([]));
+    }
+
+    fn euro(rate: Option<f64>) -> BudgetSettings {
+        BudgetSettings {
+            currency: Currency::Eur,
+            usd_per_eur: rate,
+            ..BudgetSettings::default()
+        }
+    }
+
+    fn whole_rows() -> CostReport {
+        let mut row = call("big", 1_000_000, 0, Some(0));
+        row.cache_write_tokens = Some(0);
+        build_report(&[row], priced, 0, 0.0) // $2
+    }
+
+    #[test]
+    fn cost_is_shown_in_euro_only_with_a_rate() {
+        let with_rate = month_usage_json(&whole_rows(), &euro(Some(1.25)), "a", "b");
+        assert_eq!(with_rate["currency"], json!("EUR"));
+        assert_eq!(with_rate["cost"], json!(1.6));
+        assert_eq!(with_rate["costUsd"], json!(2.0));
+        assert_eq!(with_rate["models"][0]["cost"], json!(1.6));
+        assert_eq!(with_rate["agents"][0]["cost"], json!(1.6));
+
+        let without = month_usage_json(&whole_rows(), &euro(None), "a", "b");
+        assert_eq!(without["currency"], json!("USD"));
+        assert_eq!(without["cost"], json!(2.0));
+        assert_eq!(without["models"][0]["cost"], json!(2.0));
+    }
+
+    #[test]
+    fn imported_sessions_are_counted_in_the_usage() {
+        let mut report = build_report(&[], priced, 0, 0.0);
+        let coverage = crate::savings::SessionCostCoverage {
+            sessions: vec![crate::savings::SessionCostEntry {
+                agent: "cursor".into(),
+                session_id: "x".into(),
+                model: "big".into(),
+                usd: 3.0,
+                day: Some("2026-11-05".into()),
+                input_tokens: Some(40),
+                output_tokens: None,
+                started_at: Some(1),
+            }],
+            ..Default::default()
+        }
+        .since(0);
+        apply_session_cost(&mut report, &coverage);
+        let usage = month_usage_json(&report, &BudgetSettings::default(), "a", "b");
+        assert_eq!(usage["events"], json!(0));
+        assert_eq!(usage["sessionsMerged"], json!(1));
+        assert_eq!(usage["cost"], json!(3.0));
+        assert_eq!(usage["tokens"]["input"], json!(40));
+        assert_eq!(usage["tokens"]["output"], serde_json::Value::Null);
+        assert_eq!(
+            usage["models"],
+            json!([{"model": "big", "cost": 3.0, "unpricedEvents": 0}])
+        );
+        assert_eq!(usage["agents"], json!([{"agent": "cursor", "cost": 3.0}]));
+    }
+
+    #[test]
+    fn the_text_line_gives_cost_and_calls() {
+        let usage = month_usage_json(&whole_rows(), &euro(Some(1.25)), "a", "b");
+        assert_eq!(
+            month_usage_line(&usage),
+            "Month to date: €1.60, 1 model call"
+        );
+        let dollars = json!({"currency": "USD", "cost": 1234.5, "events": 11022});
+        assert_eq!(
+            month_usage_line(&dollars),
+            "Month to date: $1234.50, 11022 model calls"
+        );
+        assert_eq!(
+            month_usage_line(&json!({})),
+            "Month to date: $0.00, 0 model calls"
+        );
+    }
+}
+
+#[cfg(test)]
 mod reset_tests {
     use super::*;
     use crate::budget::{banner, BudgetDecision};
@@ -958,7 +1301,15 @@ mod reset_tests {
     }
 
     fn snapshot(settings: &BudgetSettings, sessions: &SessionCostCoverage) -> BudgetSnapshot {
-        month_budget(settings, date(1), date(20), noon(1) - 43_200_000, &events(), sessions, dollar)
+        month_budget(
+            settings,
+            date(1),
+            date(20),
+            noon(1) - 43_200_000,
+            &events(),
+            sessions,
+            dollar,
+        )
     }
 
     #[test]
@@ -984,9 +1335,15 @@ mod reset_tests {
 
     #[test]
     fn an_event_at_the_reset_moment_counts() {
-        let snap = snapshot(&budget(100.0, Some(noon(20))), &SessionCostCoverage::default());
+        let snap = snapshot(
+            &budget(100.0, Some(noon(20))),
+            &SessionCostCoverage::default(),
+        );
         assert_eq!(snap.current_spend_usd, 4.0);
-        let snap = snapshot(&budget(100.0, Some(noon(20) + 1)), &SessionCostCoverage::default());
+        let snap = snapshot(
+            &budget(100.0, Some(noon(20) + 1)),
+            &SessionCostCoverage::default(),
+        );
         assert_eq!(snap.current_spend_usd, 0.0);
         assert_eq!(snap.spend_before_reset_usd, 14.0);
     }
@@ -995,7 +1352,9 @@ mod reset_tests {
     fn the_decision_and_the_banner_follow_the_counted_spend() {
         let whole = snapshot(&budget(5.0, None), &SessionCostCoverage::default());
         assert_eq!(whole.decision, BudgetDecision::Deny);
-        assert!(banner(&whole, &budget(5.0, None)).unwrap().contains("280% of monthly budget"));
+        assert!(banner(&whole, &budget(5.0, None))
+            .unwrap()
+            .contains("280% of monthly budget"));
 
         let settings = budget(5.0, Some(noon(15)));
         let reset = snapshot(&settings, &SessionCostCoverage::default());
@@ -1035,16 +1394,59 @@ mod reset_tests {
         let month_from = noon(1) - 43_200_000;
         let old = budget(100.0, Some(month_from - 1));
         let snap = snapshot(&old, &SessionCostCoverage::default());
-        assert_eq!(snap, snapshot(&budget(100.0, None), &SessionCostCoverage::default()));
+        assert_eq!(
+            snap,
+            snapshot(&budget(100.0, None), &SessionCostCoverage::default())
+        );
         assert_eq!(snap.reset_at_ms, None);
     }
 
     #[test]
     fn the_projection_counts_working_days_from_the_reset_day() {
         // Reset on Thursday 19th at noon; $4 on Friday 20th. 6 working days remain.
-        let snap = snapshot(&budget(100.0, Some(noon(19))), &SessionCostCoverage::default());
+        let snap = snapshot(
+            &budget(100.0, Some(noon(19))),
+            &SessionCostCoverage::default(),
+        );
         // Run rate 4 + 4/2 * 6 = 16; trailing 4 + (4/2) * 6 = 16.
-        assert!((snap.projected_spend_usd - 16.0).abs() < 1e-9, "{}", snap.projected_spend_usd);
+        assert!(
+            (snap.projected_spend_usd - 16.0).abs() < 1e-9,
+            "{}",
+            snap.projected_spend_usd
+        );
+    }
+
+    #[test]
+    fn the_cost_summary_says_since_when_the_budget_counts() {
+        let settings = budget(100.0, Some(noon(15)));
+        let report = build_report(&events(), dollar, 0, 0.0);
+        let text = format_summary(
+            &report,
+            &snapshot(&settings, &SessionCostCoverage::default()),
+            &settings,
+            "Month to date",
+        );
+        // The total stays the whole month; the budget lines count from the reset.
+        assert!(text.contains("Spent                  $14.00\n"), "{text}");
+        assert!(text.contains("Remaining              $96.00\n"), "{text}");
+        assert!(text.contains("Budget usage           4%\n"), "{text}");
+        assert!(
+            text.contains(
+                "Budget counts since    2026-11-15 12:00\nNot counted            $10.00\n"
+            ),
+            "{text}"
+        );
+
+        let plain = budget(100.0, None);
+        let text = format_summary(
+            &report,
+            &snapshot(&plain, &SessionCostCoverage::default()),
+            &plain,
+            "Month to date",
+        );
+        assert!(!text.contains("Budget counts since"), "{text}");
+        assert!(!text.contains("Not counted"), "{text}");
+        assert!(text.contains("Budget usage           14%\n"), "{text}");
     }
 
     #[test]
@@ -1059,10 +1461,19 @@ mod reset_tests {
         assert_eq!(later.sessions[0].session_id, "new");
         assert_eq!(later.spend_usd, 1.5);
         assert_eq!(later.models.len(), 1);
-        assert_eq!((later.models[0].label.as_str(), later.models[0].usd), ("m", 1.5));
-        assert_eq!((later.agents[0].label.as_str(), later.agents[0].usd), ("cursor", 1.5));
+        assert_eq!(
+            (later.models[0].label.as_str(), later.models[0].usd),
+            ("m", 1.5)
+        );
+        assert_eq!(
+            (later.agents[0].label.as_str(), later.agents[0].usd),
+            ("cursor", 1.5)
+        );
         assert_eq!(later.by_day.len(), 1);
-        assert_eq!((later.by_day[0].day.as_str(), later.by_day[0].usd), ("2026-11-09", 1.5));
+        assert_eq!(
+            (later.by_day[0].day.as_str(), later.by_day[0].usd),
+            ("2026-11-09", 1.5)
+        );
         assert_eq!((later.input_tokens, later.input_known), (7, true));
         assert_eq!((later.output_tokens, later.output_known), (3, true));
         assert_eq!(later.minutes, 0);

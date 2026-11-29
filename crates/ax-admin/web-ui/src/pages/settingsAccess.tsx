@@ -307,7 +307,7 @@ function ClientsPanel({ info }: { info: AccessInfo }) {
             const allowed = member ? allowedScopes(info, member) : info.scopes;
             const draft = drafts[client.id] ?? client.scopes;
             const mine = tokens.filter((t) => t.clientId === client.id);
-            const why = locked ? 'Only an owner can change an owner\'s client.' : own ? 'This is the client you are connected with.' : undefined;
+            const why = locked ? 'Only an owner or a connection with the admin grant can change an owner\'s client.' : own ? 'This is the client you are connected with.' : undefined;
             return (
               <li key={client.id} className="acc-card" data-client={client.name}>
                 <div className="acc-card-head">
@@ -338,6 +338,7 @@ function ClientsPanel({ info }: { info: AccessInfo }) {
                         <Badge icon={token.revoked ? 'circle-slash' : 'key'} label={token.revoked ? 'revoked' : 'active'} tone={token.revoked ? 'danger' : 'ok'} />
                         <span className="acc-meta">created {ago(token.createdAt, now, 'unknown')} · used {ago(token.lastUsedAt, now)}</span>
                         {!token.revoked && <button type="button" className="stg-btn" disabled={busy || locked || own} title={why} onClick={() => setAsk({ title: 'Revoke this token?', message: `Applications that use ${token.prefix}… lose access to ${environment} at once. Other tokens of ${client.name} keep working.`, label: 'Revoke token', run: async () => { await apply({ action: 'tokens.revoke', id: token.id }, 'Token revoked.'); } })}>Revoke</button>}
+                        {token.revoked && <button type="button" className="stg-btn stg-btn--danger" disabled={busy || locked} title={locked ? why : undefined} aria-label={`Remove the revoked token ${token.prefix}`} onClick={() => setAsk({ title: 'Remove this revoked token?', message: `${token.prefix}… of ${client.name} is deleted from the list on ${environment}. It was revoked already, so nothing loses access. The audit log keeps the record.`, label: 'Remove token', run: async () => { await apply({ action: 'tokens.remove', id: token.id }, 'Revoked token removed.'); } })}><Icon name="trash" /> Remove</button>}
                       </li>
                     ))}
                   </ul>

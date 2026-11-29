@@ -50,3 +50,43 @@ Slices 1 to 6 give the first complete path: define an agent, export it to Claude
 | 2026-11-29 | SPEC-1B implemented in the working tree (uncommitted). Tests, clippy, the browser story and a real run in the owner's admin pass; see `EVIDENCE-1B.md`. Not done: changed-line coverage, mutants on the ownership check, the review loop, a commit. |
 
 To resume in a new session: read `SPEC.md`, then this table, then the newest `EVIDENCE-<n>.md`.
+
+## State after the build of 2026-11-29
+
+The owner asked to continue without the ax workflow and without the gauntlet, and to test later. From that point the slices below were built in one pass with unit and integration tests only: no mutation run, no coverage gate, no review loop, no independent verification, no per-slice detail spec. `tools/gauntlet-agent-orchestration-1.sh` describes slice 1 alone and no longer passes as written (the crate now starts processes, and files outside slice 1 changed).
+
+| Slice | State |
+|---|---|
+| 1 Registry | Built. Full gauntlet was run in parts; the final mutation rerun and the independent verification were stopped. |
+| 2 Agent CLI and YAML | Built. |
+| 3 Adapter trait, matrix, Claude Code adapter, sync | Built. Only the Claude Code file format is verified; its runtime flags are not. |
+| 4 Runs, state machine, local execution | Built. No Git worktree per run. `--accept-unenforced` was added for manual runs and is not in the approved spec. |
+| 5 Context snapshot and replay | Partly: the snapshot holds the resolved agent, prompt, trigger and repository revision. No ax context, no replay. |
+| 6 Time scheduler | Built as `ax schedule serve`, not inside `ax server run`. |
+| 7 Budgets | Partly: period limits for the project with reservation. No per-vendor or per-schedule limits, no price catalog link. |
+| 8 Permissions, approvals, kill switch, audit | Partly: approvals, kill switch, audit rows. No role or scope check on the commands. |
+| 9 Events | Not built. |
+| 10 Replication and remote workers | Not built. |
+| 11 Workflows | Built with agent, approval and wait nodes. No subworkflow, webhook, notification, bounded loop, typed variables or workflow budget. |
+| 12 MCP tools | Not built. |
+| 13 Admin pages | Not built. |
+| 14 Further vendors | Not built. |
+| 15 Templates | Built: fifteen templates and the reference schedule. Event triggers for the Website Maintainer are not there. |
+| 16 Retention | Not built. |
+| 17 Failure tests and documentation | Guide, CLI reference and README rows written. Failure tests only where named above. |
+| 18 Audit | Not done. |
+
+No requirement box in `SPEC.md` was ticked for these slices: none has the evidence the spec asks for.
+
+## State after the second build of 2026-11-29
+
+Built after the table above, again with tests only and without the gauntlet:
+
+- Slice 4: a Git worktree per writing run; secret masking in logs and snapshots.
+- Slice 5: ax context (code graph, memory, policy) in the prompt and the snapshot; replay in `original` and `latest` mode without push or deployment; `ax run diff`.
+- Slice 9: the event table with a versioned envelope, event triggers, deduplication, and loop protection (own-agent, depth, cooldown, debounce). Events are recorded by `ax event emit` and by ax for finished runs; Git, file, spec, plan and memory changes do not emit by themselves.
+- Slice 12: the remote MCP tool `ax_orchestration` behind the admin grant. No local stdio tool.
+- Slice 13: six ax-admin pages with sortable tables and the switches. No definition editors, cron builder, calendar or visual workflow editor.
+- Slice 16: `ax run prune`. No automatic retention.
+
+Still not built: slice 10 (replication, remote workers, Primary-only scheduling), slice 14 (other vendors), role and scope checks on the local CLI, the failure test suite of slice 17, and the audit of slice 18.

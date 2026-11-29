@@ -43,6 +43,24 @@ ax pricing sync
 
 Known events sum into the month. Unknown events are counted and omitted from the dollar total. `ax costs` also prints cost, input, and output per known cycle, and a cache hit ratio. A missing token class stays unknown. That block is not a model ranking. Claude logs can include input, output, cache read, and cache write. Cursor often has input only. OpenCode, Gemini, and Codex do not currently write token usage Ax can quote.
 
+## Reset the budget
+
+```bash
+ax budget reset --project
+ax budget reset --project --undo
+```
+
+A reset restarts the comparison with the budget from that moment. Spend from earlier in the month is no longer counted against the budget, so the percentage, the amount left, the projection and the allow, warn or deny decision start again from zero. Use it when the month's figure no longer says anything, for example after raising the budget or after a one-off expensive job.
+
+- Nothing is deleted. `ax costs`, the savings figures and every usage row stay as they are; only the budget lines of `ax costs` follow the reset.
+- The moment is stored as `budget.resetAt` (Unix milliseconds) in `~/.ax/config.json`, or in the project's `ax.json` with `--project`. No other key changes.
+- `--undo` removes it, and the whole month counts again.
+- A reset lasts until the end of its month. From the first day of the next month it has no effect.
+- The projection uses the working days since the reset, not the whole month.
+- A usage event counts when it happened at or after the reset. An imported session without priced events counts when it started at or after the reset; one that started before and ran past it is counted as before.
+
+In ax-admin the Usage page has a **Reset** button on the Budget card. `ax_budget` takes `action: "reset"`, with `undo: true` to remove it.
+
 ## Simulate
 
 ```bash

@@ -208,9 +208,9 @@ mod with_replication {
         assert_eq!(tool["name"], "ax_replication");
     }
 
-    /// A1: the headless build has the command, with these six actions and no other.
+    /// A1: the headless build has the command, with these actions and no other.
     #[test]
-    fn server_help_lists_the_six_actions() {
+    fn server_help_lists_its_actions() {
         let home = tempfile::tempdir().unwrap();
         let out = ax(home.path()).args(["server", "--help"]).output().unwrap();
         assert!(
@@ -229,7 +229,7 @@ mod with_replication {
             .collect();
         assert_eq!(
             actions,
-            ["init", "run", "discover", "sync", "apply", "status"]
+            ["init", "run", "discover", "enroll", "sync", "apply", "status"]
         );
     }
 
@@ -412,6 +412,17 @@ mod with_replication {
         let _service = serve(&primary, port);
         let replica = node("replica", Some(&format!("http://127.0.0.1:{port}")));
         assert!(recalled(&replica, "Release checklist").is_empty());
+        // A replica pairs with its Primary once before it may sync.
+        must(
+            &replica,
+            TOKEN,
+            &[
+                "server",
+                "enroll",
+                "--config",
+                replica.config.to_str().unwrap(),
+            ],
+        );
 
         must(
             &replica,

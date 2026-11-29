@@ -53,6 +53,8 @@ ax-ship = { workspace = true }
 ax-installer = { workspace = true }
 ax-agent = { workspace = true }
 ax-pi = { workspace = true }
+ax-orchestrator = { workspace = true }
+serde_yaml = { workspace = true }
 ax-lsp = { workspace = true }
 ax-docs-catalog = { workspace = true }
 ax-global-db = { workspace = true }

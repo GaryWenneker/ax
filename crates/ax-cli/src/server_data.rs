@@ -69,7 +69,7 @@ pub async fn upload(
     project: &ProjectRegistration,
     snapshot: &Snapshot,
 ) -> Result<(), String> {
-    let token = std::env::var(&project.token_env).map_err(|_| "missing project credential")?;
+    let token = crate::server_replica::node_credential(config)?;
     for hash in replication::hashes(&manifests(snapshot)?) {
         let url = url(config, project, &hash)?;
         let head = client
@@ -83,7 +83,7 @@ pub async fn upload(
             continue;
         }
         if head.status() != reqwest::StatusCode::NOT_FOUND {
-            return Err(format!("chunk check failed: {}", head.status()));
+            return Err(crate::server_replica::refused("chunk check", head.status()));
         }
         let root = project.path.clone();
         let id = hash.clone();
@@ -101,7 +101,10 @@ pub async fn upload(
             .await
             .map_err(|e| e.to_string())?;
         if !response.status().is_success() {
-            return Err(format!("chunk upload failed: {}", response.status()));
+            return Err(crate::server_replica::refused(
+                "chunk upload",
+                response.status(),
+            ));
         }
     }
     Ok(())
@@ -113,7 +116,7 @@ pub async fn download(
     snapshot: &Snapshot,
 ) -> Result<(), String> {
     let items = manifests(snapshot)?;
-    let token = std::env::var(&project.token_env).map_err(|_| "missing project credential")?;
+    let token = crate::server_replica::node_credential(config)?;
     for hash in replication::hashes(&items) {
         let root = project.path.clone();
         let id = hash.clone();
@@ -132,7 +135,10 @@ pub async fn download(
             .await
             .map_err(|e| e.to_string())?;
         if !response.status().is_success() {
-            return Err(format!("chunk download failed: {}", response.status()));
+            return Err(crate::server_replica::refused(
+                "chunk download",
+                response.status(),
+            ));
         }
         if response
             .content_length()

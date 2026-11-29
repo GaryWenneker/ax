@@ -10,8 +10,10 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import JsonTree from '../components/JsonTree';
 import Markdown from '../components/Markdown';
 import {
-  ago, contextPartTone, contextShares, lastSeen, memoryOf, memoryPageFrom, sessionDetailFrom, sessionListFrom, tierLabel, tokenLabel, toolLabel, turnDuration,
-  type Memory, type SessionContext, type SessionSummary, type SessionTurn, sessionTitle } from '../memoryModel';
+  ago, DEFAULT_FILTER, emptyTitle, filterFrom, formatCount, kindAfterScopeChange, kindCountsFrom, kindInfo,
+  kindOptions, lastSeen, memoryOf, memoryPageFrom, oneLine, sessionDetailFrom, sessionListFrom, statLabel,
+  tierLabel, toolLabel, turnDuration, type Memory, type MemoryScope, type SessionSummary, type SessionTurn,
+  sessionTitle, contextPartTone, contextShares, tokenLabel, type SessionContext } from '../memoryModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import type { PageId } from '../pages';
 import { SESSIONS_LIST_ARGS, callsOfSession, takeVaultSession } from '../sessionLinkModel';
@@ -26,8 +28,9 @@ import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout
 import { MemoryPage, SessionsPage } from './knowledge';
 
 const PAGE = 50;
-const KIND_ICON: Record<string, string> = { decision: 'milestone', fix: 'tools', convention: 'law', note: 'note', lesson: 'mortar-board', bug: 'bug' };
-const kindIcon = (kind: string) => KIND_ICON[kind] ?? 'note';
+const SCOPES: readonly MemoryScope[] = ['kept', 'automatic', 'all'];
+const SCOPE_LABEL: Record<MemoryScope, string> = { kept: 'Kept', automatic: 'Automatic', all: 'Everything' };
+const kindIcon = (kind: string) => kindInfo(kind).icon;
 const NO_MEMORIES: readonly Memory[] = [];
 
 /** A question asked on the Overview, handed over once. */
@@ -49,15 +52,6 @@ function useDebounced<T>(value: T, ms: number): T {
   }, [value, ms]);
   return settled;
 }
-
-interface MemoryFilter {
-  text: string;
-  kind: string;
-  state: 'all' | 'enabled' | 'disabled';
-  /** Only the memories stored in this session; absent or empty for all. */
-  session?: string;
-}
-const NO_FILTER: MemoryFilter = { text: '', kind: 'all', state: 'all', session: '' };
 
 /** The session the Sessions page or the Call log asked the Vault to show, once. */
 function takeSession(): string {
@@ -87,10 +81,12 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
   const canEdit = useModeAllows('pro') && canWrite;
   const showRaw = useModeAllows('hardcore');
 
-  const [filter, setFilter] = usePersistentState<MemoryFilter>('memory:filter', NO_FILTER);
+  // Stored by an earlier build without a scope, so it is read field by field.
+  const [stored, setFilter] = usePersistentState<unknown>('memory:filter', DEFAULT_FILTER);
+  const filter = useMemo(() => filterFrom(stored), [stored]);
   // A question from the Overview becomes the filter, also while this page is kept open.
   useEffect(() => {
-    const apply = () => { const q = takeQuestion(); if (q) setFilter((f) => ({ ...f, text: q })); };
+    const apply = () => { const q = takeQuestion(); if (q) setFilter((f: unknown) => ({ ...filterFrom(f), text: q })); };
     apply();
     window.addEventListener('hashchange', apply);
     return () => window.removeEventListener('hashchange', apply);
@@ -98,7 +94,7 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
   const text = useDebounced(filter.text.trim(), 300);
   const session = filter.session ?? '';
   const [pages, setPages] = useState(1);
-  useEffect(() => setPages(1), [text, filter.kind, filter.state, session]);
+  useEffect(() => setPages(1), [text, filter.kind, filter.state, filter.scope, session]);
 
   const baseArgs = useMemo(() => ({
     action: 'list',
@@ -106,15 +102,15 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
     ...(text ? { text } : {}),
     ...(filter.kind !== 'all' ? { kind: filter.kind } : {}),
     ...(filter.state !== 'all' ? { enabled: filter.state === 'enabled' } : {}),
+    ...(filter.scope !== 'all' ? { scope: filter.scope } : {}),
     ...(session ? { fromSession: session } : {}),
-  }), [text, filter.kind, filter.state, session]);
+  }), [text, filter.kind, filter.state, filter.scope, session]);
   const first = useQuery('ax_memory_manage', { ...baseArgs, offset: 0 }, { maxAgeMs: 20_000 });
   const firstPage = useMemo(() => memoryPageFrom(first.result?.structuredContent), [first.result]);
-  const kinds = useMemo(() => {
-    const seen = new Set(['decision', 'fix', 'convention', 'note']);
-    for (const m of firstPage.memories) seen.add(m.kind);
-    return ['all', ...[...seen].sort()];
-  }, [firstPage]);
+  const kinds = useMemo(
+    () => kindOptions(kindCountsFrom(first.result?.structuredContent), firstPage.memories.map((m) => m.kind), filter.kind),
+    [first.result, firstPage, filter.kind],
+  );
 
   const manage = useCallback(async (args: Record<string, unknown>) => {
     const result = await callTool(connection.id, 'ax_memory_manage', args);
@@ -170,7 +166,7 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
   const setItem = nav.setItem;
   const scope = useCallback((next: string) => {
     refollow();
-    setFilter((f) => ({ ...f, session: next }));
+    setFilter((f: unknown) => ({ ...filterFrom(f), session: next }));
     setItem(null);
   }, [refollow, setFilter, setItem]);
   // A session handed over by the Sessions page or the Call log becomes the filter, also while this page is kept open.
@@ -179,7 +175,7 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
       const handed = takeSession();
       if (!handed) return;
       refollow();
-      setFilter((f) => ({ ...f, session: handed }));
+      setFilter((f: unknown) => ({ ...filterFrom(f), session: handed }));
     };
     apply();
     window.addEventListener('hashchange', apply);
@@ -244,7 +240,7 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
         actions={canWrite ? <button type="button" className="btn" onClick={() => setEditing('new')}><Icon name="add" /> Add memory</button> : undefined}
       />
       <div className="stat-strip">
-        <span className="stat"><span className="stat-value num">{first.result ? firstPage.total : '–'}</span><span className="stat-label">{session ? 'from this session' : text || filter.kind !== 'all' || filter.state !== 'all' ? 'matching' : 'memories'}</span></span>
+        <span className="stat"><span className="stat-value num">{first.result ? formatCount(firstPage.total) : '–'}</span><span className="stat-label">{session ? 'from this session' : statLabel(filter)}</span></span>
         {first.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
       </div>
 
@@ -257,8 +253,9 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
             </div>
             <div className="filter-row">
               <select className="settings-input select-compact" aria-label="Kind" value={filter.kind} onChange={(e) => setFilter({ ...filter, kind: e.target.value })}>
-                {kinds.map((k) => <option key={k} value={k}>{k === 'all' ? 'All kinds' : k}</option>)}
+                {kinds.map((k) => <option key={k.kind} value={k.kind}>{k.label}</option>)}
               </select>
+              <Segmented label="Scope" value={filter.scope} options={SCOPES} onChange={(scope) => setFilter({ ...filter, scope, kind: kindAfterScopeChange(filter.kind, scope) })} render={(v) => SCOPE_LABEL[v]} />
               <Segmented label="State" value={filter.state} options={['all', 'enabled', 'disabled'] as const} onChange={(state) => setFilter({ ...filter, state })} render={(v) => (v === 'all' ? 'On & off' : v === 'enabled' ? 'On' : 'Off')} />
             </div>
             {session && (
@@ -275,8 +272,11 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
           {first.loading ? <Skeleton lines={7} /> : first.result?.isError || (first.error && !first.result) ? (
             <PageEmpty title="Could not load the memories"><span>{first.result?.text || first.error}</span></PageEmpty>
           ) : firstPage.memories.length === 0 ? (
-            <PageEmpty title={text ? `No memory mentions “${text}”.` : session ? 'This session left no memories that match.' : 'No memories yet.'}>
-              {text ? <span className="hint">Try fewer words, or ask by meaning on the right.</span> : session ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => scope('')}>Show every session</button> : <span className="hint">Agents add them with ax_remember; you can add one with Add memory.</span>}
+            <PageEmpty title={session && !text ? 'This session left no memories that match.' : emptyTitle(filter.scope, text)}>
+              {text ? <span className="hint">Try fewer words, or ask by meaning on the right.</span>
+                : session ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => scope('')}>Show every session</button>
+                : filter.scope === 'automatic' ? <span className="hint">ax writes these by itself while agents work: turns, graph changes and file changes.</span>
+                : <span className="hint">Agents add them with ax_remember; you can add one with Add memory.</span>}
             </PageEmpty>
           ) : (
             <>
@@ -291,7 +291,7 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
                 onClear={picking.clear}
               />
             )}
-            <ul ref={listRef} className="policy-list" role="listbox" aria-label="Memories" key={`${text}|${filter.kind}|${filter.state}|${session}`} onKeyDown={picking.onKeyDown}>
+            <ul ref={listRef} className="policy-list" role="listbox" aria-label="Memories" key={`${text}|${filter.kind}|${filter.state}|${filter.scope}|${session}`} onKeyDown={picking.onKeyDown}>
               {Array.from({ length: pages }, (_, i) => (
                 <MemoryChunk key={i} index={i} args={{ ...baseArgs, offset: i * PAGE }} selected={nav.item} onSelect={(id) => { firstRow.stop(); nav.setItem(id); }} canToggle={canWrite} onToggle={toggle} onRows={report} onMove={move} reachable={!onScreen.some((m) => m.id === nav.item)} picking={canWrite ? picking : null} busy={progress !== null} session={session} sessionName={links.label} onSession={scope} />
               ))}
@@ -395,7 +395,10 @@ function MemoryChunk({ index: page, args, selected, onSelect, canToggle, onToggl
   if (query.loading) return <li><Skeleton lines={3} /></li>;
   return (
     <>
-      {memories.map((m, index) => (
+      {memories.map((m, index) => {
+        const kind = kindInfo(m.kind);
+        const summary = oneLine(m.summary);
+        return (
         <li
           key={m.id}
           data-id={m.id}
@@ -417,14 +420,10 @@ function MemoryChunk({ index: page, args, selected, onSelect, canToggle, onToggl
           }}
         >
           {picking && <Checkbox state={picking.selection.has(m.id)} label={`Select ${m.title}`} disabled={busy} onChange={(shift) => picking.pick(m.id, shift)} />}
-          <span className={`memory-kind memory-kind--${m.kind}`} title={m.kind}><Icon name={kindIcon(m.kind)} /></span>
+          <span className={`memory-kind memory-kind--${kind.tone}`} role="img" aria-label={kind.label} title={kind.label}><Icon name={kind.icon} /></span>
           <span className="policy-row-main">
-            <span className="policy-row-title">{m.title}</span>
-            <span className="policy-row-sub">{m.summary}</span>
-          </span>
-          <span className="memory-meta">
-            {m.confidence !== null && <span className="confidence" title={`confidence ${Math.round(m.confidence * 100)}%`}><span style={{ width: `${Math.round(m.confidence * 100)}%` }} /></span>}
-            <span className="memory-age">{ago(m.updatedAt)}</span>
+            <span className="policy-row-title">{oneLine(m.title)}</span>
+            <span className="policy-row-sub"><span className="memory-kind-label">{kind.label}</span>{summary && <> · {summary}</>}</span>
           </span>
           {m.sessionId && m.sessionId !== session && (
             <button
@@ -437,9 +436,11 @@ function MemoryChunk({ index: page, args, selected, onSelect, canToggle, onToggl
               <Icon name="comment-discussion" />
             </button>
           )}
+          <span className="memory-age">{ago(m.updatedAt)}</span>
           {canToggle && <Switch checked={m.enabled} label={`${m.title} ${m.enabled ? 'on' : 'off'}`} onChange={(v) => void onToggle(m, v)} />}
         </li>
-      ))}
+        );
+      })}
     </>
   );
 }
@@ -480,7 +481,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
           <button type="button" className="icon-btn" aria-label="Close details" onClick={onClose}><Icon name="close" /></button>
         </div>
         <div className="detail-badges">
-          <Badge icon={kindIcon(memory.kind)} label={memory.kind} />
+          <Badge icon={kindIcon(memory.kind)} label={kindInfo(memory.kind).label} />
           <Badge icon={memory.enabled ? 'pass' : 'circle-slash'} label={memory.enabled ? 'on' : 'off'} tone={memory.enabled ? 'ok' : undefined} />
           {memory.tier && <Badge icon="layers" label={tierLabel(memory.tier)} />}
           {memory.confidence !== null && <Badge icon="graph-line" label={`${Math.round(memory.confidence * 100)}% confident`} />}

@@ -1,3 +1,4 @@
+mod common;
 use ax_core::Ax;
 use ax_mcp::server::handle_request;
 use ax_mcp::{McpEngine, ToolHandler};
@@ -10,7 +11,23 @@ async fn fixture() -> (tempfile::TempDir, Ax) {
 }
 
 #[tokio::test]
+async fn the_tests_write_usage_records_to_a_temporary_database() {
+    common::isolate_process();
+    let (_dir, _ax) = fixture().await;
+    let usage = std::env::var_os("AX_USAGE_DB")
+        .map(std::path::PathBuf::from)
+        .expect("AX_USAGE_DB is set");
+    assert!(
+        usage.starts_with(std::env::temp_dir()),
+        "{} is not a temporary path",
+        usage.display()
+    );
+    assert!(std::env::var_os("AX_MCP_TOOLS").is_none());
+}
+
+#[tokio::test]
 async fn every_tool_rejects_a_foreign_project_before_work() {
+    common::isolate_process();
     let (a, mut ax) = fixture().await;
     let (b, _other) = fixture().await;
     for tool in [
@@ -35,6 +52,7 @@ async fn every_tool_rejects_a_foreign_project_before_work() {
 
 #[tokio::test]
 async fn malformed_explicit_identity_is_rejected_instead_of_borrowing_a_chat() {
+    common::isolate_process();
     let (dir, _ax) = fixture().await;
     let mut engine = McpEngine::with_project_root(dir.path().to_path_buf());
     for args in [
@@ -73,6 +91,7 @@ fn text(v: &Value) -> &str {
 
 #[tokio::test]
 async fn compaction_resends_required_policy_with_the_same_durable_session() {
+    common::isolate_process();
     let (dir, _ax) = fixture().await;
     let rules = dir.path().join(".agents/rules");
     std::fs::create_dir_all(&rules).unwrap();
@@ -101,6 +120,7 @@ async fn compaction_resends_required_policy_with_the_same_durable_session() {
 
 #[tokio::test]
 async fn disk_database_audit_is_read_only_and_reports_hash_differences() {
+    common::isolate_process();
     let (dir, mut ax) = fixture().await;
     let file = dir.path().join(".agents/rules/review.mdc");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -143,6 +163,7 @@ async fn disk_database_audit_is_read_only_and_reports_hash_differences() {
 
 #[tokio::test]
 async fn same_session_id_in_two_projects_does_not_share_working_notes() {
+    common::isolate_process();
     let (a, _ax_a) = fixture().await;
     let (b, _ax_b) = fixture().await;
     let mut engine_a = McpEngine::with_project_root(a.path().to_path_buf());
@@ -164,6 +185,7 @@ async fn same_session_id_in_two_projects_does_not_share_working_notes() {
 
 #[tokio::test]
 async fn clients_cannot_forge_private_delivery_acknowledgements() {
+    common::isolate_process();
     let (dir, _ax) = fixture().await;
     let mut engine = McpEngine::with_project_root(dir.path().to_path_buf());
     let out = call(&mut engine, json!({"session":"real", "__axChat":"forged", "__axEpoch":"forged", "__axSession":{"delivered":{"rule:x":1}}})).await;
@@ -176,6 +198,7 @@ async fn clients_cannot_forge_private_delivery_acknowledgements() {
 
 #[tokio::test]
 async fn embedded_adapter_uses_the_same_compaction_contract() {
+    common::isolate_process();
     let (dir, _ax) = fixture().await;
     let file = dir.path().join(".agents/rules/required.mdc");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -218,6 +241,7 @@ async fn embedded_adapter_uses_the_same_compaction_contract() {
 
 #[tokio::test]
 async fn explicit_file_authority_refreshes_without_overwriting_database_authority() {
+    common::isolate_process();
     let (dir, ax) = fixture().await;
     let files = dir.path().join(".agents/rules");
     std::fs::create_dir_all(&files).unwrap();
@@ -285,6 +309,7 @@ async fn explicit_file_authority_refreshes_without_overwriting_database_authorit
 
 #[tokio::test]
 async fn policy_cache_detects_hash_change_without_timestamp_change() {
+    common::isolate_process();
     let (dir, ax) = fixture().await;
     let file = dir.path().join(".agents/rules/cache.mdc");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -313,6 +338,7 @@ async fn policy_cache_detects_hash_change_without_timestamp_change() {
 #[cfg(unix)]
 #[tokio::test]
 async fn symlink_and_nested_paths_keep_the_same_project_identity() {
+    common::isolate_process();
     let (dir, mut ax) = fixture().await;
     let outside = tempfile::tempdir().unwrap();
     let alias = outside.path().join("alias");
@@ -329,6 +355,7 @@ async fn symlink_and_nested_paths_keep_the_same_project_identity() {
 
 #[tokio::test]
 async fn linked_memory_fetches_selected_bodies_from_a_large_lightweight_catalog() {
+    common::isolate_process();
     let (dir, ax) = fixture().await;
     let mut tx = ax.db_pool().begin().await.unwrap();
     for i in 0..1000 {
@@ -385,6 +412,7 @@ async fn linked_memory_fetches_selected_bodies_from_a_large_lightweight_catalog(
 
 #[test]
 fn initialized_client_identity_is_retained_for_delivery_protocol() {
+    common::isolate_process();
     let mut sessions = ax_mcp::policy_session::PolicySessions::default();
     sessions.begin("cursor-vscode");
     let view = sessions.view(
@@ -397,6 +425,7 @@ fn initialized_client_identity_is_retained_for_delivery_protocol() {
 
 #[tokio::test]
 async fn policy_provenance_is_delta_delivered_and_rehydrated_after_reset() {
+    common::isolate_process();
     let (dir, _ax) = fixture().await;
     let file = dir.path().join(".agents/rules/provenance.mdc");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -424,6 +453,7 @@ async fn policy_provenance_is_delta_delivered_and_rehydrated_after_reset() {
 
 #[tokio::test]
 async fn null_arguments_start_a_valid_bound_context() {
+    common::isolate_process();
     let (dir, _ax) = fixture().await;
     let mut engine = McpEngine::with_project_root(dir.path().to_path_buf());
     let reply = call(&mut engine, Value::Null).await;
@@ -436,6 +466,7 @@ async fn null_arguments_start_a_valid_bound_context() {
 
 #[tokio::test]
 async fn closed_policy_database_is_reported_as_degraded_context() {
+    common::isolate_process();
     let (_dir, mut ax) = fixture().await;
     ax.db_pool().close().await;
     let out = ToolHandler::call_tool(&mut ax, "ax_preflight", json!({}))
@@ -450,6 +481,7 @@ async fn closed_policy_database_is_reported_as_degraded_context() {
 
 #[tokio::test]
 async fn audit_includes_invalid_files_and_memory_origins_without_mutation() {
+    common::isolate_process();
     let (dir, ax) = fixture().await;
     let rules = dir.path().join(".agents/rules");
     let skills = dir.path().join(".agents/skills/disk-only");
