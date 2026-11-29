@@ -829,6 +829,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ax-intelligence"
+version = "10.1.4"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+]
+
+[[package]]
 name = "ax-lsp"
 version = "10.1.4"
 dependencies = [

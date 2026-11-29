@@ -1,0 +1,14 @@
+//! AX Intelligence. Contract: docs/specs/ax-intelligence/SPEC.md.
+//!
+//! Nothing here runs unless `intelligence.enabled` is true in the user's
+//! configuration. A model receives text and a JSON schema, and returns data
+//! that is validated and never executed.
+
+pub mod config;
+pub mod contract;
+pub mod error;
+pub mod provider;
+pub mod runtime;
+
+pub use contract::CONTRACT_VERSION;
+pub use error::IntelligenceError;

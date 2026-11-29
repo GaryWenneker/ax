@@ -1,0 +1,12 @@
+[package]
+name = "ax-intelligence"
+version = "10.1.4"
+edition = "2021"
+description = "Optional AX Intelligence layer: model gateway, policy, budget, cache and capabilities. Off by default; ax runs without it."
+
+[dependencies]
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
