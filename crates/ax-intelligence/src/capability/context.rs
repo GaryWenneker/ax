@@ -75,7 +75,7 @@ pub struct ContextPlan {
 
 /// Topics whose presence in a task calls for a kind of context. When the
 /// task names the topic and no candidate covers it, it is reported missing.
-const EXPECTED: &[(&str, &[&str], &[&str])] = &[
+pub(crate) const EXPECTED: &[(&str, &[&str], &[&str])] = &[
     (
         "authentication_policy",
         &[

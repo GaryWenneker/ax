@@ -2,8 +2,11 @@
 //! an optional model part that goes through the engine. A capability never
 //! changes anything: it returns a plan, findings or proposals.
 
+pub mod agents;
+pub mod code;
 pub mod context;
 pub mod memory;
+pub mod predictive;
 pub mod replay;
 pub mod specs;
 
