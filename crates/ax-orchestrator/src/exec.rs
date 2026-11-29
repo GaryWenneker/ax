@@ -255,7 +255,18 @@ fn kill_group(pid: Option<u32>) {
             .stderr(Stdio::null())
             .status();
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    if let Some(pid) = pid {
+        // Windows has no process groups here: stop the whole tree while the
+        // child is still alive, so what it started does not keep running.
+        // A failure means the tree is already gone.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = pid;
 }
 
