@@ -15,16 +15,21 @@ pub(crate) const FAMILIES: [(&str, &str); 4] = [
 ];
 
 /// True when `neural-runtime` is on and the lexical challenger beats hash-v1
-/// on the locked families of the embedded coding fixture (ADR 002). Both sides
-/// are scored on that fixture: hash-v1 through the memory bench in a temporary
-/// database, the challenger in memory.
+/// on the admission fixture (ADR 002): the coding fixture with its paraphrase
+/// question replaced by the held-out set in
+/// `benchmarks/memory/paraphrase-held-out.json`. Both sides are measured on
+/// that fixture: hash-v1 through the memory bench in a temporary database, the
+/// challenger in memory. Nothing is compared with a stored number.
 ///
-/// The fixture is compiled in, so the answer is fixed for a build: it is
-/// computed once per process and kept. The synonym table in `lexical.rs` was
-/// written for the fixture's paraphrase question, so this admission says the
-/// challenger answers the questions it was tuned on, not that it generalizes.
-/// A failed computation (for example a temporary database error) answers
-/// "not admitted" for that call and is retried on the next one.
+/// The synonym table in `lexical.rs` was written for the coding fixture's own
+/// paraphrase question, so that question is left out: admission says whether
+/// the challenger answers paraphrases it was not tuned on. When it does not,
+/// search, status, model_list and dispatch keep hash-v1.
+///
+/// Both fixtures are compiled in, so the answer is fixed for a build: it is
+/// computed once per process and kept. A failed computation (for example a
+/// temporary database error) answers "not admitted" for that call and is
+/// retried on the next one.
 ///
 /// The first computation scores a fixture in a database and blocks the
 /// caller. Async code calls [`challenger_admitted_async`] instead.
@@ -86,14 +91,37 @@ fn compute_challenger_admitted() -> Result<bool, String> {
     if !crate::runtime_built() {
         return Ok(false);
     }
-    challenger_beats_measured_baseline(crate::CODING_FIXTURE)
+    let fixture = admission_fixture(crate::CODING_FIXTURE, crate::PARAPHRASE_HELD_OUT)?;
+    challenger_beats_measured_baseline(&fixture)
 }
 
-/// Scores hash-v1 and the lexical challenger on the fixture `text` and applies
-/// the ADR 002 pass rule. hash-v1 is scored on a thread with its own runtime,
-/// so sync callers and callers inside an async runtime both work.
-fn challenger_beats_measured_baseline(text: &str) -> Result<bool, String> {
-    let fixture = load_coding_fixture(text)?;
+/// The fixture `coding` with every paraphrase question replaced by the
+/// questions in `held_out`. The other families and all memories stay.
+pub(crate) fn admission_fixture(coding: &str, held_out: &str) -> Result<CodingFixture, String> {
+    let mut fixture: Value = serde_json::from_str(coding).map_err(|error| error.to_string())?;
+    let held_out: Value = serde_json::from_str(held_out).map_err(|error| error.to_string())?;
+    let held_out = held_out["questions"]
+        .as_array()
+        .filter(|questions| !questions.is_empty())
+        .ok_or("the held-out set has no questions")?;
+    if held_out
+        .iter()
+        .any(|question| question["family"] != "paraphrase")
+    {
+        return Err("the held-out set may only hold paraphrase questions".into());
+    }
+    let questions = fixture["questions"]
+        .as_array_mut()
+        .ok_or("the fixture has no questions")?;
+    questions.retain(|question| question["family"] != "paraphrase");
+    questions.extend(held_out.iter().cloned());
+    load_coding_fixture(&fixture.to_string())
+}
+
+/// Scores hash-v1 and the lexical challenger on `fixture` and applies the
+/// ADR 002 pass rule. hash-v1 is scored on a thread with its own runtime, so
+/// sync callers and callers inside an async runtime both work.
+fn challenger_beats_measured_baseline(fixture: &CodingFixture) -> Result<bool, String> {
     let baseline = std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -101,12 +129,12 @@ fn challenger_beats_measured_baseline(text: &str) -> Result<bool, String> {
                     .enable_all()
                     .build()
                     .map_err(|error| error.to_string())?
-                    .block_on(hash_v1_families(&fixture))
+                    .block_on(hash_v1_families(fixture))
             })
             .join()
             .map_err(|_| "hash-v1 scoring panicked".to_string())
     })??;
-    let challenger = lexical_challenger_families(&fixture);
+    let challenger = lexical_challenger_families(fixture);
     Ok(crate::lexical::beats_baseline(&baseline, &challenger))
 }
 
@@ -151,29 +179,12 @@ fn lexical_challenger_families(
     )
 }
 
-#[cfg(test)]
-thread_local! {
-    /// How many times [`baseline_report`] started on the current thread, so
-    /// a test can tell whether a call scored the fixture on its runtime thread.
-    pub(crate) static SCORED_ON_THIS_THREAD: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-}
-
-/// [`baseline_report`] on the built-in coding fixture, scored on the blocking
-/// pool so it never holds an async runtime thread. Must be called inside a
-/// Tokio runtime.
-pub async fn baseline_report_off_runtime() -> Result<Value, String> {
-    let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || runtime.block_on(baseline_report(crate::CODING_FIXTURE)))
-        .await
-        .map_err(|error| format!("neural task failed: {error}"))?
-}
-
 /// Scores hash-v1 with the locked fusion through the memory bench, in a temporary database.
-/// When `neural-runtime` is on, also scores the pure-Rust lexical challenger and may admit it.
+/// When `neural-runtime` is on, also scores the pure-Rust lexical challenger.
+/// `challengerFamilies` are its scores on `text` itself, whose paraphrase
+/// question the synonym table was tuned on; admission and the winner come from
+/// `heldOut`, where both sides are measured with the held-out paraphrase set.
 pub async fn baseline_report(text: &str) -> Result<Value, String> {
-    #[cfg(test)]
-    SCORED_ON_THIS_THREAD.with(|count| count.set(count.get() + 1));
     let fixture = load_coding_fixture(text)?;
     let (report, score_millis) = score_in_temporary_database(&fixture).await?;
     let mut families = serde_json::Map::new();
@@ -188,9 +199,7 @@ pub async fn baseline_report(text: &str) -> Result<Value, String> {
             family_summary_rank(&fixture, &report, family, rule, RankSource::Bm25),
         );
     }
-    let families_value = Value::Object(families.clone());
-    let (challenger_families, admitted, winner, lexical_status) =
-        evaluate_lexical_challenger(&fixture, &families_value);
+    let challenger = evaluate_lexical_challenger(text, &fixture).await?;
     let mut candidates = serde_json::Map::new();
     candidates.insert("hash-v1".into(), json!("built"));
     candidates.insert("onnx-runtime-cpu".into(), json!("not_built"));
@@ -203,15 +212,19 @@ pub async fn baseline_report(text: &str) -> Result<Value, String> {
             "not_built"
         }),
     );
-    candidates.insert(crate::lexical::CHALLENGER_ID.into(), json!(lexical_status));
+    candidates.insert(
+        crate::lexical::CHALLENGER_ID.into(),
+        json!(challenger.status),
+    );
     let candidates = Value::Object(candidates);
     Ok(json!({
         "fixture": "benchmarks/memory/coding.json (built in)",
         "baseline": "hash-v1 with the locked fusion, scored by ax_memory::bench::score_coding",
         "candidates": candidates,
-        "winner": winner,
-        "challengerAdmitted": admitted,
-        "challengerFamilies": challenger_families,
+        "winner": challenger.winner,
+        "challengerAdmitted": challenger.admitted,
+        "challengerFamilies": challenger.families,
+        "heldOut": challenger.held_out,
         "withoutAx": {
             "method": "bm25 rankings from the same coding fixture (no Ax fusion)",
             "families": without_ax
@@ -225,26 +238,52 @@ pub async fn baseline_report(text: &str) -> Result<Value, String> {
     }))
 }
 
-fn evaluate_lexical_challenger(
+/// The lexical challenger's part of a baseline report.
+struct ChallengerReport {
+    families: Value,
+    held_out: Value,
+    admitted: bool,
+    winner: &'static str,
+    status: &'static str,
+}
+
+/// Scores the challenger on `fixture` for the report, and measures admission
+/// on the held-out fixture built from `text`: hash-v1 and the challenger are
+/// both scored there, the same rule [`challenger_admitted`] applies.
+async fn evaluate_lexical_challenger(
+    text: &str,
     fixture: &CodingFixture,
-    baseline_families: &Value,
-) -> (Value, bool, &'static str, &'static str) {
+) -> Result<ChallengerReport, String> {
     if !crate::runtime_built() {
-        return (Value::Null, false, "hash-v1", "not_built");
+        return Ok(ChallengerReport {
+            families: Value::Null,
+            held_out: Value::Null,
+            admitted: false,
+            winner: "hash-v1",
+            status: "not_built",
+        });
     }
     let challenger = lexical_challenger_families(fixture);
-    let admitted = crate::lexical::beats_baseline(baseline_families, &challenger);
-    let winner = if admitted {
-        crate::lexical::CHALLENGER_ID
-    } else {
-        "hash-v1"
-    };
-    (
-        Value::Object(challenger.into_iter().collect()),
+    let held_out_fixture = admission_fixture(text, crate::PARAPHRASE_HELD_OUT)?;
+    let held_out_baseline = hash_v1_families(&held_out_fixture).await?;
+    let held_out_challenger = lexical_challenger_families(&held_out_fixture);
+    let admitted = crate::lexical::beats_baseline(&held_out_baseline, &held_out_challenger);
+    Ok(ChallengerReport {
+        families: Value::Object(challenger.into_iter().collect()),
+        held_out: json!({
+            "fixture": "benchmarks/memory/paraphrase-held-out.json (built in) in place of the coding paraphrase question",
+            "baseline": held_out_baseline,
+            "challenger": Value::Object(held_out_challenger.into_iter().collect()),
+            "challengerAdmitted": admitted
+        }),
         admitted,
-        winner,
-        "built",
-    )
+        winner: if admitted {
+            crate::lexical::CHALLENGER_ID
+        } else {
+            "hash-v1"
+        },
+        status: "built",
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -389,12 +428,128 @@ mod tests {
         assert_eq!(CELL.get(), Some(&true));
     }
 
+    /// The coding fixture with its paraphrase question replaced by the
+    /// held-out set, assembled here independently of the production code.
+    fn held_out_fixture_for_test() -> CodingFixture {
+        let mut coding: Value = serde_json::from_str(crate::CODING_FIXTURE).unwrap();
+        let held_out: Value = serde_json::from_str(include_str!(
+            "../../../benchmarks/memory/paraphrase-held-out.json"
+        ))
+        .unwrap();
+        let questions = coding["questions"].as_array_mut().unwrap();
+        questions.retain(|question| question["family"] != "paraphrase");
+        questions.extend(held_out["questions"].as_array().unwrap().iter().cloned());
+        load_coding_fixture(&coding.to_string()).unwrap()
+    }
+
+    #[test]
+    fn admission_follows_the_measurement_on_held_out_paraphrase_questions() {
+        let fixture = held_out_fixture_for_test();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let baseline = runtime.block_on(hash_v1_families(&fixture)).unwrap();
+        let challenger = lexical_challenger_families(&fixture);
+        let measured = crate::lexical::beats_baseline(&baseline, &challenger);
+        println!(
+            "held-out baseline {baseline}\nheld-out challenger {challenger:?}\nbeats: {measured}"
+        );
+        assert_eq!(challenger_admitted(), crate::runtime_built() && measured);
+    }
+
+    #[test]
+    fn admission_fixture_swaps_only_the_paraphrase_questions() {
+        let fixture = admission_fixture(crate::CODING_FIXTURE, crate::PARAPHRASE_HELD_OUT).unwrap();
+        let ids = |fixture: &CodingFixture| {
+            fixture
+                .questions
+                .iter()
+                .map(|question| (question.id.clone(), question.prompt.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&fixture), ids(&held_out_fixture_for_test()));
+        let coding = load_coding_fixture(crate::CODING_FIXTURE).unwrap();
+        let keys = |fixture: &CodingFixture| {
+            fixture
+                .memories
+                .iter()
+                .map(|memory| memory.key.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&fixture), keys(&coding));
+        let paraphrase: Vec<&str> = fixture
+            .questions
+            .iter()
+            .filter(|question| question.family == "paraphrase")
+            .map(|question| question.prompt.as_str())
+            .collect();
+        assert!(paraphrase.len() >= 5, "{paraphrase:?}");
+        assert!(!paraphrase.contains(&"the representation chosen for similarity in all releases"));
+        let others = |questions: &[ax_memory::bench::CodingQuestion]| {
+            questions
+                .iter()
+                .filter(|question| question.family != "paraphrase")
+                .map(|question| question.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(others(&fixture.questions), others(&coding.questions));
+        for bad in [
+            r#"{"questions":[]}"#,
+            r#"{}"#,
+            r#"{"questions":[{"id":"x","family":"named_trigger","prompt":"x","channel":"cue"}]}"#,
+        ] {
+            assert!(
+                admission_fixture(crate::CODING_FIXTURE, bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn held_out_questions_use_no_word_of_the_synonym_table() {
+        let fixture = held_out_fixture_for_test();
+        for question in fixture
+            .questions
+            .iter()
+            .filter(|q| q.family == "paraphrase")
+        {
+            for word in crate::lexical::tokens_for_test(&question.prompt) {
+                assert!(
+                    !crate::lexical::has_synonyms(&word),
+                    "{word:?} in {:?} is in the synonym table",
+                    question.prompt
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_tuned_challenger_does_not_beat_hash_v1_on_held_out_questions() {
+        // Measured, not a stored number: hash-v1 and the challenger are both
+        // scored here. When this changes, review the synonym table edit that
+        // changed it; the held-out set must not be fitted.
+        let fixture = held_out_fixture_for_test();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let baseline = runtime.block_on(hash_v1_families(&fixture)).unwrap();
+        let challenger = lexical_challenger_families(&fixture);
+        assert!(
+            !crate::lexical::beats_baseline(&baseline, &challenger),
+            "{baseline} {challenger:?}"
+        );
+        assert_eq!(challenger_beats_measured_baseline(&fixture), Ok(false));
+    }
+
     #[test]
     fn admission_compares_with_hash_v1_measured_on_the_same_fixture() {
-        assert_eq!(
-            challenger_beats_measured_baseline(crate::CODING_FIXTURE),
-            Ok(true)
-        );
+        // On the coding fixture's own paraphrase question, which the synonym
+        // table was written for, the challenger does beat hash-v1. That is why
+        // admission does not use it.
+        let tuned = load_coding_fixture(crate::CODING_FIXTURE).unwrap();
+        assert_eq!(challenger_beats_measured_baseline(&tuned), Ok(true));
         // A paraphrase question that hash-v1 also answers: the measured
         // baseline now hits it, so the challenger no longer beats it.
         let paraphrase = "the representation chosen for similarity in all releases";
@@ -409,15 +564,13 @@ mod tests {
         assert_eq!(baseline["paraphrase"]["hits"], 1, "{baseline}");
         let challenger = lexical_challenger_families(&fixture);
         assert_eq!(challenger["paraphrase"]["hits"], 1, "{challenger:?}");
-        assert_eq!(challenger_beats_measured_baseline(&easy), Ok(false));
+        assert_eq!(challenger_beats_measured_baseline(&fixture), Ok(false));
     }
 
     #[tokio::test]
     async fn admission_can_be_computed_inside_an_async_runtime() {
-        assert_eq!(
-            challenger_beats_measured_baseline(crate::CODING_FIXTURE),
-            Ok(true)
-        );
+        let tuned = load_coding_fixture(crate::CODING_FIXTURE).unwrap();
+        assert_eq!(challenger_beats_measured_baseline(&tuned), Ok(true));
     }
 
     #[test]
@@ -458,14 +611,25 @@ mod tests {
         if crate::runtime_built() {
             assert_eq!(report["candidates"][crate::lexical::CHALLENGER_ID], "built");
             assert_eq!(report["candidates"]["cpu-blake3"], "built-not-admissible");
-            assert_eq!(report["challengerAdmitted"], true);
-            assert_eq!(report["winner"], crate::lexical::CHALLENGER_ID);
+            // Tuned on the coding paraphrase question, the challenger beats
+            // hash-v1 there, but admission is measured on the held-out set.
             assert!(
                 report["challengerFamilies"]["paraphrase"]["hits"]
                     .as_u64()
                     .unwrap()
                     > report["families"]["paraphrase"]["hits"].as_u64().unwrap()
             );
+            let held_out = &report["heldOut"];
+            assert!(
+                held_out["baseline"]["paraphrase"]["scored"]
+                    .as_u64()
+                    .unwrap()
+                    >= 5
+            );
+            assert_eq!(report["challengerAdmitted"], held_out["challengerAdmitted"]);
+            assert_eq!(report["challengerAdmitted"], challenger_admitted());
+            assert_eq!(report["challengerAdmitted"], false);
+            assert_eq!(report["winner"], "hash-v1");
         } else {
             assert_eq!(report["winner"], "hash-v1");
             assert_eq!(report["challengerAdmitted"], false);

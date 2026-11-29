@@ -72,7 +72,15 @@ pub async fn run_sync(
     } else {
         SyncDirection::Pull
     };
-    let result = engine_run_sync(&root, &pool, direction).await?;
+    // git runs in its own process group, out of reach of the terminal's
+    // Ctrl+C; stop it ourselves so a cancelled sync never pushes afterwards.
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    let result =
+        ax_share::until_cancelled(engine_run_sync(&root, &pool, direction), ctrl_c).await?;
     if json {
         println!(
             "{}",

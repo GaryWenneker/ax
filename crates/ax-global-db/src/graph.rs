@@ -86,30 +86,41 @@ pub async fn graph_slice(
     .execute(&mut *conn)
     .await?;
 
+    // One INSERT ... SELECT per project, in one transaction, and never more
+    // than `limit` nodes in all (with more projects than `limit`, `per`
+    // rounds up to one and later projects get none).
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     let mut nodes = Vec::new();
     for (pid, pname, ppath) in &projects {
+        let room = limit - nodes.len() as i64;
+        if room <= 0 {
+            break;
+        }
+        let take = per.min(room);
         let is_sel = Path::new(ppath)
             .canonicalize()
             .map(|p| p == selected)
             .unwrap_or(false);
-        let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(
-            "SELECT id, source_id, node_type, name, COALESCE(file_path, ''), content_hash
+        sqlx::query(
+            "INSERT INTO slice_nodes (gid, project_id, source_id)
+             SELECT 'g' || id, project_id, source_id
              FROM global_nodes WHERE project_id = ? ORDER BY id LIMIT ?",
         )
         .bind(pid)
-        .bind(per)
-        .fetch_all(&mut *conn)
+        .bind(take)
+        .execute(&mut *tx)
         .await?;
-        for (gid, source_id, kind, name, file_path, hash) in rows {
-            let id = format!("g{gid}");
-            sqlx::query("INSERT INTO slice_nodes (gid, project_id, source_id) VALUES (?, ?, ?)")
-                .bind(&id)
-                .bind(pid)
-                .bind(&source_id)
-                .execute(&mut *conn)
-                .await?;
+        let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(
+            "SELECT id, node_type, name, COALESCE(file_path, ''), content_hash
+             FROM global_nodes WHERE project_id = ? ORDER BY id LIMIT ?",
+        )
+        .bind(pid)
+        .bind(take)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (gid, kind, name, file_path, hash) in rows {
             nodes.push(GlobalGraphNode {
-                id,
+                id: format!("g{gid}"),
                 name,
                 kind,
                 file_path,
@@ -121,6 +132,7 @@ pub async fn graph_slice(
             });
         }
     }
+    tx.commit().await?;
 
     let erows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT a.gid, b.gid, e.edge_type

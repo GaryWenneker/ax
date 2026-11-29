@@ -23,7 +23,22 @@ fn cleanup(path: &std::path::Path) {
     let _ = std::fs::remove_file(path.with_extension("db-shm"));
 }
 
+/// Undo what v23 adds (the agent economics tables) and its version row, so
+/// the reopen below must run the v23 migration itself.
 async fn rewind_to_v22(db: &Database) {
+    for table in [
+        "agent_sessions",
+        "agent_turns",
+        "agent_tool_calls",
+        "agent_model_calls",
+        "agent_optimizations",
+        "agent_context_cache",
+    ] {
+        sqlx::query(&format!("DROP TABLE {table}"))
+            .execute(db.pool())
+            .await
+            .expect("drop agent table");
+    }
     sqlx::query("DELETE FROM schema_versions WHERE version >= 23")
         .execute(db.pool())
         .await
@@ -43,7 +58,6 @@ async fn v22_database_gains_agent_economics_tables() {
         let db = Database::open(&path).await.expect("reopen and migrate");
         let version = get_current_version(db.pool()).await.expect("version");
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(CURRENT_SCHEMA_VERSION, 46);
         sqlx::query(
             "INSERT INTO agent_sessions (id, project_id, created_at, updated_at, cache_namespace)
              VALUES ('s', 'p', 1, 1, 'p:s')",

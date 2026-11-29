@@ -30,7 +30,7 @@ use crate::providers::PullResult;
 /// lets us detect this case explicitly and fail with a clear diagnostic
 /// instead.
 fn api_client() -> Result<Client, String> {
-    Client::builder()
+    super::http_client_with(super::HTTP_CONNECT_TIMEOUT, super::HTTP_TOTAL_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())
