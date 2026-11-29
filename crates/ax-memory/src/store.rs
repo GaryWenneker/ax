@@ -1499,6 +1499,34 @@ pub struct MemoryListFilter {
     pub session: Option<String>,
     /// Only enabled (`true`) or only disabled (`false`) memories.
     pub enabled: Option<bool>,
+    /// Kept memories, automatic records, or both.
+    pub scope: MemoryScope,
+}
+
+/// Which memories a list covers. "Automatic" kinds are
+/// [`RECALL_ONLY_KINDS`](crate::types::RECALL_ONLY_KINDS): records ax writes by
+/// itself. Every other kind was kept on purpose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MemoryScope {
+    /// Every memory.
+    #[default]
+    All,
+    /// Only kinds that are not automatic.
+    Kept,
+    /// Only automatic kinds.
+    Automatic,
+}
+
+impl MemoryScope {
+    /// The scope named `kept`, `automatic` or `all`; `None` for anything else.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "all" => Some(Self::All),
+            "kept" => Some(Self::Kept),
+            "automatic" => Some(Self::Automatic),
+            _ => None,
+        }
+    }
 }
 
 /// `LIKE … ESCAPE '\'` pattern for a lower-cased substring.
@@ -1511,18 +1539,25 @@ fn contains_pattern(text: &str) -> String {
     format!("%{escaped}%")
 }
 
-/// Memories matching `filter`, newest first, with the number of matches.
-pub async fn list_filtered(
-    pool: &SqlitePool,
-    filter: &MemoryListFilter,
-    limit: usize,
-    offset: usize,
-) -> Result<(Vec<MemoryRow>, i64), AxError> {
+/// The `WHERE` clause of `filter` and the values it binds, in order. `kind`
+/// is left out when `with_kind` is false. Every clause is a fixed string with
+/// `?` placeholders.
+fn list_condition(filter: &MemoryListFilter, with_kind: bool) -> (String, Vec<String>) {
     let mut clauses: Vec<&str> = Vec::new();
     let mut binds: Vec<String> = Vec::new();
-    if let Some(kind) = filter.kind.as_deref() {
+    if let Some(kind) = filter.kind.as_deref().filter(|_| with_kind) {
         clauses.push("kind = ?");
         binds.push(kind.to_string());
+    }
+    match filter.scope {
+        MemoryScope::All => {}
+        MemoryScope::Kept => clauses.push(concat!(
+            "kind NOT IN ",
+            crate::types::recall_only_kinds_sql!()
+        )),
+        MemoryScope::Automatic => {
+            clauses.push(concat!("kind IN ", crate::types::recall_only_kinds_sql!()))
+        }
     }
     if let Some(session) = filter.session.as_deref() {
         clauses.push("session_id = ?");
@@ -1546,8 +1581,34 @@ pub async fn list_filtered(
     } else {
         format!(" WHERE {}", clauses.join(" AND "))
     };
+    (condition, binds)
+}
+
+/// How many memories of each kind match `filter`, sorted by kind. The `kind`
+/// of the filter is ignored, so the counts still name the other kinds while one
+/// is selected. A kind without matches is absent.
+pub async fn kind_counts(
+    pool: &SqlitePool,
+    filter: &MemoryListFilter,
+) -> Result<Vec<(String, i64)>, AxError> {
+    let (condition, binds) = list_condition(filter, false);
+    let sql = format!("SELECT kind, COUNT(*) FROM memories{condition} GROUP BY kind ORDER BY kind");
+    let mut query = sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(sql));
+    for value in &binds {
+        query = query.bind(value);
+    }
+    query.fetch_all(pool).await.map_err(|e| db_err(pool, e))
+}
+
+/// Memories matching `filter`, newest first, with the number of matches.
+pub async fn list_filtered(
+    pool: &SqlitePool,
+    filter: &MemoryListFilter,
+    limit: usize,
+    offset: usize,
+) -> Result<(Vec<MemoryRow>, i64), AxError> {
+    let (condition, binds) = list_condition(filter, true);
     let count_sql = format!("SELECT COUNT(*) FROM memories{condition}");
-    // Every clause is a fixed string with `?` placeholders; values are bound below.
     let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
     for value in &binds {
         count = count.bind(value);

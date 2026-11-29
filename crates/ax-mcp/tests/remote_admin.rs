@@ -52,6 +52,10 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_plugins",
     "ax_vault_folders",
     "ax_server",
+    "ax_policy_review",
+    "ax_policy_pack",
+    "ax_policy_share",
+    "ax_login",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -2039,10 +2043,15 @@ async fn access_is_managed_with_the_admin_grant_or_a_client_token_with_admin_sco
         json!({"action":"members.add","display_name":"Boss","roles":["owner"]}),
     )
     .await;
-    assert_eq!(body["result"]["isError"], json!(true), "{body}");
-    assert_eq!(
-        text(&body),
-        "Only an owner can assign ownership or change an owner"
+    // The admin grant has an owner's rights (owner's rule of 2026-11-29).
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert!(
+        structured(&body)["members"]
+            .as_array()
+            .is_some_and(|all| all
+                .iter()
+                .any(|m| m["display_name"] == json!("Boss") && m["role"] == json!("owner"))),
+        "{body}"
     );
 
     // The member id must be a subject of the project for its tokens to connect.
@@ -2228,6 +2237,7 @@ async fn access_is_managed_with_the_admin_grant_or_a_client_token_with_admin_sco
     assert_eq!(
         events,
         [
+            "member.created",
             "client.created",
             "client.token_issued",
             "client.created",
@@ -4156,4 +4166,934 @@ async fn the_server_is_stopped_by_the_admin_grant_and_only_when_confirmed() {
     .await;
     assert_eq!(body["result"]["isError"], json!(true), "{body}");
     assert_eq!(text(&body), "This server cannot be stopped from here");
+}
+
+fn stage_rule(root: &std::path::Path, id: &str, body: &str) -> String {
+    let raw =
+        format!("---\nid: {id}\nlevel: INFO\nalwaysApply: true\nstatus: pending\n---\n{body}\n");
+    let dir = ax_policy::ensure_pending_dirs(root).unwrap().join("rules");
+    std::fs::write(dir.join(format!("{id}.mdc")), &raw).unwrap();
+    raw
+}
+
+// Slice I: received rules wait in a queue; the admin grant sees both versions and decides.
+#[tokio::test]
+async fn received_rules_are_reviewed_by_the_admin_grant_on_the_text_that_was_shown() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    stage_rule(&root, "launch-rule", "Say tangerine before every launch.");
+
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_policy_review".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"approve","id":"launch-rule","expected_incoming":"x"}),
+        ] {
+            let (status, _) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_policy_review",
+                arguments,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+    }
+
+    // Its own identity, so this test's audit rows stand apart.
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let session = open(&app, "alpha", &admin).await;
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        let admin = admin.clone();
+        async move {
+            call(
+                &app,
+                "alpha",
+                &admin,
+                &session,
+                "ax_policy_review",
+                arguments,
+            )
+            .await
+            .1
+        }
+    };
+    let here = dir.path().to_str().unwrap().to_owned();
+    let items = |body: &Value| body["result"]["structuredContent"]["items"].clone();
+
+    // The queue: what waits and what approving would do, without the texts or a path.
+    let body = ask(json!({})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let list = items(&body);
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(
+        (
+            list[0]["kind"].clone(),
+            list[0]["id"].clone(),
+            list[0]["effect"].clone()
+        ),
+        (json!("rule"), json!("launch-rule"), json!("new")),
+        "{body}"
+    );
+    assert!(list[0]["origin"].is_string());
+    for hidden in ["path", "incomingContent", "currentContent"] {
+        assert!(
+            list[0].get(hidden).is_none(),
+            "{hidden} in the queue: {body}"
+        );
+    }
+    assert!(!body.to_string().contains(&here), "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["invalid"],
+        json!([]),
+        "{body}"
+    );
+
+    // A staged file that is not a valid rule is not hidden: it is listed as unreadable.
+    let broken = ax_policy::ensure_pending_dirs(&root)
+        .unwrap()
+        .join("rules/broken-rule.mdc");
+    std::fs::write(&broken, "---\nid: broken-rule\nlevel: NOPE\n---\nBody.\n").unwrap();
+    let body = ask(json!({})).await;
+    let invalid = body["result"]["structuredContent"]["invalid"].clone();
+    assert_eq!(invalid.as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(
+        (invalid[0]["kind"].clone(), invalid[0]["id"].clone()),
+        (json!("rule"), json!("broken-rule")),
+        "{body}"
+    );
+    assert!(
+        invalid[0]["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "{body}"
+    );
+    assert!(
+        invalid[0].get("path").is_none() && !body.to_string().contains(&here),
+        "{body}"
+    );
+    assert_eq!(
+        items(&body).as_array().map(Vec::len),
+        Some(1),
+        "the valid item is still listed"
+    );
+    std::fs::remove_file(&broken).unwrap();
+
+    // One item: the received text, and nothing active yet.
+    let body = ask(json!({"action":"show","id":"launch-rule"})).await;
+    let shown = body["result"]["structuredContent"].clone();
+    let incoming = shown["incomingContent"].as_str().unwrap().to_owned();
+    assert!(
+        incoming.contains("Say tangerine before every launch."),
+        "{body}"
+    );
+    assert_eq!(shown["currentContent"], Value::Null);
+    assert!(
+        shown.get("path").is_none() && !body.to_string().contains(&here),
+        "{body}"
+    );
+
+    // Nobody decides on a text they did not see.
+    for (arguments, message) in [
+        (
+            json!({"action":"approve","id":"launch-rule"}),
+            "expected_incoming is required",
+        ),
+        (
+            json!({"action":"reject","id":"launch-rule"}),
+            "expected_incoming is required",
+        ),
+        (
+            json!({"action":"approve","id":"launch-rule","expected_incoming":7}),
+            "expected_incoming is required",
+        ),
+        (
+            json!({"action":"approve","id":"launch-rule","expected_incoming":"another text"}),
+            "Policy changed since inspection",
+        ),
+        (
+            json!({"action":"reject","id":"launch-rule","expected_incoming":"another text"}),
+            "Policy changed since inspection",
+        ),
+        (
+            json!({"action":"approve","id":"launch-rule","kind":"skill","expected_incoming":incoming}),
+            "no longer pending",
+        ),
+        (
+            json!({"action":"approve","id":"nobody","expected_incoming":incoming}),
+            "no longer pending",
+        ),
+        (json!({"action":"show","id":"nobody"}), "no longer pending"),
+        (json!({"action":"show"}), "id is required"),
+        (
+            json!({"action":"approve","id":"../x","expected_incoming":incoming}),
+            "no longer pending",
+        ),
+        (
+            json!({"action":"merge","id":"launch-rule"}),
+            "unknown action",
+        ),
+        (
+            json!({"action":"approve","id":"launch-rule","expected_incoming":incoming,"force":true}),
+            "unknown argument",
+        ),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
+    }
+    // The staged text changes after it was shown: the old approval is refused.
+    stage_rule(&root, "launch-rule", "Say walnut before every launch.");
+    let body =
+        ask(json!({"action":"approve","id":"launch-rule","expected_incoming":incoming})).await;
+    assert!(
+        text(&body).contains("Policy changed since inspection"),
+        "{body}"
+    );
+    assert_eq!(
+        items(&ask(json!({})).await)[0]["effect"],
+        json!("new"),
+        "nothing became active"
+    );
+
+    // Approved on the text that is there now: active, and gone from the queue.
+    let body = ask(json!({"action":"show","id":"launch-rule"})).await;
+    let incoming = body["result"]["structuredContent"]["incomingContent"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body =
+        ask(json!({"action":"approve","id":"launch-rule","expected_incoming":incoming})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["decision"],
+        json!({"ok":true,"kind":"rule","id":"launch-rule","action":"approve"}),
+        "{body}"
+    );
+    assert_eq!(items(&body), json!([]), "{body}");
+    // The same text received again is a duplicate of what is active now.
+    stage_rule(&root, "launch-rule", "Say walnut before every launch.");
+    assert_eq!(
+        items(&ask(json!({})).await)[0]["effect"],
+        json!("duplicate")
+    );
+
+    // Another version is a replacement; approving it needs the active text as it was shown.
+    stage_rule(&root, "launch-rule", "Say cedar before every launch.");
+    let body = ask(json!({"action":"show","id":"launch-rule","kind":"rule"})).await;
+    let shown = body["result"]["structuredContent"].clone();
+    assert_eq!(shown["effect"], json!("replacement"), "{body}");
+    assert_eq!(shown["changedFields"], json!(["body"]));
+    let incoming = shown["incomingContent"].as_str().unwrap().to_owned();
+    let current = shown["currentContent"].as_str().unwrap().to_owned();
+    assert!(
+        current.contains("walnut") && incoming.contains("cedar"),
+        "{body}"
+    );
+    for wrong in [
+        json!({"action":"approve","id":"launch-rule","expected_incoming":incoming}),
+        json!({"action":"approve","id":"launch-rule","expected_incoming":incoming,"expected_current":"something else"}),
+    ] {
+        let body = ask(wrong).await;
+        assert!(
+            text(&body).contains("Policy changed since inspection"),
+            "{body}"
+        );
+    }
+    // Rejected: the received version goes, the active one stays.
+    let body =
+        ask(json!({"action":"reject","id":"launch-rule","expected_incoming":incoming})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["decision"]["action"],
+        json!("reject"),
+        "{body}"
+    );
+    assert_eq!(items(&body), json!([]));
+    stage_rule(&root, "launch-rule", "Say walnut before every launch.");
+    assert_eq!(
+        items(&ask(json!({})).await)[0]["effect"],
+        json!("duplicate"),
+        "walnut is still the active version"
+    );
+    // And a replacement approved with both texts as shown becomes the active one.
+    stage_rule(&root, "launch-rule", "Say cedar before every launch.");
+    let shown = ask(json!({"action":"show","id":"launch-rule"})).await["result"]
+        ["structuredContent"]
+        .clone();
+    let body = ask(json!({"action":"approve","id":"launch-rule","expected_incoming":shown["incomingContent"],"expected_current":shown["currentContent"]})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    stage_rule(&root, "launch-rule", "Say cedar before every launch.");
+    assert_eq!(
+        items(&ask(json!({})).await)[0]["effect"],
+        json!("duplicate")
+    );
+
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &admin,
+        &session,
+        "ax_policy_review",
+        json!({"projectPath":"/tmp"}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+
+    // The audit trail: each decision with its effect, never the text.
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT event_type, subject_id, details FROM security_audit_log WHERE subject_type = 'policy_review' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let decisions: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| r.0 != "policy.review_denied")
+        .map(|r| (r.0.as_str(), r.1.as_str()))
+        .collect();
+    assert_eq!(
+        decisions,
+        [
+            ("policy.review_approved", "launch-rule"),
+            ("policy.review_rejected", "launch-rule"),
+            ("policy.review_approved", "launch-rule")
+        ],
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.0 == "policy.review_approved" && r.2.contains("\"effect\":\"new\"")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.0 == "policy.review_approved" && r.2.contains("\"effect\":\"replacement\"")),
+        "{rows:?}"
+    );
+    for (_, _, details) in &rows {
+        assert!(details.contains("\"via\":\"remote-mcp\""), "{details}");
+        for word in ["tangerine", "walnut", "cedar"] {
+            assert!(!details.contains(word), "{details}");
+        }
+    }
+    assert!(
+        rows.iter()
+            .filter(|r| r.0 == "policy.review_denied")
+            .count()
+            >= 4,
+        "{rows:?}"
+    );
+}
+
+// Slice J: the admin grant exports and imports the policy pack, and builds,
+// previews and restores a zip package of chosen rules.
+#[tokio::test]
+async fn the_policy_pack_and_zip_packages_are_handled_by_the_admin_grant() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    let here = dir.path().to_str().unwrap().to_owned();
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_policy_pack".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [json!({}), json!({"action":"import","force":true})] {
+            let (status, _) =
+                call(&app, "alpha", secret, &session, "ax_policy_pack", arguments).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+    }
+
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let rule = |body: &str| {
+        json!({"action":"save","kind":"rule","item":{
+            "frontmatter": {"id": "pack-rule", "level": "INFO", "triggers": ["packword"], "scope": "project", "tags": ["shared"]},
+            "body": body,
+        }})
+    };
+    let (_, saved) = manage(&app, &session, rule("# Pack rule\n\nFirst version.")).await;
+    assert!(!is_error(&saved), "{saved}");
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let pack_session = open(&app, "alpha", &admin).await;
+    let mut answers = Vec::new();
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = pack_session.clone();
+        let admin = admin.clone();
+        async move {
+            call(&app, "alpha", &admin, &session, "ax_policy_pack", arguments)
+                .await
+                .1
+        }
+    };
+
+    // The pack: status, export, import.
+    let body = ask(json!({})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let status = body["result"]["structuredContent"].clone();
+    assert!(
+        status["packPath"]
+            .as_str()
+            .is_some_and(|p| !p.starts_with('/') && !p.contains(&here)),
+        "{body}"
+    );
+    assert_eq!(status["rulesInPack"], json!(0), "{body}");
+    answers.push(body.to_string());
+    let body = ask(json!({"action":"export"})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert!(
+        body["result"]["structuredContent"]["rulesExported"]
+            .as_u64()
+            .is_some(),
+        "{body}"
+    );
+    answers.push(body.to_string());
+    let after = ask(json!({})).await;
+    assert_eq!(
+        after["result"]["structuredContent"]["hasManifest"],
+        json!(true),
+        "{after}"
+    );
+    let body = ask(json!({"action":"import"})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert!(
+        body["result"]["structuredContent"]["conflicts"]
+            .as_u64()
+            .is_some(),
+        "{body}"
+    );
+    answers.push(body.to_string());
+    let body = ask(json!({"action":"import","force":"yes"})).await;
+    assert_eq!(text(&body), "force must be true or false");
+
+    // A zip package of one rule.
+    for (arguments, message) in [
+        (
+            json!({"action":"package_create","rule_ids":["pack-rule"]}),
+            "name is required",
+        ),
+        (json!({"action":"package_create","name":"Team pack"}), ""),
+        (
+            json!({"action":"package_create","name":"Team pack","rule_ids":"pack-rule"}),
+            "rule_ids must be a list of text",
+        ),
+        (
+            json!({"action":"package_preview"}),
+            "zip_base64 is required",
+        ),
+        (
+            json!({"action":"package_preview","zip_base64":"@@@"}),
+            "zip_base64 is not valid base64",
+        ),
+        (
+            json!({"action":"package_preview","zip_base64":"aGVsbG8="}),
+            "",
+        ),
+        (
+            json!({"action":"package_restore","zip_base64":"aGVsbG8=","decisions":["x"]}),
+            "decisions must be an object",
+        ),
+        (json!({"action":"anything"}), "unknown action"),
+        (
+            json!({"action":"export","out":"/tmp/elsewhere"}),
+            "unknown argument",
+        ),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
+        answers.push(body.to_string());
+    }
+    let body = ask(json!({"action":"package_create","name":"Team pack","description":"For the team","rule_ids":["pack-rule"]})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let created = body["result"]["structuredContent"].clone();
+    let zip = created["zip_base64"].as_str().unwrap().to_owned();
+    assert!(
+        created["filename"].as_str().unwrap().ends_with(".zip"),
+        "{body}"
+    );
+    assert!(created["bytes"].as_u64().is_some_and(|n| n > 0));
+
+    // The same content is identical; after a local change it differs, and the diff shows it.
+    let body = ask(json!({"action":"package_preview","zip_base64":zip})).await;
+    let items = body["result"]["structuredContent"]["items"].clone();
+    assert_eq!(
+        (
+            items[0]["kind"].clone(),
+            items[0]["id"].clone(),
+            items[0]["compare"].clone()
+        ),
+        (json!("rule"), json!("pack-rule"), json!("identical")),
+        "{body}"
+    );
+    answers.push(body.to_string());
+    let (_, saved) = manage(&app, &session, rule("# Pack rule\n\nSecond version.")).await;
+    assert!(!is_error(&saved), "{saved}");
+    let body = ask(json!({"action":"package_preview","zip_base64":zip})).await;
+    assert_ne!(
+        body["result"]["structuredContent"]["items"][0]["compare"],
+        json!("identical"),
+        "{body}"
+    );
+    let body =
+        ask(json!({"action":"package_diff","zip_base64":zip,"kind":"rule","id":"pack-rule"})).await;
+    let unified = body["result"]["structuredContent"]["unified"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
+    assert!(
+        unified.contains("First version.") && unified.contains("Second version."),
+        "{body}"
+    );
+    answers.push(body.to_string());
+    let body =
+        ask(json!({"action":"package_diff","zip_base64":zip,"kind":"other","id":"pack-rule"}))
+            .await;
+    assert_eq!(text(&body), "kind must be rule or skill");
+
+    // Skip leaves the local version; overwrite brings the packaged one back.
+    let file = root.join(".agents/rules/pack-rule.mdc");
+    let body = ask(
+        json!({"action":"package_restore","zip_base64":zip,"decisions":{"rule:pack-rule":"skip"}}),
+    )
+    .await;
+    assert_eq!(
+        body["result"]["structuredContent"]["written"],
+        json!([]),
+        "{body}"
+    );
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("Second version."));
+    let body = ask(json!({"action":"package_restore","zip_base64":zip,"decisions":{"rule:pack-rule":"overwrite"}})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["written"],
+        json!(["rule:pack-rule"]),
+        "{body}"
+    );
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("First version."));
+    answers.push(body.to_string());
+    let body = ask(json!({"action":"package_preview","zip_base64":zip})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["items"][0]["compare"],
+        json!("identical"),
+        "{body}"
+    );
+
+    for answer in &answers {
+        assert!(!answer.contains(&here), "{answer}");
+    }
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT event_type, details FROM security_audit_log WHERE subject_type = 'policy_pack' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let mine: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.0 != "policy_pack.denied")
+        .map(|r| r.0.as_str())
+        .collect();
+    assert_eq!(
+        mine,
+        [
+            "policy_pack.exported",
+            "policy_pack.imported",
+            "policy_package.created",
+            "policy_package.restored",
+            "policy_package.restored"
+        ],
+        "{rows:?}"
+    );
+    for (_, details) in &rows {
+        assert!(
+            details.contains("\"via\":\"remote-mcp\"") && !details.contains(&here),
+            "{details}"
+        );
+        assert!(
+            !details.contains("First version") && !details.contains("Second version"),
+            "{details}"
+        );
+    }
+    assert!(rows.iter().filter(|r| r.0 == "policy_pack.denied").count() >= 4);
+}
+
+// Slice K: the admin grant reads and saves the share settings and starts a sync.
+// The Microsoft actions are not called here: they act on this computer's own
+// account store and on Microsoft's servers.
+#[tokio::test]
+async fn policy_sharing_is_set_up_by_the_admin_grant_and_never_returns_a_token() {
+    let (dir, app) = fixture().await;
+    let here = dir.path().to_str().unwrap().to_owned();
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_policy_share".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [json!({}), json!({"action":"ms_sign_out"})] {
+            let (status, _) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_policy_share",
+                arguments,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+    }
+
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let session = open(&app, "alpha", &admin).await;
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        let admin = admin.clone();
+        async move {
+            call(
+                &app,
+                "alpha",
+                &admin,
+                &session,
+                "ax_policy_share",
+                arguments,
+            )
+            .await
+            .1
+        }
+    };
+
+    let body = ask(json!({})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let got = body["result"]["structuredContent"].clone();
+    assert!(got["config"]["provider"].is_string(), "{body}");
+    assert!(
+        got["config"]["github"].get("token").is_none(),
+        "a token is never returned: {body}"
+    );
+    assert!(
+        got["sync"].is_object() && got["microsoft"].is_object(),
+        "{body}"
+    );
+    assert!(!body.to_string().contains(&here), "{body}");
+
+    for (arguments, message) in [
+        (json!({"action":"set_config"}), "config is required"),
+        (
+            json!({"action":"set_config","config":"x"}),
+            "config is required",
+        ),
+        (
+            json!({"action":"set_config","config":{"provider":"carrier-pigeon"}}),
+            "not a valid share configuration",
+        ),
+        (
+            json!({"action":"sync","direction":"sideways"}),
+            "direction must be pull, push or both",
+        ),
+        (json!({"action":"ms_set_client"}), "client_id is required"),
+        (
+            json!({"action":"ms_set_client","client_id":"  "}),
+            "client_id is required",
+        ),
+        (json!({"action":"anything"}), "unknown action"),
+        (
+            json!({"action":"sync","remote":"https://elsewhere.example"}),
+            "unknown argument",
+        ),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
+    }
+
+    // Saved settings are read back, in the project.
+    let mut config = got["config"].clone();
+    config["provider"] = json!("github");
+    config["autoSyncMinutes"] = json!(45);
+    config["github"]["repoUrl"] = json!(dir.path().join("no-such-repo.git"));
+    let body = ask(json!({"action":"set_config","config":config})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let saved = body["result"]["structuredContent"]["config"].clone();
+    assert_eq!(
+        (saved["provider"].clone(), saved["autoSyncMinutes"].clone()),
+        (json!("github"), json!(45)),
+        "{body}"
+    );
+    assert!(saved["github"].get("token").is_none(), "{body}");
+    assert_eq!(
+        ask(json!({})).await["result"]["structuredContent"]["config"]["autoSyncMinutes"],
+        json!(45)
+    );
+
+    // A sync against a repository that is not there fails as an answer.
+    let body = ask(json!({"action":"sync","direction":"pull"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT event_type, details FROM security_audit_log WHERE subject_type = 'policy_share' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.0 == "policy_share.config_changed")
+            .count(),
+        1,
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.0 == "policy_share.config_changed" && r.1.contains("\"tokenGiven\":false")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.iter().filter(|r| r.0 == "policy_share.synced").count(),
+        0,
+        "a failed sync is not recorded as one"
+    );
+    assert!(
+        rows.iter().filter(|r| r.0 == "policy_share.denied").count() >= 4,
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.0 == "policy_share.denied" && r.1.contains("\"action\":\"ms_sign_out\"")),
+        "{rows:?}"
+    );
+}
+
+// Slice M: the admin grant sees who is signed in to the Command Center and
+// ends sessions and passkeys, but never the last way an owner can sign in.
+#[tokio::test]
+async fn command_center_sign_ins_are_listed_and_revoked_by_the_admin_grant() {
+    let (_dir, app) = fixture().await;
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    for (id, name, role) in [
+        ("login-owner", "Olive Owner", "owner"),
+        ("login-ann", "Ann Member", "member"),
+    ] {
+        sqlx::query(
+            "INSERT INTO team_members (id, display_name, role, status) VALUES (?, ?, ?, 'active')",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(role)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (id, member, expires) in [
+        ("sess-ann-1", "login-ann", 3600),
+        ("sess-ann-2", "login-ann", 3600),
+        ("sess-owner", "login-owner", 3600),
+        ("sess-old", "login-ann", -10),
+    ] {
+        sqlx::query("INSERT INTO web_sessions (id, token_hash, member_id, expires_at) VALUES (?, ?, ?, unixepoch() + ?)")
+            .bind(id).bind(format!("hash-{id}")).bind(member).bind(expires).execute(&pool).await.unwrap();
+    }
+    for (id, member, label) in [
+        ("pk-owner-only", "login-owner", "Olive's laptop"),
+        ("pk-ann-1", "login-ann", "Ann's phone"),
+    ] {
+        sqlx::query("INSERT INTO web_passkeys (id, member_id, credential_id, credential_json, label) VALUES (?, ?, ?, '{}', ?)")
+            .bind(id).bind(member).bind(format!("cred-{id}")).bind(label).execute(&pool).await.unwrap();
+    }
+
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_login".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        let (status, _) = call(
+            &app,
+            "alpha",
+            secret,
+            &session,
+            "ax_login",
+            json!({"action":"revoke_session","id":"sess-ann-1"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let session = open(&app, "alpha", &admin).await;
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        let admin = admin.clone();
+        async move {
+            call(&app, "alpha", &admin, &session, "ax_login", arguments)
+                .await
+                .1
+        }
+    };
+    let ids = |body: &Value, list: &str| -> Vec<String> {
+        let mut ids: Vec<String> = body["result"]["structuredContent"][list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .filter(|id| id.starts_with("sess-") || id.starts_with("pk-"))
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    // Active sessions only, with the member's name; never a token or a token hash.
+    let body = ask(json!({})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        ids(&body, "sessions"),
+        ["sess-ann-1", "sess-ann-2", "sess-owner"],
+        "{body}"
+    );
+    assert_eq!(ids(&body, "passkeys"), ["pk-ann-1", "pk-owner-only"]);
+    let ann = body["result"]["structuredContent"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "sess-ann-1")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (ann["member_id"].clone(), ann["member"].clone()),
+        (json!("login-ann"), json!("Ann Member"))
+    );
+    assert!(
+        !body.to_string().contains("hash-sess") && !body.to_string().contains("cred-pk"),
+        "{body}"
+    );
+
+    for (arguments, message) in [
+        (json!({"action":"revoke_session"}), "id is required"),
+        (
+            json!({"action":"revoke_session","id":"nobody"}),
+            "No such active session",
+        ),
+        (
+            json!({"action":"revoke_session","id":"sess-old"}),
+            "No such active session",
+        ),
+        (
+            json!({"action":"revoke_member_sessions"}),
+            "member_id is required",
+        ),
+        (
+            json!({"action":"revoke_member_sessions","member_id":"nobody"}),
+            "no active session",
+        ),
+        (
+            json!({"action":"revoke_passkey","id":"nobody"}),
+            "No such passkey",
+        ),
+        (json!({"action":"add_passkey","id":"x"}), "unknown action"),
+        (
+            json!({"action":"revoke_session","id":"sess-ann-1","all":true}),
+            "unknown argument",
+        ),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
+    }
+
+    // One session ends; the others stay.
+    let body = ask(json!({"action":"revoke_session","id":"sess-ann-1"})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(ids(&body, "sessions"), ["sess-ann-2", "sess-owner"]);
+    // Every session of one member ends; another member's does not.
+    sqlx::query("INSERT INTO web_sessions (id, token_hash, member_id, expires_at) VALUES ('sess-ann-3', 'hash-3', 'login-ann', unixepoch() + 3600)").execute(&pool).await.unwrap();
+    let body = ask(json!({"action":"revoke_member_sessions","member_id":"login-ann"})).await;
+    assert_eq!(ids(&body, "sessions"), ["sess-owner"], "{body}");
+
+    // A member's passkey goes; the only passkey of an active owner without a password stays.
+    let body = ask(json!({"action":"revoke_passkey","id":"pk-ann-1"})).await;
+    assert_eq!(ids(&body, "passkeys"), ["pk-owner-only"], "{body}");
+    let body = ask(json!({"action":"revoke_passkey","id":"pk-owner-only"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(
+        text(&body).contains("last way this owner can sign in"),
+        "{}",
+        text(&body)
+    );
+    assert_eq!(ids(&ask(json!({})).await, "passkeys"), ["pk-owner-only"]);
+    // With a second passkey the first can go.
+    sqlx::query("INSERT INTO web_passkeys (id, member_id, credential_id, credential_json, label) VALUES ('pk-owner-2', 'login-owner', 'cred-2', '{}', 'Key')").execute(&pool).await.unwrap();
+    let body = ask(json!({"action":"revoke_passkey","id":"pk-owner-only"})).await;
+    assert_eq!(ids(&body, "passkeys"), ["pk-owner-2"], "{body}");
+
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT event_type, subject_id, details FROM security_audit_log WHERE event_type LIKE 'web_auth.%' AND details LIKE '%remote-mcp%' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let mine: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| r.0 != "web_auth.remote_denied")
+        .map(|r| (r.0.as_str(), r.1.as_str()))
+        .collect();
+    assert_eq!(
+        mine,
+        [
+            ("web_auth.session_revoked", "sess-ann-1"),
+            ("web_auth.sessions_revoked", "login-ann"),
+            ("web_auth.passkey_revoked", "pk-ann-1"),
+            ("web_auth.passkey_revoked", "pk-owner-only")
+        ],
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .filter(|r| r.0 == "web_auth.remote_denied")
+            .count()
+            >= 2,
+        "{rows:?}"
+    );
 }

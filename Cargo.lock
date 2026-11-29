@@ -863,6 +863,7 @@ dependencies = [
  "ax-remote",
  "ax-remote-client",
  "ax-replication-setup",
+ "ax-share",
  "ax-ship",
  "ax-skill-catalog",
  "ax-sync",

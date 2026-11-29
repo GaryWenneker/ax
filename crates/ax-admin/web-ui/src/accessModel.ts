@@ -13,7 +13,8 @@ export interface RoleDef {
 
 export interface AccessInfo {
   can: { team: boolean; clients: boolean; nodes: boolean };
-  caller: { label: string; memberId: string | null; clientId: string | null; role: RoleId | null };
+  /** `owner`: an owner, or a connection with the admin grant, which has an owner's rights. */
+  caller: { label: string; memberId: string | null; clientId: string | null; role: RoleId | null; owner: boolean };
   roles: RoleDef[];
   scopes: string[];
   clientTypes: { id: string; label: string }[];
@@ -82,6 +83,8 @@ export function parseInfo(raw: unknown): AccessInfo | null {
       memberId: textOrNull(raw.caller.memberId),
       clientId: textOrNull(raw.caller.clientId),
       role: textOrNull(raw.caller.role),
+      // An older server sends no `owner`; then only the owner role counts.
+      owner: raw.caller.owner === true || raw.caller.role === 'owner',
     },
     roles: rows(raw.roles).filter((r) => text(r.id)).map((r) => ({ id: text(r.id), label: text(r.label) || text(r.id), description: text(r.description), scopes: texts(r.scopes) })),
     scopes: texts(raw.scopes),
@@ -156,14 +159,14 @@ export function allowedScopes(info: AccessInfo, member: Member | undefined): str
 
 const isOwner = (member: Member | undefined): boolean => member?.roles.includes('owner') === true;
 
-/** Ownership is touched by owners only: a row of an owner is locked for everyone else. */
+/** Ownership is touched by owners and by the admin grant only: a row of an owner is locked for everyone else. */
 export function mayTouch(info: AccessInfo, member: Member | undefined): boolean {
-  return !isOwner(member) || info.caller.role === 'owner';
+  return !isOwner(member) || info.caller.owner;
 }
 
 /** Whether this role's checkbox can be changed on this member's row. */
 export function mayToggleRole(info: AccessInfo, member: Member | undefined, role: RoleId): boolean {
-  return mayTouch(info, member) && (role !== 'owner' || info.caller.role === 'owner');
+  return mayTouch(info, member) && (role !== 'owner' || info.caller.owner);
 }
 
 export const isSelf = (info: AccessInfo, member: Member): boolean => info.caller.memberId === member.id;

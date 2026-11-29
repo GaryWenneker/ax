@@ -188,11 +188,12 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         json!({ "name": "ax_status", "description": "Index stats and staleness", "inputSchema": { "type": "object", "properties": {} } }),
         json!({
             "name": "ax_budget",
-            "description": "Local budget decision (allow, warn, or deny) with the stored settings and month-to-date spend. Does not block a provider API call. deny is advice for an integration that asked. action=set stores the monthly budget in the project's ax.json.",
+            "description": "Local budget decision (allow, warn, or deny) with the stored settings and month-to-date spend. Does not block a provider API call. deny is advice for an integration that asked. action=set stores the monthly budget in the project's ax.json. action=reset restarts counting from now: earlier spend this month is no longer compared with the budget, and nothing is deleted; undo=true removes the reset.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["check", "set"], "description": "check (default) reads the decision; set changes the project's budget" },
+                    "action": { "type": "string", "enum": ["check", "set", "reset"], "description": "check (default) reads the decision; set changes the project's budget; reset restarts budget counting from now" },
+                    "undo": { "type": "boolean", "description": "reset: true removes the reset, so the whole month counts again" },
                     "monthly": { "type": "number", "description": "set: monthly budget, a positive amount in the budget currency" },
                     "currency": { "type": "string", "enum": ["USD", "EUR"], "description": "set: budget currency" },
                     "usdPerEur": { "type": "number", "description": "set: USD per 1 EUR; needed before a EUR budget is compared with spend" },
@@ -249,7 +250,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_memory_manage",
-            "description": "Browse and maintain this project's memories. list: newest first with a one-line summary (no bodies), filtered by kind, text (title, body or tags), fromSession and enabled. get: one memory with its body. update (title, body, tags, kind), set_enabled and forget change it; forget removes it for good. The change shows in the next ax_recall.",
+            "description": "Browse and maintain this project's memories. list: newest first with a one-line summary (no bodies), filtered by kind, scope, text (title, body or tags), fromSession and enabled; it also returns kinds, the number of matches per kind. get: one memory with its body. update (title, body, tags, kind), set_enabled and forget change it; forget removes it for good. The change shows in the next ax_recall.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -258,6 +259,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
                     "offset": { "type": "number", "description": "list: rows to skip" },
                     "kind": { "type": "string", "description": "list: only this kind; update: the new kind" },
+                    "scope": { "type": "string", "enum": ["kept", "automatic", "all"], "description": "list: kept = memories kept on purpose; automatic = records ax writes by itself (turn, doc, graph_diff, activity, file_change); all (default) = both" },
                     "text": { "type": "string", "description": "list: case-insensitive text in the title, body or tags" },
                     "fromSession": { "type": "string", "description": "list: only memories stored in this session" },
                     "enabled": { "type": "boolean", "description": "list: only on (true) or off (false) memories; set_enabled: the new state" },
@@ -539,17 +541,17 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_tool_economics",
-            "description": "Pi session tool and model economics recorded by the Ax adapter. Estimates only. Does not include prompts or tool output.",
+            "description": "Model use and its estimated cost. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. report: tool and model economics of one Pi session recorded by the Ax adapter. Estimates only. Does not include prompts or tool output.",
             "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" } } }
         }),
         json!({
             "name": "ax_optimization_advice",
-            "description": "Estimated avoidable context from recorded Pi tool calls. Advisory. Ax does not replace the tool.",
+            "description": "Savings advice: where a cheaper call would have done. Combines advice stored when the read guard or the agent runtime saw a file read or search the graph could answer, with the last 30 days of this project's call log (answers over 2000 tokens, tools that fail repeatedly). Each item names the tool, the alternative, one sentence of advice and the avoidable tokens. Advisory. Ax does not replace the tool.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
         json!({
             "name": "ax_cost",
-            "description": "Estimated model cost for a recorded Pi session, using the existing Ax price catalog. Unknown rates stay unknown.",
+            "description": "Estimated model cost, using the existing Ax price catalog. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. report: one recorded Pi session. Unknown rates stay unknown.",
             "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" } } }
         }),
         json!({
