@@ -249,12 +249,18 @@ ax seeds `.ax/ship.toml` on `ax init` when missing. It configures the ship quali
 |---|---|
 | `[ship]` | Target branch, and the dashboard port of `ax ship --watch` (full ax only) |
 | `[quality_gate]` | Pipeline steps and test runner |
-| `[remote]` | GitHub or Azure DevOps draft PR provider |
+| `[remote]` | GitHub or Azure DevOps draft PR provider (`provider` defaults to `azure_devops`, also when the file has no `[remote]` table) |
 | `[sonar]` | Optional local SonarQube via Podman |
 | `[reviewers]` | Map git blame emails to reviewer identities |
 | `[retention]` | Opt-in deletion of old activity events, durable transcripts and MCP verbose logs (off by default) |
 
 If `.ax/ship.toml` cannot be read or parsed (for example `web_port = "7070"` with quotes, or an unclosed string), ax logs the error with the file name and runs with default ship settings. While the file is broken, ax never writes to it: saving settings from the Command Center and the automatic update of `git_roots` are refused with that error, so your `[remote]`, `[sonar]` and other settings stay on disk. Fix or remove the file to save again.
+
+Saving settings (from the Command Center, or the automatic update of `git_roots`) edits the file in place: comments, commented-out sections such as `# [remote.github]`, and the order of your keys stay as they are. Only changed values are rewritten, keys the settings no longer have are removed (sections the settings page does not manage, such as `[retention]`, are always kept), and new keys are added after the keys already in their section (a section the file did not have yet is placed where the settings layout puts it). When ax creates the file, the entries of `[reviewers]` and `[ship.target_branches]` are written in sorted order; later saves keep the order already in the file and add new entries after the existing ones. Saving the same settings twice gives the same file. The file is replaced atomically, so a crash during a save never leaves a half-written file.
+
+A missing `[remote]` table gives provider `azure_devops`, the same as a `[remote]` table without the `provider` key. Without a `[remote.azure_devops]` section `ax ship --draft` then reports `missing [remote.azure_devops] config`, and saving settings writes `[remote]` with `provider = "azure_devops"` into the file.
+
+For the draft PR provider: the PR link that `ax ship --draft` reports is the page you open in the browser (for Azure DevOps the `.../_git/<repo>/pullrequest/<id>` page, not the REST API address). Each Azure DevOps request gives up after 30 seconds, and a refused request reports the server's reason (for example that an active pull request for the branch already exists), not only the status code.
 
 The keys of each section are listed in [Configuration (`.ax/ship.toml`)](/guides/command-center/#configuration-axshiptoml) of the Command Center guide. That guide describes the full ax, which is being phased out; the file and its quality-gate keys are the same in headless ax.
 

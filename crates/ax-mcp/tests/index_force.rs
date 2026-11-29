@@ -1,4 +1,5 @@
 //! `ax_index force=true` rebuilds the graph without emptying it first.
+mod common;
 
 use ax_extraction::orchestrator::IndexOptions;
 use ax_mcp::tools::ToolHandler;
@@ -44,6 +45,7 @@ async fn has_symbol(ax: &ax_core::Ax, name: &str) -> bool {
 #[cfg(unix)]
 #[tokio::test]
 async fn forced_rebuild_with_an_unreadable_file_keeps_the_graph() {
+    common::isolate_process();
     use std::os::unix::fs::PermissionsExt;
     let (dir, mut ax) = indexed_project().await;
     assert!(has_symbol(&ax, "kept_symbol_survives").await);
@@ -66,6 +68,7 @@ async fn forced_rebuild_with_an_unreadable_file_keeps_the_graph() {
 
 #[tokio::test]
 async fn forced_rebuild_drops_files_that_are_gone() {
+    common::isolate_process();
     let (dir, mut ax) = indexed_project().await;
     assert!(has_symbol(&ax, "deleted_file_symbol").await);
     std::fs::remove_file(dir.path().join("gone.rs")).unwrap();
@@ -117,6 +120,7 @@ async fn has_file(ax: &ax_core::Ax, path: &str) -> bool {
 
 #[tokio::test]
 async fn forced_rebuild_keeps_replicated_files() {
+    common::isolate_process();
     let (_dir, mut ax) = indexed_project().await;
     let replica = seed_replica_file(&ax).await;
     ToolHandler::call_tool(&mut ax, "ax_index", json!({"force": true}))
@@ -130,6 +134,7 @@ async fn forced_rebuild_keeps_replicated_files() {
 
 #[tokio::test]
 async fn full_index_keeps_replicated_files() {
+    common::isolate_process();
     let (_dir, mut ax) = indexed_project().await;
     let replica = seed_replica_file(&ax).await;
     ax.index_all(

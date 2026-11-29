@@ -984,6 +984,17 @@ fn remote_rule_frontmatter_allowed(frontmatter: &Value) -> bool {
     })
 }
 
+/// Whether an `ax_policy_manage` item stays in this project: no other scope
+/// and no policy root of its own.
+fn remote_policy_manage_allowed(args: &Value) -> bool {
+    let fm = &args["item"]["frontmatter"];
+    !(fm.get("scope")
+        .and_then(Value::as_str)
+        .is_some_and(|scope| scope != "project")
+        || fm.get("rootId").is_some_and(|id| !id.is_null())
+        || fm.get("root_id").is_some_and(|id| !id.is_null()))
+}
+
 /// Whether this admin call changes the project (see `ADMIN_MUTATING_TOOLS`).
 fn admin_call_mutates(name: &str, args: &Value) -> bool {
     if name == "ax_policy_manage" && args.get("action").and_then(Value::as_str) == Some("get") {
@@ -1065,123 +1076,19 @@ async fn post(
         Ok(p) => p,
         Err(_) => return error(StatusCode::TOO_MANY_REQUESTS, "Server is busy"),
     };
-    if headers
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .map(str::trim)
-        != Some("application/json")
-    {
-        return error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "Content-Type must be application/json",
-        );
+    if let Err(response) = check_transport(&headers) {
+        return *response;
     }
-    let accept = headers
-        .get("accept")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !accept.contains("application/json") || !accept.contains("text/event-stream") {
-        return error(
-            StatusCode::NOT_ACCEPTABLE,
-            "Accept must include application/json and text/event-stream",
-        );
-    }
-    let mut request: JsonRpcRequest = match serde_json::from_slice(&body) {
-        Ok(r) => r,
-        Err(_) => return rpc(None, Err(("Invalid JSON-RPC request", -32700))),
+    let mut request = match parse_request(&body) {
+        Ok(request) => request,
+        Err(response) => return *response,
     };
-    if request.jsonrpc != "2.0"
-        || request
-            .id
-            .as_ref()
-            .is_some_and(|id| !(id.is_string() || id.is_number() || id.is_null()))
-    {
-        return rpc(None, Err(("Invalid JSON-RPC request", -32600)));
-    }
     if request.method == "initialize" {
-        if request.id.is_none() {
-            return error(StatusCode::BAD_REQUEST, "initialize needs an ID");
-        }
-        let params = request.params.clone().unwrap_or(Value::Null);
-        let version = params
-            .get("protocolVersion")
-            .and_then(Value::as_str)
-            .filter(|v| VERSIONS.contains(v))
-            .unwrap_or(VERSIONS[0])
-            .to_string();
-        if !session_room(&mut *state.sessions.lock().await, &principal.id) {
-            return error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many active MCP sessions",
-            );
-        }
-        let mut engine = McpEngine::for_remote(project.root.clone());
-        let outcome = handle_request(&mut engine, "initialize", params).await;
-        let mut result = match outcome.result {
-            Ok(r) => r,
-            Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Cannot initialize MCP"),
-        };
-        result["protocolVersion"] = json!(version);
-        result["instructions"] = json!(format!("{}\nRemote project: {}. This server permits context tools and explicitly granted memory/policy writes only. Index, sync, ship, LSP and shell-running operations are unavailable remotely. Use the session returned by preflight; a new preflight without it starts a new chat.", result["instructions"].as_str().unwrap_or(""), project.id));
-        let session_id = uuid::Uuid::new_v4().to_string();
-        let mut sessions = state.sessions.lock().await;
-        if !session_room(&mut sessions, &principal.id) {
-            return error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many active MCP sessions",
-            );
-        }
-        sessions.insert(
-            session_id.clone(),
-            Session {
-                principal: principal.id,
-                project: project.id,
-                version: version.to_string(),
-                last_seen: Instant::now(),
-                engine: Arc::new(Mutex::new(SessionEngine {
-                    engine,
-                    current_chat: None,
-                })),
-            },
-        );
-        let mut response = rpc(request.id, Ok(result));
-        response.headers_mut().insert(
-            "mcp-session-id",
-            HeaderValue::from_str(&session_id).expect("UUID is a valid header"),
-        );
-        return response;
+        return initialize(&state, principal, project, request).await;
     }
-    let session_id = match headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-        Some(id) => id,
-        None => return error(StatusCode::BAD_REQUEST, "Mcp-Session-Id is required"),
-    };
-    let engine = {
-        let mut sessions = state.sessions.lock().await;
-        sessions.retain(|_, s| s.last_seen.elapsed() < SESSION_TTL);
-        let session = match sessions.get_mut(session_id) {
-            Some(s) => s,
-            None => return error(StatusCode::NOT_FOUND, "Unknown or expired MCP session"),
-        };
-        if session.principal != principal.id || session.project != project.id {
-            return error(
-                StatusCode::FORBIDDEN,
-                "Session belongs to another connection",
-            );
-        }
-        if headers
-            .get("mcp-protocol-version")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("2025-03-26")
-            != session.version
-        {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "MCP protocol version does not match the initialized session",
-            );
-        }
-        session.last_seen = Instant::now();
-        session.engine.clone()
+    let engine = match session_engine(&state, &headers, &principal, &project).await {
+        Ok(engine) => engine,
+        Err(response) => return *response,
     };
     if request.id.is_none() {
         return if request.method == "notifications/initialized" {
@@ -1275,8 +1182,15 @@ async fn post(
                     )),
                 );
             }
-            return api_keys_call(&state, request.id, &principal, client.as_ref(), caller, args)
-                .await;
+            return api_keys_call(
+                &state,
+                request.id,
+                &principal,
+                client.as_ref(),
+                caller,
+                args,
+            )
+            .await;
         }
         if name == "ax_plugins" {
             if !plugins_allowed(client.as_ref(), admin) {
@@ -1413,66 +1327,16 @@ async fn post(
                 "Remote policy writes must remain project-local",
             );
         }
-        if name == "ax_policy_manage" {
-            let fm = &args["item"]["frontmatter"];
-            if fm
-                .get("scope")
-                .and_then(Value::as_str)
-                .is_some_and(|scope| scope != "project")
-                || fm.get("rootId").is_some_and(|id| !id.is_null())
-                || fm.get("root_id").is_some_and(|id| !id.is_null())
-            {
-                return error(
-                    StatusCode::FORBIDDEN,
-                    "Remote policy writes must remain project-local",
-                );
-            }
-        }
-        if !args.is_object() {
-            return rpc(
-                request.id,
-                Err(("Tool arguments must be an object", -32602)),
+        if name == "ax_policy_manage" && !remote_policy_manage_allowed(&args) {
+            return error(
+                StatusCode::FORBIDDEN,
+                "Remote policy writes must remain project-local",
             );
         }
-        if args.get("projectPath").is_some()
-            || args.get("project_path").is_some()
-            || args.get("__axSession").is_some()
-        {
-            return rpc(
-                request.id,
-                Err((
-                    "Project and policy session are selected by the authenticated connection",
-                    -32602,
-                )),
-            );
-        }
-        // Validate every public identity before normalization. Invalid IDs must not
-        // silently turn into a newly minted chat or overwrite the selected project.
-        for key in CHAT_ID_KEYS {
-            if let Some(value) = args.get(key) {
-                if ax_usage::session_from_args(&json!({"session":value})).is_none() {
-                    return rpc(
-                        request.id,
-                        Err(("Invalid explicit chat identifier", -32602)),
-                    );
-                }
-            }
-        }
-        if crate::request_context::validate(&project.root, &args).is_err() {
-            return rpc(request.id, Err(("Invalid tool context arguments", -32602)));
-        }
-        let supplied_ids: HashSet<_> = CHAT_ID_KEYS
-            .into_iter()
-            .filter_map(|key| args.get(key).and_then(Value::as_str))
-            .collect();
-        if supplied_ids.len() > 1 {
-            return rpc(request.id, Err(("Conflicting chat identifiers", -32602)));
-        }
-        let mut args = crate::request_context::public_args(args);
-        // Local windows cannot influence a remote conversation's identity.
-        args.as_object_mut()
-            .expect("object checked")
-            .remove("window_id");
+        let mut args = match validated_call_args(&request.id, &project, args) {
+            Ok(args) => args,
+            Err(response) => return *response,
+        };
         if name == "ax_expand" {
             let id = args.get("id").and_then(Value::as_str).unwrap_or("");
             if !with_handles(&state, &owner, |h| h.caches.contains(id)) {
@@ -1508,17 +1372,7 @@ async fn post(
             shared = Some(project_lock(&state, &project.id).await);
         }
     }
-    let durable_branch = request.params.as_ref().and_then(|params| {
-        if params["name"] == "ax_durable" {
-            params
-                .pointer("/arguments/action")
-                .and_then(Value::as_str)
-                .filter(|action| matches!(*action, "fork" | "handoff"))
-                .map(str::to_owned)
-        } else {
-            None
-        }
-    });
+    let durable_branch = durable_branch(request.params.as_ref());
     let method = request.method.clone();
     let params = request.params.take().unwrap_or(Value::Null);
     let (outcome, mut engine) = if let Some((lock, slot)) = mutation {
@@ -1628,128 +1482,387 @@ async fn post(
         add_remote_status(&mut value, &state, &project.id);
     }
     if request.method == "tools/list" {
-        if let Some(tools) = value.get_mut("tools").and_then(Value::as_array_mut) {
-            tools.retain(|t| {
-                tool_permitted(t["name"].as_str().unwrap_or(""), &Value::Null, write)
-                    && client_tool_permitted(
-                        client.as_ref(),
-                        t["name"].as_str().unwrap_or(""),
-                        &Value::Null,
-                    )
-            });
-            // Outside the local default catalog, but a context tool remotely.
-            if tool_permitted("ax_memory_manage", &Value::Null, write)
-                && client_tool_permitted(client.as_ref(), "ax_memory_manage", &Value::Null)
-                && !tools.iter().any(|t| t["name"] == "ax_memory_manage")
-            {
-                tools.extend(crate::tools::ToolHandler::tool_definitions(&[
-                    "ax_memory_manage",
-                ]));
+        rewrite_tool_list(&state, &mut value, &principal, &project, client.as_ref());
+    }
+    register_handles(&state, &owner, &mut value, durable_branch);
+    if request.method == "tools/call" {
+        crate::server::strip_for_text_only_client(&mut engine.engine, &mut value);
+    }
+    rpc(request.id, Ok(value))
+}
+
+/// `Err` with `response`, boxed: a `Response` is large.
+fn reject<T>(response: Response) -> Result<T, Box<Response>> {
+    Err(Box::new(response))
+}
+
+/// Refuses a POST whose Content-Type or Accept the transport does not allow.
+fn check_transport(headers: &HeaderMap) -> Result<(), Box<Response>> {
+    if headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(str::trim)
+        != Some("application/json")
+    {
+        return reject(error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/json",
+        ));
+    }
+    let accept = headers
+        .get("accept")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !accept.contains("application/json") || !accept.contains("text/event-stream") {
+        return reject(error(
+            StatusCode::NOT_ACCEPTABLE,
+            "Accept must include application/json and text/event-stream",
+        ));
+    }
+    Ok(())
+}
+
+/// The JSON-RPC request in `body`, or the error reply for a malformed one.
+fn parse_request(body: &[u8]) -> Result<JsonRpcRequest, Box<Response>> {
+    let request: JsonRpcRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(_) => return reject(rpc(None, Err(("Invalid JSON-RPC request", -32700)))),
+    };
+    if request.jsonrpc != "2.0"
+        || request
+            .id
+            .as_ref()
+            .is_some_and(|id| !(id.is_string() || id.is_number() || id.is_null()))
+    {
+        return reject(rpc(None, Err(("Invalid JSON-RPC request", -32600))));
+    }
+    Ok(request)
+}
+
+/// Answers `initialize`: starts a session for `principal` on `project`.
+async fn initialize(
+    state: &RemoteState,
+    principal: Principal,
+    project: Project,
+    request: JsonRpcRequest,
+) -> Response {
+    if request.id.is_none() {
+        return error(StatusCode::BAD_REQUEST, "initialize needs an ID");
+    }
+    let params = request.params.clone().unwrap_or(Value::Null);
+    let version = params
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .filter(|v| VERSIONS.contains(v))
+        .unwrap_or(VERSIONS[0])
+        .to_string();
+    if !session_room(&mut *state.sessions.lock().await, &principal.id) {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many active MCP sessions",
+        );
+    }
+    let mut engine = McpEngine::for_remote(project.root.clone());
+    let outcome = handle_request(&mut engine, "initialize", params).await;
+    let mut result = match outcome.result {
+        Ok(r) => r,
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Cannot initialize MCP"),
+    };
+    result["protocolVersion"] = json!(version);
+    result["instructions"] = json!(format!("{}\nRemote project: {}. This server permits context tools and explicitly granted memory/policy writes only. Index, sync, ship, LSP and shell-running operations are unavailable remotely. Use the session returned by preflight; a new preflight without it starts a new chat.", result["instructions"].as_str().unwrap_or(""), project.id));
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let mut sessions = state.sessions.lock().await;
+    if !session_room(&mut sessions, &principal.id) {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many active MCP sessions",
+        );
+    }
+    sessions.insert(
+        session_id.clone(),
+        Session {
+            principal: principal.id,
+            project: project.id,
+            version: version.to_string(),
+            last_seen: Instant::now(),
+            engine: Arc::new(Mutex::new(SessionEngine {
+                engine,
+                current_chat: None,
+            })),
+        },
+    );
+    let mut response = rpc(request.id, Ok(result));
+    response.headers_mut().insert(
+        "mcp-session-id",
+        HeaderValue::from_str(&session_id).expect("UUID is a valid header"),
+    );
+    response
+}
+
+/// The engine of the session named by the `Mcp-Session-Id` header, after
+/// checking that it belongs to `principal` and `project` and uses the
+/// negotiated protocol version.
+async fn session_engine(
+    state: &RemoteState,
+    headers: &HeaderMap,
+    principal: &Principal,
+    project: &Project,
+) -> Result<Arc<Mutex<SessionEngine>>, Box<Response>> {
+    let session_id = match headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+        Some(id) => id,
+        None => return reject(error(StatusCode::BAD_REQUEST, "Mcp-Session-Id is required")),
+    };
+    let engine = {
+        let mut sessions = state.sessions.lock().await;
+        sessions.retain(|_, s| s.last_seen.elapsed() < SESSION_TTL);
+        let session = match sessions.get_mut(session_id) {
+            Some(s) => s,
+            None => {
+                return reject(error(
+                    StatusCode::NOT_FOUND,
+                    "Unknown or expired MCP session",
+                ))
             }
-            if admin {
-                // The local catalog hides heavy tools unless AX_MCP_TOOLS lists them.
-                // An admin grant is the opt-in here, so take them from the full catalog.
-                tools.extend(crate::tools::ToolHandler::tool_definitions(ADMIN_TOOLS));
-            }
-            if access_actor(&principal, client.as_ref(), admin).is_some() {
-                tools.push(crate::access_tool::definition());
-            }
-            if api_keys_caller(&principal, client.as_ref(), &project, admin).is_some() {
-                tools.push(super::api_keys::definition());
-            }
-            #[cfg(feature = "replication")]
-            if replication_caller(&state, client.as_ref(), admin).is_some() {
-                tools.push(super::replication::definition());
-            }
-            if knowledge_export_allowed(client.as_ref(), admin) {
-                tools.push(super::knowledge_export::definition());
-            }
-            if plugins_allowed(client.as_ref(), admin) {
-                tools.push(super::plugins::definition());
-            }
-            for tool in tools {
-                let name = tool["name"].as_str().unwrap_or("").to_owned();
-                let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
-                    || matches!(
-                        name.as_str(),
-                        "ax_access"
-                            | "ax_api_keys"
-                            | "ax_replication"
-                            | "ax_knowledge_export"
-                            | "ax_plugins"
-                    );
-                let requires_write = WRITE_TOOLS.contains(&name.as_str())
-                    || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
-                let policy_capture = name == "ax_policy_capture";
-                let memory_manage = name == "ax_memory_manage";
-                let scopes = if admin_tool {
-                    vec![CONTEXT_SCOPE, WRITE_SCOPE, ADMIN_SCOPE]
-                } else if requires_write {
-                    vec![CONTEXT_SCOPE, WRITE_SCOPE]
-                } else {
-                    vec![CONTEXT_SCOPE]
-                };
-                tool["securitySchemes"] = json!([{"type":"oauth2", "scopes":scopes}]);
-                tool["_meta"]["securitySchemes"] = tool["securitySchemes"].clone();
-                let read_only = !requires_write
-                    && !ADMIN_MUTATING_TOOLS.contains(&name.as_str())
-                    && !matches!(
-                        name.as_str(),
-                        "ax_session"
-                            | "ax_durable"
-                            | "ax_stash"
-                            | "ax_policy_capture"
-                            | "ax_settings"
-                            | "ax_access"
-                            | "ax_api_keys"
-                            | "ax_replication"
-                            | "ax_knowledge_export"
-                    );
-                // ax_remember action=purge deletes a memory permanently.
-                let destructive = name == "ax_remember";
-                tool["annotations"] = json!({"readOnlyHint":read_only,"destructiveHint":destructive,"openWorldHint":false});
-                if let Some(props) = tool
-                    .pointer_mut("/inputSchema/properties")
-                    .and_then(Value::as_object_mut)
-                {
-                    props.remove("projectPath");
-                    props.remove("project_path");
-                    props.remove("window_id");
-                    if name == "ax_policy_index" {
-                        // Discovery shows the one action that is allowed remotely.
-                        props.remove("id");
-                        if let Some(action) = props.get_mut("action") {
-                            action["enum"] = json!(["index"]);
-                            action["description"] = json!("Re-import the project's policy files");
-                        }
-                    }
-                    if !write && (policy_capture || memory_manage) {
-                        // Discovery reflects the same action-level write ACL as invocation.
-                        if let Some(actions) = props
-                            .get_mut("action")
-                            .and_then(|a| a.get_mut("enum"))
-                            .and_then(Value::as_array_mut)
-                        {
-                            actions.retain(|action| {
-                                action != "save"
-                                    && !action.as_str().is_some_and(|a| {
-                                        memory_manage
-                                            && crate::tools::MEMORY_MANAGE_WRITE_ACTIONS
-                                                .contains(&a)
-                                    })
-                            });
-                        }
-                        if memory_manage {
-                            for key in ["title", "body", "tags"] {
-                                props.remove(key);
-                            }
-                        }
-                    }
-                    props.insert("session".into(), json!({"type":"string","description":"Server-issued chat ID returned by preflight; omit on a new chat"}));
-                }
+        };
+        if session.principal != principal.id || session.project != project.id {
+            return reject(error(
+                StatusCode::FORBIDDEN,
+                "Session belongs to another connection",
+            ));
+        }
+        if headers
+            .get("mcp-protocol-version")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("2025-03-26")
+            != session.version
+        {
+            return reject(error(
+                StatusCode::BAD_REQUEST,
+                "MCP protocol version does not match the initialized session",
+            ));
+        }
+        session.last_seen = Instant::now();
+        session.engine.clone()
+    };
+    Ok(engine)
+}
+
+/// The `tools/call` arguments after the checks every remote call passes: an
+/// object, no project or policy session of its own, valid and agreeing chat
+/// ids, valid context arguments. Local-only arguments are dropped.
+fn validated_call_args(
+    id: &Option<Value>,
+    project: &Project,
+    args: Value,
+) -> Result<Value, Box<Response>> {
+    if !args.is_object() {
+        return reject(rpc(
+            id.clone(),
+            Err(("Tool arguments must be an object", -32602)),
+        ));
+    }
+    if args.get("projectPath").is_some()
+        || args.get("project_path").is_some()
+        || args.get("__axSession").is_some()
+    {
+        return reject(rpc(
+            id.clone(),
+            Err((
+                "Project and policy session are selected by the authenticated connection",
+                -32602,
+            )),
+        ));
+    }
+    // Validate every public identity before normalization. Invalid IDs must not
+    // silently turn into a newly minted chat or overwrite the selected project.
+    for key in CHAT_ID_KEYS {
+        if let Some(value) = args.get(key) {
+            if ax_usage::session_from_args(&json!({"session":value})).is_none() {
+                return reject(rpc(
+                    id.clone(),
+                    Err(("Invalid explicit chat identifier", -32602)),
+                ));
             }
         }
     }
+    if crate::request_context::validate(&project.root, &args).is_err() {
+        return reject(rpc(
+            id.clone(),
+            Err(("Invalid tool context arguments", -32602)),
+        ));
+    }
+    let supplied_ids: HashSet<_> = CHAT_ID_KEYS
+        .into_iter()
+        .filter_map(|key| args.get(key).and_then(Value::as_str))
+        .collect();
+    if supplied_ids.len() > 1 {
+        return reject(rpc(
+            id.clone(),
+            Err(("Conflicting chat identifiers", -32602)),
+        ));
+    }
+    let mut args = crate::request_context::public_args(args);
+    // Local windows cannot influence a remote conversation's identity.
+    args.as_object_mut()
+        .expect("object checked")
+        .remove("window_id");
+    Ok(args)
+}
+
+/// The `ax_durable` action whose reply may name a new chat (fork, handoff).
+fn durable_branch(params: Option<&Value>) -> Option<String> {
+    params.and_then(|params| {
+        if params["name"] == "ax_durable" {
+            params
+                .pointer("/arguments/action")
+                .and_then(Value::as_str)
+                .filter(|action| matches!(*action, "fork" | "handoff"))
+                .map(str::to_owned)
+        } else {
+            None
+        }
+    })
+}
+
+/// Shapes the `tools/list` reply for this connection: only permitted tools,
+/// the admin tools for an admin grant, OAuth scopes and hints per tool, and
+/// no arguments the remote server sets itself.
+fn rewrite_tool_list(
+    // Only the replication tool needs the server state.
+    #[cfg_attr(not(feature = "replication"), allow(unused_variables))] state: &RemoteState,
+    value: &mut Value,
+    principal: &Principal,
+    project: &Project,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+) {
+    let write = principal.can_write(project);
+    let admin = principal.can_admin(project);
+    if let Some(tools) = value.get_mut("tools").and_then(Value::as_array_mut) {
+        tools.retain(|t| {
+            tool_permitted(t["name"].as_str().unwrap_or(""), &Value::Null, write)
+                && client_tool_permitted(client, t["name"].as_str().unwrap_or(""), &Value::Null)
+        });
+        // Outside the local default catalog, but a context tool remotely.
+        if tool_permitted("ax_memory_manage", &Value::Null, write)
+            && client_tool_permitted(client, "ax_memory_manage", &Value::Null)
+            && !tools.iter().any(|t| t["name"] == "ax_memory_manage")
+        {
+            tools.extend(crate::tools::ToolHandler::tool_definitions(&[
+                "ax_memory_manage",
+            ]));
+        }
+        if admin {
+            // The local catalog hides heavy tools unless AX_MCP_TOOLS lists them.
+            // An admin grant is the opt-in here, so take them from the full catalog.
+            tools.extend(crate::tools::ToolHandler::tool_definitions(ADMIN_TOOLS));
+        }
+        if access_actor(principal, client, admin).is_some() {
+            tools.push(crate::access_tool::definition());
+        }
+        if api_keys_caller(principal, client, project, admin).is_some() {
+            tools.push(super::api_keys::definition());
+        }
+        #[cfg(feature = "replication")]
+        if replication_caller(state, client, admin).is_some() {
+            tools.push(super::replication::definition());
+        }
+        if knowledge_export_allowed(client, admin) {
+            tools.push(super::knowledge_export::definition());
+        }
+        if plugins_allowed(client, admin) {
+            tools.push(super::plugins::definition());
+        }
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap_or("").to_owned();
+            let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
+                || matches!(
+                    name.as_str(),
+                    "ax_access"
+                        | "ax_api_keys"
+                        | "ax_replication"
+                        | "ax_knowledge_export"
+                        | "ax_plugins"
+                );
+            let requires_write = WRITE_TOOLS.contains(&name.as_str())
+                || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
+            let policy_capture = name == "ax_policy_capture";
+            let memory_manage = name == "ax_memory_manage";
+            let scopes = if admin_tool {
+                vec![CONTEXT_SCOPE, WRITE_SCOPE, ADMIN_SCOPE]
+            } else if requires_write {
+                vec![CONTEXT_SCOPE, WRITE_SCOPE]
+            } else {
+                vec![CONTEXT_SCOPE]
+            };
+            tool["securitySchemes"] = json!([{"type":"oauth2", "scopes":scopes}]);
+            tool["_meta"]["securitySchemes"] = tool["securitySchemes"].clone();
+            let read_only = !requires_write
+                && !ADMIN_MUTATING_TOOLS.contains(&name.as_str())
+                && !matches!(
+                    name.as_str(),
+                    "ax_session"
+                        | "ax_durable"
+                        | "ax_stash"
+                        | "ax_policy_capture"
+                        | "ax_settings"
+                        | "ax_access"
+                        | "ax_api_keys"
+                        | "ax_replication"
+                        | "ax_knowledge_export"
+                );
+            // ax_remember action=purge deletes a memory permanently.
+            let destructive = name == "ax_remember";
+            tool["annotations"] = json!({"readOnlyHint":read_only,"destructiveHint":destructive,"openWorldHint":false});
+            if let Some(props) = tool
+                .pointer_mut("/inputSchema/properties")
+                .and_then(Value::as_object_mut)
+            {
+                props.remove("projectPath");
+                props.remove("project_path");
+                props.remove("window_id");
+                if name == "ax_policy_index" {
+                    // Discovery shows the one action that is allowed remotely.
+                    props.remove("id");
+                    if let Some(action) = props.get_mut("action") {
+                        action["enum"] = json!(["index"]);
+                        action["description"] = json!("Re-import the project's policy files");
+                    }
+                }
+                if !write && (policy_capture || memory_manage) {
+                    // Discovery reflects the same action-level write ACL as invocation.
+                    if let Some(actions) = props
+                        .get_mut("action")
+                        .and_then(|a| a.get_mut("enum"))
+                        .and_then(Value::as_array_mut)
+                    {
+                        actions.retain(|action| {
+                            action != "save"
+                                && !action.as_str().is_some_and(|a| {
+                                    memory_manage
+                                        && crate::tools::MEMORY_MANAGE_WRITE_ACTIONS.contains(&a)
+                                })
+                        });
+                    }
+                    if memory_manage {
+                        for key in ["title", "body", "tags"] {
+                            props.remove(key);
+                        }
+                    }
+                }
+                props.insert("session".into(), json!({"type":"string","description":"Server-issued chat ID returned by preflight; omit on a new chat"}));
+            }
+        }
+    }
+}
+
+/// Records the chat and cache ids a reply issued as owned by `owner`.
+fn register_handles(
+    state: &RemoteState,
+    owner: &HandleOwner,
+    value: &mut Value,
+    durable_branch: Option<String>,
+) {
     if value.get("isError").and_then(Value::as_bool) != Some(true) {
         if let Some(action) = durable_branch {
             let prefix = format!("<ax_durable_{action} parent=");
@@ -1774,7 +1887,7 @@ async fn post(
         .and_then(Value::as_str)
     {
         // Only server-produced fork/handoff IDs become owned by this principal.
-        with_handles(&state, &owner, |h| h.chats.insert(chat));
+        with_handles(state, owner, |h| h.chats.insert(chat));
     }
     if value.get("isError").and_then(Value::as_bool) != Some(true) {
         for pointer in [
@@ -1784,15 +1897,11 @@ async fn post(
         ] {
             if let Some(id) = value.pointer(pointer).and_then(Value::as_str) {
                 if id.starts_with("cc_") {
-                    with_handles(&state, &owner, |h| h.caches.insert(id));
+                    with_handles(state, owner, |h| h.caches.insert(id));
                 }
             }
         }
     }
-    if request.method == "tools/call" {
-        crate::server::strip_for_text_only_client(&mut engine.engine, &mut value);
-    }
-    rpc(request.id, Ok(value))
 }
 
 /// Run `f` on the ids that `owner` was issued.
@@ -1995,7 +2104,12 @@ async fn serve_with_launch(
     // bring back the services saved for these projects, as `ax web` does.
     #[cfg(feature = "replication")]
     if ax_replication_setup::setup::executable().is_ok() {
-        let roots: Vec<_> = state.config.projects.iter().map(|p| p.root.clone()).collect();
+        let roots: Vec<_> = state
+            .config
+            .projects
+            .iter()
+            .map(|p| p.root.clone())
+            .collect();
         state = state.with_replication(super::replication::Host::new());
         tokio::spawn(async move {
             for root in roots {

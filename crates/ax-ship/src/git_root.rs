@@ -1,6 +1,6 @@
 //! Resolve git repositories for the quality gate (workspace may contain multiple repos).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ax_git::{diff_vs_base, ChangedFile, ChangedHunk, GitContext, GitError};
@@ -198,7 +198,7 @@ pub struct MultiRepoDiff {
 pub fn resolve_repo_base_branch(
     repo_path: &Path,
     default_base: &str,
-    overrides: &HashMap<String, String>,
+    overrides: &BTreeMap<String, String>,
 ) -> String {
     let repo_name = repo_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
@@ -261,7 +261,7 @@ fn detect_integration_branch(repo_path: &Path) -> Option<String> {
 pub fn diff_all_repos(
     git_roots: &[PathBuf],
     default_base: &str,
-    per_repo: &HashMap<String, String>,
+    per_repo: &BTreeMap<String, String>,
 ) -> Result<MultiRepoDiff, String> {
     let mut all_files = Vec::new();
     let mut all_hunks = Vec::new();
