@@ -20,6 +20,8 @@ pub const MOCK_MODEL_ID: &str = "mock-1";
 
 #[derive(Debug, Default)]
 pub struct MockProvider {
+    id: Option<String>,
+    fail_first: u64,
     fixtures: BTreeMap<TaskKind, Value>,
     delay: Option<Duration>,
     failure: Option<IntelligenceError>,
@@ -29,6 +31,21 @@ pub struct MockProvider {
 impl MockProvider {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A mock that answers under another provider id.
+    pub fn named(id: &str) -> Self {
+        Self {
+            id: Some(id.to_string()),
+            ..Self::default()
+        }
+    }
+
+    /// Fail the first `calls` calls with the injected failure, then answer.
+    pub fn fail_first(mut self, calls: u64, error: IntelligenceError) -> Self {
+        self.fail_first = calls;
+        self.failure = Some(error);
+        self
     }
 
     /// The structured output returned for every request of `task`.
@@ -56,7 +73,7 @@ impl MockProvider {
 #[async_trait]
 impl IntelligenceProvider for MockProvider {
     fn provider_id(&self) -> &str {
-        MOCK_PROVIDER_ID
+        self.id.as_deref().unwrap_or(MOCK_PROVIDER_ID)
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
@@ -106,12 +123,14 @@ impl IntelligenceProvider for MockProvider {
         &self,
         request: IntelligenceRequest,
     ) -> Result<IntelligenceResponse, IntelligenceError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(delay) = self.delay {
             tokio::time::sleep(delay).await;
         }
         if let Some(failure) = &self.failure {
-            return Err(failure.clone());
+            if self.fail_first == 0 || call <= self.fail_first {
+                return Err(failure.clone());
+            }
         }
         let mut digest = Fnv::new();
         digest.write(request.instructions.as_bytes());
@@ -143,7 +162,7 @@ impl IntelligenceProvider for MockProvider {
                 ..Usage::default()
             },
             execution: Execution {
-                provider: MOCK_PROVIDER_ID.into(),
+                provider: self.provider_id().to_string(),
                 model: MOCK_MODEL_ID.into(),
                 ..Execution::default()
             },

@@ -10,6 +10,7 @@ pub mod config;
 pub mod contract;
 pub mod credentials;
 pub mod endpoint;
+pub mod engine;
 pub mod error;
 pub mod policy;
 pub mod privacy;
