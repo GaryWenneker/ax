@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../../.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target-intelligence}"
 here=docs/specs/ax-intelligence
 # The headless feature set of this checkout, with and without the layer.
-BASE="${AX_HEADLESS_FEATURES:-minimal-grammars mimalloc}"
+BASE="${AX_HEADLESS_FEATURES:-minimal-grammars mimalloc replication}"
 WITH="$BASE intelligence"
 
 step() { printf '\n== %s\n' "$*"; }
