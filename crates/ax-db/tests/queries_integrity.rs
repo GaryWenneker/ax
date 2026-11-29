@@ -116,10 +116,12 @@ async fn clear_all_removes_everything_or_nothing() {
         "unresolved_refs",
         "file_contents",
     ] {
-        let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(db.pool())
-            .await
-            .unwrap();
+        // Safe: `table` is one of the literal table names above.
+        let n: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
         assert_eq!(n, 0, "{table}");
     }
 }
