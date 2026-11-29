@@ -10,6 +10,8 @@ cd "$(dirname "$0")/../../.."
 target="${CARGO_TARGET_DIR:-target-intelligence}"
 ax="${AX_BIN:-$target/debug/ax}"
 [ -x "$ax" ] || { echo "FAIL: no binary at $ax" >&2; exit 1; }
+# Absolute: every command below runs from another directory.
+ax="$(cd "$(dirname "$ax")" && pwd)/$(basename "$ax")"
 canary="sk-CANARY-5d3c1b7a9e2f4c6d8b0a"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
