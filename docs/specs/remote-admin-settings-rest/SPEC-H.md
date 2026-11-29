@@ -1,6 +1,8 @@
 # SPEC: Slice H of the remaining settings (vault folders)
 
-Status: **draft, not approved.** Detail of slice H of `SPEC.md` in this folder. Tier 3: with indexing on, a vault folder's files become memories that every agent of the project can recall. One decision of the owner is open and decides the size of this slice.
+Status: **decided by the owner on 2026-11-29: "admin must be able to do anything".** That is option C below: a credential with the admin grant adds any absolute path, and sees the paths. Detail of slice H of `SPEC.md` in this folder. Tier 3: with indexing on, a vault folder's files become memories that every agent of the project can recall.
+
+**What option C means, stated plainly:** a credential with the project admin grant can make Ax read any folder the server process can read, and read its text files back through recall. The section "H1 with option C" below is what is built; the table for option A is kept for the record.
 
 ## What exists today
 
@@ -48,13 +50,28 @@ Remote MCP, admin grant only, for the project of the connection.
 - No answer and no audit row holds a path.
 - The admin gets a section **Vault folders**: the list, a switch per folder, Sync and Remove. Switching indexing off and Remove ask first, name the environment, and say how many memories will be deleted.
 
+## H1 with option C (what is built)
+
+As the table above, with these changes:
+
+| Action | Arguments | Result |
+|---|---|---|
+| `list` (default) | | Per folder: `name`, `path`, `index`, `exists` |
+| `add` | `name`, `path`, optional `index` | Adds the folder under the Command Center's own rules: a name of 1 to 32 letters, digits, spaces, `-` or `_`, used once; an absolute path of a folder that exists; at most 64 folders. With `index` it is imported at once |
+| `sync`, `set_index`, `remove` | as above | as above |
+
+- Only the project admin grant. A client token never holds it, so it cannot add a folder.
+- Paths are shown to that credential, in answers and in the admin. Audit rows hold the folder's name and its path: the owner must be able to see afterwards which folder was added and by whom.
+- Every `add`, `sync`, `set_index` and `remove` is audited, and so is every call refused for a missing grant.
+
 ## Failure model
 
 | What can go wrong | Guard | Check |
 |---|---|---|
 | A weaker credential changes folders | Admin grant | Remote test per credential kind |
-| A remote caller makes Ax read a new folder | No action takes a path (option A) | Remote test: every action with a `path` argument is refused; the list file is unchanged |
-| A path of the server leaks | Names only | Scan of every answer and audit row |
+| A credential without the admin grant makes Ax read a folder | Admin grant only; a client token never holds it | Remote test per credential kind, with `add` |
+| A folder is added unnoticed | Audit row with name, path and who asked | Remote test reads the audit table |
+| A bad folder is saved | The Command Center's own validation, shared | The original's tests move with the code; tests for a relative path, a missing folder, a file, a name used twice, a 65th folder |
 | Memories of a removed folder stay | The original's removal | Test: remove, then recall finds nothing from it |
 | The two sides corrupt the list | One writer at a time, atomic write | Test with a change from each side |
 | A sync is cut off | Detached run | Test with a cancelled request |
