@@ -33,6 +33,8 @@ pub enum IntelligenceError {
     ProviderUnavailable,
     #[error("the provider is overloaded")]
     ProviderOverloaded,
+    #[error("the provider rejected the request as malformed")]
+    RequestRejected,
     #[error("the provider's answer is not usable: {0}")]
     MalformedResponse(String),
     #[error("a budget that applies to this request is exhausted")]
@@ -78,6 +80,7 @@ impl IntelligenceError {
             Self::RateLimited { .. } => "rate_limited",
             Self::ProviderUnavailable => "provider_unavailable",
             Self::ProviderOverloaded => "provider_overloaded",
+            Self::RequestRejected => "request_rejected",
             Self::MalformedResponse(_) => "malformed_response",
             Self::BudgetExceeded => "budget_exceeded",
             Self::PriceUnknown => "price_unknown",

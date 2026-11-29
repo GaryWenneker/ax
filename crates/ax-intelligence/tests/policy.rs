@@ -46,6 +46,7 @@ fn request(input: Vec<ContextItem>) -> IntelligenceRequest {
         deadline_ms: 1_000,
         generation: GenerationParams::default(),
         prompt_version: "context/1".into(),
+        model: String::new(),
     }
 }
 

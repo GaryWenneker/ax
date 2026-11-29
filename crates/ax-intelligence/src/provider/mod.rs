@@ -8,6 +8,7 @@ use crate::contract::{
 };
 use crate::error::IntelligenceError;
 
+pub mod http;
 pub mod mock;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

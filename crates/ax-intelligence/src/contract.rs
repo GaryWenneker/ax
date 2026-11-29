@@ -146,6 +146,9 @@ pub struct IntelligenceRequest {
     #[serde(default)]
     pub generation: GenerationParams,
     pub prompt_version: String,
+    /// The model the router chose. Empty until the engine fills it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

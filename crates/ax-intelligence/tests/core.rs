@@ -45,6 +45,7 @@ fn request(deadline_ms: u64) -> IntelligenceRequest {
         deadline_ms,
         generation: GenerationParams::default(),
         prompt_version: "context/1".into(),
+        model: String::new(),
     }
 }
 

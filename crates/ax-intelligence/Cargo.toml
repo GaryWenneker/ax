@@ -11,6 +11,7 @@ blake3 = { workspace = true }
 ## OS credential store, same features as ax-admin and ax-replication-setup.
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 regex = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }

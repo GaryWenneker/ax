@@ -239,6 +239,7 @@ fn request(id: &str, profile: ExecutionProfile) -> IntelligenceRequest {
         deadline_ms: 5_000,
         generation: GenerationParams::default(),
         prompt_version: "context/1".into(),
+        model: String::new(),
     }
 }
 

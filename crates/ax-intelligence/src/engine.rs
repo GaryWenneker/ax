@@ -357,6 +357,7 @@ impl Engine<'_> {
                     return Err(error);
                 };
                 let mut outbound = prepared.request.clone();
+                outbound.model = target.model_id.clone();
                 outbound.deadline_ms = request
                     .deadline_ms
                     .saturating_sub(started.elapsed().as_millis() as u64);
