@@ -1819,6 +1819,13 @@ async fn contention_with_a_busy_writer() {
         .create(Scope::Project, agent("reviewer"), "gary")
         .await
         .unwrap();
+    // The pause between two writer batches, in milliseconds. 0 is a writer that never lets go.
+    let pause = std::time::Duration::from_millis(
+        std::env::var("CONTENTION_PAUSE_MS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0),
+    );
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let writer = {
         let (pool, stop) = (f.project.clone(), stop.clone());
@@ -1835,6 +1842,7 @@ async fn contention_with_a_busy_writer() {
                 }
                 tx.commit().await.unwrap();
                 batches += 1;
+                tokio::time::sleep(pause).await;
             }
             batches
         })
@@ -1856,9 +1864,13 @@ async fn contention_with_a_busy_writer() {
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let batches = writer.await.unwrap();
     timings.sort();
-    let at = |percent: usize| timings[(timings.len() * percent / 100).min(timings.len() - 1)];
+    let at = |percent: usize| {
+        timings
+            .get((timings.len() * percent / 100).min(timings.len().saturating_sub(1)))
+            .copied()
+    };
     println!(
-        "contention: saves={} failures={failures:?} p50={:?} p99={:?} max={:?} writer_batches={batches}",
+        "contention: pause={pause:?} saves={} failures={failures:?} p50={:?} p99={:?} max={:?} writer_batches={batches}",
         timings.len(),
         at(50),
         at(99),
