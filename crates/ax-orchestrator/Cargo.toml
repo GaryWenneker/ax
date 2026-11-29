@@ -1,6 +1,6 @@
 [package]
 name = "ax-orchestrator"
-version = "10.1.4"
+version = "10.2.0"
 edition = "2021"
 description = "Agent registry for ax: definitions, revisions, inheritance and overrides. Runs nothing."
 

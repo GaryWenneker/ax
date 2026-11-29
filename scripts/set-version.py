@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Sets one version on every workspace crate and on both web UI packages (Command Center, ax-admin).
+"""Sets one version on every released workspace crate and on the ax-admin web UI package.
+
+The old ax (`ax-web`, the Command Center, and `ax-desktop-client`) is no longer released
+and keeps the version it has.
 
   python3 scripts/set-version.py 10.1.0
 
@@ -13,6 +16,8 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# Not released any more; their files are not changed (see .agents/rules/slim-ax-only.mdc).
+RETIRED = {"ax-web", "ax-desktop-client"}
 PACKAGE_VERSION = re.compile(r'(?m)^(\[package\]\n(?:[^\[\n].*\n)*?)version = "[^"]+"')
 
 
@@ -36,16 +41,20 @@ def main() -> None:
     if len(sys.argv) != 2 or not re.fullmatch(r"\d+\.\d+\.\d+", sys.argv[1]):
         sys.exit("usage: set-version.py MAJOR.MINOR.PATCH")
     version = sys.argv[1]
-    crates = sorted((ROOT / "crates").glob("*/Cargo.toml"))
+    crates = sorted(
+        path
+        for path in (ROOT / "crates").glob("*/Cargo.toml")
+        if path.parent.name not in RETIRED
+    )
     if not crates:
         sys.exit("FAIL: no crates found")
     for path in crates:
         set_crate(path, version)
     # ax-admin is released together with ax and carries the same version.
-    for ui in (ROOT / "crates/ax-web/web-ui", ROOT / "crates/ax-admin/web-ui"):
-        set_package(ui / "package.json", version, lock=False)
-        set_package(ui / "package-lock.json", version, lock=True)
-    print(f"set {version} on {len(crates)} crates and the two web UI packages")
+    ui = ROOT / "crates/ax-admin/web-ui"
+    set_package(ui / "package.json", version, lock=False)
+    set_package(ui / "package-lock.json", version, lock=True)
+    print(f"set {version} on {len(crates)} crates and the ax-admin web UI package")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 {
   "name": "ax-admin-ui",
-  "version": "10.1.4",
+  "version": "10.2.0",
   "private": true,
   "type": "module",
   "scripts": {
