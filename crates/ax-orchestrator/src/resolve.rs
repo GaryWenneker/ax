@@ -161,3 +161,53 @@ pub fn chain<'a>(
     found.reverse();
     Ok(found)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(id: &str, parent: Option<&str>) -> (String, AgentDefinition) {
+        let definition = AgentDefinition {
+            id: id.into(),
+            name: id.into(),
+            parent: parent.map(String::from),
+            ..AgentDefinition::default()
+        };
+        (id.to_string(), definition)
+    }
+
+    #[test]
+    fn a_chain_is_listed_root_first() {
+        let agents: BTreeMap<_, _> = [
+            agent("root", None),
+            agent("mid", Some("root")),
+            agent("leaf", Some("mid")),
+        ]
+        .into();
+        let ids = |id: &str| -> Vec<String> {
+            chain(&agents, id)
+                .unwrap()
+                .iter()
+                .map(|found| found.id.clone())
+                .collect()
+        };
+        assert_eq!(ids("leaf"), ["root", "mid", "leaf"]);
+        assert_eq!(ids("root"), ["root"]);
+        assert_eq!(
+            chain(&agents, "ghost").unwrap_err(),
+            Error::NotFound("ghost".into())
+        );
+    }
+
+    #[test]
+    fn an_empty_stack_resolves_to_the_most_restrictive_agent() {
+        let merged = resolve_layers(&[]).unwrap();
+        assert_eq!(merged, Merged::default());
+        assert_eq!(
+            merged.permissions.filesystem,
+            crate::model::Filesystem::None
+        );
+        assert_eq!(merged.permissions.network, crate::model::Network::None);
+        assert!(!merged.permissions.deploy && !merged.permissions.git_push);
+    }
+}

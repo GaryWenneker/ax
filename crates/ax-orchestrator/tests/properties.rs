@@ -321,6 +321,7 @@ proptest! {
         patches in proptest::collection::vec(patch(), 2..=5)
     ) {
         let all = layers(&patches);
+        prop_assert!(resolve_layers(&all[..1]).is_ok(), "a root layer grants; it is never refused");
         if let Ok(full) = resolve_layers(&all) {
             for cut in 1..all.len() {
                 let prefix = resolve_layers(&all[..cut]).expect("a prefix of an accepted stack");
@@ -350,6 +351,7 @@ proptest! {
         let first = resolve_layers(&layers(&patches));
         let second = resolve_layers(&layers(&patches));
         prop_assert_eq!(&first, &second);
+        prop_assert!(patches.len() > 1 || first.is_ok(), "a root layer grants; it is never refused");
         let round_trip: Vec<Patch> = patches
             .iter()
             .map(|patch| serde_json::from_str(&serde_json::to_string(patch).unwrap()).unwrap())

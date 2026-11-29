@@ -23,7 +23,13 @@ async fn open(path: &Path) -> SqlitePool {
 }
 
 async fn run(pool: &SqlitePool, script: &'static str) {
-    for statement in script.split(';').filter(|s| !s.trim().is_empty()) {
+    // A trigger body holds semicolons of its own, so it runs as one statement.
+    let statements: Vec<&'static str> = if script.trim_start().starts_with("CREATE TRIGGER") {
+        vec![script]
+    } else {
+        script.split(';').filter(|s| !s.trim().is_empty()).collect()
+    };
+    for statement in statements {
         sqlx::query(statement).execute(pool).await.unwrap();
     }
 }
@@ -1664,4 +1670,285 @@ async fn a_failure_after_the_revision_leaves_no_revision() {
             .version,
         2
     );
+}
+
+// Views across projects
+
+#[tokio::test]
+async fn a_parent_change_that_makes_a_descendant_chain_too_long_is_refused() {
+    let f = fixture().await;
+    f.registry
+        .create(Scope::Project, agent("a1"), "gary")
+        .await
+        .unwrap();
+    for n in 2..=8 {
+        f.registry
+            .create(
+                Scope::Project,
+                def(json!({ "id": format!("a{n}"), "name": "n", "parent": format!("a{}", n - 1) })),
+                "gary",
+            )
+            .await
+            .unwrap();
+    }
+    f.registry
+        .create(Scope::Project, agent("root"), "gary")
+        .await
+        .unwrap();
+    let error = f
+        .registry
+        .save(
+            "a1",
+            def(json!({ "id": "a1", "name": "a1", "parent": "root" })),
+            1,
+            "gary",
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::ChainTooLong(_)), "{error:?}");
+    assert_eq!(f.registry.get("a1").await.unwrap().version, 1);
+}
+
+#[tokio::test]
+async fn an_agent_whose_parent_was_deleted_elsewhere_does_not_block_other_saves() {
+    let f = fixture().await;
+    f.registry
+        .create(Scope::Global, agent("base"), "gary")
+        .await
+        .unwrap();
+    f.registry
+        .create(
+            Scope::Project,
+            def(json!({ "id": "kid", "name": "Kid", "parent": "base" })),
+            "gary",
+        )
+        .await
+        .unwrap();
+    // Another project cannot see `kid`, so it may delete the global parent.
+    let elsewhere = Registry::new(
+        f.global.clone(),
+        Some(open(&f.dir.path().join("other.db")).await),
+    );
+    elsewhere.archive("base").await.unwrap();
+    elsewhere.delete("base").await.unwrap();
+    assert_eq!(
+        f.registry.resolve("kid", None).await.unwrap_err(),
+        Error::MissingReference {
+            kind: "parent".into(),
+            id: "base".into()
+        }
+    );
+    f.registry
+        .create(Scope::Project, agent("writer"), "gary")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_project_agent_hides_a_global_agent_created_later_with_the_same_id() {
+    let f = fixture().await;
+    f.registry
+        .create(
+            Scope::Project,
+            def(json!({ "id": "helper", "name": "Local" })),
+            "gary",
+        )
+        .await
+        .unwrap();
+    let elsewhere = Registry::new(
+        f.global.clone(),
+        Some(open(&f.dir.path().join("other.db")).await),
+    );
+    elsewhere
+        .create(
+            Scope::Global,
+            def(json!({ "id": "helper", "name": "Shared" })),
+            "gary",
+        )
+        .await
+        .unwrap();
+    let seen = f.registry.get("helper").await.unwrap();
+    assert_eq!(seen.scope, Scope::Project);
+    assert_eq!(seen.definition.name, "Local");
+    assert_eq!(
+        elsewhere.get("helper").await.unwrap().definition.name,
+        "Shared"
+    );
+    assert_eq!(f.registry.list(true).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn deleting_a_global_agent_removes_this_projects_override_of_it() {
+    let f = fixture().await;
+    f.registry
+        .create(Scope::Global, agent("helper"), "gary")
+        .await
+        .unwrap();
+    let patch: Patch = serde_json::from_value(json!({ "model": "c" })).unwrap();
+    f.registry
+        .set_project_override("helper", patch, "gary")
+        .await
+        .unwrap();
+    f.registry.archive("helper").await.unwrap();
+    f.registry.delete("helper").await.unwrap();
+    f.registry
+        .create(Scope::Global, agent("helper"), "gary")
+        .await
+        .unwrap();
+    let resolved = f.registry.resolve("helper", None).await.unwrap();
+    assert_eq!(resolved.merged.model, None);
+    assert_eq!(resolved.merged.layers.len(), 1);
+    // A project override is checked like any layer.
+    let patch: Patch = serde_json::from_value(json!({ "budget": { "maxTurns": 0 } })).unwrap();
+    assert!(matches!(
+        f.registry
+            .set_project_override("helper", patch, "gary")
+            .await,
+        Err(Error::Invalid(_))
+    ));
+}
+
+/// D3 measurement, not a pass/fail gate. Run with
+/// `cargo test -p ax-orchestrator --release --test registry -- --ignored --nocapture contention`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement for the evidence report"]
+async fn contention_with_a_busy_writer() {
+    let f = fixture().await;
+    run(&f.project, "CREATE TABLE busy (n INTEGER, text TEXT)").await;
+    f.registry
+        .create(Scope::Project, agent("reviewer"), "gary")
+        .await
+        .unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let (pool, stop) = (f.project.clone(), stop.clone());
+        tokio::spawn(async move {
+            let mut batches = 0_u64;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut tx = pool.begin().await.unwrap();
+                for n in 0..5000_i64 {
+                    sqlx::query("INSERT INTO busy VALUES (?1, 'a row of indexer-sized text')")
+                        .bind(n)
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                }
+                tx.commit().await.unwrap();
+                batches += 1;
+            }
+            batches
+        })
+    };
+    let mut timings = Vec::new();
+    let mut failures = Vec::new();
+    for version in 1..=1000_i64 {
+        let mut next = agent("reviewer");
+        next.description = format!("edit {version}");
+        let started = std::time::Instant::now();
+        match f.registry.save("reviewer", next, version, "gary").await {
+            Ok(_) => timings.push(started.elapsed()),
+            Err(error) => {
+                failures.push(error.to_string());
+                break;
+            }
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let batches = writer.await.unwrap();
+    timings.sort();
+    let at = |percent: usize| timings[(timings.len() * percent / 100).min(timings.len() - 1)];
+    println!(
+        "contention: saves={} failures={failures:?} p50={:?} p99={:?} max={:?} writer_batches={batches}",
+        timings.len(),
+        at(50),
+        at(99),
+        at(100)
+    );
+}
+
+// Storage faults
+
+#[tokio::test]
+async fn a_stored_row_that_cannot_be_read_stops_the_registry() {
+    let f = fixture().await;
+    f.registry
+        .create(Scope::Global, agent("helper"), "gary")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO orch_agent_overrides VALUES ('helper', 1, '{\"skils\":[]}', 'h', 'x', 1)",
+    )
+    .execute(&f.project)
+    .await
+    .unwrap();
+    let error = f.registry.get("helper").await.unwrap_err();
+    assert!(
+        matches!(error, Error::Invalid(ref text) if text.contains("skils")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_row_without_a_revision_still_blocks_its_id() {
+    let f = fixture().await;
+    f.registry.list(false).await.unwrap();
+    sqlx::query(
+        "INSERT INTO orch_agents (id, kind, current_version, created_at, updated_at)
+         VALUES ('orphan', 'agent', 1, 1, 1)",
+    )
+    .execute(&f.project)
+    .await
+    .unwrap();
+    assert_eq!(
+        f.registry
+            .create(Scope::Project, agent("orphan"), "gary")
+            .await
+            .unwrap_err(),
+        Error::AlreadyExists {
+            id: "orphan".into(),
+            scope: Scope::Project
+        }
+    );
+    assert_eq!(revisions(&f.project, "orphan").await, 0);
+}
+
+#[tokio::test]
+async fn a_storage_fault_on_the_agent_row_is_reported_as_storage() {
+    let f = fixture().await;
+    f.registry
+        .create(Scope::Project, agent("reviewer"), "gary")
+        .await
+        .unwrap();
+    run(
+        &f.project,
+        "CREATE TRIGGER fail_agents BEFORE INSERT ON orch_agents
+         BEGIN SELECT RAISE(ABORT, 'boom'); END",
+    )
+    .await;
+    let error = f
+        .registry
+        .create(Scope::Project, agent("writer"), "gary")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::Storage(ref text) if text.contains("boom")),
+        "{error:?}"
+    );
+    // The agent disappears between the read and the write of a save.
+    run(
+        &f.project,
+        "CREATE TRIGGER vanish BEFORE UPDATE ON orch_agents
+         BEGIN DELETE FROM orch_agents WHERE id = OLD.id; END",
+    )
+    .await;
+    let mut next = agent("reviewer");
+    next.description = "edit".into();
+    assert_eq!(
+        f.registry
+            .save("reviewer", next, 1, "gary")
+            .await
+            .unwrap_err(),
+        Error::NotFound("reviewer".into())
+    );
+    assert_eq!(revisions(&f.project, "reviewer").await, 1);
 }

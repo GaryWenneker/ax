@@ -161,10 +161,9 @@ mod tests {
     }
 
     fn refused(body: serde_json::Value, word: &str) {
-        match check(body.clone(), Scope::Project) {
-            Err(Error::Invalid(text)) => assert!(text.contains(word), "{text}"),
-            other => panic!("{body}: {other:?}"),
-        }
+        let error = check(body.clone(), Scope::Project).expect_err("the body is refused");
+        assert!(matches!(error, Error::Invalid(_)), "{body}: {error:?}");
+        assert!(error.to_string().contains(word), "{body}: {error}");
     }
 
     fn accepted(body: serde_json::Value) {

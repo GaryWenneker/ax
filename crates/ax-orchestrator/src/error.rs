@@ -37,3 +37,76 @@ impl From<sqlx::Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_says_what_and_which() {
+        let cases = [
+            (
+                Error::AlreadyExists {
+                    id: "a".into(),
+                    scope: Scope::Global,
+                },
+                "agent a already exists in the global scope",
+            ),
+            (
+                Error::AlreadyExists {
+                    id: "a".into(),
+                    scope: Scope::Project,
+                },
+                "agent a already exists in the project scope",
+            ),
+            (Error::NotFound("a".into()), "agent a was not found"),
+            (
+                Error::Conflict {
+                    current: 3,
+                    based_on: 2,
+                },
+                "agent is at version 3; the save was based on version 2",
+            ),
+            (Error::Invalid("x".into()), "invalid definition: x"),
+            (
+                Error::Widens {
+                    field: "budget.maxTurns".into(),
+                    agent: "kid".into(),
+                },
+                "budget.maxTurns of agent kid would grant more than a lower layer allows",
+            ),
+            (
+                Error::Cycle(vec!["b".into(), "a".into(), "b".into()]),
+                "parent cycle: b -> a -> b",
+            ),
+            (
+                Error::ChainTooLong("a9".into()),
+                "parent chain of agent a9 is longer than 8",
+            ),
+            (
+                Error::MissingReference {
+                    kind: "skill".into(),
+                    id: "x".into(),
+                },
+                "skill x does not exist",
+            ),
+            (Error::NotArchived("a".into()), "agent a is not archived"),
+            (Error::Archived("a".into()), "agent a is archived"),
+            (
+                Error::Referenced {
+                    id: "a".into(),
+                    dependents: vec!["b".into(), "c".into()],
+                },
+                "agent a is still referenced by b, c",
+            ),
+            (Error::Storage("disk".into()), "storage: disk"),
+        ];
+        for (error, text) in cases {
+            assert_eq!(error.to_string(), text);
+        }
+        assert_eq!(
+            Error::from(sqlx::Error::RowNotFound),
+            Error::Storage(sqlx::Error::RowNotFound.to_string())
+        );
+    }
+}
