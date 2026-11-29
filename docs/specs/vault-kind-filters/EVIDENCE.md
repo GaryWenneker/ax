@@ -108,3 +108,16 @@ flag was written with it; the mutant "cli accepts any scope" proves it can fail.
 
 The reviews were done by the same agent that wrote the code; no independent
 reviewer looked at it.
+
+## After the rebase onto origin/main (2026-11-29)
+
+The branch was then rebased onto `origin/main` (`18808123`), 81 commits newer. One
+conflict: the tool schemas had moved to `crates/ax-mcp/src/tool_schemas.rs`, so the
+`scope` entry and the mutant "schema lists no scope values" moved there. No other
+code changed.
+
+The numbers above are from before this rebase. The same gauntlet was started again
+on the rebased branch; at the moment the owner asked for the merge ("merge naar main
+en klaar") it had passed 259 Rust tests with 0 failures and was still running. Its
+later layers on the rebased state (clippy, UI, browser story, docs, mutants) are
+**unverified** at merge time.
