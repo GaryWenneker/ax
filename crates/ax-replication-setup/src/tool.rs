@@ -196,6 +196,7 @@ pub async fn tool(
                 ));
             }
             let request: setup::SetupRequest = request(params)?;
+            setup::check_request(&request)?;
             store_usable(root).await?;
             let started = setup::start(root, &host.node, request)
                 .await

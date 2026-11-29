@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use owo_colors::OwoColorize;
+use crate::ui::Tint;
 
 use ax_types::{IndexPhase, IndexProgress};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};

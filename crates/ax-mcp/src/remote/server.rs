@@ -187,6 +187,11 @@ pub struct RemoteState {
     shutdown: Option<tokio::sync::watch::Sender<bool>>,
     /// The projects a knowledge export is running for.
     exports: super::knowledge_export::Running,
+    /// The projects whose vault folders are being changed.
+    vault_changes: super::knowledge_export::Running,
+    /// Where plugin trust is recorded when it is not the machine's own store.
+    /// Tests set it, so they never write to this computer's store.
+    plugin_trust: Option<std::path::PathBuf>,
     /// Set when this process can run the replication service; `ax_replication`
     /// exists only then.
     #[cfg(feature = "replication")]
@@ -213,6 +218,8 @@ impl RemoteState {
             control: None,
             shutdown: None,
             exports: super::knowledge_export::Running::default(),
+            vault_changes: super::knowledge_export::Running::default(),
+            plugin_trust: None,
             #[cfg(feature = "replication")]
             replication: None,
             client_db: Arc::new(tokio::sync::OnceCell::new()),
@@ -227,6 +234,18 @@ impl RemoteState {
     }
 
     /// Uses `pool` (the global database) to authenticate `axc_` client tokens.
+    /// Lets `ax_server` stop this server: sending `true` begins the shutdown.
+    pub fn with_shutdown(mut self, shutdown: tokio::sync::watch::Sender<bool>) -> Self {
+        self.shutdown = Some(shutdown);
+        self
+    }
+
+    /// Records plugin trust in `store` instead of the machine's own store.
+    pub fn with_plugin_trust_store(mut self, store: std::path::PathBuf) -> Self {
+        self.plugin_trust = Some(store);
+        self
+    }
+
     pub fn with_client_db(self, pool: sqlx::SqlitePool) -> Self {
         Self {
             client_db: Arc::new(tokio::sync::OnceCell::new_with(Some(pool))),
@@ -709,19 +728,507 @@ fn knowledge_export_allowed(
     client.is_none() && admin
 }
 
-/// Who may use `ax_plugins`: a credential with the project admin grant.
+/// Who may use `ax_vault_folders`: a credential with the project admin grant.
+/// By the owner's decision that credential may add any folder the server
+/// process can read; a client token never holds the grant.
+fn vault_folders_allowed(
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> bool {
+    client.is_none() && admin
+}
+
+/// One audit row for `ax_vault_folders`. Best effort.
+async fn vault_audit(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    event: &str,
+    folder: &str,
+    mut details: Value,
+) {
+    let Ok(path) = ax_global_db::global_db_path() else {
+        return;
+    };
+    let Ok(pool) = ax_global_db::open_and_init(&path).await else {
+        return;
+    };
+    details["actor"] = json!(principal.id);
+    details["via"] = json!("remote-mcp");
+    let _ = ax_global_db::access::audit(
+        &pool,
+        client.map(|c| c.member_id.as_str()),
+        client.map(|c| c.client_id.as_str()),
+        event,
+        "vault_folder",
+        folder,
+        &details,
+    )
+    .await;
+}
+
+/// Runs `ax_vault_folders`. A change runs to its end also when this request
+/// is cancelled: the list and the memories never disagree because nobody waited.
+async fn vault_folders_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let running = state.vault_changes.clone();
+    let root = project.root.clone();
+    let project_id = project.id.clone();
+    let work = async move {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.join(".ax/ax.db"))
+                    .busy_timeout(Duration::from_secs(15)),
+            )
+            .await;
+        let mut audit = Vec::new();
+        let result = match pool {
+            Ok(pool) => {
+                let result = super::vault_folders::tool(
+                    &running,
+                    &project_id,
+                    &root,
+                    &pool,
+                    &args,
+                    &mut audit,
+                )
+                .await;
+                pool.close().await;
+                result
+            }
+            Err(_) => Err("Cannot open the project database".to_string()),
+        };
+        (result, audit)
+    };
+    let Ok((result, audit)) = tokio::spawn(work).await else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Vault folders unavailable",
+        );
+    };
+    for row in audit {
+        let mut details = row.details;
+        details["project"] = json!(project.id);
+        vault_audit(principal, None, row.event, &row.folder, details).await;
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
+/// One audit row for a tool of the admin grant. Best effort: the answer
+/// stands without its row.
+async fn admin_audit(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    subject_type: &str,
+    subject: &str,
+    event: &str,
+    mut details: Value,
+) {
+    let Ok(path) = ax_global_db::global_db_path() else {
+        return;
+    };
+    let Ok(pool) = ax_global_db::open_and_init(&path).await else {
+        return;
+    };
+    details["actor"] = json!(principal.id);
+    details["via"] = json!("remote-mcp");
+    let _ = ax_global_db::access::audit(
+        &pool,
+        client.map(|c| c.member_id.as_str()),
+        client.map(|c| c.client_id.as_str()),
+        event,
+        subject_type,
+        subject,
+        &details,
+    )
+    .await;
+}
+
+/// The one action name of `args` that is in `known`, else "other": an audit
+/// row never holds the caller's own text.
+fn known_action(args: &Value, known: &[&'static str], default: &'static str) -> &'static str {
+    match args.get("action").and_then(Value::as_str) {
+        None => default,
+        Some(action) => known
+            .iter()
+            .copied()
+            .find(|name| *name == action)
+            .unwrap_or("other"),
+    }
+}
+
+/// Who may use `ax_policy_review`: a credential with the project admin grant.
+fn policy_review_allowed(
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> bool {
+    client.is_none() && admin
+}
+
+/// Runs `ax_policy_review`. A decision runs to its end also when this
+/// request is cancelled: an item is never half approved.
+async fn policy_review_call(
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let root = project.root.clone();
+    let work = async move {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.join(".ax/ax.db"))
+                    .busy_timeout(Duration::from_secs(15)),
+            )
+            .await;
+        let mut audit = Vec::new();
+        let result = match pool {
+            Ok(pool) => {
+                let result = super::policy_review::tool(&root, &pool, &args, &mut audit).await;
+                pool.close().await;
+                result
+            }
+            Err(_) => Err("Cannot open the project database".to_string()),
+        };
+        (result, audit)
+    };
+    let Ok((result, audit)) = tokio::spawn(work).await else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Policy review unavailable",
+        );
+    };
+    for row in audit {
+        let mut details = row.details;
+        details["project"] = json!(project.id);
+        admin_audit(
+            principal,
+            None,
+            "policy_review",
+            &row.id,
+            row.event,
+            details,
+        )
+        .await;
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
+/// Runs `ax_login` against the access database of this machine.
+async fn login_call(
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let pool = match ax_global_db::global_db_path() {
+        Ok(path) => ax_global_db::open_and_init(&path).await.ok(),
+        Err(_) => None,
+    };
+    let Some(pool) = pool else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Access database unavailable",
+        );
+    };
+    let mut audit = Vec::new();
+    let result = super::login::tool(&pool, &args, &mut audit).await;
+    for row in audit {
+        let mut details = row.details;
+        details["project"] = json!(project.id);
+        admin_audit(
+            principal,
+            None,
+            row.subject_type,
+            &row.subject,
+            row.event,
+            details,
+        )
+        .await;
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
+/// Runs `ax_policy_share`. A save or a sync runs to its end also when this
+/// request is cancelled.
+async fn policy_share_call(
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let root = project.root.clone();
+    let work = async move {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.join(".ax/ax.db"))
+                    .busy_timeout(Duration::from_secs(15)),
+            )
+            .await;
+        let mut audit = Vec::new();
+        let result = match pool {
+            Ok(pool) => {
+                let result = super::policy_share::tool(&root, &pool, &args, &mut audit).await;
+                pool.close().await;
+                result
+            }
+            Err(_) => Err("Cannot open the project database".to_string()),
+        };
+        (result, audit)
+    };
+    let Ok((result, audit)) = tokio::spawn(work).await else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Policy sharing unavailable",
+        );
+    };
+    for row in audit {
+        admin_audit(
+            principal,
+            None,
+            "policy_share",
+            &project.id,
+            row.event,
+            row.details,
+        )
+        .await;
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
+/// Runs `ax_policy_pack`. A change runs to its end also when this request is
+/// cancelled: an import or a restore is never left half done.
+async fn policy_pack_call(
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let root = project.root.clone();
+    let work = async move {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.join(".ax/ax.db"))
+                    .busy_timeout(Duration::from_secs(15)),
+            )
+            .await;
+        let mut audit = Vec::new();
+        let result = match pool {
+            Ok(pool) => {
+                let result = super::policy_pack::tool(&root, &pool, &args, &mut audit).await;
+                pool.close().await;
+                result
+            }
+            Err(_) => Err("Cannot open the project database".to_string()),
+        };
+        (result, audit)
+    };
+    let Ok((result, audit)) = tokio::spawn(work).await else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Policy pack unavailable");
+    };
+    for row in audit {
+        admin_audit(
+            principal,
+            None,
+            "policy_pack",
+            &project.id,
+            row.event,
+            row.details,
+        )
+        .await;
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
+/// Who may use `ax_server`: a credential with the project admin grant.
+fn server_stop_allowed(
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> bool {
+    client.is_none() && admin
+}
+
+fn server_definition() -> Value {
+    json!({
+        "name": "ax_server",
+        "description": "Remote MCP only. This server process. status (default) says whether it can be stopped from here and how many projects it serves. stop with confirm: true shuts the whole server down for every project and every connected client, after running index operations finished. It cannot be started again through this connection: somebody at the machine, or its service manager, starts it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["status", "stop"], "description": "Default status" },
+                "confirm": { "type": "boolean", "description": "For stop: must be true" }
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
+/// Runs `ax_server`. The stop is recorded before it begins, and the answer
+/// is sent while the server shuts down gracefully.
+async fn server_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let fail = |message: &str| json!({"content":[{"type":"text","text":message}],"isError":true});
+    let can_stop = state.shutdown.is_some();
+    let result = 'answer: {
+        let Some(arguments) = args.as_object() else {
+            break 'answer fail("Tool arguments must be an object");
+        };
+        if let Some(extra) = arguments
+            .keys()
+            .find(|key| !matches!(key.as_str(), "action" | "confirm" | "session"))
+        {
+            break 'answer fail(&format!("unknown argument {extra:?}"));
+        }
+        match args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("status")
+        {
+            "status" => {
+                let projects = state.config.projects.len();
+                json!({
+                    "content":[{"type":"text","text":format!("This server serves {projects} projects")}],
+                    "structuredContent":{"canStop":can_stop,"projects":projects},
+                    "isError":false
+                })
+            }
+            "stop" => {
+                if args.get("confirm") != Some(&Value::Bool(true)) {
+                    break 'answer fail("Nothing was stopped. To stop this server, call stop with confirm: true. It ends the server for every project and every client, and it cannot be started again through this connection.");
+                }
+                let Some(shutdown) = state.shutdown.as_ref() else {
+                    break 'answer fail("This server cannot be stopped from here");
+                };
+                admin_audit(
+                    principal,
+                    None,
+                    "server",
+                    &state.config.public_url,
+                    "server.stopped",
+                    json!({ "project": project.id }),
+                )
+                .await;
+                if shutdown.send(true).is_err() {
+                    break 'answer fail("This server cannot be stopped from here");
+                }
+                json!({
+                    "content":[{"type":"text","text":"The server is stopping. Start it again on the machine itself."}],
+                    "structuredContent":{"stopping":true},
+                    "isError":false
+                })
+            }
+            other => fail(&format!("unknown action {other:?}: use status or stop")),
+        }
+    };
+    rpc(id, Ok(result))
+}
+
+/// Who may use `ax_plugins`: a credential with the project admin grant. It
+/// may trust a plugin, which lets that plugin's code run on this machine.
 fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {
     client.is_none() && admin
 }
 
-/// Runs `ax_plugins`: reads the plugin folders of the project and the trust
-/// store of this machine. It changes nothing.
-async fn plugins_call(id: Option<Value>, project: &Project, args: Value) -> Response {
+/// Runs `ax_plugins`: reads the plugin folders of the project, and reads or
+/// changes the trust store of this machine.
+async fn plugins_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
     let root = project.root.clone();
-    let Ok(result) = tokio::task::spawn_blocking(move || super::plugins::tool(&root, &args)).await
-    else {
+    let store = state
+        .plugin_trust
+        .clone()
+        .or_else(ax_plugins::trust_store_path);
+    let done = tokio::task::spawn_blocking(move || {
+        let mut audit = Vec::new();
+        let result = super::plugins::tool(&root, &args, store.as_deref(), &mut audit);
+        (result, audit)
+    })
+    .await;
+    let Ok((result, audit)) = done else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "Plugins unavailable");
     };
+    for row in audit {
+        let mut details = row.details;
+        details["project"] = json!(project.id);
+        admin_audit(principal, None, "plugin", &row.plugin, row.event, details).await;
+    }
     let result = match result {
         Ok(mut value) => {
             let text = value
@@ -984,6 +1491,17 @@ fn remote_rule_frontmatter_allowed(frontmatter: &Value) -> bool {
     })
 }
 
+/// Whether an `ax_policy_manage` item stays in this project: no other scope
+/// and no policy root of its own.
+fn remote_policy_manage_allowed(args: &Value) -> bool {
+    let fm = &args["item"]["frontmatter"];
+    !(fm.get("scope")
+        .and_then(Value::as_str)
+        .is_some_and(|scope| scope != "project")
+        || fm.get("rootId").is_some_and(|id| !id.is_null())
+        || fm.get("root_id").is_some_and(|id| !id.is_null()))
+}
+
 /// Whether this admin call changes the project (see `ADMIN_MUTATING_TOOLS`).
 fn admin_call_mutates(name: &str, args: &Value) -> bool {
     if name == "ax_policy_manage" && args.get("action").and_then(Value::as_str) == Some("get") {
@@ -1017,6 +1535,16 @@ fn client_tool_permitted(
         "ax_knowledge_export" => return true,
         // Decided by `plugins_allowed`.
         "ax_plugins" => return true,
+        // Decided by `vault_folders_allowed`.
+        "ax_vault_folders" => return true,
+        // Decided by `server_stop_allowed`.
+        "ax_server" => return true,
+        // Decided by `policy_review_allowed`.
+        "ax_policy_review" => return true,
+        // Decided by `policy_review_allowed` as well: the same grant.
+        "ax_policy_pack" | "ax_policy_share" => return true,
+        // Decided by `server_stop_allowed`: the admin grant.
+        "ax_login" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -1065,123 +1593,19 @@ async fn post(
         Ok(p) => p,
         Err(_) => return error(StatusCode::TOO_MANY_REQUESTS, "Server is busy"),
     };
-    if headers
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .map(str::trim)
-        != Some("application/json")
-    {
-        return error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "Content-Type must be application/json",
-        );
+    if let Err(response) = check_transport(&headers) {
+        return *response;
     }
-    let accept = headers
-        .get("accept")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !accept.contains("application/json") || !accept.contains("text/event-stream") {
-        return error(
-            StatusCode::NOT_ACCEPTABLE,
-            "Accept must include application/json and text/event-stream",
-        );
-    }
-    let mut request: JsonRpcRequest = match serde_json::from_slice(&body) {
-        Ok(r) => r,
-        Err(_) => return rpc(None, Err(("Invalid JSON-RPC request", -32700))),
+    let mut request = match parse_request(&body) {
+        Ok(request) => request,
+        Err(response) => return *response,
     };
-    if request.jsonrpc != "2.0"
-        || request
-            .id
-            .as_ref()
-            .is_some_and(|id| !(id.is_string() || id.is_number() || id.is_null()))
-    {
-        return rpc(None, Err(("Invalid JSON-RPC request", -32600)));
-    }
     if request.method == "initialize" {
-        if request.id.is_none() {
-            return error(StatusCode::BAD_REQUEST, "initialize needs an ID");
-        }
-        let params = request.params.clone().unwrap_or(Value::Null);
-        let version = params
-            .get("protocolVersion")
-            .and_then(Value::as_str)
-            .filter(|v| VERSIONS.contains(v))
-            .unwrap_or(VERSIONS[0])
-            .to_string();
-        if !session_room(&mut *state.sessions.lock().await, &principal.id) {
-            return error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many active MCP sessions",
-            );
-        }
-        let mut engine = McpEngine::for_remote(project.root.clone());
-        let outcome = handle_request(&mut engine, "initialize", params).await;
-        let mut result = match outcome.result {
-            Ok(r) => r,
-            Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Cannot initialize MCP"),
-        };
-        result["protocolVersion"] = json!(version);
-        result["instructions"] = json!(format!("{}\nRemote project: {}. This server permits context tools and explicitly granted memory/policy writes only. Index, sync, ship, LSP and shell-running operations are unavailable remotely. Use the session returned by preflight; a new preflight without it starts a new chat.", result["instructions"].as_str().unwrap_or(""), project.id));
-        let session_id = uuid::Uuid::new_v4().to_string();
-        let mut sessions = state.sessions.lock().await;
-        if !session_room(&mut sessions, &principal.id) {
-            return error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many active MCP sessions",
-            );
-        }
-        sessions.insert(
-            session_id.clone(),
-            Session {
-                principal: principal.id,
-                project: project.id,
-                version: version.to_string(),
-                last_seen: Instant::now(),
-                engine: Arc::new(Mutex::new(SessionEngine {
-                    engine,
-                    current_chat: None,
-                })),
-            },
-        );
-        let mut response = rpc(request.id, Ok(result));
-        response.headers_mut().insert(
-            "mcp-session-id",
-            HeaderValue::from_str(&session_id).expect("UUID is a valid header"),
-        );
-        return response;
+        return initialize(&state, principal, project, request).await;
     }
-    let session_id = match headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-        Some(id) => id,
-        None => return error(StatusCode::BAD_REQUEST, "Mcp-Session-Id is required"),
-    };
-    let engine = {
-        let mut sessions = state.sessions.lock().await;
-        sessions.retain(|_, s| s.last_seen.elapsed() < SESSION_TTL);
-        let session = match sessions.get_mut(session_id) {
-            Some(s) => s,
-            None => return error(StatusCode::NOT_FOUND, "Unknown or expired MCP session"),
-        };
-        if session.principal != principal.id || session.project != project.id {
-            return error(
-                StatusCode::FORBIDDEN,
-                "Session belongs to another connection",
-            );
-        }
-        if headers
-            .get("mcp-protocol-version")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("2025-03-26")
-            != session.version
-        {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "MCP protocol version does not match the initialized session",
-            );
-        }
-        session.last_seen = Instant::now();
-        session.engine.clone()
+    let engine = match session_engine(&state, &headers, &principal, &project).await {
+        Ok(engine) => engine,
+        Err(response) => return *response,
     };
     if request.id.is_none() {
         return if request.method == "notifications/initialized" {
@@ -1285,8 +1709,18 @@ async fn post(
             )
             .await;
         }
-        if name == "ax_plugins" {
-            if !plugins_allowed(client.as_ref(), admin) {
+        if name == "ax_policy_review" {
+            if !policy_review_allowed(client.as_ref(), admin) {
+                let action = known_action(&args, &["list", "show", "approve", "reject"], "list");
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "policy_review",
+                    &project.id,
+                    "policy.review_denied",
+                    json!({ "action": action, "project": project.id }),
+                )
+                .await;
                 return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
             }
             if args.get("projectPath").is_some() || args.get("project_path").is_some() {
@@ -1298,19 +1732,202 @@ async fn post(
                     )),
                 );
             }
-            return plugins_call(request.id, &project, args).await;
+            return policy_review_call(request.id, &principal, &project, args).await;
         }
-        if name == "ax_knowledge_export" {
-            if !knowledge_export_allowed(client.as_ref(), admin) {
-                let action = args
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .unwrap_or("status");
+        if name == "ax_login" {
+            if !server_stop_allowed(client.as_ref(), admin) {
+                let action = known_action(
+                    &args,
+                    &[
+                        "status",
+                        "revoke_session",
+                        "revoke_member_sessions",
+                        "revoke_passkey",
+                    ],
+                    "status",
+                );
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "web_login",
+                    &project.id,
+                    "web_auth.remote_denied",
+                    json!({ "action": action }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return login_call(request.id, &principal, &project, args).await;
+        }
+        if name == "ax_policy_share" {
+            if !policy_review_allowed(client.as_ref(), admin) {
+                let action = known_action(
+                    &args,
+                    &[
+                        "status",
+                        "set_config",
+                        "sync",
+                        "ms_start",
+                        "ms_poll",
+                        "ms_set_client",
+                        "ms_sign_out",
+                    ],
+                    "status",
+                );
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "policy_share",
+                    &project.id,
+                    "policy_share.denied",
+                    json!({ "action": action }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return policy_share_call(request.id, &principal, &project, args).await;
+        }
+        if name == "ax_policy_pack" {
+            if !policy_review_allowed(client.as_ref(), admin) {
+                let action = known_action(
+                    &args,
+                    &[
+                        "status",
+                        "export",
+                        "import",
+                        "package_create",
+                        "package_preview",
+                        "package_diff",
+                        "package_restore",
+                    ],
+                    "status",
+                );
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "policy_pack",
+                    &project.id,
+                    "policy_pack.denied",
+                    json!({ "action": action }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return policy_pack_call(request.id, &principal, &project, args).await;
+        }
+        if name == "ax_server" {
+            if !server_stop_allowed(client.as_ref(), admin) {
+                let action = known_action(&args, &["status", "stop"], "status");
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "server",
+                    &state.config.public_url,
+                    "server.denied",
+                    json!({ "action": action, "project": project.id }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return server_call(&state, request.id, &principal, &project, args).await;
+        }
+        if name == "ax_vault_folders" {
+            if !vault_folders_allowed(client.as_ref(), admin) {
+                let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
                 // Only a known action name is recorded, never the caller's own text.
-                let action = ["status", "export", "validate"]
+                let action = ["list", "add", "sync", "set_index", "remove"]
                     .into_iter()
                     .find(|known| *known == action)
                     .unwrap_or("other");
+                vault_audit(
+                    &principal,
+                    client.as_ref(),
+                    "vault.denied",
+                    &project.id,
+                    json!({ "action": action, "project": project.id }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return vault_folders_call(&state, request.id, &principal, &project, args).await;
+        }
+        if name == "ax_plugins" {
+            if !plugins_allowed(client.as_ref(), admin) {
+                let action = known_action(&args, &["list", "trust", "untrust"], "list");
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "plugin",
+                    &project.id,
+                    "plugin.denied",
+                    json!({ "action": action, "project": project.id }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return plugins_call(&state, request.id, &principal, &project, args).await;
+        }
+        if name == "ax_knowledge_export" {
+            if !knowledge_export_allowed(client.as_ref(), admin) {
+                let action = known_action(
+                    &args,
+                    &["status", "export", "validate", "publish"],
+                    "status",
+                );
                 knowledge_audit(
                     &principal,
                     client.as_ref(),
@@ -1420,66 +2037,16 @@ async fn post(
                 "Remote policy writes must remain project-local",
             );
         }
-        if name == "ax_policy_manage" {
-            let fm = &args["item"]["frontmatter"];
-            if fm
-                .get("scope")
-                .and_then(Value::as_str)
-                .is_some_and(|scope| scope != "project")
-                || fm.get("rootId").is_some_and(|id| !id.is_null())
-                || fm.get("root_id").is_some_and(|id| !id.is_null())
-            {
-                return error(
-                    StatusCode::FORBIDDEN,
-                    "Remote policy writes must remain project-local",
-                );
-            }
-        }
-        if !args.is_object() {
-            return rpc(
-                request.id,
-                Err(("Tool arguments must be an object", -32602)),
+        if name == "ax_policy_manage" && !remote_policy_manage_allowed(&args) {
+            return error(
+                StatusCode::FORBIDDEN,
+                "Remote policy writes must remain project-local",
             );
         }
-        if args.get("projectPath").is_some()
-            || args.get("project_path").is_some()
-            || args.get("__axSession").is_some()
-        {
-            return rpc(
-                request.id,
-                Err((
-                    "Project and policy session are selected by the authenticated connection",
-                    -32602,
-                )),
-            );
-        }
-        // Validate every public identity before normalization. Invalid IDs must not
-        // silently turn into a newly minted chat or overwrite the selected project.
-        for key in CHAT_ID_KEYS {
-            if let Some(value) = args.get(key) {
-                if ax_usage::session_from_args(&json!({"session":value})).is_none() {
-                    return rpc(
-                        request.id,
-                        Err(("Invalid explicit chat identifier", -32602)),
-                    );
-                }
-            }
-        }
-        if crate::request_context::validate(&project.root, &args).is_err() {
-            return rpc(request.id, Err(("Invalid tool context arguments", -32602)));
-        }
-        let supplied_ids: HashSet<_> = CHAT_ID_KEYS
-            .into_iter()
-            .filter_map(|key| args.get(key).and_then(Value::as_str))
-            .collect();
-        if supplied_ids.len() > 1 {
-            return rpc(request.id, Err(("Conflicting chat identifiers", -32602)));
-        }
-        let mut args = crate::request_context::public_args(args);
-        // Local windows cannot influence a remote conversation's identity.
-        args.as_object_mut()
-            .expect("object checked")
-            .remove("window_id");
+        let mut args = match validated_call_args(&request.id, &project, args) {
+            Ok(args) => args,
+            Err(response) => return *response,
+        };
         if name == "ax_expand" {
             let id = args.get("id").and_then(Value::as_str).unwrap_or("");
             if !with_handles(&state, &owner, |h| h.caches.contains(id)) {
@@ -1515,17 +2082,7 @@ async fn post(
             shared = Some(project_lock(&state, &project.id).await);
         }
     }
-    let durable_branch = request.params.as_ref().and_then(|params| {
-        if params["name"] == "ax_durable" {
-            params
-                .pointer("/arguments/action")
-                .and_then(Value::as_str)
-                .filter(|action| matches!(*action, "fork" | "handoff"))
-                .map(str::to_owned)
-        } else {
-            None
-        }
-    });
+    let durable_branch = durable_branch(request.params.as_ref());
     let method = request.method.clone();
     let params = request.params.take().unwrap_or(Value::Null);
     let (outcome, mut engine) = if let Some((lock, slot)) = mutation {
@@ -1635,128 +2192,412 @@ async fn post(
         add_remote_status(&mut value, &state, &project.id);
     }
     if request.method == "tools/list" {
-        if let Some(tools) = value.get_mut("tools").and_then(Value::as_array_mut) {
-            tools.retain(|t| {
-                tool_permitted(t["name"].as_str().unwrap_or(""), &Value::Null, write)
-                    && client_tool_permitted(
-                        client.as_ref(),
-                        t["name"].as_str().unwrap_or(""),
-                        &Value::Null,
-                    )
-            });
-            // Outside the local default catalog, but a context tool remotely.
-            if tool_permitted("ax_memory_manage", &Value::Null, write)
-                && client_tool_permitted(client.as_ref(), "ax_memory_manage", &Value::Null)
-                && !tools.iter().any(|t| t["name"] == "ax_memory_manage")
-            {
-                tools.extend(crate::tools::ToolHandler::tool_definitions(&[
-                    "ax_memory_manage",
-                ]));
+        rewrite_tool_list(&state, &mut value, &principal, &project, client.as_ref());
+    }
+    register_handles(&state, &owner, &mut value, durable_branch);
+    if request.method == "tools/call" {
+        crate::server::strip_for_text_only_client(&mut engine.engine, &mut value);
+    }
+    rpc(request.id, Ok(value))
+}
+
+/// `Err` with `response`, boxed: a `Response` is large.
+fn reject<T>(response: Response) -> Result<T, Box<Response>> {
+    Err(Box::new(response))
+}
+
+/// Refuses a POST whose Content-Type or Accept the transport does not allow.
+fn check_transport(headers: &HeaderMap) -> Result<(), Box<Response>> {
+    if headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(str::trim)
+        != Some("application/json")
+    {
+        return reject(error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/json",
+        ));
+    }
+    let accept = headers
+        .get("accept")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !accept.contains("application/json") || !accept.contains("text/event-stream") {
+        return reject(error(
+            StatusCode::NOT_ACCEPTABLE,
+            "Accept must include application/json and text/event-stream",
+        ));
+    }
+    Ok(())
+}
+
+/// The JSON-RPC request in `body`, or the error reply for a malformed one.
+fn parse_request(body: &[u8]) -> Result<JsonRpcRequest, Box<Response>> {
+    let request: JsonRpcRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(_) => return reject(rpc(None, Err(("Invalid JSON-RPC request", -32700)))),
+    };
+    if request.jsonrpc != "2.0"
+        || request
+            .id
+            .as_ref()
+            .is_some_and(|id| !(id.is_string() || id.is_number() || id.is_null()))
+    {
+        return reject(rpc(None, Err(("Invalid JSON-RPC request", -32600))));
+    }
+    Ok(request)
+}
+
+/// Answers `initialize`: starts a session for `principal` on `project`.
+async fn initialize(
+    state: &RemoteState,
+    principal: Principal,
+    project: Project,
+    request: JsonRpcRequest,
+) -> Response {
+    if request.id.is_none() {
+        return error(StatusCode::BAD_REQUEST, "initialize needs an ID");
+    }
+    let params = request.params.clone().unwrap_or(Value::Null);
+    let version = params
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .filter(|v| VERSIONS.contains(v))
+        .unwrap_or(VERSIONS[0])
+        .to_string();
+    if !session_room(&mut *state.sessions.lock().await, &principal.id) {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many active MCP sessions",
+        );
+    }
+    let mut engine = McpEngine::for_remote(project.root.clone());
+    let outcome = handle_request(&mut engine, "initialize", params).await;
+    let mut result = match outcome.result {
+        Ok(r) => r,
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Cannot initialize MCP"),
+    };
+    result["protocolVersion"] = json!(version);
+    result["instructions"] = json!(format!("{}\nRemote project: {}. This server permits context tools and explicitly granted memory/policy writes only. Index, sync, ship, LSP and shell-running operations are unavailable remotely. Use the session returned by preflight; a new preflight without it starts a new chat.", result["instructions"].as_str().unwrap_or(""), project.id));
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let mut sessions = state.sessions.lock().await;
+    if !session_room(&mut sessions, &principal.id) {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many active MCP sessions",
+        );
+    }
+    sessions.insert(
+        session_id.clone(),
+        Session {
+            principal: principal.id,
+            project: project.id,
+            version: version.to_string(),
+            last_seen: Instant::now(),
+            engine: Arc::new(Mutex::new(SessionEngine {
+                engine,
+                current_chat: None,
+            })),
+        },
+    );
+    let mut response = rpc(request.id, Ok(result));
+    response.headers_mut().insert(
+        "mcp-session-id",
+        HeaderValue::from_str(&session_id).expect("UUID is a valid header"),
+    );
+    response
+}
+
+/// The engine of the session named by the `Mcp-Session-Id` header, after
+/// checking that it belongs to `principal` and `project` and uses the
+/// negotiated protocol version.
+async fn session_engine(
+    state: &RemoteState,
+    headers: &HeaderMap,
+    principal: &Principal,
+    project: &Project,
+) -> Result<Arc<Mutex<SessionEngine>>, Box<Response>> {
+    let session_id = match headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+        Some(id) => id,
+        None => return reject(error(StatusCode::BAD_REQUEST, "Mcp-Session-Id is required")),
+    };
+    let engine = {
+        let mut sessions = state.sessions.lock().await;
+        sessions.retain(|_, s| s.last_seen.elapsed() < SESSION_TTL);
+        let session = match sessions.get_mut(session_id) {
+            Some(s) => s,
+            None => {
+                return reject(error(
+                    StatusCode::NOT_FOUND,
+                    "Unknown or expired MCP session",
+                ))
             }
-            if admin {
-                // The local catalog hides heavy tools unless AX_MCP_TOOLS lists them.
-                // An admin grant is the opt-in here, so take them from the full catalog.
-                tools.extend(crate::tools::ToolHandler::tool_definitions(ADMIN_TOOLS));
-            }
-            if access_actor(&principal, client.as_ref(), admin).is_some() {
-                tools.push(crate::access_tool::definition());
-            }
-            if api_keys_caller(&principal, client.as_ref(), &project, admin).is_some() {
-                tools.push(super::api_keys::definition());
-            }
-            #[cfg(feature = "replication")]
-            if replication_caller(&state, client.as_ref(), admin).is_some() {
-                tools.push(super::replication::definition());
-            }
-            if knowledge_export_allowed(client.as_ref(), admin) {
-                tools.push(super::knowledge_export::definition());
-            }
-            if plugins_allowed(client.as_ref(), admin) {
-                tools.push(super::plugins::definition());
-            }
-            for tool in tools {
-                let name = tool["name"].as_str().unwrap_or("").to_owned();
-                let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
-                    || matches!(
-                        name.as_str(),
-                        "ax_access"
-                            | "ax_api_keys"
-                            | "ax_replication"
-                            | "ax_knowledge_export"
-                            | "ax_plugins"
-                    );
-                let requires_write = WRITE_TOOLS.contains(&name.as_str())
-                    || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
-                let policy_capture = name == "ax_policy_capture";
-                let memory_manage = name == "ax_memory_manage";
-                let scopes = if admin_tool {
-                    vec![CONTEXT_SCOPE, WRITE_SCOPE, ADMIN_SCOPE]
-                } else if requires_write {
-                    vec![CONTEXT_SCOPE, WRITE_SCOPE]
-                } else {
-                    vec![CONTEXT_SCOPE]
-                };
-                tool["securitySchemes"] = json!([{"type":"oauth2", "scopes":scopes}]);
-                tool["_meta"]["securitySchemes"] = tool["securitySchemes"].clone();
-                let read_only = !requires_write
-                    && !ADMIN_MUTATING_TOOLS.contains(&name.as_str())
-                    && !matches!(
-                        name.as_str(),
-                        "ax_session"
-                            | "ax_durable"
-                            | "ax_stash"
-                            | "ax_policy_capture"
-                            | "ax_settings"
-                            | "ax_access"
-                            | "ax_api_keys"
-                            | "ax_replication"
-                            | "ax_knowledge_export"
-                    );
-                // ax_remember action=purge deletes a memory permanently.
-                let destructive = name == "ax_remember";
-                tool["annotations"] = json!({"readOnlyHint":read_only,"destructiveHint":destructive,"openWorldHint":false});
-                if let Some(props) = tool
-                    .pointer_mut("/inputSchema/properties")
-                    .and_then(Value::as_object_mut)
-                {
-                    props.remove("projectPath");
-                    props.remove("project_path");
-                    props.remove("window_id");
-                    if name == "ax_policy_index" {
-                        // Discovery shows the one action that is allowed remotely.
-                        props.remove("id");
-                        if let Some(action) = props.get_mut("action") {
-                            action["enum"] = json!(["index"]);
-                            action["description"] = json!("Re-import the project's policy files");
-                        }
-                    }
-                    if !write && (policy_capture || memory_manage) {
-                        // Discovery reflects the same action-level write ACL as invocation.
-                        if let Some(actions) = props
-                            .get_mut("action")
-                            .and_then(|a| a.get_mut("enum"))
-                            .and_then(Value::as_array_mut)
-                        {
-                            actions.retain(|action| {
-                                action != "save"
-                                    && !action.as_str().is_some_and(|a| {
-                                        memory_manage
-                                            && crate::tools::MEMORY_MANAGE_WRITE_ACTIONS
-                                                .contains(&a)
-                                    })
-                            });
-                        }
-                        if memory_manage {
-                            for key in ["title", "body", "tags"] {
-                                props.remove(key);
-                            }
-                        }
-                    }
-                    props.insert("session".into(), json!({"type":"string","description":"Server-issued chat ID returned by preflight; omit on a new chat"}));
-                }
+        };
+        if session.principal != principal.id || session.project != project.id {
+            return reject(error(
+                StatusCode::FORBIDDEN,
+                "Session belongs to another connection",
+            ));
+        }
+        if headers
+            .get("mcp-protocol-version")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("2025-03-26")
+            != session.version
+        {
+            return reject(error(
+                StatusCode::BAD_REQUEST,
+                "MCP protocol version does not match the initialized session",
+            ));
+        }
+        session.last_seen = Instant::now();
+        session.engine.clone()
+    };
+    Ok(engine)
+}
+
+/// The `tools/call` arguments after the checks every remote call passes: an
+/// object, no project or policy session of its own, valid and agreeing chat
+/// ids, valid context arguments. Local-only arguments are dropped.
+fn validated_call_args(
+    id: &Option<Value>,
+    project: &Project,
+    args: Value,
+) -> Result<Value, Box<Response>> {
+    if !args.is_object() {
+        return reject(rpc(
+            id.clone(),
+            Err(("Tool arguments must be an object", -32602)),
+        ));
+    }
+    if args.get("projectPath").is_some()
+        || args.get("project_path").is_some()
+        || args.get("__axSession").is_some()
+    {
+        return reject(rpc(
+            id.clone(),
+            Err((
+                "Project and policy session are selected by the authenticated connection",
+                -32602,
+            )),
+        ));
+    }
+    // Validate every public identity before normalization. Invalid IDs must not
+    // silently turn into a newly minted chat or overwrite the selected project.
+    for key in CHAT_ID_KEYS {
+        if let Some(value) = args.get(key) {
+            if ax_usage::session_from_args(&json!({"session":value})).is_none() {
+                return reject(rpc(
+                    id.clone(),
+                    Err(("Invalid explicit chat identifier", -32602)),
+                ));
             }
         }
     }
+    if crate::request_context::validate(&project.root, &args).is_err() {
+        return reject(rpc(
+            id.clone(),
+            Err(("Invalid tool context arguments", -32602)),
+        ));
+    }
+    let supplied_ids: HashSet<_> = CHAT_ID_KEYS
+        .into_iter()
+        .filter_map(|key| args.get(key).and_then(Value::as_str))
+        .collect();
+    if supplied_ids.len() > 1 {
+        return reject(rpc(
+            id.clone(),
+            Err(("Conflicting chat identifiers", -32602)),
+        ));
+    }
+    let mut args = crate::request_context::public_args(args);
+    // Local windows cannot influence a remote conversation's identity.
+    args.as_object_mut()
+        .expect("object checked")
+        .remove("window_id");
+    Ok(args)
+}
+
+/// The `ax_durable` action whose reply may name a new chat (fork, handoff).
+fn durable_branch(params: Option<&Value>) -> Option<String> {
+    params.and_then(|params| {
+        if params["name"] == "ax_durable" {
+            params
+                .pointer("/arguments/action")
+                .and_then(Value::as_str)
+                .filter(|action| matches!(*action, "fork" | "handoff"))
+                .map(str::to_owned)
+        } else {
+            None
+        }
+    })
+}
+
+/// Shapes the `tools/list` reply for this connection: only permitted tools,
+/// the admin tools for an admin grant, OAuth scopes and hints per tool, and
+/// no arguments the remote server sets itself.
+fn rewrite_tool_list(
+    // Only the replication tool needs the server state.
+    #[cfg_attr(not(feature = "replication"), allow(unused_variables))] state: &RemoteState,
+    value: &mut Value,
+    principal: &Principal,
+    project: &Project,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+) {
+    let write = principal.can_write(project);
+    let admin = principal.can_admin(project);
+    if let Some(tools) = value.get_mut("tools").and_then(Value::as_array_mut) {
+        tools.retain(|t| {
+            tool_permitted(t["name"].as_str().unwrap_or(""), &Value::Null, write)
+                && client_tool_permitted(client, t["name"].as_str().unwrap_or(""), &Value::Null)
+        });
+        // Outside the local default catalog, but a context tool remotely.
+        if tool_permitted("ax_memory_manage", &Value::Null, write)
+            && client_tool_permitted(client, "ax_memory_manage", &Value::Null)
+            && !tools.iter().any(|t| t["name"] == "ax_memory_manage")
+        {
+            tools.extend(crate::tools::ToolHandler::tool_definitions(&[
+                "ax_memory_manage",
+            ]));
+        }
+        if admin {
+            // The local catalog hides heavy tools unless AX_MCP_TOOLS lists them.
+            // An admin grant is the opt-in here, so take them from the full catalog.
+            tools.extend(crate::tools::ToolHandler::tool_definitions(ADMIN_TOOLS));
+        }
+        if access_actor(principal, client, admin).is_some() {
+            tools.push(crate::access_tool::definition());
+        }
+        if api_keys_caller(principal, client, project, admin).is_some() {
+            tools.push(super::api_keys::definition());
+        }
+        #[cfg(feature = "replication")]
+        if replication_caller(state, client, admin).is_some() {
+            tools.push(super::replication::definition());
+        }
+        if knowledge_export_allowed(client, admin) {
+            tools.push(super::knowledge_export::definition());
+        }
+        if plugins_allowed(client, admin) {
+            tools.push(super::plugins::definition());
+        }
+        if vault_folders_allowed(client, admin) {
+            tools.push(super::vault_folders::definition());
+        }
+        if server_stop_allowed(client, admin) {
+            tools.push(server_definition());
+            tools.push(super::login::definition());
+        }
+        if policy_review_allowed(client, admin) {
+            tools.push(super::policy_review::definition());
+            tools.push(super::policy_pack::definition());
+            tools.push(super::policy_share::definition());
+        }
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap_or("").to_owned();
+            let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
+                || matches!(
+                    name.as_str(),
+                    "ax_access"
+                        | "ax_api_keys"
+                        | "ax_replication"
+                        | "ax_knowledge_export"
+                        | "ax_plugins"
+                        | "ax_vault_folders"
+                        | "ax_server"
+                        | "ax_policy_review"
+                        | "ax_policy_pack"
+                        | "ax_policy_share"
+                        | "ax_login"
+                );
+            let requires_write = WRITE_TOOLS.contains(&name.as_str())
+                || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
+            let policy_capture = name == "ax_policy_capture";
+            let memory_manage = name == "ax_memory_manage";
+            let scopes = if admin_tool {
+                vec![CONTEXT_SCOPE, WRITE_SCOPE, ADMIN_SCOPE]
+            } else if requires_write {
+                vec![CONTEXT_SCOPE, WRITE_SCOPE]
+            } else {
+                vec![CONTEXT_SCOPE]
+            };
+            tool["securitySchemes"] = json!([{"type":"oauth2", "scopes":scopes}]);
+            tool["_meta"]["securitySchemes"] = tool["securitySchemes"].clone();
+            let read_only = !requires_write
+                && !ADMIN_MUTATING_TOOLS.contains(&name.as_str())
+                && !matches!(
+                    name.as_str(),
+                    "ax_session"
+                        | "ax_durable"
+                        | "ax_stash"
+                        | "ax_policy_capture"
+                        | "ax_settings"
+                        | "ax_access"
+                        | "ax_api_keys"
+                        | "ax_replication"
+                        | "ax_knowledge_export"
+                        | "ax_vault_folders"
+                        | "ax_plugins"
+                        | "ax_server"
+                        | "ax_policy_review"
+                        | "ax_policy_pack"
+                        | "ax_policy_share"
+                        | "ax_login"
+                );
+            // ax_remember action=purge deletes a memory permanently.
+            let destructive = name == "ax_remember";
+            tool["annotations"] = json!({"readOnlyHint":read_only,"destructiveHint":destructive,"openWorldHint":false});
+            if let Some(props) = tool
+                .pointer_mut("/inputSchema/properties")
+                .and_then(Value::as_object_mut)
+            {
+                props.remove("projectPath");
+                props.remove("project_path");
+                props.remove("window_id");
+                if name == "ax_policy_index" {
+                    // Discovery shows the one action that is allowed remotely.
+                    props.remove("id");
+                    if let Some(action) = props.get_mut("action") {
+                        action["enum"] = json!(["index"]);
+                        action["description"] = json!("Re-import the project's policy files");
+                    }
+                }
+                if !write && (policy_capture || memory_manage) {
+                    // Discovery reflects the same action-level write ACL as invocation.
+                    if let Some(actions) = props
+                        .get_mut("action")
+                        .and_then(|a| a.get_mut("enum"))
+                        .and_then(Value::as_array_mut)
+                    {
+                        actions.retain(|action| {
+                            action != "save"
+                                && !action.as_str().is_some_and(|a| {
+                                    memory_manage
+                                        && crate::tools::MEMORY_MANAGE_WRITE_ACTIONS.contains(&a)
+                                })
+                        });
+                    }
+                    if memory_manage {
+                        for key in ["title", "body", "tags"] {
+                            props.remove(key);
+                        }
+                    }
+                }
+                props.insert("session".into(), json!({"type":"string","description":"Server-issued chat ID returned by preflight; omit on a new chat"}));
+            }
+        }
+    }
+}
+
+/// Records the chat and cache ids a reply issued as owned by `owner`.
+fn register_handles(
+    state: &RemoteState,
+    owner: &HandleOwner,
+    value: &mut Value,
+    durable_branch: Option<String>,
+) {
     if value.get("isError").and_then(Value::as_bool) != Some(true) {
         if let Some(action) = durable_branch {
             let prefix = format!("<ax_durable_{action} parent=");
@@ -1781,7 +2622,7 @@ async fn post(
         .and_then(Value::as_str)
     {
         // Only server-produced fork/handoff IDs become owned by this principal.
-        with_handles(&state, &owner, |h| h.chats.insert(chat));
+        with_handles(state, owner, |h| h.chats.insert(chat));
     }
     if value.get("isError").and_then(Value::as_bool) != Some(true) {
         for pointer in [
@@ -1791,15 +2632,11 @@ async fn post(
         ] {
             if let Some(id) = value.pointer(pointer).and_then(Value::as_str) {
                 if id.starts_with("cc_") {
-                    with_handles(&state, &owner, |h| h.caches.insert(id));
+                    with_handles(state, owner, |h| h.caches.insert(id));
                 }
             }
         }
     }
-    if request.method == "tools/call" {
-        crate::server::strip_for_text_only_client(&mut engine.engine, &mut value);
-    }
-    rpc(request.id, Ok(value))
 }
 
 /// Run `f` on the ids that `owner` was issued.
@@ -2018,9 +2855,11 @@ async fn serve_with_launch(
         });
     }
     let admin_running = state.admin_running.clone();
+    // The local control address needs its credential; `ax_server` needs the
+    // admin grant. Both stop the server through this one channel.
+    state.shutdown = Some(shutdown);
     if let Some(control) = control {
         state.control = Some(control);
-        state.shutdown = Some(shutdown);
     }
     let result = axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {

@@ -13,5 +13,5 @@ pub use progress::{
 };
 pub use spinner::SpinnerGuard;
 pub use style::{accent, dim, err_line, info_line, kv_line, ok_line, warn_line};
-pub use terminal::{configure_clap, init as init_terminal};
+pub use terminal::{configure_clap, init as init_terminal, Tint};
 pub use update_notice::print_update_notice;

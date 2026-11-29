@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use owo_colors::OwoColorize;
+use crate::ui::Tint;
 
 use super::glyphs::clack_glyphs;
 use super::style::{accent, bold, dim};

@@ -17,10 +17,7 @@ pub async fn run_summary(
     to: Option<String>,
     json: bool,
 ) -> Result<(), String> {
-    let period = period
-        .as_deref()
-        .and_then(UsagePeriod::parse)
-        .unwrap_or(UsagePeriod::MonthToDate);
+    let period = super::costs::parse_period(period.as_deref())?;
 
     if period == UsagePeriod::Custom && from.is_none() {
         return Err("custom period requires --from YYYY-MM-DD (optional --to)".into());
@@ -147,7 +144,7 @@ pub async fn run_summary(
             println!(
                 "  {} {} — read:{} grep:{} ax:{} (input tokens: {}{}) {}",
                 s.agent,
-                &s.session_id[..s.session_id.len().min(8)],
+                &s.session_id[..eight_chars_len(&s.session_id)],
                 s.read_calls,
                 s.grep_calls,
                 s.ax_calls,
@@ -321,6 +318,25 @@ fn format_num(n: i64) -> String {
         out.push(c);
     }
     out.chars().rev().collect()
+}
+
+/// Byte length of the first 8 characters of `text`, so a slice never cuts
+/// inside a character.
+fn eight_chars_len(text: &str) -> usize {
+    text.char_indices()
+        .nth(8)
+        .map_or(text.len(), |(cut, _)| cut)
+}
+
+#[cfg(test)]
+mod short_id_tests {
+    #[test]
+    fn short_session_ids_never_split_a_character() {
+        let short = |id: &'static str| &id[..super::eight_chars_len(id)];
+        assert_eq!(short("abcdefghij"), "abcdefgh");
+        assert_eq!(short("abc"), "abc");
+        assert_eq!(short("sessión-é-ü-123"), "sessión-");
+    }
 }
 
 #[cfg(test)]

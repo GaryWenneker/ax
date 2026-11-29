@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { exportAsk, exportSummary, parseExport, parseKnowledge, parseValidation, statusLine, validationSummary } from './knowledgeModel.ts';
+import { exportAsk, exportSummary, parseExport, parseKnowledge, parsePublish, parseValidation, publishAsk, publishSummary, statusLine, validationSummary } from './knowledgeModel.ts';
 
 const STATUS = { enabled: true, outDir: '.ax/knowledge', usable: true, problem: null, bundle: true, written: 1795900000000 };
 
 test('E2: an ax_knowledge_export status is read, and anything else is refused', () => {
-  assert.deepEqual(parseKnowledge(STATUS), { enabled: true, outDir: '.ax/knowledge', usable: true, problem: null, bundle: true, written: 1795900000000 });
+  assert.deepEqual(parseKnowledge(STATUS), { enabled: true, outDir: '.ax/knowledge', usable: true, problem: null, bundle: true, written: 1795900000000, canPublish: false });
   for (const raw of [null, undefined, 'text', [], {}, { enabled: true }, { outDir: 7, enabled: true }]) assert.equal(parseKnowledge(raw), null);
   // Truthy is not true, and a missing time is no time.
-  assert.deepEqual(parseKnowledge({ enabled: 'yes', outDir: 'docs/okf', usable: 1, bundle: 'true', written: '5', problem: 7 }), { enabled: false, outDir: 'docs/okf', usable: false, problem: null, bundle: false, written: null });
+  assert.deepEqual(parseKnowledge({ enabled: 'yes', outDir: 'docs/okf', usable: 1, bundle: 'true', written: '5', problem: 7 }), { enabled: false, outDir: 'docs/okf', usable: false, problem: null, bundle: false, written: null, canPublish: false });
 });
 
 test('E2: the status line says what can be done next', () => {
@@ -56,3 +56,34 @@ test('E2: the question before an export names the environment and the folder', (
   });
   assert.equal(exportAsk('Alpha admin', 'docs/okf', false).message, 'A bundle is written to docs/okf on that machine.');
 });
+
+test('L3: publishing is offered only when the project switched it on and named a remote', () => {
+  const wiki = (enabled: unknown, remote: unknown) => parseKnowledge({ ...STATUS, wiki: { enabled, remote } })?.canPublish;
+  assert.equal(wiki(true, true), true);
+  assert.equal(wiki(true, false), false);
+  assert.equal(wiki(false, true), false);
+  assert.equal(wiki('yes', 1), false);
+  assert.equal(parseKnowledge({ ...STATUS, wiki: 'x' })?.canPublish, false);
+});
+
+test('L3: a publish answer is read and summed up', () => {
+  const read = (raw: Record<string, unknown>) => parsePublish({ subdir: 'ax-knowledge', filesCopied: 12, committed: false, pushed: false, dryRun: false, ...raw });
+  assert.deepEqual(read({ committed: true, pushed: true }), { subdir: 'ax-knowledge', filesCopied: 12, committed: true, pushed: true, dryRun: false });
+  assert.equal(publishSummary(read({ committed: true, pushed: true })!), 'Published 12 pages to the wiki, under ax-knowledge.');
+  assert.equal(publishSummary(read({ dryRun: true })!), 'A publish would copy 12 pages to the wiki, under ax-knowledge. Nothing was changed.');
+  assert.equal(publishSummary(read({ committed: true })!), 'Committed 12 pages in the server\'s wiki clone. They were not pushed.');
+  assert.equal(publishSummary(read({})!), 'The wiki already holds this bundle. Nothing was published.');
+  assert.equal(publishSummary(read({ filesCopied: 1, committed: true, pushed: true })!), 'Published 1 page to the wiki, under ax-knowledge.');
+  // Truthy is not pushed.
+  assert.equal(read({ pushed: 'yes', committed: 1 })?.pushed, false);
+  for (const raw of [null, {}, { filesCopied: '3' }, { exported: 3, outDir: 'x' }]) assert.equal(parsePublish(raw), null);
+});
+
+test('L3: the question before a publish says whose credentials push', () => {
+  assert.deepEqual(publishAsk('Alpha admin'), {
+    title: 'Publish the knowledge of Alpha admin to its wiki?',
+    message: 'The server copies the bundle into the wiki remote of the project, commits and pushes, with the git credentials of the server machine.',
+    confirm: 'Publish',
+  });
+});
+
