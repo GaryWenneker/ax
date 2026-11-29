@@ -13,13 +13,26 @@ git rev-parse HEAD
 git status --short | grep -v node_modules || true
 rustc --version; cargo --version; node --version
 
-step "format"
-cargo fmt "${CRATES[@]}" -- --check \
-  crates/ax-usage/src/advice.rs crates/ax-usage/src/budget.rs crates/ax-usage/src/cost_report.rs \
-  crates/ax-usage/src/savings.rs crates/ax-usage/src/lib.rs crates/ax-pi/src/report.rs \
-  crates/ax-pi/src/integration.rs crates/ax-pi/src/lib.rs crates/ax-pi/tests/read_guard_ids.rs \
-  crates/ax-mcp/src/tools.rs crates/ax-mcp/src/remote/server.rs \
+step "format: the changed Rust files (other files in these crates have older drift, listed as the baseline)"
+CHANGED_RUST=(
+  crates/ax-usage/src/advice.rs crates/ax-usage/src/budget.rs crates/ax-usage/src/cost_report.rs
+  crates/ax-usage/src/savings.rs crates/ax-usage/src/lib.rs crates/ax-pi/src/report.rs
+  crates/ax-pi/src/integration.rs crates/ax-pi/src/lib.rs crates/ax-pi/tests/read_guard_ids.rs
+  crates/ax-mcp/src/tools.rs crates/ax-mcp/src/remote/server.rs
   crates/ax-cli/src/main.rs crates/ax-cli/src/commands/budget_cmd.rs crates/ax-cli/src/commands/agent.rs
+)
+fmt_status=0
+cargo fmt "${CRATES[@]}" -- --check > "${TMPDIR:-/tmp}/ax-usage-fmt.$$" 2>&1 || fmt_status=$?
+# rustfmt exits 0 when clean and 1 when it found differences; anything else is a failure of the check itself.
+if [ "$fmt_status" -ne 0 ] && [ "$fmt_status" -ne 1 ]; then cat "${TMPDIR:-/tmp}/ax-usage-fmt.$$"; echo "cargo fmt failed with $fmt_status"; exit 1; fi
+echo "baseline, files with drift that this change did not touch:"
+grep -E "^Diff in " "${TMPDIR:-/tmp}/ax-usage-fmt.$$" | sed -E 's/^Diff in (.*):[0-9]+:$/\1/' | sort -u | sed "s|$PWD/||" || true
+for file in "${CHANGED_RUST[@]}"; do
+  [ -f "$file" ] || { echo "missing $file"; exit 1; }
+  if grep -Fq "Diff in $PWD/$file:" "${TMPDIR:-/tmp}/ax-usage-fmt.$$"; then echo "not formatted: $file"; exit 1; fi
+done
+rm -f "${TMPDIR:-/tmp}/ax-usage-fmt.$$"
+echo "changed Rust files are formatted: ${#CHANGED_RUST[@]}"
 
 step "clippy, warnings are errors"
 cargo clippy "${CRATES[@]}" --all-targets -- -D warnings

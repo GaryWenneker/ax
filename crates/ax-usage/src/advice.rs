@@ -12,7 +12,9 @@ pub const MIN_FAILED_CALLS: i64 = 3;
 /// How far back the call log is read.
 pub const ADVICE_WINDOW_DAYS: i64 = 30;
 
+/// `source` of advice derived from the MCP call log.
 pub const SOURCE_CALL_LOG: &str = "call-log";
+/// `source` of advice the read guard stored when it stopped a read or search.
 pub const SOURCE_READ_GUARD: &str = "read-guard";
 
 /// One piece of savings advice, as `ax_optimization_advice` reports it.
@@ -40,8 +42,10 @@ pub struct AdviceItem {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ToolCallStats {
     pub tool: String,
+    /// Every call of the tool in the window, failed ones included.
     pub calls: i64,
     pub failed: i64,
+    /// Tokens of the failed answers.
     pub failed_tokens: i64,
     /// Successful calls with an answer above [`LARGE_ANSWER_TOKENS`].
     pub large_calls: i64,
