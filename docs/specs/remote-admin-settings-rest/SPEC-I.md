@@ -1,6 +1,6 @@
 # SPEC: Slice I of the remaining settings (review of received rules and skills)
 
-Status: **draft, not approved.** Detail of slice I of `SPEC.md` in this folder, written after reading the code. Tier 3: approving an item makes a rule or skill from elsewhere active for every agent of the project.
+Status: **approved by the owner on 2026-11-29 ("yes"), with the stricter check.** The owner then asked to work the remaining slices out in full without stopping in between. Detail of slice I of `SPEC.md` in this folder, written after reading the code. Tier 3: approving an item makes a rule or skill from elsewhere active for every agent of the project.
 
 ## What exists today
 

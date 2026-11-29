@@ -52,6 +52,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_plugins",
     "ax_vault_folders",
     "ax_server",
+    "ax_policy_review",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -4156,4 +4157,302 @@ async fn the_server_is_stopped_by_the_admin_grant_and_only_when_confirmed() {
     .await;
     assert_eq!(body["result"]["isError"], json!(true), "{body}");
     assert_eq!(text(&body), "This server cannot be stopped from here");
+}
+
+fn stage_rule(root: &std::path::Path, id: &str, body: &str) -> String {
+    let raw =
+        format!("---\nid: {id}\nlevel: INFO\nalwaysApply: true\nstatus: pending\n---\n{body}\n");
+    let dir = ax_policy::ensure_pending_dirs(root).unwrap().join("rules");
+    std::fs::write(dir.join(format!("{id}.mdc")), &raw).unwrap();
+    raw
+}
+
+// Slice I: received rules wait in a queue; the admin grant sees both versions and decides.
+#[tokio::test]
+async fn received_rules_are_reviewed_by_the_admin_grant_on_the_text_that_was_shown() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    stage_rule(&root, "launch-rule", "Say tangerine before every launch.");
+
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_policy_review".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [
+            json!({}),
+            json!({"action":"approve","id":"launch-rule","expected_incoming":"x"}),
+        ] {
+            let (status, _) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_policy_review",
+                arguments,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+    }
+
+    // Its own identity, so this test's audit rows stand apart.
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let session = open(&app, "alpha", &admin).await;
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        let admin = admin.clone();
+        async move {
+            call(
+                &app,
+                "alpha",
+                &admin,
+                &session,
+                "ax_policy_review",
+                arguments,
+            )
+            .await
+            .1
+        }
+    };
+    let here = dir.path().to_str().unwrap().to_owned();
+    let items = |body: &Value| body["result"]["structuredContent"]["items"].clone();
+
+    // The queue: what waits and what approving would do, without the texts or a path.
+    let body = ask(json!({})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let list = items(&body);
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(
+        (
+            list[0]["kind"].clone(),
+            list[0]["id"].clone(),
+            list[0]["effect"].clone()
+        ),
+        (json!("rule"), json!("launch-rule"), json!("new")),
+        "{body}"
+    );
+    assert!(list[0]["origin"].is_string());
+    for hidden in ["path", "incomingContent", "currentContent"] {
+        assert!(
+            list[0].get(hidden).is_none(),
+            "{hidden} in the queue: {body}"
+        );
+    }
+    assert!(!body.to_string().contains(&here), "{body}");
+
+    // One item: the received text, and nothing active yet.
+    let body = ask(json!({"action":"show","id":"launch-rule"})).await;
+    let shown = body["result"]["structuredContent"].clone();
+    let incoming = shown["incomingContent"].as_str().unwrap().to_owned();
+    assert!(
+        incoming.contains("Say tangerine before every launch."),
+        "{body}"
+    );
+    assert_eq!(shown["currentContent"], Value::Null);
+    assert!(
+        shown.get("path").is_none() && !body.to_string().contains(&here),
+        "{body}"
+    );
+
+    // Nobody decides on a text they did not see.
+    for (arguments, message) in [
+        (
+            json!({"action":"approve","id":"launch-rule"}),
+            "expected_incoming is required",
+        ),
+        (
+            json!({"action":"reject","id":"launch-rule"}),
+            "expected_incoming is required",
+        ),
+        (
+            json!({"action":"approve","id":"launch-rule","expected_incoming":7}),
+            "expected_incoming is required",
+        ),
+        (
+            json!({"action":"approve","id":"launch-rule","expected_incoming":"another text"}),
+            "Policy changed since inspection",
+        ),
+        (
+            json!({"action":"reject","id":"launch-rule","expected_incoming":"another text"}),
+            "Policy changed since inspection",
+        ),
+        (
+            json!({"action":"approve","id":"launch-rule","kind":"skill","expected_incoming":incoming}),
+            "no longer pending",
+        ),
+        (
+            json!({"action":"approve","id":"nobody","expected_incoming":incoming}),
+            "no longer pending",
+        ),
+        (json!({"action":"show","id":"nobody"}), "no longer pending"),
+        (json!({"action":"show"}), "id is required"),
+        (
+            json!({"action":"approve","id":"../x","expected_incoming":incoming}),
+            "no longer pending",
+        ),
+        (
+            json!({"action":"merge","id":"launch-rule"}),
+            "unknown action",
+        ),
+        (
+            json!({"action":"approve","id":"launch-rule","expected_incoming":incoming,"force":true}),
+            "unknown argument",
+        ),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
+    }
+    // The staged text changes after it was shown: the old approval is refused.
+    stage_rule(&root, "launch-rule", "Say walnut before every launch.");
+    let body =
+        ask(json!({"action":"approve","id":"launch-rule","expected_incoming":incoming})).await;
+    assert!(
+        text(&body).contains("Policy changed since inspection"),
+        "{body}"
+    );
+    assert_eq!(
+        items(&ask(json!({})).await)[0]["effect"],
+        json!("new"),
+        "nothing became active"
+    );
+
+    // Approved on the text that is there now: active, and gone from the queue.
+    let body = ask(json!({"action":"show","id":"launch-rule"})).await;
+    let incoming = body["result"]["structuredContent"]["incomingContent"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body =
+        ask(json!({"action":"approve","id":"launch-rule","expected_incoming":incoming})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["decision"],
+        json!({"ok":true,"kind":"rule","id":"launch-rule","action":"approve"}),
+        "{body}"
+    );
+    assert_eq!(items(&body), json!([]), "{body}");
+    // The same text received again is a duplicate of what is active now.
+    stage_rule(&root, "launch-rule", "Say walnut before every launch.");
+    assert_eq!(
+        items(&ask(json!({})).await)[0]["effect"],
+        json!("duplicate")
+    );
+
+    // Another version is a replacement; approving it needs the active text as it was shown.
+    stage_rule(&root, "launch-rule", "Say cedar before every launch.");
+    let body = ask(json!({"action":"show","id":"launch-rule","kind":"rule"})).await;
+    let shown = body["result"]["structuredContent"].clone();
+    assert_eq!(shown["effect"], json!("replacement"), "{body}");
+    assert_eq!(shown["changedFields"], json!(["body"]));
+    let incoming = shown["incomingContent"].as_str().unwrap().to_owned();
+    let current = shown["currentContent"].as_str().unwrap().to_owned();
+    assert!(
+        current.contains("walnut") && incoming.contains("cedar"),
+        "{body}"
+    );
+    for wrong in [
+        json!({"action":"approve","id":"launch-rule","expected_incoming":incoming}),
+        json!({"action":"approve","id":"launch-rule","expected_incoming":incoming,"expected_current":"something else"}),
+    ] {
+        let body = ask(wrong).await;
+        assert!(
+            text(&body).contains("Policy changed since inspection"),
+            "{body}"
+        );
+    }
+    // Rejected: the received version goes, the active one stays.
+    let body =
+        ask(json!({"action":"reject","id":"launch-rule","expected_incoming":incoming})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["decision"]["action"],
+        json!("reject"),
+        "{body}"
+    );
+    assert_eq!(items(&body), json!([]));
+    stage_rule(&root, "launch-rule", "Say walnut before every launch.");
+    assert_eq!(
+        items(&ask(json!({})).await)[0]["effect"],
+        json!("duplicate"),
+        "walnut is still the active version"
+    );
+    // And a replacement approved with both texts as shown becomes the active one.
+    stage_rule(&root, "launch-rule", "Say cedar before every launch.");
+    let shown = ask(json!({"action":"show","id":"launch-rule"})).await["result"]
+        ["structuredContent"]
+        .clone();
+    let body = ask(json!({"action":"approve","id":"launch-rule","expected_incoming":shown["incomingContent"],"expected_current":shown["currentContent"]})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    stage_rule(&root, "launch-rule", "Say cedar before every launch.");
+    assert_eq!(
+        items(&ask(json!({})).await)[0]["effect"],
+        json!("duplicate")
+    );
+
+    let (_, body) = call(
+        &app,
+        "alpha",
+        &admin,
+        &session,
+        "ax_policy_review",
+        json!({"projectPath":"/tmp"}),
+    )
+    .await;
+    assert_eq!(body["error"]["code"], json!(-32602), "{body}");
+
+    // The audit trail: each decision with its effect, never the text.
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT event_type, subject_id, details FROM security_audit_log WHERE subject_type = 'policy_review' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let decisions: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| r.0 != "policy.review_denied")
+        .map(|r| (r.0.as_str(), r.1.as_str()))
+        .collect();
+    assert_eq!(
+        decisions,
+        [
+            ("policy.review_approved", "launch-rule"),
+            ("policy.review_rejected", "launch-rule"),
+            ("policy.review_approved", "launch-rule")
+        ],
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.0 == "policy.review_approved" && r.2.contains("\"effect\":\"new\"")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.0 == "policy.review_approved" && r.2.contains("\"effect\":\"replacement\"")),
+        "{rows:?}"
+    );
+    for (_, _, details) in &rows {
+        assert!(details.contains("\"via\":\"remote-mcp\""), "{details}");
+        for word in ["tangerine", "walnut", "cedar"] {
+            assert!(!details.contains(word), "{details}");
+        }
+    }
+    assert!(
+        rows.iter()
+            .filter(|r| r.0 == "policy.review_denied")
+            .count()
+            >= 4,
+        "{rows:?}"
+    );
 }

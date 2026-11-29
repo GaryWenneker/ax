@@ -7,6 +7,7 @@ pub mod keys;
 pub mod knowledge_export;
 pub mod oauth;
 pub mod plugins;
+pub mod policy_review;
 pub mod probe;
 pub mod publications;
 #[cfg(feature = "replication")]
