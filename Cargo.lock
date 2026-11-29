@@ -850,6 +850,7 @@ dependencies = [
  "async-trait",
  "ax-context",
  "ax-core",
+ "ax-db",
  "ax-extraction",
  "ax-global-db",
  "ax-lsp",

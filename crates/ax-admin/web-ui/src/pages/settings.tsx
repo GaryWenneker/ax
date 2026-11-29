@@ -11,15 +11,20 @@ import {
   type SettingDef, type SettingValue, type SettingsData, type Values,
 } from '../settingsModel';
 import AccentPicker from '../components/AccentPicker';
+import ThemePicker from '../components/ThemePicker';
+import { CLIENTS, entryFor, projectAddress, type ClientId } from '../connectModel';
 import { useMode, useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { PageHero, PageShell } from '../ui/Layout';
 import { AccessPanel, accessSections, type AccessSection } from './settingsAccess';
 import { API_KEYS_SECTION, ApiKeysPanel } from './settingsApiKeys';
+import { KNOWLEDGE_SECTION, KnowledgePanel } from './settingsKnowledge';
+import { parseNeural, type NeuralFacts } from '../neuralModel';
 import '../styles/pages/settings.css';
 
 const STATUS = 'status';
 const BROWSER = 'browser';
+const CONNECT = 'connect';
 const PAGE = 'system-settings';
 /** The lowest experience mode that shows this page (see PAGES). */
 const PAGE_MODE: Mode = 'pro';
@@ -31,10 +36,11 @@ type Load =
 
 /** Settings that stay on the machine itself, so nobody looks for them here. */
 const LOCAL_ONLY: readonly { icon: string; label: string; why: string }[] = [
-  { icon: 'device-desktop', label: 'IDEs, plugins and the vault mount', why: 'They install or mount things on that machine.' },
-  { icon: 'shield', label: 'Passkeys, member passwords and replication setup', why: 'They protect the Command Center login or start services on that machine.' },
-  { icon: 'broadcast', label: 'Sharing and policy sync', why: 'They start and stop services on that machine.' },
-  { icon: 'color-mode', label: 'Command Center appearance', why: 'It belongs to the Command Center in that browser.' },
+  { icon: 'device-desktop', label: 'IDE installers, plugins and the vault mount', why: 'They install or mount things on that machine.' },
+  { icon: 'export', label: 'Publishing knowledge to a wiki, and moving the rules folder', why: 'They send data outward or move a folder on that machine.' },
+  { icon: 'shield', label: 'Passkeys and member passwords', why: 'They protect the Command Center login.' },
+  { icon: 'broadcast', label: 'Sharing, policy sharing and policy sync', why: 'They start and stop services on that machine.' },
+  { icon: 'remote', label: 'Starting and stopping this server', why: 'Stopping it from here would cut this connection.' },
 ];
 
 function zones(): string[] {
@@ -65,6 +71,10 @@ function Control({ def, value, onChange, id, describedBy, invalid }: {
   const listId = useId();
   const timeZones = useMemo(() => (def.type === 'timezone' ? zones() : []), [def.type]);
   const common = { id, 'aria-describedby': describedBy, 'aria-invalid': invalid || undefined };
+  if (def.readOnly) {
+    const shown = typeof value === 'string' ? value : value === null ? '' : String(value);
+    return <textarea id={id} aria-describedby={describedBy} className="stg-input stg-input--mono stg-readonly" readOnly rows={Math.min(8, Math.max(2, shown.split('\n').length))} value={shown} placeholder="None found yet" />;
+  }
   switch (def.type) {
     case 'boolean':
       return <Switch id={id} checked={value === true} onChange={onChange} describedBy={describedBy} />;
@@ -95,7 +105,8 @@ function Control({ def, value, onChange, id, describedBy, invalid }: {
               onChange={(e) => onChange(e.target.value === '' ? Number.NaN : Number(e.target.value))}
             />
           )}
-          {limited && <span className="stg-unit">tokens</span>}
+          {/* Only the context budget, the one number that can be switched off, counts tokens. */}
+          {limited && def.nullable && <span className="stg-unit">tokens</span>}
         </div>
       );
     }
@@ -128,13 +139,14 @@ function Row({ def, value, saved, problem, onChange }: {
         <p className="stg-row-about" id={`${id}-about`}>{def.description}</p>
         <div className="stg-row-meta">
           <code className="stg-key">{def.key}</code>
-          {changed && <Badge icon="edit" label="modified" tone="warn" />}
-          {!changed && isDefault && <Badge icon="circle-outline" label="default" />}
+          {def.readOnly && <Badge icon="lock" label="read-only" />}
+          {!def.readOnly && changed && <Badge icon="edit" label="modified" tone="warn" />}
+          {!def.readOnly && !changed && isDefault && <Badge icon="circle-outline" label="default" />}
         </div>
       </div>
       <div className="stg-row-control">
         <Control def={def} value={value} onChange={onChange} id={id} describedBy={`${id}-about${problem ? ` ${id}-problem` : ''}`} invalid={Boolean(problem)} />
-        {!isDefault && (
+        {!isDefault && !def.readOnly && (
           <button type="button" className="stg-reset" onClick={() => onChange(def.default)} title="Back to the default" aria-label={`Set ${def.label} back to the default`}>
             <Icon name="discard" />
           </button>
@@ -145,7 +157,7 @@ function Row({ def, value, saved, problem, onChange }: {
   );
 }
 
-function StatusPanel({ data, connection }: { data: SettingsData; connection: string }) {
+function StatusPanel({ data, connection, neural }: { data: SettingsData; connection: string; neural: NeuralFacts | null }) {
   return (
     <>
       <div className="stg-facts">
@@ -165,6 +177,36 @@ function StatusPanel({ data, connection }: { data: SettingsData; connection: str
           <Badge icon="repo" label="project" />
         </div>
       </div>
+      {data.remote && (
+        <>
+          <h3 className="stg-sub">This server</h3>
+          <p className="stg-panel-about">What the remote MCP server reports about itself.</p>
+          <dl className="stg-server" data-testid="server-facts">
+            <div><dt>Public address</dt><dd><code>{data.remote.publicUrl}</code></dd></div>
+            <div><dt>Project</dt><dd><code>{data.remote.project}</code></dd></div>
+            <div><dt>Project address</dt><dd><code>{data.remote.projectUrl}</code></dd></div>
+            <div><dt>Sign-in</dt><dd>{data.remote.signIn}</dd></div>
+            <div><dt>Replication</dt><dd>{data.remote.replication ? 'Can run on this server' : 'Not available on this server'}</dd></div>
+          </dl>
+        </>
+      )}
+      {neural && (
+        <>
+          <h3 className="stg-sub">Neural Intelligence</h3>
+          <p className="stg-panel-about">What the environment reports about ranking and prediction. Read-only.</p>
+          <dl className="stg-server" data-testid="neural-facts">
+            <div><dt>State</dt><dd>{neural.enabled ? `On, ${neural.mode} mode` : 'Off'}</dd></div>
+            <div><dt>Model</dt><dd><code>{neural.model}</code></dd></div>
+            <div><dt>Ranking</dt><dd>{neural.ranking ? 'Active' : 'Not active'}</dd></div>
+            <div><dt>Prediction</dt><dd>{neural.prediction ? 'Active' : 'Not active'}</dd></div>
+            <div><dt>Learning</dt><dd>{neural.learning ? 'On' : 'Off'}</dd></div>
+            {neural.capabilities.map((capability) => (
+              <div key={capability.name}><dt>{capability.name}</dt><dd><Badge icon={capability.active ? 'check' : 'circle-outline'} label={capability.status} tone={capability.active ? 'ok' : undefined} /> <span className="stg-cap-detail">{capability.detail}</span></dd></div>
+            ))}
+          </dl>
+          {neural.problem && <div className="stg-banner stg-banner--warn" role="alert"><Icon name="warning" /><span>{neural.problem}</span></div>}
+        </>
+      )}
       <h3 className="stg-sub">Managed on the machine itself</h3>
       <p className="stg-panel-about">These stay in the Command Center (<code>ax web</code>) on the machine that runs Ax.</p>
       <ul className="stg-local">
@@ -183,9 +225,11 @@ function BrowserPanel({ locked }: { locked: boolean }) {
   const { mode, setMode } = useMode();
   return (
     <>
+      <h3 className="stg-subtitle">Theme</h3>
+      <ThemePicker />
       <h3 className="stg-subtitle">Accent color</h3>
       <AccentPicker />
-      <p className="stg-panel-about">The accent color is remembered in this browser only.</p>
+      <p className="stg-panel-about">The theme and the accent color are remembered in this browser only.</p>
       <h3 className="stg-subtitle">Experience mode</h3>
       <div className="stg-modes" role="radiogroup" aria-label="Experience mode">
         {MODES.map((def, index) => {
@@ -210,7 +254,46 @@ function BrowserPanel({ locked }: { locked: boolean }) {
   );
 }
 
-const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, warnings: [] };
+function CopyEntry({ client, url }: { client: ClientId; url: string }) {
+  const def = CLIENTS.find((c) => c.id === client) ?? CLIENTS[0];
+  const [copied, setCopied] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const entry = entryFor(client, url);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(entry);
+      setCopied(true);
+    } catch {
+      // No clipboard permission: select the text so it can be copied by hand.
+      field.current?.select();
+    }
+  };
+  return (
+    <div className="stg-entry" data-client={client}>
+      <div className="stg-entry-head">
+        <span><strong>{def?.label}</strong><span className="stg-entry-file"> in <code>{def?.file}</code></span></span>
+        <button type="button" className="stg-btn" onClick={() => void copy()} aria-label={`Copy the entry for ${def?.label}`}><Icon name={copied ? 'check' : 'copy'} /> {copied ? 'Copied' : 'Copy'}</button>
+      </div>
+      <p className="stg-panel-about">{def?.about}</p>
+      <textarea ref={field} className="stg-input stg-input--mono stg-readonly" readOnly rows={entry.split('\n').length - 1} value={entry} aria-label={`Entry for ${def?.label}`} spellCheck={false} />
+    </div>
+  );
+}
+
+function ConnectPanel({ url }: { url: string }) {
+  return (
+    <>
+      <div className="stg-fact stg-fact--wide" data-testid="project-address">
+        <span className="stg-fact-label">MCP address of this project</span>
+        <code className="stg-fact-code">{url}</code>
+      </div>
+      <p className="stg-panel-about">Merge the entry into the file of the client. It names the address only: the client signs in itself, and nothing is installed on the server.</p>
+      {CLIENTS.map((client) => <CopyEntry key={client.id} client={client.id} url={url} />)}
+    </>
+  );
+}
+
+const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, remote: null, warnings: [] };
 
 export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   // A credential may have the project settings, the access tools, or both.
@@ -218,6 +301,9 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const hasAccess = tools.some((tool) => tool.name === 'ax_access');
   const hasKeys = tools.some((tool) => tool.name === 'ax_api_keys');
   const hasReplication = tools.some((tool) => tool.name === 'ax_replication');
+  const hasKnowledge = tools.some((tool) => tool.name === 'ax_knowledge_export');
+  const hasNeural = tools.some((tool) => tool.name === 'ax_neural_status');
+  const [neural, setNeural] = useState<NeuralFacts | null>(null);
   const connection = useActiveConnection();
   const { id: connectionId, changed: connectionChanged } = connection;
   const [load, setLoad] = useState<Load>({ state: 'loading' });
@@ -283,6 +369,19 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
       .catch(() => { if (current) setAccess(null); });
     return () => { current = false; };
   }, [hasAccess, connectionId]);
+
+  // Read-only facts for the Status section; a failure simply shows none.
+  useEffect(() => {
+    if (!hasNeural) {
+      setNeural(null);
+      return undefined;
+    }
+    let current = true;
+    callTool(connectionId, 'ax_neural_status', {})
+      .then((result) => { if (current) setNeural(result.isError ? null : parseNeural(result.structuredContent)); })
+      .catch(() => { if (current) setNeural(null); });
+    return () => { current = false; };
+  }, [hasNeural, connectionId]);
 
   useEffect(() => {
     void fetchSettings();
@@ -407,9 +506,11 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   ];
   const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
+    ...(hasKnowledge ? [{ id: KNOWLEDGE_SECTION, label: 'Knowledge export', icon: 'export', count: 0 }] : []),
     ...(hasSettings ? [{ id: STATUS, label: 'Status', icon: 'pulse', count: 0 }] : []),
     ...accessItems.map((item, index) => ({ ...item, count: 0, ...(index === 0 ? { group: 'Access' } : {}) })),
-    { id: BROWSER, label: 'This browser', icon: 'browser', count: 0, ...(accessItems.length > 0 ? { group: 'Interface' } : {}) },
+    { id: CONNECT, label: 'Connect an IDE', icon: 'plug', count: 0, group: 'Interface' },
+    { id: BROWSER, label: 'This browser', icon: 'browser', count: 0 },
   ];
   // Without project settings the page opens on the first section there is.
   const shownSection = navItems.some((item) => item.id === section) ? section : navItems[0]?.id ?? BROWSER;
@@ -468,10 +569,18 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
                 <div className="stg-rows">{rows(s.defs)}</div>
               </section>
             ))
+          ) : shownSection === KNOWLEDGE_SECTION ? (
+            <KnowledgePanel />
           ) : shownSection === API_KEYS_SECTION ? (
             <ApiKeysPanel />
           ) : accessSection && access ? (
             <AccessPanel key={accessSection} section={accessSection} info={access} localNode={hasReplication} />
+          ) : shownSection === CONNECT ? (
+            <section aria-label="Connect an IDE">
+              <h2 className="stg-panel-title"><Icon name="plug" /> Connect an IDE</h2>
+              <p className="stg-panel-about">What an MCP client on another computer needs to use this project.</p>
+              <ConnectPanel url={projectAddress(data.remote ? { project_url: data.remote.projectUrl } : null, connection.url)} />
+            </section>
           ) : shownSection === BROWSER ? (
             <section aria-label="This browser">
               <h2 className="stg-panel-title"><Icon name="browser" /> This browser</h2>
@@ -482,7 +591,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <section aria-label="Status">
               <h2 className="stg-panel-title"><Icon name="pulse" /> Status</h2>
               <p className="stg-panel-about">What this environment reports. Nothing here can be changed.</p>
-              <StatusPanel data={data} connection={connection.name} />
+              <StatusPanel data={data} connection={connection.name} neural={neural} />
             </section>
           ) : (
             <section aria-label={current.section.label}>

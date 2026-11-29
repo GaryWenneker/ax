@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
@@ -1200,6 +1201,198 @@ test('replication: an admin makes this node a Primary, reads its credential, sto
     expect(text).not.toContain(token);
     expect(text).not.toContain(controlKey);
   }
+});
+
+test('slice D: the dashboard port, the found repositories, the server facts, an IDE entry and the light theme', async ({ page }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-D.md.
+  const shipFile = join(ALPHA_DIR, '.ax', 'ship.toml');
+  const stored = () => readFileSync(shipFile, 'utf8');
+  const freePort = () => new Promise<number>((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
+  // A stand-in for a running Command Center: a program that listens on the saved port.
+  const center = createServer();
+  await new Promise<void>((resolve) => { center.listen(0, '127.0.0.1', resolve); });
+  const current = (center.address() as AddressInfo).port;
+  const next = await freePort();
+  expect(stored()).toMatch(/web_port = \d+/);
+  writeFileSync(shipFile, stored().replace(/web_port = \d+/, `web_port = ${current}`).replace(/git_roots = \[[^\]]*\]/, 'git_roots = ["api", "web"]'));
+
+  try {
+    await page.goto('/#/system/settings');
+    const sections = page.getByRole('navigation', { name: 'Settings sections' });
+    const bar = page.getByRole('region', { name: 'Unsaved changes' });
+    await sections.getByRole('button', { name: 'Command Center' }).click();
+
+    // D2: the found repositories are shown and cannot be edited.
+    const roots = page.locator('[data-setting="ship.git_roots"]');
+    await expect(roots.getByRole('textbox')).toHaveValue('api\nweb');
+    await expect(roots.getByRole('textbox')).toHaveAttribute('readonly', '');
+    await expect(roots).toContainText('read-only');
+    await expect(roots.getByRole('button')).toHaveCount(0);
+
+    // D2: the port is not changed while a program listens on the current one.
+    const port = page.getByRole('spinbutton', { name: 'Dashboard port' });
+    await expect(port).toHaveValue(String(current));
+    // A port is not counted in tokens.
+    await expect(page.locator('[data-setting="ship.web_port"]')).not.toContainText('tokens');
+    await port.fill('0');
+    await bar.getByRole('button', { name: 'Save changes' }).click();
+    await expect(page.locator('[data-setting="ship.web_port"]').getByRole('alert')).toHaveText(/Enter a number from 1 to 65535/);
+    await port.fill(String(next));
+    await bar.getByRole('button', { name: 'Save changes' }).click();
+    await expect(page.locator('[data-setting="ship.web_port"]').getByRole('alert')).toHaveText(/Cannot change while a program listens on the current port/);
+    await expect(bar).toContainText('Nothing was saved.');
+    expect(stored()).toContain(`web_port = ${current}`);
+
+    // With the Command Center stopped the same change is saved.
+    await new Promise<void>((resolve) => { center.close(() => resolve()); });
+    await bar.getByRole('button', { name: 'Save changes' }).click();
+    await expect(bar).toHaveCount(0);
+    await expect(port).toHaveValue(String(next));
+    expect(stored()).toContain(`web_port = ${next}`);
+    // The save kept the repositories it was not asked to change.
+    expect(stored()).toMatch(/git_roots = \[\s*"api",\s*"web",?\s*\]/);
+
+    // D4: what the server says about itself, and no secret.
+    await sections.getByRole('button', { name: 'Status' }).click();
+    const facts = page.getByTestId('server-facts');
+    await expect(facts).toContainText('https://ax.example.test');
+    await expect(facts).toContainText('https://ax.example.test/projects/alpha/mcp');
+    await expect(facts).toContainText('Built-in sign-in of this server');
+    await expect(facts).toContainText(process.env.AX_E2E_FULL_BUILD === '1' ? 'Can run on this server' : 'Not available on this server');
+    await expect(page.getByRole('region', { name: 'Status' })).not.toContainText(ADMIN_KEY);
+
+    // D3: the entry for an IDE names the project address and nothing secret.
+    await sections.getByRole('button', { name: 'Connect an IDE' }).click();
+    await expect(page.getByTestId('project-address')).toContainText('https://ax.example.test/projects/alpha/mcp');
+    const entries: Record<string, unknown> = {};
+    for (const client of ['cursor', 'vscode', 'claude-code', 'proxy']) {
+      entries[client] = JSON.parse(await page.locator(`[data-client="${client}"]`).getByRole('textbox').inputValue());
+    }
+    expect(entries.cursor).toEqual({ mcpServers: { 'ax-alpha': { url: 'https://ax.example.test/projects/alpha/mcp' } } });
+    expect(entries.vscode).toEqual({ servers: { 'ax-alpha': { type: 'http', url: 'https://ax.example.test/projects/alpha/mcp' } } });
+    expect(entries['claude-code']).toEqual({ mcpServers: { 'ax-alpha': { type: 'http', url: 'https://ax.example.test/projects/alpha/mcp' } } });
+    expect(entries.proxy).toEqual({ mcpServers: { 'ax-alpha': { command: 'ax', args: ['mcp', 'remote', 'proxy', '--url', 'https://ax.example.test/projects/alpha/mcp'] } } });
+    expect(JSON.stringify(entries)).not.toContain(ADMIN_KEY);
+
+    // D1: the light theme recolors the page, stays after a reload, and never leaves the browser.
+    const sent: string[] = [];
+    page.on('request', (request) => { sent.push(`${request.url()} ${request.postData() ?? ''}`); });
+    const root = page.locator('html');
+    const token = (name: string) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
+    const ground = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    await sections.getByRole('button', { name: 'This browser' }).click();
+    const themes = page.getByRole('radiogroup', { name: 'Theme' });
+    await expect(themes.getByRole('radio', { name: /^Dark/ })).toHaveAttribute('aria-checked', 'true');
+    await expect(root).toHaveAttribute('data-theme', 'dark');
+    expect(await token('--bg')).toBe('#080a09');
+    const darkAccent = await token('--accent');
+    await themes.getByRole('radio', { name: /^Light/ }).click();
+    await expect(root).toHaveAttribute('data-theme', 'light');
+    await expect(themes.getByRole('radio', { name: /^Light/ })).toHaveAttribute('aria-checked', 'true');
+    expect(await token('--bg')).toBe('#f4f6f2');
+    expect(await ground()).toBe('rgb(244, 246, 242)');
+    expect(await token('--text')).toBe('#2b332c');
+    expect(await token('--accent')).not.toBe(darkAccent);
+    expect(await page.evaluate(() => window.localStorage.getItem('ax-admin:theme'))).toBe('light');
+    await page.reload();
+    await expect(root).toHaveAttribute('data-theme', 'light');
+    expect(await ground()).toBe('rgb(244, 246, 242)');
+    await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
+    expect(sent.filter((line) => /ax-admin:theme|"theme"|data-theme/.test(line))).toEqual([]);
+
+    // Back to dark: every token is the one it was.
+    await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'This browser' }).click();
+    await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: /^Dark/ }).click();
+    await expect(root).toHaveAttribute('data-theme', 'dark');
+    expect(await token('--bg')).toBe('#080a09');
+    expect(await token('--accent')).toBe(darkAccent);
+    expect(await ground()).toBe('rgb(8, 10, 9)');
+  } finally {
+    if (center.listening) center.close();
+  }
+});
+
+test('slice E: policy settings, a knowledge export with its check, and the neural status', async ({ page }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-E.md.
+  const axJson = () => JSON.parse(readFileSync(join(ALPHA_DIR, 'ax.json'), 'utf8'));
+  const bundle = join(ALPHA_DIR, '.ax', 'knowledge', 'index.md');
+  await page.goto('/#/system/settings');
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  const bar = page.getByRole('region', { name: 'Unsaved changes' });
+
+  // E1: two policy settings are saved with one request, where the policy engine reads them.
+  await sections.getByRole('button', { name: 'Policy', exact: true }).click();
+  const review = page.getByRole('switch', { name: 'Review required' });
+  const storage = page.getByRole('combobox', { name: 'Default storage' });
+  await expect(review).toHaveAttribute('aria-checked', 'false');
+  await expect(storage).toHaveValue('files');
+  await review.click();
+  await storage.selectOption('database');
+  await expect(bar).toContainText('2 unsaved changes');
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await expect(bar).toHaveCount(0);
+  expect(axJson().policy.requireReview).toBe(true);
+  expect(axJson().policy.storage).toBe('database');
+  // The rules folder is shown and cannot be edited.
+  const folder = page.locator('[data-setting="policy.agentsDir"]');
+  await expect(folder.getByRole('textbox')).toHaveValue('.agents');
+  await expect(folder.getByRole('textbox')).toHaveAttribute('readonly', '');
+  await expect(folder).toContainText('read-only');
+  // Back to how it was, so the rest of the story is not affected.
+  await review.click();
+  await storage.selectOption('files');
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await expect(bar).toHaveCount(0);
+  expect(axJson().policy.requireReview).toBe(false);
+  expect(axJson().policy.storage).toBe('files');
+
+  // E2: nothing is exported yet; the check waits for a bundle.
+  expect(existsSync(bundle)).toBe(false);
+  await sections.getByRole('button', { name: 'Knowledge export' }).click();
+  const panel = page.getByRole('region', { name: 'Knowledge export' });
+  const status = panel.getByTestId('knowledge-status');
+  await expect(status).toContainText('.ax/knowledge');
+  await expect(status).toContainText('no bundle yet');
+  await expect(panel.getByRole('button', { name: 'Check the bundle' })).toBeDisabled();
+
+  // The export asks first, names the environment and the folder, and Cancel writes nothing.
+  await panel.getByRole('button', { name: 'Export', exact: true }).click();
+  const ask = page.getByRole('dialog', { name: 'Export the knowledge of Alpha admin?' });
+  await expect(ask).toContainText('A bundle is written to .ax/knowledge on that machine.');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(ask).toHaveCount(0);
+  expect(existsSync(bundle)).toBe(false);
+
+  await panel.getByRole('button', { name: 'Export', exact: true }).click();
+  await ask.getByRole('button', { name: 'Export', exact: true }).click();
+  await expect(panel.getByTestId('knowledge-exported')).toContainText(/Exported \d+ pages? to \.ax\/knowledge\./);
+  expect(existsSync(bundle)).toBe(true);
+  await expect(status).toContainText('bundle written just now');
+
+  // The check reads the bundle that was just written.
+  await panel.getByRole('button', { name: 'Check the bundle' }).click();
+  await expect(panel.getByTestId('knowledge-checked')).toContainText(/\d+ pages?/);
+  // No answer showed a path of the server machine.
+  await expect(panel).not.toContainText(ALPHA_DIR);
+  // A second export says the bundle is replaced.
+  await panel.getByRole('button', { name: 'Export', exact: true }).click();
+  await expect(ask).toContainText('The bundle in .ax/knowledge on that machine is replaced.');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+
+  // E3: the neural status is shown, read-only.
+  await sections.getByRole('button', { name: 'Status' }).click();
+  const neural = page.getByTestId('neural-facts');
+  await expect(neural).toContainText('Model');
+  await expect(neural).toContainText('Ranking');
+  await expect(neural.getByRole('button')).toHaveCount(0);
+  await expect(neural.getByRole('textbox')).toHaveCount(0);
 });
 
 test('E6, E9: every operation asks first, runs on the environment, and its new code is found there only', async ({ page }) => {

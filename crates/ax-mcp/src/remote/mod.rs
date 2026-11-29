@@ -4,6 +4,7 @@ pub mod auth;
 pub mod config;
 pub mod export;
 pub mod keys;
+pub mod knowledge_export;
 pub mod oauth;
 pub mod probe;
 pub mod publications;
