@@ -212,6 +212,7 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 
 | Command | What it does |
 |---|---|
+| `ax intelligence` | Optional AX Intelligence, off by default: providers with your own keys, a hard budget, and analyses of context, memory, specs, replay and code. In a build with the `intelligence` feature. See the [guide](https://getax.wenneker.io/guides/intelligence/). |
 | `ax spec-create` | Stores a specification together with its first plan. |
 | `ax spec-plan` | Adds another plan under an existing specification. |
 | `ax spec-import` | Stores a specification that has no plan yet. |

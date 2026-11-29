@@ -1398,6 +1398,36 @@ ax offload clear
 
 ---
 
+## AX Intelligence
+
+### `ax intelligence`
+
+Optional, off by default, and present in a build of ax with the `intelligence` feature. The action is given as words; arguments are `--set key=value` pairs (a value that parses as JSON is JSON) or a JSON object from `--input FILE` (`-` for standard input). Output is readable text, or with `--json` the same JSON as the `ax_intelligence` MCP tool. A failed action exits with status 1 and, with `--json`, prints `{"error": {"code", "message"}}`. See the [AX Intelligence guide](/guides/intelligence/).
+
+```bash
+ax intelligence status
+ax intelligence enable
+ax intelligence provider add --set name=local --set type=ollama --set enabled=true
+ax intelligence provider list --json
+ax intelligence capability enable --set name=context --set profile=fast
+ax intelligence credential set work
+ax intelligence budget set --set limit=10
+ax intelligence budget simulate --set inputPrice=1 --set outputPrice=4
+ax intelligence usage --set format=csv --json
+ax intelligence spec validate --input spec-input.json --json
+ax intelligence proposal list
+ax intelligence schedule add --set id=nightly --set capability=memory --set "cron=0 3 * * *"
+ax intelligence schema status
+```
+
+- `status` reports the level, providers (a credential by its kind only), budgets and schema versions. On an installation that never used intelligence it creates no file.
+- `enable` writes only the `"intelligence"` key of `~/.ax/config.json` and starts at level 1. Every other key of that file is kept. A change that would make the configuration invalid is refused and not written.
+- `credential set NAME` reads the value from standard input and stores it in the OS credential store. It prints the name and a mask, never the value.
+- `budget` amounts are in the budget currency; `usage` shows ax's estimate and the provider-reported cost in separate columns.
+- The analyses (`context analyse`, `memory analyse`, `spec validate`, `plan validate`, `replay validate`, `code analyse`, `predict`, `agent match`) read their data from `--input` and change nothing. `memory propose` stores proposals.
+- `proposal approve|reject` needs the permission the proposal names; a command typed on the machine acts as its owner.
+- `evaluate` uses the development part of the built-in dataset; `benchmark` uses the holdout part and stores the result.
+
 ## Neural
 
 ### `ax neural`

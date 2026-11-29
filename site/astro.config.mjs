@@ -170,6 +170,7 @@ export default defineConfig({
 						{ label: 'Remote Policy Share', slug: 'guides/policy-sharing' },
 						{ label: 'CLI-only mode', slug: 'guides/cli-only' },
 						{ label: 'Memory', slug: 'guides/memory' },
+						{ label: 'AX Intelligence', slug: 'guides/intelligence' },
 						{ label: 'Smart Output', slug: 'guides/smart-output' },
 						{ label: 'Token Savings', slug: 'guides/token-savings' },
 						{ label: 'Agent budget', slug: 'guides/budget' },
