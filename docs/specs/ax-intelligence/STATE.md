@@ -39,6 +39,8 @@ Updated 2026-11-29, the latest commit on `feat/ax-intelligence` (worktree `/User
 | `evaluation` | 20 | Datasets with hash and split, metrics, paired bootstrap comparison, stored results |
 
 Run: `CARGO_TARGET_DIR=target-intelligence cargo test -p ax-intelligence --offline`, then delete `target-intelligence`.
+Headless CLI: `cargo test --offline -p ax-cli --no-default-features --features "minimal-grammars mimalloc intelligence" --test intelligence_cli`, and the same without `intelligence` (the command must be absent).
+`cargo fmt` is run only with `-p ax-intelligence`: the other crates are not rustfmt-clean at this commit and a crate-wide format would touch unrelated lines.
 Mutants: `python3 docs/specs/ax-intelligence/mutants.py` (87 mutants for plans 02, 04, 07, 08, all killed at commit `3d70fb0b`; mutants for 03, 05, 06, engine and dispatch are still to be written and run with the final gauntlet).
 
 ## Next, in order
@@ -48,7 +50,7 @@ Mutants: `python3 docs/specs/ax-intelligence/mutants.py` (87 mutants for plans 0
 3. Done in-crate: 11, 12, 13, 17. Open from them: the optional model passes (memory contradiction check, spec ambiguity check, replay summary) that go through the engine; built-in jobs (cache cleanup, memory quality, spec drift, cost report) and the runner loop in `ax mcp remote serve`; datasets with labels for memory, specs and replay.
 4. Done in-crate: 14 (reduced), 15, 16, 18, 19, 23. Open from them: prefetch into the cache from predictions (needs the preflight hook), mixed-version and reconnection behaviour on real nodes (plan 23 acceptance), datasets with labels.
 5a. Done: `actions.rs` holds the capability actions (context, memory, spec, plan, replay, code, predict, agent match, evaluate, benchmark, proposals, jobs, schedules, strategies, signals, feedback, shared). Not yet an action: the model-assisted passes through the engine (`context::plan_assisted` exists and is tested; dispatch runs the deterministic part only).
-6. Plan 22 wiring: cargo feature `intelligence` in `ax-cli` and `ax-mcp`, `ax intelligence` command group, `ax_intelligence` tool, REST routes with OpenAPI, tool classes in `remote/server.rs`. Scenarios A1, A3, K1 to K3.
+6. Plan 22: done for CLI and MCP (feature `intelligence` in `ax-cli` and `ax-mcp`, command, tool, docs, tests through the real headless binary). Open: REST routes with an OpenAPI file in `crates/ax-mcp/src/remote/`; the preflight hook for the context capability (A3 holds today because preflight is untouched); `provider test` and `model list` actions that call a provider; the job runner loop in `ax mcp remote serve`; `slim/build.sh`, Dockerfiles and workflows (R13).
 7. Plan 21 admin section.
 8. Plan 24 gauntlet (`gauntlet.sh`, canary scan, full mutants, existing suites, latency against the plan 01 baseline, which still has to be measured), plan 25 docs and the final report.
 9. Rebuild the headless ax and ax-admin for the owner's test.

@@ -9,20 +9,20 @@ Status: **revision 1, 2026-11-29; in force with the spec approval of 2026-11-29.
 
 ## Tasks
 
-- [ ] `dispatch.rs` action table
-- [ ] `ax intelligence` command group
-- [ ] `ax_intelligence` tool, tool classes, server fact
+- [x] `dispatch.rs` action table (`dispatch.rs` and `actions.rs`)
+- [x] `ax intelligence` command group (`crates/ax-cli/src/commands/intelligence.rs`)
+- [x] `ax_intelligence` tool, tool classes (admin, R9), server fact `remote.intelligence`
 - [ ] REST routes and OpenAPI file (D3)
-- [ ] Help text; docs pages; README table
+- [x] Help text; guide page, CLI and MCP reference, sidebar, README row
 
 ## Acceptance
 
 A box is checked only with a reference to the test or evidence line that shows it.
 
-- [ ] K1 for every command
+- [x] K1: readable and JSON output, exit codes, no terminal needed — evidence: `crates/ax-cli/tests/intelligence_cli.rs` (5 with the feature, 1 without), `tests/dispatch.rs`, `tests/actions.rs`
 - [ ] K2 including the listing size test
 - [ ] K3 including the route-coverage test
-- [ ] Every command has a copy-pasteable example in `reference/cli.md`
+- [x] Copy-pasteable examples in `reference/cli.md` and the guide
 - [ ] CLI-only workflow documented in the `ax-cli` skill
 
 ## Deferred, with reason
@@ -34,3 +34,4 @@ A box is checked only with a reference to the test or evidence line that shows i
 | Revision | Date | Change |
 |---|---|---|
 | 1 | 2026-11-29 | First draft |
+| 2 | 2026-11-29 | CLI and MCP tool done; A1 checked (command absent and dependency tree clean without the feature). Open: REST routes with OpenAPI, K2 listing-size test result, the CLI-only skill text, feature in `slim/build.sh` (R13) |
