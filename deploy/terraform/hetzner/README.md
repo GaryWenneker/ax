@@ -5,7 +5,7 @@ Deployment Center: <https://getax.wenneker.io/deploy/>
 Creates one Hetzner Cloud server (Ubuntu 24.04, default `cax11`: 2 Arm vCPU, 4 GB), a
 firewall that allows only 80/tcp, 443/tcp and 443/udp (and 22/tcp from `ssh_source_cidrs`,
 empty by default), and the SSH key for root. The shared cloud-init user data installs
-Podman, ax (`ghcr.io/garywenneker/ax-slim:10.1.2-server`) and Caddy. The checkout, the index
+Podman, ax (`ghcr.io/garywenneker/ax-slim:10.1.4-server`) and Caddy. The checkout, the index
 and the memories live on a Podman volume on the server disk.
 
 ```bash
