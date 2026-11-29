@@ -40,7 +40,12 @@ cargo clippy "${CRATES[@]}" --all-targets -- -D warnings
 step "rust tests"
 # Four test threads: these crates have wall-clock tests (daemon stop, preflight
 # comparison) that fail on a machine that is busy with other builds.
-cargo test "${CRATES[@]}" -- --test-threads=4
+# An empty usage database of its own: `neural_preflight::absent_and_disabled_preflights_match`
+# compares two preflights that each print the live budget percentage of ~/.ax/usage.db,
+# and that number moves while other agents on the machine are spending.
+USAGE_SANDBOX="$(mktemp -d)"
+AX_USAGE_DB="$USAGE_SANDBOX/usage.db" cargo test "${CRATES[@]}" -- --test-threads=4
+rm -rf "$USAGE_SANDBOX"
 
 step "rust tests again, shuffled order is not available on stable: second run for flakes"
 cargo test -p ax-usage -p ax-pi --lib -- reset_tests usage_tests advice
