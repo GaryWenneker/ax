@@ -362,7 +362,11 @@ mod with_replication {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(60);
+        // The MCP server first waits until the saved service answers. On Windows a
+        // probe of a port nobody listens on yet takes about two seconds instead of
+        // failing at once, so that wait is far longer there.
+        let limit = if cfg!(windows) { 180 } else { 60 };
+        let deadline = Instant::now() + Duration::from_secs(limit);
         while mcp.try_wait().unwrap().is_none() {
             if Instant::now() > deadline {
                 let _ = mcp.kill();
