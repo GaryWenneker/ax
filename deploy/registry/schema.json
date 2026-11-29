@@ -1,0 +1,615 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://getax.wenneker.io/deploy/registry/schema-v1.json",
+  "title": "Ax deployment registry",
+  "description": "Every way to run Ax, with its templates, requirements and validation status. Version 1. The website, the docs and the validation workflows read this file; there is no other list.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "axVersion",
+    "image",
+    "defaults",
+    "profiles",
+    "categories",
+    "entries"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "axVersion": {
+      "description": "The Ax release every template and command is pinned to. Set only by deploy/scripts/set-version.mjs after the images exist.",
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "minimumAxVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "image": {
+      "type": "object",
+      "required": [
+        "repository",
+        "variants",
+        "architectures"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^ghcr\\.io/[a-z0-9._/-]+$"
+        },
+        "variants": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "suffix",
+              "description"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "suffix": {
+                "type": "string",
+                "pattern": "^(-[a-z]+)?$"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "architectures": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "amd64",
+              "arm64"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "required": [
+        "port",
+        "healthPath",
+        "mcpPath",
+        "resources",
+        "environment"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "healthPath": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "mcpPath": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "dataPath": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "resources": {
+          "$ref": "#/$defs/resources"
+        },
+        "environment": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/setting"
+          }
+        }
+      }
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "summary",
+          "status"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/profileId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "unsupported"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "categories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/categoryId"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    }
+  },
+  "$defs": {
+    "profileId": {
+      "enum": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise",
+        "replica",
+        "high-availability"
+      ]
+    },
+    "categoryId": {
+      "enum": [
+        "local",
+        "containers",
+        "cloud",
+        "kubernetes",
+        "virtual-machines",
+        "enterprise",
+        "nas",
+        "iac"
+      ]
+    },
+    "status": {
+      "enum": [
+        "verified",
+        "validated",
+        "experimental",
+        "unsupported"
+      ]
+    },
+    "resources": {
+      "type": "object",
+      "required": [
+        "cpu",
+        "memoryMiB"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "memoryMiB": {
+          "type": "integer",
+          "minimum": 128
+        },
+        "storageGiB": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "setting": {
+      "type": "object",
+      "required": [
+        "name",
+        "description",
+        "required"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        },
+        "description": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "secret": {
+          "type": "boolean"
+        },
+        "default": {
+          "type": "string"
+        }
+      }
+    },
+    "template": {
+      "type": "object",
+      "required": [
+        "path",
+        "kind",
+        "validator"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^(deploy/|render\\.yaml$|\\.do/|slim/azure/)"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "validator": {
+          "type": "string"
+        },
+        "generated": {
+          "type": "boolean",
+          "description": "Written by a script from another template; edit the source instead."
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": [
+        "id",
+        "provider",
+        "name",
+        "category",
+        "logo",
+        "description",
+        "profiles",
+        "platforms",
+        "status",
+        "statusReason",
+        "complexity",
+        "storage",
+        "networking",
+        "authentication",
+        "limitations",
+        "validation",
+        "docs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "category": {
+          "$ref": "#/$defs/categoryId"
+        },
+        "also": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/categoryId"
+          },
+          "uniqueItems": true
+        },
+        "logo": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$",
+          "description": "Key of an icon in site/src/lib/provider-logos.mjs"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/profileId"
+          },
+          "uniqueItems": true
+        },
+        "platforms": {
+          "type": "object",
+          "required": [
+            "os",
+            "architectures"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "os": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "linux",
+                  "macos",
+                  "windows"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "architectures": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "amd64",
+                  "arm64"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          }
+        },
+        "image": {
+          "enum": [
+            "server",
+            "cli",
+            "ubuntu",
+            "none"
+          ],
+          "description": "Image variant the entry runs; none for native binaries."
+        },
+        "requiredConfig": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "resources": {
+          "$ref": "#/$defs/resources"
+        },
+        "templates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/template"
+          }
+        },
+        "deploy": {
+          "type": "object",
+          "required": [
+            "kind",
+            "label"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "one-click",
+                "console",
+                "command",
+                "download"
+              ]
+            },
+            "label": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string",
+              "pattern": "^https://"
+            }
+          }
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "shell",
+              "run"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "shell": {
+                "enum": [
+                  "bash",
+                  "powershell"
+                ]
+              },
+              "run": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "statusReason": {
+          "type": "string"
+        },
+        "complexity": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "storage": {
+          "type": "object",
+          "required": [
+            "persistent",
+            "summary"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "persistent": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            }
+          }
+        },
+        "networking": {
+          "type": "object",
+          "required": [
+            "https",
+            "private",
+            "summary"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "https": {
+              "enum": [
+                "platform",
+                "caddy",
+                "ingress",
+                "load-balancer",
+                "none"
+              ]
+            },
+            "private": {
+              "type": "boolean"
+            },
+            "summary": {
+              "type": "string"
+            }
+          }
+        },
+        "authentication": {
+          "type": "object",
+          "required": [
+            "methods",
+            "secretStore"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "methods": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "api-key",
+                  "none-local"
+                ]
+              },
+              "minItems": 1
+            },
+            "secretStore": {
+              "type": "string"
+            }
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "validation": {
+          "type": "object",
+          "required": [
+            "methods",
+            "lastValidated"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "methods": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "lastValidated": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            },
+            "evidence": {
+              "type": "string"
+            }
+          }
+        },
+        "docs": {
+          "type": "string",
+          "pattern": "^(https://|/)"
+        },
+        "axVersions": {
+          "type": "string",
+          "description": "Semver range of compatible Ax versions."
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Shown as a deploy button on the homepage."
+        },
+        "homeLabel": {
+          "type": "string",
+          "description": "Short button label on the homepage."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "unsupported"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "profiles": {
+                "type": "array",
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "required": [
+              "templates",
+              "deploy",
+              "axVersions"
+            ],
+            "properties": {
+              "templates": {
+                "type": "array",
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

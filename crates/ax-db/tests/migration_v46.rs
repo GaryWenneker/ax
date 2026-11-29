@@ -10,7 +10,6 @@ async fn rank_total_columns(db: &Database) -> Vec<String> {
 
 #[tokio::test]
 async fn schema_46_adds_neural_rank_totals() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 46);
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(&dir.path().join("ax.db"))
         .await
@@ -38,7 +37,7 @@ async fn a_version_45_database_gains_rank_totals_on_open() {
             .execute(db.pool())
             .await
             .unwrap();
-        sqlx::query("DELETE FROM schema_versions WHERE version = 46")
+        sqlx::query("DELETE FROM schema_versions WHERE version >= 46")
             .execute(db.pool())
             .await
             .unwrap();
@@ -50,5 +49,5 @@ async fn a_version_45_database_gains_rank_totals_on_open() {
         .fetch_one(db.pool())
         .await
         .unwrap();
-    assert_eq!(version, 46);
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
 }

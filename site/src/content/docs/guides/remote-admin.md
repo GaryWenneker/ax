@@ -1,6 +1,6 @@
 ---
 title: ax-admin
-description: The visual interface of Ax. A separate application that looks after any Ax, including the headless build, through its remote MCP endpoint.
+description: The visual interface of Ax. A separate application that looks after any Ax, including headless ax, through its remote MCP endpoint.
 ---
 
 `ax-admin` is the interface of Ax. `ax` itself is headless: the CLI and the MCP server. `ax-admin` is the application you open to look at an Ax and to look after it: status, search, symbols, insights, rules, skills, memory, sessions, usage and the MCP call log.
@@ -8,7 +8,7 @@ description: The visual interface of Ax. A separate application that looks after
 It is a separate application. It runs on your own computer and connects to an Ax through that Ax's [remote MCP](/guides/remote-mcp/) address, wherever it runs: in a container, in a sandbox, on a server or on another computer. It is not part of `ax` and does not need `ax` installed. One `ax-admin` can hold connections to several environments.
 
 :::note[Direction]
-`ax-admin` becomes the only visual interface of Ax. The Command Center (`ax web`) and the desktop client are being phased out together with the full ax. `ax-admin` works the same against the [headless build](/guides/headless-linux/) and against a full ax. See [Headless ax and ax-admin](/guides/phase-out/) for what moves where.
+`ax-admin` becomes the only visual interface of Ax. The Command Center (`ax web`) and the desktop client are being phased out together with the full ax. `ax-admin` works the same against the [headless ax](/guides/headless-ax/) and against a full ax. See [Headless ax and ax-admin](/guides/phase-out/) for what moves where.
 :::
 
 ![ax-admin connected to a headless Ax, with sync and rebuild index](/screenshots/ax-admin-operations.png)
@@ -277,6 +277,14 @@ Settings that act on the machine itself stay in the Command Center (`ax web`) on
 
 ## Give a key the admin grant
 
+On the server, one command creates a key with the admin grant, adds its hash to the remote MCP configuration and prints the token to paste into `ax-admin`:
+
+```bash
+ax mcp remote key --config /absolute/path/remote-mcp.json
+```
+
+The token is shown once. Restart `ax mcp remote serve` to load the key. `--id` names the key (default `admin`) and `--project` limits it to one project. To change an existing key by hand instead:
+
 Management tools are off unless the server's remote MCP configuration grants them. Add `"admin": true` to an API key; it also needs `"write": true`:
 
 ```json
@@ -297,7 +305,7 @@ The first admin key is made this way. Once you are connected with it, further ke
 
 - `ax-admin` cannot change server settings, edit rules or skills in an editor, edit specifications, show the graph canvas, or run ship, LSP or a shell command on the server. The remote MCP server offers no tools for those.
 - The built-in authorization server of Ax issues context and write access only, and its sign-in requests are approved in the Command Center of a full ax. Use an API key, or an external OAuth provider, for admin access. On a headless Ax these two are also the only ways to sign in.
-- `ax mcp remote serve` listens on `127.0.0.1` unless it is started with `--bind`. Making it reachable over HTTPS stays part of deploying the environment: a tunnel or ingress in front of it, or one of the [hosted deployments](/guides/headless-linux/#deploy-to-the-cloud), whose address and `AX_API_KEY` are what you enter in `ax-admin`. A static host such as Netlify cannot run Ax.
+- `ax mcp remote serve` listens on `127.0.0.1` unless it is started with `--bind`. Making it reachable over HTTPS stays part of deploying the environment: a tunnel or ingress in front of it, or one of the [hosted deployments](/guides/headless-ax/#deploy-to-the-cloud), whose address and `AX_API_KEY` are what you enter in `ax-admin`. A static host such as Netlify cannot run Ax.
 - Management calls wait up to ten minutes for the server; other calls just over two minutes. A management tool is one the server lists with the `ax:admin` scope; the same mark decides when the title bar says **admin access**. An index run that takes longer keeps running on the server: `ax-admin` then says the server is still working on it, and Status and Logging show when it is done.
 - While an index operation runs, other calls to the same project are told that the project is being re-indexed and to try again; they do not queue. One index operation runs at a time per project, and a server accepts a few of them at once across all projects.
 - A browser sign-in that finishes while no page is waiting for it (the page was closed or reloaded) is dropped after a minute, together with its tokens. Start the sign-in again from the form.

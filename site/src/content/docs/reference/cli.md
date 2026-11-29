@@ -11,11 +11,11 @@ This page describes the CLI of the headless ax: the CLI and the MCP server, with
 
 ## Which build has which command
 
-There are two builds of `ax`. The headless build has the CLI and the MCP server. The full ax adds the Command Center, the desktop client and self-update. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). Today the headless build is released for Linux only ([Headless Linux build](/guides/headless-linux/)); on macOS and Windows the released ax is the full ax, and its CLI and MCP server are the same commands.
+There are two builds of `ax`. Headless ax has the CLI and the MCP server. The full ax adds the Command Center, the desktop client and self-update. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS, Windows and WSL2 ([Headless ax](/guides/headless-ax/)); the CLI and MCP server of the full ax are the same commands.
 
 Every command on this page is in both builds, except these:
 
-| Command | In the headless build |
+| Command | In headless ax |
 |---|---|
 | [`ax web`](#ax-web-path) | Exits with a message that it is not part of this build |
 | [`ax share`](#ax-share-path) | Exits with a message that it is not part of this build |
@@ -122,6 +122,8 @@ ax uninstall
 
 Initialize a project: create `.ax/` (database, lock, `ship.toml`), index the project, install git hooks, install the Cursor savings hook (`ax savings hook install`), import Claude and Cursor savings logs (`ax savings import --all`), then offer the agent installer. A workspace init runs the savings steps once, after every member.
 
+The git hooks (`post-commit`, `post-merge`, `post-checkout`) go where Git reads them: `.git/hooks` in a normal checkout, the shared hooks folder of the main repository in a linked `git worktree` or submodule. Lines you already have in a hook stay; ax adds its own lines below them, with the path to the ax binary in single quotes so any character in that path is safe for the shell. A hook that cannot be read as UTF-8 text is never rewritten: init reports it and leaves the file as it is. When `core.hooksPath` points at another folder (husky, lefthook and similar tools), ax writes no hooks and prints a warning; a leading `~` in that value is expanded the way Git does, and a value that names the default hooks folder (for example `.git/hooks`) is treated as unset, so ax installs its hooks there as usual; add `ax sync --quiet` to that tool's hooks yourself, or rely on the [file watcher](/guides/indexing/#stay-fresh-automatically).
+
 On **first init**, runs a full index. If `.ax/ax.db` already exists, runs an incremental `ax sync` instead — use `ax index` when you need a full rebuild.
 
 `ax init` also writes `.ax/.gitignore`, so only `.ax/.gitignore` and the team policy in `.ax/policy/` can be committed. The database, logs, backups and `ship.toml` stay local. Lines you add yourself are kept and take precedence: add `!ship.toml` to share the quality-gate config. Your project's own `.gitignore` is not touched.
@@ -165,7 +167,9 @@ ax bootstrap --json
 
 ### `ax uninit [path]`
 
-Remove the git sync hooks, then delete the `.ax/` directory. This permanently removes everything in `.ax/`: the index and stored memories (`ax.db`), project rules and skills (`policy/`), shared memories (`memory/`) and backups. The command lists what `.ax/` holds and asks before deleting. Without a terminal (a script or CI) it deletes nothing unless `--yes` is given. When a git hook cannot be cleaned, the command stops before `.ax/` is touched.
+Remove the git sync hooks, then delete the `.ax/` directory. This permanently removes everything in `.ax/`: the index and stored memories (`ax.db`), project rules and skills (`policy/`), shared memories (`memory/`) and backups. The command lists what `.ax/` holds and asks before deleting. Without a terminal (a script or CI) it deletes nothing unless `--yes` is given. Only lines that run an ax binary (`ax`, or a path to a program named `ax`, `ax-…` or `ax_…`) with exactly the arguments ax writes are removed; your own lines, including your own `ax …` commands with other flags and other programs with the same arguments, stay, and a hook without ax lines is not rewritten. When a git hook cannot be cleaned (for example a hook that is not UTF-8 text), the command stops before `.ax/` is touched.
+
+All worktrees of one repository (the main checkout and every linked `git worktree`) share a single hooks folder. When another worktree of the repository still has `.ax/`, uninit leaves the ax lines in those shared hooks, prints which checkout still uses ax, and only deletes this checkout's `.ax/`. In the checkout you uninitialized the hooks then exit silently. Running uninit in the last initialized worktree removes the ax lines.
 
 | Argument | Type | Description |
 |---|---|---|
@@ -862,7 +866,7 @@ ax db repair --dry-run
 ax db repair
 ```
 
-`ax db check` exits non-zero when it finds a problem. `ax db repair` writes a `VACUUM INTO` snapshot into `.ax/backups/db/` before it changes a readable database. A file that cannot be vacuumed is copied as bytes, including its write-ahead log. Repair rebuilds indexes and full-text search, removes cues, links, edges, file contents, and unresolved refs that point at a missing parent, extracts again any project file that still has a node on a dangling edge, checkpoints the write-ahead log, and applies migrations that have not run. An embedding that is not 1024 bytes is reported and left for a later re-embed. It does not delete a memory to make a check pass. A file that is not a database is copied aside and left in place.
+`ax db check` exits non-zero when it finds a problem. `ax db repair` writes a `VACUUM INTO` snapshot into `.ax/backups/db/` before it changes a readable database. A file that cannot be vacuumed is copied as bytes, including its write-ahead log. Each backup gets a `.blake3` checksum, computed as a stream so a large database is not loaded into memory, and only the five newest backups are kept. Repair rebuilds indexes and full-text search, removes cues, links, edges, file contents, and unresolved refs that point at a missing parent, extracts again any project file that still has a node on a dangling edge, checkpoints the write-ahead log, and applies migrations that have not run. An embedding that is not 1024 bytes is reported and left for a later re-embed. It does not delete a memory to make a check pass. A file that is not a database is copied aside and left in place.
 
 `--stop-writers` stops the project daemon and retries. A file that is still locked is left unchanged. The lock finding names the process id and command when `lsof` can see who has the file open. It does not stop MCP, or `ax web` in the full ax.
 
@@ -916,7 +920,9 @@ ax diff --base origin/main --json
 
 ### `ax test-impact`
 
-Test-function impact analysis (git diff + TIA graph). When git cannot diff against the base (an unknown ref, a shallow clone without it, or no git repository), the command fails with the git error instead of reporting zero changed files.
+Test-function impact analysis (git diff + TIA graph). Every symbol in a changed source file counts as changed (functions, methods, types, constants and variables), and the graph is walked backwards along calls, references, imports, instantiations and `Covers` edges. An edited test file always selects its own tests. Each test comes with a command that runs it, with the name quoted for the shell: for a Rust test in `tests/<name>.rs` that is `cargo test --test <name> <test>`, for other Rust tests `cargo test <test>` (both are name filters, which may run a few more tests but never none).
+
+When git cannot diff against the base (an unknown ref, a shallow clone without it, or no git repository), the command fails with the git error instead of reporting zero changed files.
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
@@ -955,7 +961,7 @@ git diff --name-only main | ax affected --stdin
 
 ### `ax ship [path]`
 
-Git-aware quality gate and draft PRs. The MCP tool `ax_ship` runs the same evaluation (`mode`: `evaluate` or `ci`). `--watch`, with `--port` and `--open`, starts the dashboard of the full ax and is not in the headless build; see [Which build has which command](#which-build-has-which-command).
+Git-aware quality gate and draft PRs. The MCP tool `ax_ship` runs the same evaluation (`mode`: `evaluate` or `ci`). `--watch`, with `--port` and `--open`, starts the dashboard of the full ax and is not in headless ax; see [Which build has which command](#which-build-has-which-command).
 
 | Argument / flag | Type | Default | Description |
 |---|---|---|---|
@@ -990,7 +996,7 @@ Example workflows:
 
 ### `ax share [path]`
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Share Command Center on the LAN with a bearer token (read-only session).
 
@@ -1099,9 +1105,9 @@ ax --version
 
 ### `ax upgrade [version]`
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
-To upgrade a headless build, run its installer again or pull a newer image; see [Headless Linux build](/guides/headless-linux/#install).
+To upgrade headless ax, run its installer again or pull a newer image; see [Headless ax](/guides/headless-ax/#install).
 
 Self-update from GitHub Releases, with [getax.wenneker.io/releases](https://getax.wenneker.io/releases/latest.txt) as the fallback. Non-interactive — no confirmation prompt.
 
@@ -1273,13 +1279,16 @@ ax mcp remote register --config /absolute/path/remote-mcp.json --name "Team Ax"
 ax mcp remote register --config /absolute/path/remote-mcp.json --native-client-id YOUR_NATIVE_PUBLIC_CLIENT_ID --cursor-client-id YOUR_CURSOR_PUBLIC_CLIENT_ID --vscode-client-id YOUR_VSCODE_PUBLIC_CLIENT_ID
 ax mcp remote serve --config /absolute/path/remote-mcp.json --port 0
 ax mcp remote serve --config /absolute/path/remote-mcp.json --port 0 --socket /absolute/path/ax-remote.sock
+ax mcp remote key --config /absolute/path/remote-mcp.json
+ax mcp remote key --config /absolute/path/remote-mcp.json --id ide-laptop --grant read --project my-project
+ax mcp remote key --json
 ax mcp remote login --url https://ax.example.com/projects/my-project/mcp --client-id YOUR_NATIVE_CLIENT_ID
 ax mcp remote status
 ax mcp remote proxy --url https://ax.example.com/projects/my-project/mcp
 ax mcp remote logout --url https://ax.example.com/projects/my-project/mcp
 ```
 
-`register` saves validated public project export metadata without starting the server or signing in. `serve` registers metadata automatically. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
+`register` saves validated public project export metadata without starting the server or signing in. `serve` registers metadata automatically. `key` creates an API key: it prints the token once and its SHA-256, and with `--config` adds the hash to that configuration under `--id` (default `admin`). `--grant` is `read`, `write` or `admin` (default `admin`, what [ax-admin](/guides/remote-admin/) needs for its management pages); `--project` limits the key to the named projects, and without it the key covers every project in the configuration. The file is changed only when the result is a configuration `serve` accepts; restart `serve` to load the key. Without `--config` nothing is written and the entry to paste is printed. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
 
 ### `ax mcp audit`
 
@@ -1401,26 +1410,28 @@ ax neural export --out neural-feedback.json
 
 - `status` shows measured numbers when the project database answers: feedback rows, the token delta from dropped duplicate blocks, rank latency per preflight, the last evaluated precision, and promoted models. A number that was not measured is reported as unavailable.
 - `benchmark` scores the fused hash-v1 recall pipeline on the built-in coding fixture in a temporary database. It reports hits per question family and the measured query latency. It does not open `.ax/ax.db` and it does not download a model.
+- The lexical challenger (`lexical-semantic-cpu`) is admitted only when it beats hash-v1 on held-out paraphrase questions (`benchmarks/memory/paraphrase-held-out.json`) that were not used to write its synonym table. Both are measured on that set; nothing is compared with a stored number. `benchmark` shows the result under `heldOut`, and `challengerFamilies` keeps the challenger's scores on the coding fixture's own paraphrase question. While the challenger is not admitted, search, `status`, `models` and the other commands stay on hash-v1. With the current held-out set it is not admitted.
 - `evaluate` holds out each coding-fixture question in turn, predicts its memories from the rest, and stores precision, false-positive rate, and coverage for `status`.
 - `feedback` takes `--context-id`, `--skill-id`, and `--rule-id` (repeat each for more), plus `--retry-count`, `--input-tokens`, and `--output-tokens`. It is refused unless `neural.learning.feedback_collection` is true.
 - `learn` trains a ranking prior from this project's stored feedback and never promotes it. It reads stored feedback only while `neural.learning.feedback_collection` is true, and reports `applied: false` with a reason when collection is off or there are no feedback rows. The MCP tool also takes `rows` to train on rows you pass instead.
 - `graph` reads this project's edges and successful feedback and stores suggestions labeled `predicted`. It never writes edges. `--edges '<json array>'` previews suggestions for the edges you pass and stores nothing. It returns nothing while `neural.graph.enabled` is false.
 - `rank <query> --blocks '<json array>'` ranks blocks the way preflight does.
 - `register <model-id> <version> <checksum>` takes `--model-type`, `--dataset-version`, `--platforms`, and `--metrics '<json object>'`. Registering does not promote.
-- `promote` is refused unless you pass `--explicit` and the version was registered with bake-off evidence in `--metrics`: a `bakeoff.families` object (`{family: {scored, hits}}`) that scores the same questions as the built-in coding fixture, hits every `named_trigger`, `abstention` and `delivery_budget` question, and beats hash-v1 on `paraphrase`. hash-v1 is scored on the fixture during the promote.
+- `promote` needs `--explicit` and only accepts a model ax can measure itself: the installed ONNX model `onnx-minilm-l6-v2` (`~/.ax/models/all-MiniLM-L6-v2.onnx` with its `tokenizer.json`). During the promote ax runs that file through the embed bake-off. The promote is refused when the file's checksum (`blake3:<hex>`) differs from the checksum the version was registered with, or when the bake-off does not admit it over hash-v1. Admission needs paraphrase recall@3 above hash-v1, held-out recall@3 no lower than hash-v1, and no regression against hash-v1 in the locked families `named_trigger`, `abstention`, and `delivery_budget`: in each, the model must hit at least as many questions as hash-v1 in the same bake-off. Any other model id is refused with a message that ax cannot run it, whatever `--metrics` it was registered with. Registered metrics are stored for reference and are never read as evidence. A build without the ONNX runtime (the `neural-ort` feature; the standard binaries do not link it) refuses every promote. ax hashes the model file at every promote: when you replace `all-MiniLM-L6-v2.onnx` while the MCP server runs, the server loads the new file before it measures it, so the checksum it checks is the file on disk. It reads the model once and builds the runtime session from the same bytes it hashes. Replacing `tokenizer.json` also makes the server load the model again; the checksum covers the model file only. Promotes run their measurements one at a time, so a second promote cannot load a replaced model in the middle of another promote's bake-off. When the model the bake-off reports is not the one the promote loaded, the promote is refused with `the installed model changed while it was measured`; run it again.
+- `rollback <model-id>` returns to the version that was promoted before the current one. It selects only a version that ax measured when it was promoted, and only while that version keeps the checksum it was measured with. Promotions made before ax measured promotions (any model id promoted from registered `--metrics`) stay in the database: `status` lists them under `promotedModels` with `"measured": false`, and rollback skips them. A legacy promotion of `onnx-minilm-l6-v2` stays listed until a measured version of that model is promoted. A legacy promotion of any other model id stays promoted for good: promote refuses that id and rollback skips the unmeasured version, so ax has no command that clears it. It has no effect at runtime: search and the other commands stay on hash-v1, and the row is only reported. Clearing a project's data also removes its measurement records, so rollback then skips the versions that project promoted.
 - `export --out <file>` writes feedback rows for an offline trainer. It leaves out the project path, execution ids, and secret-shaped rows. It has no MCP tool and sends nothing.
 
 ---
 
 ## Web UI
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
-For a visual interface next to the headless build, use [`ax-admin`](#ax-admin).
+For a visual interface next to headless ax, use [`ax-admin`](#ax-admin).
 
 ### `ax web [path]`
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Local web UI — graph browser, policy editor, token usage dashboard, Command Center tab.
 
@@ -1445,7 +1456,7 @@ ax web ./my-repo --port 8080 --open
 
 ### `ax desktop [path]`
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Native wgpu Command Center (egui/eframe). Embeds `ax-web` in-process — same `/api` as the browser UI, no browser required. See [Desktop Client](/guides/desktop-client/).
 
@@ -1466,7 +1477,7 @@ ax desktop ./my-repo --port 17070 --bind 127.0.0.1
 
 ### Desktop client binary (`ax-desktop`)
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 Standalone binary from `crates/ax-desktop-client` (same UI as `ax desktop`):
 
@@ -2103,7 +2114,7 @@ A stale `basedOn` on `ax spec-revise` or `ax spec-amend` comes back as an error 
 ax spec-approve '{"projectId":"ax","artifactKind":"plan","artifactId":"ledger","version":1,"reason":"Ready to build."}'
 ```
 
-The Command Center of the full ax serves the same operations over HTTP. The headless build has no such routes; use the CLI commands.
+The Command Center of the full ax serves the same operations over HTTP. Headless ax has no such routes; use the CLI commands.
 
 | Route (full ax only) | CLI |
 |---|---|
@@ -2205,7 +2216,7 @@ ax-admin version
 
 ## `ax server sync`, `apply` and `run`
 
-Full ax only. Not in the headless build. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+Full ax only. Not in headless ax. The full ax is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
 
 An enrolled Replica contributes native and locally edited knowledge to the configured Primary and receives the combined cluster snapshot. Empty peers and omitted records cannot delete existing local data. Conflicting origins use separate IDs; prior accepted revisions remain retained. Both nodes must support protocol 3. Full graph, indexed source, logs and project-scoped conversation history travel in verified chunks alongside the knowledge exchange.
 

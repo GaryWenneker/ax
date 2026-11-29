@@ -76,7 +76,7 @@ Recorded in `docs/specs/ax-neural/bakeoff-results.json`. Winner `hash-v1`, `chal
 
 ## Limits
 
-- `promote` trusts the caller's `beatsBaseline` and `regressionsClear` booleans once `explicit` is true. It does not re-score the fixture.
+- Superseded on `fix/review2b-neural`: `promote` no longer reads caller booleans or registered metrics. It accepts only the installed ONNX model, measures it through the embed bake-off, and refuses a locked-family regression against hash-v1. The matching F1/F8 spec text is a draft for owner review: `SPEC-FULL-revision-draft.md`.
 - GNN code is not in the binary.
 - Query latency and RAM for ONNX and Candle were not measured because those runtimes were not built.
 - Directive capture for "neural moet verplicht, niet optioneel" waits on explicit user confirmation before `ax_policy_capture`; behavior is already required in code and config.

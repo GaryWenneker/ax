@@ -1,14 +1,15 @@
 //! React Router route extraction from JSX.
 
 use ax_utils::slice_bytes;
-use regex::Regex;
 
 use ax_db::queries::QueryBuilder;
 use ax_types::{Language, Node, NodeKind, ReferenceKind, UnresolvedReference};
 
 use crate::types::UnresolvedRef;
 
-use super::extract::{language_for_path, now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{
+    language_for_path, now_ms, stable_node_id, static_regex, FrameworkExtractResult, LineIndex,
+};
 
 pub fn detect(project_root: &std::path::Path) -> bool {
     let pkg_path = project_root.join("package.json");
@@ -37,27 +38,23 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
     if !is_jsx && !is_script {
         return FrameworkExtractResult::default();
     }
+    let content_lines = LineIndex::new(content);
 
     let lang = language_for_path(file_path);
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
-    let tag_re = Regex::new(r"<Route\b").expect("route tag regex");
-    let path_re = Regex::new(r#"\bpath\s*=\s*["']([^"']+)["']"#).expect("path regex");
-    let comp_re = Regex::new(
-        r"(?:component|element)\s*=\s*(?:<([A-Z][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})",
-    )
-    .expect("component regex");
-    let element_jsx_re =
-        Regex::new(r"\belement\s*=\s*\{\s*<\s*([A-Z][A-Za-z0-9_]*)").expect("element jsx regex");
-    let data_router_re = Regex::new(
-        r"\b(?:createBrowserRouter|createHashRouter|createMemoryRouter|createRoutesFromElements)\b",
-    )
-    .expect("data router gate");
-    let obj_path_re = Regex::new(r#"\bpath\s*:\s*['"]([^'"]*)['"]"#).expect("obj path");
-    let data_element_re =
-        Regex::new(r"\belement\s*:\s*<\s*([A-Z][A-Za-z0-9_]*)").expect("data element");
-    let data_component_re =
-        Regex::new(r"\bComponent\s*:\s*([A-Z][A-Za-z0-9_]*)").expect("data component");
+    let tag_re = static_regex!(r"<Route\b");
+    let path_re = static_regex!(r#"\bpath\s*=\s*["']([^"']+)["']"#);
+    let comp_re = static_regex!(
+        r"(?:component|element)\s*=\s*(?:<([A-Z][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})"
+    );
+    let element_jsx_re = static_regex!(r"\belement\s*=\s*\{\s*<\s*([A-Z][A-Za-z0-9_]*)");
+    let data_router_re = static_regex!(
+        r"\b(?:createBrowserRouter|createHashRouter|createMemoryRouter|createRoutesFromElements)\b"
+    );
+    let obj_path_re = static_regex!(r#"\bpath\s*:\s*['"]([^'"]*)['"]"#);
+    let data_element_re = static_regex!(r"\belement\s*:\s*<\s*([A-Z][A-Za-z0-9_]*)");
+    let data_component_re = static_regex!(r"\bComponent\s*:\s*([A-Z][A-Za-z0-9_]*)");
 
     if is_jsx {
         for m in tag_re.find_iter(content) {
@@ -67,7 +64,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
                 continue;
             }
             let route_path = path_match.unwrap().get(1).map(|p| p.as_str()).unwrap_or("");
-            let line = content[..m.start()].matches('\n').count() as i32 + 1;
+            let line = content_lines.line_of(m.start());
             let qualified = format!("{}::ROUTE:{}", file_path, route_path);
             let route_id = stable_node_id(file_path, &qualified);
 
@@ -135,7 +132,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
             if comp_name.is_none() {
                 continue;
             }
-            let line = content[..win_start].matches('\n').count() as i32 + 1;
+            let line = content_lines.line_of(win_start);
             let qualified = format!("{}::route:{}", file_path, route_path);
             let route_id = stable_node_id(file_path, &qualified);
             out.nodes.push(Node {
@@ -178,7 +175,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         if let Some(route_path) = file_path_to_route(file_path) {
             let line = content
                 .find("export default")
-                .map(|i| content[..i].matches('\n').count() as i32 + 1)
+                .map(|i| content_lines.line_of(i))
                 .unwrap_or(1);
             let qualified = format!("{}::route:{}", file_path, route_path);
             let route_id = stable_node_id(file_path, &qualified);
@@ -213,8 +210,8 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
 
 fn is_next_pages_or_app_path(file_path: &str) -> bool {
     let normalized = file_path.replace('\\', "/");
-    let pages_re = Regex::new(r"(?:^|/)pages/").expect("pages segment");
-    let app_re = Regex::new(r"(?:^|/)app/").expect("app segment");
+    let pages_re = static_regex!(r"(?:^|/)pages/");
+    let app_re = static_regex!(r"(?:^|/)app/");
     pages_re.is_match(&normalized) || app_re.is_match(&normalized)
 }
 
@@ -230,14 +227,13 @@ fn file_path_to_route(file_path: &str) -> Option<String> {
         return None;
     }
 
-    let bracket_dyn = Regex::new(r"\[([^\]]+)\]").expect("dynamic segment");
-    let strip_ext = Regex::new(r"\.(tsx?|jsx?)$").expect("strip ext");
-    let strip_index = Regex::new(r"/index\.(tsx?|jsx?)$").expect("strip index");
+    let bracket_dyn = static_regex!(r"\[([^\]]+)\]");
+    let strip_ext = static_regex!(r"\.(tsx?|jsx?)$");
+    let strip_index = static_regex!(r"/index\.(tsx?|jsx?)$");
 
-    let pages_re = Regex::new(r"(?:^|/)pages/").expect("pages segment");
+    let pages_re = static_regex!(r"(?:^|/)pages/");
     if pages_re.is_match(&normalized) {
-        let mut route = Regex::new(r"^.*pages/")
-            .expect("pages prefix")
+        let mut route = static_regex!(r"^.*pages/")
             .replace(&normalized, "/")
             .to_string();
         route = strip_index.replace(&route, "").to_string();
@@ -249,16 +245,15 @@ fn file_path_to_route(file_path: &str) -> Option<String> {
         return Some(route);
     }
 
-    let app_re = Regex::new(r"(?:^|/)app/").expect("app segment");
+    let app_re = static_regex!(r"(?:^|/)app/");
     if app_re.is_match(&normalized) {
         if !normalized.contains("page.") {
             return None;
         }
-        let mut route = Regex::new(r"^.*app/")
-            .expect("app prefix")
+        let mut route = static_regex!(r"^.*app/")
             .replace(&normalized, "/")
             .to_string();
-        let strip_page = Regex::new(r"/page\.(tsx?|jsx?)$").expect("strip page");
+        let strip_page = static_regex!(r"/page\.(tsx?|jsx?)$");
         route = strip_page.replace(&route, "").to_string();
         route = bracket_dyn.replace_all(&route, ":$1").to_string();
         if route.is_empty() {

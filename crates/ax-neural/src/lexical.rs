@@ -25,18 +25,47 @@ fn tokens(text: &str) -> Vec<String> {
 }
 
 /// Small coding-domain synonym map so paraphrase of "representation / similarity"
-/// can reach the hash-vectors memory without an ML model.
-fn expand(token: &str) -> Vec<&str> {
-    match token {
-        "representation" => vec!["embedding", "vector", "model", "hash"],
-        "similarity" => vec!["search", "embed", "match", "vector"],
-        "releases" | "release" => vec!["build", "every", "release"],
-        "chosen" => vec!["only", "must"],
-        "embedding" => vec!["vector", "hash", "representation", "model"],
-        "hash" => vec!["vector", "embedding", "hash-v1"],
-        "vectors" | "vector" => vec!["embedding", "hash", "representation"],
-        _ => Vec::new(),
-    }
+/// can reach the hash-vectors memory without an ML model. It was written for
+/// the coding fixture's paraphrase question, so admission is measured on the
+/// held-out set in `benchmarks/memory/paraphrase-held-out.json`, which uses
+/// none of these words. Do not add entries to fit that set.
+const SYNONYMS: &[(&[&str], &[&str])] = &[
+    (
+        &["representation"],
+        &["embedding", "vector", "model", "hash"],
+    ),
+    (&["similarity"], &["search", "embed", "match", "vector"]),
+    (&["releases", "release"], &["build", "every", "release"]),
+    (&["chosen"], &["only", "must"]),
+    (
+        &["embedding"],
+        &["vector", "hash", "representation", "model"],
+    ),
+    (&["hash"], &["vector", "embedding", "hash-v1"]),
+    (
+        &["vectors", "vector"],
+        &["embedding", "hash", "representation"],
+    ),
+];
+
+fn expand(token: &str) -> &'static [&'static str] {
+    SYNONYMS
+        .iter()
+        .find(|(words, _)| words.contains(&token))
+        .map(|(_, synonyms)| *synonyms)
+        .unwrap_or(&[])
+}
+
+/// True when `word` is a key of the synonym table.
+#[cfg(test)]
+pub(crate) fn has_synonyms(word: &str) -> bool {
+    !expand(word).is_empty()
+}
+
+/// The tokens `rank` reads from `text`.
+#[cfg(test)]
+pub(crate) fn tokens_for_test(text: &str) -> Vec<String> {
+    tokens(text)
 }
 
 fn vectorize(text: &str) -> [f32; DIM] {

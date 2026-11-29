@@ -3,6 +3,7 @@ pub mod api_keys;
 pub mod auth;
 pub mod config;
 pub mod export;
+pub mod keys;
 pub mod oauth;
 pub mod probe;
 pub mod publications;

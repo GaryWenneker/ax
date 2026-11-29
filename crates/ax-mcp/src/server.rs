@@ -472,6 +472,13 @@ async fn call_tool_and_wrap_as(
         }
     }
     let reuse_args = reuse_root.map(|_| args.clone());
+    // The index as it is before the tool runs. A sync that lands while the
+    // tool runs then makes the stored reply look older than the index (a
+    // miss), never newer (a stale hit).
+    let reuse_index = match reuse_root {
+        Some(_) => project_index_view(engine).await.ok(),
+        None => None,
+    };
     #[cfg(test)]
     if let Some(root) = project_root {
         TOOL_RUNS
@@ -533,7 +540,7 @@ async fn call_tool_and_wrap_as(
                 .unwrap_or(false);
             if let (Some(root), Some(reuse_args)) = (reuse_root, reuse_args.as_ref()) {
                 if !is_error {
-                    if let Ok(index) = project_index_hashes(engine).await {
+                    if let Some(index) = reuse_index.as_ref() {
                         // A failed store only costs a future hit; this reply is unaffected.
                         let _ = ax_usage::reuse_store(
                             root,
@@ -541,7 +548,7 @@ async fn call_tool_and_wrap_as(
                             name,
                             reuse_args,
                             &annotated,
-                            &index,
+                            index,
                         )
                         .await;
                     }
@@ -699,10 +706,15 @@ fn wrap_call_tool_result(value: Value, is_error: bool) -> Value {
 /// Cursor) feed the model; `structuredContent` is machine-readable metadata for
 /// clients that consume it. Passing `structured = None` omits it entirely so a
 /// text-authoritative response is not duplicated on the wire.
-async fn project_index_hashes(engine: &McpEngine) -> Result<ax_usage::IndexHashes, String> {
-    let guard = engine.lock_ax().await;
-    let ax = guard.as_ref().ok_or("ax not initialized")?;
-    crate::tools::indexed_hashes(ax.db_pool()).await
+/// The project index as one generation row. The engine lock is held only to
+/// read it; per-file hashes are loaded later, for the files a reply cites.
+async fn project_index_view(engine: &McpEngine) -> Result<ax_usage::IndexView, String> {
+    let pool = {
+        let guard = engine.lock_ax().await;
+        let ax = guard.as_ref().ok_or("ax not initialized")?;
+        ax.db_pool().clone()
+    };
+    ax_usage::IndexView::of_project(&pool).await
 }
 
 /// A stored reply whose cited files are unchanged on disk, and whose index is unchanged.
@@ -714,8 +726,10 @@ async fn confirmed_reuse_hit(
     args: &Value,
 ) -> Option<ax_usage::ReuseHit> {
     let candidate = ax_usage::reuse_lookup(root, conversation, name, args).await?;
-    let current = project_index_hashes(engine).await.ok()?;
-    ax_usage::index_matches(&candidate, &current).then_some(candidate.hit)
+    let current = project_index_view(engine).await.ok()?;
+    ax_usage::index_matches(&candidate, &current)
+        .await
+        .then_some(candidate.hit)
 }
 
 /// Wire reply for a reuse hit: (wrapped value, text, sent tokens, tokens avoided).
@@ -1712,11 +1726,7 @@ mod hook_repair {
         } else {
             raw.into_owned()
         };
-        let shown = if normalized.contains(char::is_whitespace) {
-            format!("\"{normalized}\"")
-        } else {
-            normalized
-        };
+        let shown = format!("'{}'", normalized.replace('\'', r"'\''"));
         assert_eq!(content, format!("#!/bin/sh\n{shown} sync --quiet\n"));
     }
 
@@ -2229,8 +2239,11 @@ mod reuse_integration {
         )
         .await
         .unwrap();
-        let expected =
-            ax_usage::index_fingerprint(&crate::tools::indexed_hashes(&pool).await.unwrap());
+        let expected = ax_usage::IndexView::of_project(&pool)
+            .await
+            .unwrap()
+            .fingerprint()
+            .to_string();
         assert_eq!(v1, expected[..16], "{pre}");
 
         let same = text(

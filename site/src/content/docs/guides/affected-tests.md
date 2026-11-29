@@ -31,7 +31,7 @@ ax affected --base main --stdin               # compare against base branch
 | `-j, --json` | Output as JSON | `false` |
 | `-q, --quiet` | Output file paths only | `false` |
 
-Without `--filter`, a file counts as a test when it sits under a `test/`, `tests/` or `__tests__/` directory, when its name matches `*_test.*`, `*.test.*` or `*.spec.*`, or when it is a Python `test_*.py` file. The indexer uses the same rule to mark test functions.
+Without `--filter`, a file counts as a test when it sits under a `test/`, `tests/` or `__tests__/` directory, when its name matches `*_test.*`, `*.test.*` or `*.spec.*`, or when it is a Python `test_*.py` file. The indexer uses the same rule to mark test functions. A changed file that is itself a test file is reported as affected, so editing only a test still runs it.
 
 ## CI / hook example
 

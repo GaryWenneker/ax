@@ -7,7 +7,9 @@ use ax_types::{Language, Node, NodeKind, ReferenceKind, UnresolvedReference};
 
 use crate::strip_comments::strip_comments_for_regex;
 
-use super::extract::{language_for_path, now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{
+    language_for_path, now_ms, stable_node_id, static_regex, FrameworkExtractResult, LineIndex,
+};
 
 const RESERVED_CALLS: &[&str] = &[
     "json",
@@ -99,10 +101,10 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
 
     let lang = language_for_path(file_path);
     let safe = strip_comments_for_regex(content, lang);
-    let head_re = Regex::new(
-        r#"\b(app|router)\.(get|post|put|patch|delete|all|use)\s*\(\s*['"]([^'"]+)['"]\s*,"#,
-    )
-    .expect("express head regex");
+    let safe_lines = LineIndex::new(&safe);
+    let head_re = static_regex!(
+        r#"\b(app|router)\.(get|post|put|patch|delete|all|use)\s*\(\s*['"]([^'"]+)['"]\s*,"#
+    );
 
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
@@ -115,7 +117,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         }
 
         let match_start = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let line = safe[..match_start].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(match_start);
         let qualified = format!("{}::{}:{}", file_path, method.to_uppercase(), route_path);
         let route_id = stable_node_id(file_path, &qualified);
 
@@ -300,7 +302,7 @@ fn match_delim(s: &str, open: usize, open_ch: char, close_ch: char) -> Option<us
 
 fn call_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\b([A-Za-z_$][\w$]*)\s*\(").expect("call regex"))
+    RE.get_or_init(|| regex::Regex::new(r"\b([A-Za-z_$][\w$]*)\s*\(").expect("valid static regex"))
 }
 
 #[cfg(test)]

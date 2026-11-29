@@ -1,10 +1,10 @@
 //! Angular route + component extraction (CG parity MVP).
 
-use regex::Regex;
-
 use ax_types::{NodeKind, ReferenceKind, UnresolvedReference};
 
-use super::extract::{language_for_path, now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{
+    language_for_path, now_ms, stable_node_id, static_regex, FrameworkExtractResult,
+};
 
 pub fn detect(project_root: &std::path::Path) -> bool {
     let pkg = project_root.join("package.json");
@@ -31,9 +31,9 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
     let lang = language_for_path(file_path);
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
-    let route_path_re = Regex::new(r#"\bpath\s*:\s*['"]([^'"]*)['"]"#).expect("path");
-    let component_re = Regex::new(r"\bcomponent\s*:\s*([A-Z][A-Za-z0-9_]*)").expect("component");
-    let router_for_root_re = Regex::new(r"\bRouterModule\.forRoot\s*\(").expect("forRoot");
+    let route_path_re = static_regex!(r#"\bpath\s*:\s*['"]([^'"]*)['"]"#);
+    let component_re = static_regex!(r"\bcomponent\s*:\s*([A-Z][A-Za-z0-9_]*)");
+    let router_for_root_re = static_regex!(r"\bRouterModule\.forRoot\s*\(");
 
     if router_for_root_re.is_match(content) {
         for cap in route_path_re.captures_iter(content) {
@@ -85,7 +85,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         }
     }
 
-    let selector_re = Regex::new(r#"selector\s*:\s*['"]([^'"]+)['"]"#).expect("selector");
+    let selector_re = static_regex!(r#"selector\s*:\s*['"]([^'"]+)['"]"#);
     for cap in selector_re.captures_iter(content) {
         let selector = cap.get(1).map(|m| m.as_str()).unwrap_or("");
         if selector.is_empty() {
