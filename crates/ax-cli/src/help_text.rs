@@ -310,6 +310,54 @@ Examples:
   ax desktop --port 17070
   ax desktop ./my-project --port 17070 --bind 127.0.0.1";
 
+#[cfg(feature = "intelligence")]
+pub const INTELLIGENCE_LONG: &str =
+    "AX Intelligence: an optional layer that analyses the context ax delivers.
+
+Off by default. With no configuration it calls no model and costs nothing.
+Settings live in the \"intelligence\" key of ~/.ax/config.json; a project's
+ax.json may only restrict them. A credential is given by reference
+(env:NAME, keychain:NAME or file:/path) and never as a value in a file.
+
+The action is given as words. Arguments are --set key=value pairs or a JSON
+object with --input. Output is readable text, or with --json the same JSON the
+ax_intelligence MCP tool returns. A failed action exits with status 1.
+
+Actions:
+  status                         Level, providers, budgets, schema versions
+  enable | disable               Switch it on (level 1, local only) or off
+  set level --set level=2        0 deterministic, 1 local, 2 external allowed
+  set offline --set offline=true No request leaves this machine
+  provider list|add|remove|enable|disable
+  capability list|enable|disable
+  credential list | set NAME | remove --set name=NAME
+  budget status|set|remove|simulate
+  usage                          What was reserved and spent (ax's estimate)
+  cache status|clear
+  schema status|migrate|rollback
+  audit                          One row per request, newest first
+  context analyse                Which context blocks a task needs
+  memory analyse|propose         Duplicates, contradictions, obsolete memories
+  spec validate | plan validate  Checkboxes, evidence, stale plans, drift
+  replay validate                Replay package and exact verification
+  code analyse                   Findings from graph facts
+  predict | agent match
+  evaluate | benchmark           Development part | holdout part, stored
+  evaluation list
+  proposal list|inspect|approve|reject|request revision|rollback
+  job list|run|cancel            schedule list|add|remove
+  strategy list | signals | feedback
+  shared discover|share|grant|revoke|unshare
+
+Examples:
+  ax intelligence status
+  ax intelligence enable
+  ax intelligence provider add --set name=local --set type=ollama --set enabled=true
+  ax intelligence credential set work        (reads the value from standard input)
+  ax intelligence budget set --set limit=10
+  ax intelligence budget simulate --set inputPrice=1 --set outputPrice=4
+  ax intelligence spec validate --input spec-input.json --json";
+
 pub const OFFLOAD_LONG: &str =
     "Configure optional LLM offload for `ax explore` (BYO OpenAI-compatible API).
 

@@ -32,6 +32,8 @@ pub mod index;
 pub mod init;
 pub mod insights;
 pub mod install;
+#[cfg(feature = "intelligence")]
+pub mod intelligence;
 pub mod lsp;
 pub mod mcp;
 pub mod memory;

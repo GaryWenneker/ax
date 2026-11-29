@@ -406,6 +406,8 @@ impl ToolHandler {
                 ax_neural::dispatch::handle(ax.project_root(), name, &params, Some(ax.db_pool()))
                     .await
             }
+            #[cfg(feature = "intelligence")]
+            "ax_intelligence" => intelligence_tool(ax, params).await,
             _ => Err(format!("unknown tool: {}", name)),
         }
     }
@@ -4393,7 +4395,74 @@ fn advertise_fresh(tools: &mut [Value]) {
     }
 }
 
+/// Whether an `ax_intelligence` call changes something. A build without the
+/// feature has no such tool, so nothing it could change.
+pub fn intelligence_writes(args: &Value) -> bool {
+    #[cfg(feature = "intelligence")]
+    {
+        args.get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|action| {
+                ax_intelligence::dispatch::WRITE_ACTIONS.contains(&action)
+                    || ax_intelligence::actions::WRITE_ACTIONS.contains(&action)
+            })
+    }
+    #[cfg(not(feature = "intelligence"))]
+    {
+        let _ = args;
+        false
+    }
+}
+
+/// `ax_intelligence`: one tool, one `action`. The same JSON as `ax intelligence`.
+#[cfg(feature = "intelligence")]
+async fn intelligence_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "action is required".to_string())?;
+    let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
+    ax_intelligence::dispatch::handle_for_root(
+        ax.project_root(),
+        action,
+        &args,
+        Some(ax.db_pool()),
+    )
+    .await
+}
+
+#[cfg(feature = "intelligence")]
+fn intelligence_tool_definition() -> Value {
+    let actions: Vec<&str> = ax_intelligence::dispatch::READ_ACTIONS
+        .iter()
+        .chain(ax_intelligence::dispatch::WRITE_ACTIONS)
+        .chain(ax_intelligence::actions::READ_ACTIONS)
+        .chain(ax_intelligence::actions::WRITE_ACTIONS)
+        .copied()
+        .collect();
+    json!({
+        "name": "ax_intelligence",
+        "description": "AX Intelligence, optional and off by default. One action per call: status, providers, capabilities, budgets, usage, cache, audit, and the analyses (context, memory, spec, plan, replay, code). An analysis reads the data passed in `args` and returns findings or proposals; it changes nothing. A credential value is never passed here.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": actions },
+                "args": { "type": "object", "description": "Arguments of the action" }
+            },
+            "required": ["action"]
+        }
+    })
+}
+
 fn extra_tools() -> Vec<Value> {
+    #[allow(unused_mut)]
+    let mut tools = base_extra_tools();
+    #[cfg(feature = "intelligence")]
+    tools.push(intelligence_tool_definition());
+    tools
+}
+
+fn base_extra_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "ax_node",

@@ -92,6 +92,9 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_settings",
     // Read-only: what Neural Intelligence reports about itself.
     "ax_neural_status",
+    // Present only in a build with the `intelligence` feature. Admin for
+    // every action; a write action also runs alone on the project.
+    "ax_intelligence",
 ];
 /// Admin tools that change the project. They run alone on the project and take
 /// an index slot. `ax_policy_manage` reads with `action=get` and is then not one;
@@ -103,6 +106,7 @@ const ADMIN_MUTATING_TOOLS: &[&str] = &[
     "ax_policy_manage",
     "ax_specs",
     "ax_budget",
+    "ax_intelligence",
 ];
 const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 /// A full index of a large project takes longer than a context query. Kept
@@ -589,6 +593,7 @@ fn add_remote_status(value: &mut Value, state: &RemoteState, project: &str) {
             "project_url": format!("{}/projects/{project}/mcp", config.public_url),
             "sign_in": sign_in,
             "replication": replication,
+            "intelligence": cfg!(feature = "intelligence"),
         }),
     );
 }
@@ -1095,6 +1100,9 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
         return false;
     }
     if name == "ax_budget" && !budget_writes(args) {
+        return false;
+    }
+    if name == "ax_intelligence" && !crate::tools::intelligence_writes(args) {
         return false;
     }
     ADMIN_MUTATING_TOOLS.contains(&name)

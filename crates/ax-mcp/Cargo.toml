@@ -11,6 +11,7 @@ ax-global-db = { workspace = true }
 ax-remote-client = { workspace = true }
 ax-remote = { workspace = true }
 ax-replication-setup = { workspace = true, optional = true }
+ax-intelligence = { workspace = true, optional = true }
 ax-core = { workspace = true }
 ax-db = { workspace = true }
 ax-plugins = { workspace = true }
@@ -53,6 +54,8 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "async-
 ## `replication` feature of ax-cli (the headless build has it by default) and by
 ## ax-web for the full build.
 replication = ["dep:ax-replication-setup"]
+## The `ax_intelligence` tool. Optional: ax works the same without it.
+intelligence = ["dep:ax-intelligence"]
 
 [dev-dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
