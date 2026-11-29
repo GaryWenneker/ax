@@ -218,6 +218,12 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax spec-plan` | Adds another plan under an existing specification. |
 | `ax spec-import` | Stores a specification that has no plan yet. |
 | `ax spec-classify` | Records an owner decision that documents are specifications or plans; older decisions stay as history. |
+| `ax agent create/list/show/update/…` | Agent definitions: revisions, parents and overrides, YAML import and export. |
+| `ax agent sync` | Writes vendor agent files (Claude Code today); never overwrites a file ax does not own. |
+| `ax agent run`, `ax run …` | Starts an agent under enforced limits; lists runs, logs, cancel, retry, budget, kill switch. |
+| `ax schedule …` | Cron, interval and one-shot schedules; `ax schedule serve` is the scheduler and local worker. |
+| `ax workflow …` | Several agents in a validated graph with approval nodes. |
+| `ax vendor …`, `ax worker status` | The vendor capability matrix and what the local worker can run. |
 
 A separate hierarchy mode stays off until `ax spec-flag on`, and `ax spec-flag off` restores the current list and capture. The commands are in the [CLI reference](https://getax.wenneker.io/reference/cli/#specifications-and-plans).
 

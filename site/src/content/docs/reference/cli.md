@@ -2141,6 +2141,92 @@ The Command Center of the full ax serves the same operations over HTTP. Headless
 
 `GET /api/specs` stays the flat list while the flag is off. While the flag is on it returns the hierarchy and does not import legacy plan files. Failures use `{ "ok": false, "error": "..." }`.
 
+## Agents, schedules, workflows and runs
+
+Full guide: [Agents, schedules and workflows](/guides/agent-orchestration/). Starting a run needs `orchestration.enabled` in `~/.ax/config.json`.
+
+### `ax agent`
+
+Agent definitions, vendor files and manual runs. `economics` and `optimize` are the Pi reports described above.
+
+```bash
+ax agent create reviewer.yaml
+ax agent list --json
+ax agent show reviewer --resolved --vendor claude
+ax agent update reviewer reviewer.yaml
+ax agent clone reviewer reviewer-strict
+ax agent validate reviewer.yaml
+ax agent export reviewer --out reviewer.yaml
+ax agent import reviewer.yaml
+ax agent import .claude/agents/old.md --vendor claude
+ax agent history reviewer
+ax agent restore reviewer 1
+ax agent enable reviewer
+ax agent disable reviewer
+ax agent archive reviewer
+ax agent unarchive reviewer
+ax agent delete reviewer
+ax agent override helper override.yaml
+ax agent sync --vendor claude --agent reviewer --dry-run
+ax agent templates
+ax agent install website-maintainer --with-schedule
+ax agent run reviewer --prompt "Review the last commit"
+```
+
+### `ax schedule`
+
+```bash
+ax schedule create nightly.yaml
+ax schedule list
+ax schedule show nightly-review
+ax schedule update nightly.yaml
+ax schedule next nightly-review --count 10
+ax schedule resume nightly-review
+ax schedule pause nightly-review
+ax schedule trigger nightly-review
+ax schedule history nightly-review
+ax schedule delete nightly-review
+ax schedule serve
+ax schedule serve --once
+```
+
+### `ax workflow`
+
+```bash
+ax workflow validate flow.yaml
+ax workflow create flow.yaml
+ax workflow list
+ax workflow run review-flow --input "the last commit"
+ax workflow status <workflow-run-id>
+ax workflow approve <workflow-run-id> gate
+ax workflow cancel <workflow-run-id>
+ax workflow history review-flow
+```
+
+### `ax run`
+
+```bash
+ax run list --agent reviewer
+ax run show <run-id>
+ax run logs <run-id> --follow
+ax run cancel <run-id>
+ax run retry <run-id>
+ax run approve <run-id>
+ax run snapshot <run-id>
+ax run budget --max-cost-per-day 10 --max-runs-per-day 50
+ax run kill-switch on
+```
+
+### `ax vendor` and `ax worker`
+
+```bash
+ax vendor list
+ax vendor detect
+ax vendor capabilities claude
+ax vendor validate claude .claude/agents/reviewer.md
+ax worker status
+```
+
 ## Quick reference
 
 ```bash

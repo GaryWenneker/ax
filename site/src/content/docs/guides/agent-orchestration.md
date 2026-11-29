@@ -1,0 +1,215 @@
+---
+title: Agents, schedules and workflows
+description: Define an agent once in ax, write it out for a vendor, run it under limits ax enforces, schedule it, and combine agents in workflows.
+---
+
+ax can hold the definition of a custom agent, write that definition as a vendor's own agent file, start the agent through a vendor's command-line runtime, schedule it, and record every run. ax does not replace the vendor's agent. It decides what the agent is, when it runs, and under which limits.
+
+Everything on this page works from the CLI. MCP is not needed.
+
+## Off until you turn it on
+
+ax starts no agent until the machine config says so:
+
+```json
+{ "orchestration": { "enabled": true } }
+```
+
+Put that in `~/.ax/config.json`. A project can turn it off for itself with `"orchestration": { "enabled": false }` in its `ax.json`. A project cannot turn it on. Defining agents, schedules and workflows works either way; only starting a run is refused.
+
+## Define an agent
+
+An agent is a YAML or JSON file. The database is the authority; the file is how you bring a definition in and take it out.
+
+```yaml
+id: reviewer
+name: Reviewer
+description: Reviews changes against the spec.
+instructions: |
+  Review the diff. Report findings only.
+vendor: claude
+model: sonnet
+tools:
+  allow: [Read, Grep, Glob]
+permissions:
+  filesystem: read
+budget:
+  maxTurns: 20
+  maxCostUsd: 2
+executionPolicy:
+  timeoutSecs: 900
+  maxRetries: 1
+```
+
+```bash
+ax agent create reviewer.yaml
+ax agent list
+ax agent show reviewer
+ax agent update reviewer reviewer.yaml
+ax agent history reviewer
+ax agent restore reviewer 1
+ax agent enable reviewer
+```
+
+Every save is a new revision; history is not capped. A new agent is disabled. `--global` stores an agent in the machine store, where every project sees it.
+
+### Parents and overrides
+
+An agent can name a `parent`. Layers merge in this order, lowest first: the parent chain, the project's override of a global agent (`ax agent override`), then the `vendorOverrides` entry for the vendor in use. A scalar replaces the value below it. A list replaces the list below it unless `listMode` says `append`.
+
+Permissions, budgets, execution limits and tool lists can only stay the same or get narrower from one layer to the next. A save that would widen one is refused and names the field. `ax agent show reviewer --resolved` prints the merged result and the layers it came from.
+
+Permissions default to nothing: no filesystem, no network, no commit, no push, no deployment.
+
+## Write the agent for a vendor
+
+```bash
+ax agent sync --agent reviewer --dry-run
+ax agent sync --agent reviewer
+ax agent export reviewer --vendor claude
+ax agent import .claude/agents/old.md --vendor claude
+```
+
+`sync` writes the vendor file (for Claude Code, `.claude/agents/<id>.md`) and remembers its hash. It writes a path only when the file is absent or still has the hash ax wrote. A file you made or edited by hand is a conflict: ax leaves it alone unless you pass `--force`, or you take it in with `ax agent import --vendor`.
+
+Each export lists what the vendor file cannot hold, such as permissions and cost limits. Nothing is dropped without a line saying so.
+
+### Vendors
+
+```bash
+ax vendor list
+ax vendor detect
+ax vendor capabilities claude
+```
+
+The capability matrix has one entry per vendor and a state per capability: `supported`, `partial`, `export_only`, `runtime_unavailable`, `unsupported` or `not_verified`. A cell is `not_verified` until there is a named source for it. Only Claude Code has an adapter today. Its file format is verified; its runtime flags are not yet verified by a recorded run, and the matrix says so.
+
+## Run an agent
+
+```bash
+ax agent run reviewer --prompt "Review the last commit"
+ax run list
+ax run show <run-id>
+ax run logs <run-id> --follow
+ax run cancel <run-id>
+ax run retry <run-id>
+ax run snapshot <run-id>
+```
+
+ax resolves the agent, stores a snapshot of what the run was given with its hash, starts the vendor runtime as a child process, records its output line by line, and stops it at the timeout. A run moves through recorded states (`queued`, `preparing`, `running`, `completed`, `failed`, `timed_out`, `cancelled` and others); a move that is not allowed is refused.
+
+### Restrictions ax cannot enforce block the run
+
+Telling an agent not to use the network is not a control. If the agent's permissions restrict something the runtime does not enforce on this worker, ax does not start the run and names what is missing:
+
+```text
+blocked: this runtime cannot enforce the network restriction, the filesystem restriction
+```
+
+For one manual run a person can accept that gap with `ax agent run reviewer --accept-unenforced`. The acceptance is written to the run's snapshot and to the audit trail. A scheduled run cannot accept it.
+
+### Cost
+
+A run's cost is `reported` when the runtime printed one, otherwise `unknown`. Unknown is never shown or counted as zero.
+
+```bash
+ax run budget --max-cost-per-day 10 --max-runs-per-day 50
+ax run budget
+```
+
+Period limits are checked when a run is created, in the same transaction, so two runs cannot both take the last of a limit. A run reserves its agent's `budget.maxCostUsd`. Under a cost limit, an agent with no `maxCostUsd` cannot be bounded, so its run waits for approval (`ax run approve <run-id>`).
+
+### Stop everything
+
+```bash
+ax run kill-switch on
+ax run kill-switch status
+ax run kill-switch off
+```
+
+While it is on, no run is created, claimed or started, and running runs are asked to stop.
+
+## Schedule an agent
+
+```yaml
+id: nightly-review
+agent: reviewer
+timezone: Europe/Amsterdam
+trigger:
+  kind: cron
+  expression: "30 2 * * *"
+overlap: skip
+missed: runOnce
+prompt: Review what changed today.
+```
+
+```bash
+ax schedule create nightly.yaml
+ax schedule next nightly-review --count 10
+ax schedule resume nightly-review
+ax schedule pause nightly-review
+ax schedule trigger nightly-review
+ax schedule history nightly-review
+ax schedule serve
+```
+
+A schedule is its own record; an agent can have several. A new schedule is paused. Triggers are `cron` (five fields), `interval` (`everySecs`), `once` (`at`, milliseconds since the epoch), `startup` and `manual`.
+
+`ax schedule serve` is the scheduler and a local worker in the foreground. Run one per project. Each fire time creates at most one run, also when two ticks see it.
+
+- **Daylight saving.** A local time that does not exist fires once, right after the gap. A local time that happens twice fires once.
+- **Overlap.** `skip` records a skipped run while the previous one is going; `queue` waits; `replace` cancels the previous one; `parallel` allows up to `maxConcurrent`.
+- **Missed fire times** after the scheduler was down: `skip`, `runOnce`, `catchUp` (at most `catchUpLimit` runs) or `reschedule`.
+- **Lost workers.** A worker holds a run with a lease. When the lease runs out, a run that had not started becomes `interrupted` and a run that had started becomes `unknown_outcome`; the lost worker can no longer write to it.
+
+## Workflows
+
+```yaml
+id: review-flow
+name: Review and fix
+nodes:
+  - id: review
+    kind: agent
+    agent: reviewer
+    prompt: "Review {{input}}"
+  - id: fix
+    kind: agent
+    agent: fixer
+    needs: [review]
+    when: { node: review, is: failed }
+  - id: gate
+    kind: approval
+    needs: [review]
+```
+
+```bash
+ax workflow validate flow.yaml
+ax workflow create flow.yaml
+ax workflow run review-flow --input "the last commit"
+ax workflow status <workflow-run-id>
+ax workflow approve <workflow-run-id> gate
+ax workflow cancel <workflow-run-id>
+ax workflow history
+```
+
+Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them. `when` reads the recorded outcome of another node, never what an agent wrote. A cycle is refused when the workflow is stored. Progress is in the database, so `ax schedule serve` continues a workflow after a restart.
+
+## Templates
+
+```bash
+ax agent templates
+ax agent install website-maintainer --with-schedule
+```
+
+Fifteen templates ship with ax. Installing one creates an ordinary agent that is disabled and has no vendor, no permissions and no budget. You set those. `--with-schedule` also stores the reference schedule (every 30 minutes, one run at a time), paused.
+
+## What is not there yet
+
+- Event triggers (Git, file, spec, plan, memory, webhook) and the loop protection that goes with them.
+- Remote workers, and scheduling tied to the Primary of a replicated setup. Run `ax schedule serve` on one machine only.
+- Replication of agents, schedules and workflows.
+- A Git worktree per run, and any stronger isolation than the checks above.
+- Context from the code graph, memory, specs and plans in the run snapshot. The snapshot holds the resolved agent, the prompt, the trigger and the repository revision.
+- Replay of a run.
+- MCP tools and ax-admin pages for these commands.
+- Adapters for vendors other than Claude Code.
