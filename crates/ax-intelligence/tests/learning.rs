@@ -54,7 +54,6 @@ fn admin() -> Decider<'static> {
         scopes: SCOPES.get_or_init(|| vec!["ax:admin".to_string()]),
     }
 }
-}
 
 #[tokio::test]
 async fn i11_a_strategy_becomes_active_only_when_measured_better_on_holdout_and_approved() {
