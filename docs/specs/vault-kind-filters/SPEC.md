@@ -164,3 +164,28 @@ and the session turn chips:
   `npm run test:e2e` in `crates/ax-admin/web-ui`, manual mutants via `mutations.py`
   with a negative control, one real run of the page in the browser, then the review
   loop.
+
+## Revision 1 (2026-11-29, during implementation; found by review round 1)
+
+The behaviors A1-D4 and N1-N7 are unchanged. Three statements of this spec turned
+out wrong and are corrected here, not silently:
+
+- **Isolation.** The work was done in a worktree,
+  `/Users/gary/io/ax-wt/vault-kind-filters`, not on a branch in the main checkout:
+  another session was editing the main checkout (the same `tools.rs`) at the same
+  time. The worktree got its own `npm ci` and its own `target-dev`.
+- **Browser test.** The Playwright test shows an automatic record of kind `doc`
+  (icon `book`), not `graph_diff` (icon `diff`). The sandbox server has no call that
+  creates a `graph_diff` row on demand, while `update` accepts `doc`. The
+  `graph_diff` icon and label are covered by the unit test of table C.
+- **N4, existing tests.** One existing test,
+  `list_arguments_use_the_mcp_names_and_leave_out_empty_filters` in
+  `crates/ax-cli/src/commands/memory_manage.rs`, builds `ListArgs` with every field
+  named, so it needed the line `scope: None,` to compile. Its assertions are
+  unchanged. No other existing test was edited.
+
+Additions inside the approved behaviors:
+
+- B3: the kind that is selected stays in the menu with `(0)` when no row has it any
+  more, so the menu never shows a value it does not list.
+- `README.md` is unchanged: it does not list the `ax memory list` flags.
