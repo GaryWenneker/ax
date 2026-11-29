@@ -90,6 +90,14 @@ body.ax-landing {
 .ax-landing .ax-navigation a:hover {
   color: var(--ax-ink);
 }
+/* "Deployment Center" in full, "Deploy" on narrow phones so the header fits. */
+.ax-landing .ax-nav-short {
+  display: none;
+}
+@media (max-width: 30rem) {
+  .ax-landing .ax-nav-full { display: none; }
+  .ax-landing .ax-nav-short { display: inline; }
+}
 
 /* ---------- Hero ---------- */
 .ax-landing .ax-main {

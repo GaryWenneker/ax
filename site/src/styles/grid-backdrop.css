@@ -24,13 +24,34 @@
     radial-gradient(ellipse at 30% 50%, rgb(10 10 10 / 0.7) 0%, rgb(10 10 10 / 0.35) 45%, rgb(10 10 10 / 0.08) 100%),
     linear-gradient(to bottom, rgb(10 10 10 / 0.7), transparent 18%, transparent 82%, rgb(10 10 10 / 0.8));
 }
+/* Upright screens: the copy fills the width, so the veil darkens from the left, where
+   lines start, and leaves the right edge, where the halo sits, open. Same orientation
+   test as the script (width below height). */
+@media (orientation: portrait) {
+  .ax-grid-veil {
+    background:
+      linear-gradient(90deg, rgb(10 10 10 / 0.62) 0%, rgb(10 10 10 / 0.38) 50%, rgb(10 10 10 / 0.06) 100%),
+      linear-gradient(to bottom, rgb(10 10 10 / 0.55), transparent 10%, transparent 88%, rgb(10 10 10 / 0.7));
+  }
+}
 /* Behind the documentation the grid is quieter (set in the script) and the veil covers the reading column. */
 .ax-grid[data-ax-variant="page"] .ax-grid-veil {
   background:
     linear-gradient(90deg, rgb(10 10 10 / 0.96) 0%, rgb(10 10 10 / 0.88) 38%, rgb(10 10 10 / 0.55) 72%, rgb(10 10 10 / 0.2) 100%),
     linear-gradient(to bottom, rgb(10 10 10 / 0.6), transparent 20%, transparent 80%, rgb(10 10 10 / 0.85));
 }
-/* The light theme keeps a plain ground. */
-:root[data-theme="light"] .ax-grid {
-  display: none;
+/* The light theme (docs) shows the grid in deep frost, softer, under a white veil. */
+:root[data-theme="light"] .ax-grid-canvas {
+  color: #2b6878;
+  opacity: 0.7;
+}
+:root[data-theme="light"] .ax-grid-veil {
+  background:
+    radial-gradient(ellipse at 30% 50%, rgb(255 255 255 / 0.7) 0%, rgb(255 255 255 / 0.35) 45%, rgb(255 255 255 / 0.08) 100%),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.7), transparent 18%, transparent 82%, rgb(255 255 255 / 0.8));
+}
+:root[data-theme="light"] .ax-grid[data-ax-variant="page"] .ax-grid-veil {
+  background:
+    linear-gradient(90deg, rgb(255 255 255 / 0.96) 0%, rgb(255 255 255 / 0.88) 38%, rgb(255 255 255 / 0.55) 72%, rgb(255 255 255 / 0.2) 100%),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.6), transparent 20%, transparent 80%, rgb(255 255 255 / 0.85));
 }

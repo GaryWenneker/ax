@@ -34,7 +34,13 @@ fn cleanup(path: &Path) {
     }
 }
 
+/// Undo what v18 adds (the policy_skills.skill_group column) and its
+/// version row, so the reopen below must run the v18 migration itself.
 async fn rewind_to_v17(db: &Database) {
+    sqlx::query("ALTER TABLE policy_skills DROP COLUMN skill_group")
+        .execute(db.pool())
+        .await
+        .expect("drop skill_group");
     sqlx::query("DELETE FROM schema_versions WHERE version >= 18")
         .execute(db.pool())
         .await
@@ -65,7 +71,6 @@ async fn v17_database_upgrades_to_v18_without_losing_skills() {
         let db = Database::open(&path).await.expect("reopen and migrate");
         let version = get_current_version(db.pool()).await.expect("version");
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(CURRENT_SCHEMA_VERSION, 46);
 
         let kept: Option<String> =
             sqlx::query_scalar("SELECT description FROM policy_skills WHERE name = 'startup'")

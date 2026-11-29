@@ -223,3 +223,65 @@ async fn node_as_of_returns_the_version_valid_at_that_time() {
     assert_eq!(mid.version, 1);
     assert_eq!(late.version, 2);
 }
+
+fn version_of(key: &str, body: &str, at: i64) -> GraphNodeVersion {
+    GraphNodeVersion {
+        node_key: key.into(),
+        body: body.into(),
+        signature: key.into(),
+        kind: "function".into(),
+        file_path: "src/race.rs".into(),
+        start_line: 1,
+        end_line: 1,
+        valid_from: at,
+        commit_id: "".into(),
+        session_id: "s".into(),
+        turn_id: "t".into(),
+    }
+}
+
+/// Two writers recording the same node at once each get their own version
+/// number, and exactly one version stays open.
+#[tokio::test]
+async fn concurrent_writers_never_collide_on_a_version_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("ax.db")).await.unwrap();
+    let mut tasks = Vec::new();
+    for i in 0..12 {
+        let pool = db.pool().clone();
+        tasks.push(tokio::spawn(async move {
+            record_node_version(&pool, &version_of("racy", &format!("fn v{i}() {{}}"), i)).await
+        }));
+    }
+    for t in tasks {
+        assert!(t.await.unwrap().expect("a writer failed"));
+    }
+    let versions: Vec<i64> = sqlx::query_scalar(
+        "SELECT version FROM graph_node_versions WHERE node_key = 'racy' ORDER BY version",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(versions, (1..=12).collect::<Vec<i64>>());
+    let open: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM graph_node_versions WHERE node_key = 'racy' AND valid_to IS NULL",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(open, 1);
+}
+
+#[tokio::test]
+async fn a_batch_commits_every_version_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("ax.db")).await.unwrap();
+    let batch: Vec<GraphNodeVersion> = (0..50)
+        .map(|i| version_of(&format!("n{i}"), "fn x() {}", 1))
+        .chain([version_of("", "skipped", 1)])
+        .collect();
+    let written = ax_db::graph_history::record_node_versions(db.pool(), &batch)
+        .await
+        .unwrap();
+    assert_eq!(written, 50);
+}

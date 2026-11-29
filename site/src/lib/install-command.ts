@@ -1,8 +1,10 @@
 /** Platform-specific installation. A browser cannot identify Windows' WSL distro. */
 export const INSTALL_UNIX = 'curl -fsSL https://getax.wenneker.io/install.sh | sh';
 export const INSTALL_WINDOWS = 'irm https://getax.wenneker.io/install.ps1 | iex';
-/** Headless Linux build (servers, containers, sandboxes). */
+/** Headless ax: Linux, WSL2 and macOS (workstations, servers, containers, sandboxes). */
 export const INSTALL_SLIM = 'curl -fsSL https://getax.wenneker.io/install-slim.sh | sh';
+/** Headless ax on Windows (PowerShell). */
+export const INSTALL_SLIM_WINDOWS = 'irm https://getax.wenneker.io/install-slim.ps1 | iex';
 /** ax-admin, the separate admin application for a remote Ax. */
 export const INSTALL_ADMIN_UNIX = 'curl -fsSL https://getax.wenneker.io/install-admin.sh | sh';
 export const INSTALL_ADMIN_WINDOWS = 'irm https://getax.wenneker.io/install-admin.ps1 | iex';

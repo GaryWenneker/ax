@@ -1,6 +1,8 @@
 // After a button is pressed, a thin band of light runs once along its edge, as if
-// the border were glossy and lit from behind. Decorative only: skipped with reduced
-// motion, and the light is an empty element hidden from assistive technology.
+// the border were glossy and lit from behind. It runs on every device, phones
+// included; the light is an empty element hidden from assistive technology.
+// A script can also run the light on another button by dispatching `ax:sheen` on it,
+// for a press whose result shows on that button (the phone install flow).
 
 /**
  * What counts as a button on the website: real buttons, and links drawn as buttons
@@ -22,7 +24,12 @@ export const SHEEN_TARGETS = [
  * Copy buttons (the install buttons on the homepage, the copy button on docs code
  * blocks) get a bolder lap in a contrasting warm amber, so a copy is unmistakable.
  */
-export const SHEEN_COPY = ['[data-ax-download]', '[data-ax-install-copy]', '.expressive-code .copy button'].join(', ');
+export const SHEEN_COPY = [
+  // Not while the homepage button only opens the platform menu (no platform detected, as on phones).
+  '[data-ax-download]:not([data-ax-action="choose"])',
+  '[data-ax-install-copy]',
+  '.expressive-code .copy button',
+].join(', ');
 
 /**
  * Whether a background colour is a light fill (such as the frost accent), where a
@@ -41,15 +48,11 @@ export function isLightFill(background: string): boolean {
 }
 
 /** One lap of the light, in milliseconds. Matches `animation-duration` in button-sheen.css. */
-export const SHEEN_MS = 900;
+export const SHEEN_MS = 1800;
 
 export function mountButtonSheen(doc: Document = document): () => void {
-  const reduce = doc.defaultView?.matchMedia('(prefers-reduced-motion: reduce)');
-
-  const onClick = (event: Event) => {
-    if (reduce?.matches) return;
-    const target = event.target instanceof Element ? event.target.closest<HTMLElement>(SHEEN_TARGETS) : null;
-    if (!target || target.matches(':disabled')) return;
+  const play = (target: HTMLElement) => {
+    if (target.matches(':disabled')) return;
     // A second press restarts the lap.
     target.querySelector(':scope > .ax-sheen')?.remove();
     const style = getComputedStyle(target);
@@ -69,6 +72,18 @@ export function mountButtonSheen(doc: Document = document): () => void {
     target.append(light);
   };
 
+  const onClick = (event: Event) => {
+    const target = event.target instanceof Element ? event.target.closest<HTMLElement>(SHEEN_TARGETS) : null;
+    if (target) play(target);
+  };
+  const onRequest = (event: Event) => {
+    if (event.target instanceof HTMLElement) play(event.target);
+  };
+
   doc.addEventListener('click', onClick, true);
-  return () => doc.removeEventListener('click', onClick, true);
+  doc.addEventListener('ax:sheen', onRequest);
+  return () => {
+    doc.removeEventListener('click', onClick, true);
+    doc.removeEventListener('ax:sheen', onRequest);
+  };
 }

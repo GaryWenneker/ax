@@ -1,0 +1,18 @@
+{
+  "$comment": "TypeScript settings for the Pulumi program that installs the ax headless remote MCP server. https://getax.wenneker.io/deploy/",
+  "compilerOptions": {
+    "strict": true,
+    "outDir": "bin",
+    "target": "es2022",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "sourceMap": true,
+    "experimentalDecorators": true,
+    "pretty": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "files": ["index.ts"]
+}

@@ -101,6 +101,28 @@ pub struct Ax {
     index_mutex: Arc<AsyncMutex<()>>,
     file_lock: FileLock,
     watcher: Option<FileWatcher>,
+    /// The company policy store (`~/.ax/global.db` or `AX_GLOBAL_DB`), or
+    /// the path [`override_global_db_path`] set; `None` when unresolvable.
+    global_db: Option<PathBuf>,
+}
+
+/// A process-wide replacement for the global.db path new [`Ax`] values use.
+static GLOBAL_DB_OVERRIDE: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Make every [`Ax`] opened after this call use `path` as its global.db
+/// instead of `~/.ax/global.db`. For tests and embedders that must not read
+/// or write the user's real policy store; `None` restores the default.
+pub fn override_global_db_path(path: Option<PathBuf>) {
+    if let Ok(mut slot) = GLOBAL_DB_OVERRIDE.write() {
+        *slot = path;
+    }
+}
+
+fn resolve_global_db() -> Option<PathBuf> {
+    if let Some(path) = GLOBAL_DB_OVERRIDE.read().ok().and_then(|g| g.clone()) {
+        return Some(path);
+    }
+    ax_global_db::global_db_path().ok()
 }
 
 impl Ax {
@@ -175,6 +197,7 @@ impl Ax {
             index_mutex: Arc::new(AsyncMutex::new(())),
             file_lock,
             watcher: None,
+            global_db: resolve_global_db(),
         };
         ax.wire_layers();
         Ok(ax)
@@ -528,7 +551,11 @@ impl Ax {
         if !self.is_watching().await {
             self.watch().await?;
         }
-        let debounce_ms = ax_sync::watcher::resolve_watch_debounce_ms();
+        let debounce_ms = self
+            .watcher
+            .as_ref()
+            .map(|w| w.debounce_ms())
+            .unwrap_or_else(ax_sync::watcher::resolve_watch_debounce_ms);
         let poll_ms = 200u64;
         let stamp = ax_db::builds::current_build_stamp(env!("CARGO_PKG_VERSION"));
         loop {
@@ -538,6 +565,31 @@ impl Ax {
                 break Ok(());
             }
             if self.is_indexing().await {
+                continue;
+            }
+            // The OS dropped events, so the pending list is incomplete: only a
+            // full sync (which compares content hashes) finds what changed.
+            if self
+                .watcher
+                .as_ref()
+                .is_some_and(|w| w.take_rescan_request())
+            {
+                if let Some(w) = &self.watcher {
+                    tracing::warn!(
+                        "file watcher degraded ({}); running a full sync",
+                        w.get_degraded_reason().await.unwrap_or_default()
+                    );
+                }
+                let ok = match self.sync(opts.clone(), None).await {
+                    Ok(_) => true,
+                    Err(e) => {
+                        tracing::warn!("watcher catch-up sync failed, will retry: {}", e);
+                        false
+                    }
+                };
+                if let Some(w) = &self.watcher {
+                    w.rescan_done(ok);
+                }
                 continue;
             }
             let ready = if let Some(w) = &self.watcher {
@@ -935,10 +987,18 @@ impl Ax {
         Ok(result)
     }
 
+    /// The global.db this instance reads company policy from.
+    pub fn global_db_path(&self) -> Option<&Path> {
+        self.global_db.as_deref()
+    }
+
     /// Remove project copies of rules and skills that the global level already holds.
     pub async fn dedup_policy(&self, dry_run: bool) -> policy_dedup::DedupReport {
-        let report =
-            policy_dedup::run_default(Some((self.db.pool(), &self.project_root)), dry_run).await;
+        let project = Some((self.db.pool(), self.project_root.as_path()));
+        let report = match &self.global_db {
+            Some(path) => policy_dedup::run(path, project, dry_run).await,
+            None => policy_dedup::run_default(project, dry_run).await,
+        };
         report.log();
         report
     }
@@ -1005,7 +1065,10 @@ impl Ax {
     }
 
     async fn global_policy_skills(&self) -> Vec<ax_policy::types::PolicySkillRow> {
-        load_global_policy_skills().await
+        match &self.global_db {
+            Some(path) => load_global_policy_skills(path).await,
+            None => Vec::new(),
+        }
     }
 
     pub fn policy_exists(&self) -> bool {
@@ -1031,25 +1094,69 @@ impl Ax {
     }
 }
 
-async fn load_global_policy_skills() -> Vec<ax_policy::types::PolicySkillRow> {
-    let Ok(path) = ax_global_db::global_db_path() else {
-        return Vec::new();
-    };
-    if !path.is_file() {
+/// What identifies one state of global.db on disk: its path and the size
+/// and mtime of the file and its WAL (a commit may touch only the WAL).
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct GlobalDbStamp {
+    path: PathBuf,
+    main: Option<(u64, std::time::SystemTime)>,
+    wal: Option<(u64, std::time::SystemTime)>,
+}
+
+impl GlobalDbStamp {
+    fn read(path: &Path) -> Self {
+        let stat = |p: &Path| {
+            std::fs::metadata(p)
+                .ok()
+                .and_then(|m| Some((m.len(), m.modified().ok()?)))
+        };
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        Self {
+            path: path.to_path_buf(),
+            main: stat(path),
+            wal: stat(Path::new(&wal)),
+        }
+    }
+}
+
+type GlobalSkillCache =
+    std::sync::Mutex<Option<(GlobalDbStamp, Vec<ax_policy::types::PolicySkillRow>)>>;
+
+/// Parsed global skills, reused while global.db is unchanged on disk, so a
+/// preflight or guard does not open a pool and parse every skill each call.
+static GLOBAL_SKILLS: GlobalSkillCache = std::sync::Mutex::new(None);
+
+async fn load_global_policy_skills(path: &Path) -> Vec<ax_policy::types::PolicySkillRow> {
+    let stamp = GlobalDbStamp::read(path);
+    if stamp.main.is_none() {
         return Vec::new();
     }
-    let Ok(pool) = ax_global_db::open_pool(&path, false).await else {
+    if let Ok(cache) = GLOBAL_SKILLS.lock() {
+        if let Some((cached, rows)) = cache.as_ref() {
+            if *cached == stamp {
+                return rows.clone();
+            }
+        }
+    }
+    let Ok(pool) = ax_global_db::open_pool(path, false).await else {
         return Vec::new();
     };
-    let Ok(payloads) = ax_global_db::policy::list_skill_payloads(&pool).await else {
-        pool.close().await;
-        return Vec::new();
-    };
+    let payloads = ax_global_db::policy::list_skill_payloads(&pool).await;
     pool.close().await;
-    payloads
+    let Ok(payloads) = payloads else {
+        return Vec::new();
+    };
+    let rows: Vec<_> = payloads
         .into_iter()
         .filter_map(|(id, value)| skill_row_from_global_payload(&id, value))
-        .collect()
+        .collect();
+    // Stamp taken before the read: a write during it changes the stamp, so
+    // the next call reads again instead of trusting a stale cache.
+    if let Ok(mut cache) = GLOBAL_SKILLS.lock() {
+        *cache = Some((stamp, rows.clone()));
+    }
+    rows
 }
 
 fn skill_row_from_global_payload(
@@ -1537,5 +1644,42 @@ mod read_path_tests {
             after.iter().any(|id| id.contains(":POST:/users")),
             "{after:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod global_skill_cache_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn global_skills_are_cached_until_the_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("global.db");
+        assert!(load_global_policy_skills(&path).await.is_empty());
+        let pool = ax_global_db::open_and_init(&path).await.unwrap();
+        let first = GlobalDbStamp::read(&path);
+        assert!(first.main.is_some());
+        assert!(load_global_policy_skills(&path).await.is_empty());
+        let cached = GLOBAL_SKILLS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(s, _)| s.clone());
+        assert_eq!(cached.as_ref(), Some(&first), "the read was not cached");
+
+        sqlx::query("CREATE TABLE cache_probe (x INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO cache_probe VALUES (1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_ne!(
+            GlobalDbStamp::read(&path),
+            first,
+            "a write must change the stamp"
+        );
+        pool.close().await;
     }
 }

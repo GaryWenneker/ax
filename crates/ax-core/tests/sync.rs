@@ -5,6 +5,16 @@ use std::path::Path;
 use ax_core::Ax;
 use ax_extraction::orchestrator::IndexOptions;
 
+/// Keep these tests off the developer's real `~/.ax/global.db`: every Ax
+/// opened in this binary uses a per-process path that does not exist.
+fn isolate_global_db() -> std::path::PathBuf {
+    let path = std::env::temp_dir()
+        .join(format!("ax-core-tests-{}", std::process::id()))
+        .join("global.db");
+    ax_core::override_global_db_path(Some(path.clone()));
+    path
+}
+
 fn quiet_opts() -> IndexOptions {
     IndexOptions {
         quiet: true,
@@ -21,6 +31,7 @@ fn write(root: &Path, rel: &str, contents: &str) {
 }
 
 async fn init_project(root: &Path) -> Ax {
+    isolate_global_db();
     write(
         root,
         "src/app.ts",
@@ -38,6 +49,7 @@ async fn init_project(root: &Path) -> Ax {
 
 #[tokio::test]
 async fn sync_without_changes_indexes_nothing() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     let mut ax = init_project(dir.path()).await;
 
@@ -49,6 +61,7 @@ async fn sync_without_changes_indexes_nothing() {
 
 #[tokio::test]
 async fn background_sync_reconciles_offline_edits_and_watches_live_edits() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     let mut ax = init_project(dir.path()).await;
     write(
@@ -87,6 +100,7 @@ async fn background_sync_reconciles_offline_edits_and_watches_live_edits() {
 
 #[tokio::test]
 async fn sync_reindexes_only_changed_file() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     let mut ax = init_project(dir.path()).await;
 
@@ -112,6 +126,7 @@ async fn sync_reindexes_only_changed_file() {
 
 #[tokio::test]
 async fn sync_skips_touched_file_with_same_content() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     let mut ax = init_project(dir.path()).await;
 
@@ -133,6 +148,7 @@ async fn sync_skips_touched_file_with_same_content() {
 
 #[tokio::test]
 async fn sync_picks_up_new_and_deleted_files() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     let mut ax = init_project(dir.path()).await;
 
@@ -160,6 +176,7 @@ async fn sync_picks_up_new_and_deleted_files() {
 
 #[tokio::test]
 async fn sync_reindexes_everything_on_extractor_version_change() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     let mut ax = init_project(dir.path()).await;
 
@@ -191,6 +208,7 @@ async fn sync_reindexes_everything_on_extractor_version_change() {
 
 #[tokio::test]
 async fn sync_after_extractor_upgrade_drops_old_format_contract_ids() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
@@ -256,6 +274,7 @@ async fn sync_after_extractor_upgrade_drops_old_format_contract_ids() {
 
 #[tokio::test]
 async fn sync_resolves_only_affected_files() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
@@ -328,6 +347,7 @@ export function alphaRenamed() {
 
 #[tokio::test]
 async fn index_names_each_maintenance_step() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
@@ -365,6 +385,7 @@ async fn index_names_each_maintenance_step() {
 
 #[tokio::test]
 async fn incremental_index_keeps_project_wide_resolution_stats() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
@@ -444,6 +465,7 @@ async fn docs_project(root: &Path) -> Ax {
 
 #[tokio::test]
 async fn scoped_index_of_a_code_file_skips_project_wide_passes() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     let mut ax = docs_project(dir.path()).await;
     write(
@@ -471,6 +493,7 @@ async fn scoped_index_of_a_code_file_skips_project_wide_passes() {
 
 #[tokio::test]
 async fn doc_links_survive_a_scoped_reindex_of_the_code_file() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     let mut ax = docs_project(dir.path()).await;
     assert_eq!(doc_links_to(&ax, "greetUser").await, vec!["doc:README.md"]);
@@ -493,6 +516,7 @@ async fn doc_links_survive_a_scoped_reindex_of_the_code_file() {
 
 #[tokio::test]
 async fn scoped_index_of_a_doc_file_relinks_docs() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     let mut ax = docs_project(dir.path()).await;
     write(
@@ -523,6 +547,7 @@ async fn file_change_titles(ax: &Ax) -> Vec<String> {
 
 #[tokio::test]
 async fn excluded_paths_write_no_file_change_memory() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join(".git/info")).unwrap();
@@ -561,5 +586,63 @@ async fn excluded_paths_write_no_file_change_memory() {
         "only the source edit is captured"
     );
 
+    ax.destroy().await.unwrap();
+}
+
+/// A sync that waits for `.ax/ax.lock` must not block the runtime thread:
+/// on a single-threaded runtime other tasks keep running meanwhile.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn waiting_for_the_index_lock_does_not_block_the_runtime() {
+    isolate_global_db();
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut ax = init_project(dir.path()).await;
+    write(
+        dir.path(),
+        "src/util.ts",
+        "export function sub() { return 0; }\n",
+    );
+
+    let mut holder = ax_utils::file_lock::FileLock::new(&dir.path().join(".ax"));
+    holder.acquire().unwrap();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(holder);
+    });
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let t = ticks.clone();
+    let ticker = tokio::spawn(async move {
+        loop {
+            t.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let result = ax.sync(quiet_opts(), None).await.unwrap();
+    ticker.abort();
+    releaser.join().unwrap();
+    assert_eq!(result.files_indexed, 1);
+    assert!(
+        ticks.load(Ordering::SeqCst) >= 10,
+        "runtime blocked while waiting for the lock: {} ticks",
+        ticks.load(Ordering::SeqCst)
+    );
+    ax.destroy().await.unwrap();
+}
+
+#[tokio::test]
+async fn ax_uses_the_overridden_global_db_and_never_the_users() {
+    let global = isolate_global_db();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ax = init_project(dir.path()).await;
+    assert_eq!(ax.global_db_path(), Some(global.as_path()));
+    let report = ax.dedup_policy(true).await;
+    assert_eq!(
+        report.skipped,
+        Some(format!("no global.db at {}", global.display()))
+    );
     ax.destroy().await.unwrap();
 }

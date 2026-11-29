@@ -1,0 +1,19 @@
+{{- if and .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+# Volume for the ax headless remote MCP server: checkout, index and user state (ReadWriteOnce).
+# https://getax.wenneker.io/deploy/
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "ax-mcp.fullname" . }}-data
+  labels:
+    {{- include "ax-mcp.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with .Values.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size | quote }}
+{{- end }}

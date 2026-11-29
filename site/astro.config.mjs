@@ -10,6 +10,10 @@ const siteBase = process.env.SITE_BASE || '/';
 export default defineConfig({
 	site: 'https://getax.wenneker.io',
 	base: siteBase,
+	// The headless guide was called "Headless Linux build"; old links keep working.
+	redirects: {
+		'/guides/headless-linux': '/guides/headless-ax/',
+	},
 	integrations: [
 		starlight({
 			title: 'ax',
@@ -184,7 +188,8 @@ export default defineConfig({
 				{
 					label: 'Run and deploy',
 					items: [
-						{ label: 'Headless Linux build', slug: 'guides/headless-linux' },
+						{ label: 'Deployment Center', link: '/deploy/' },
+						{ label: 'Headless ax', slug: 'guides/headless-ax' },
 						{ label: 'Remote MCP & OAuth', slug: 'guides/remote-mcp' },
 					],
 				},

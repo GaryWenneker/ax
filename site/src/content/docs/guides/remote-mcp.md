@@ -5,7 +5,7 @@ description: Serve an Ax project over authenticated HTTPS, so that ax-admin, Cha
 
 Remote MCP exposes Ax's existing context tools through an authenticated HTTP endpoint. Ax can run on a server, in a container or on your own computer while ChatGPT, an IDE or [ax-admin](/guides/remote-admin/) on another computer retrieves its rules, graph, memories and working context. The remote connection uses the same [Smart Output](/guides/smart-output/) dispatcher as local stdio.
 
-`ax mcp remote serve` is part of the [headless build](/guides/headless-linux/). A server is set up with a configuration file; see [Configure the server](#configure-the-server). A client gets in with an API key or with a browser sign-in at an external OAuth provider. For a ready-made server for one repository, see [Deploy to the cloud](/guides/headless-linux/#deploy-to-the-cloud).
+`ax mcp remote serve` is part of [headless ax](/guides/headless-ax/). A server is set up with a configuration file; see [Configure the server](#configure-the-server). A client gets in with an API key or with a browser sign-in at an external OAuth provider. For a ready-made server for one repository, see [Deploy to the cloud](/guides/headless-ax/#deploy-to-the-cloud).
 
 This guide describes the remote MCP feature. Availability requires a binary built from the feature or a release containing it. It does not claim that a local build has already been published or that your OAuth provider has been configured.
 
@@ -73,7 +73,7 @@ For the example, connect clients to:
 https://ax.example.com/projects/my-project/mcp
 ```
 
-By default the listener binds `127.0.0.1` and serves plain HTTP. Put an HTTPS tunnel, proxy or ingress in front of it. Pass `--bind 0.0.0.0` only behind such an ingress, as the [hosted deployments](/guides/headless-linux/#deploy-to-the-cloud) do.
+By default the listener binds `127.0.0.1` and serves plain HTTP. Put an HTTPS tunnel, proxy or ingress in front of it. Pass `--bind 0.0.0.0` only behind such an ingress, as the [hosted deployments](/guides/headless-ax/#deploy-to-the-cloud) do.
 
 ### API keys without an OAuth provider
 
@@ -107,7 +107,15 @@ The `oauth` block is required. A server that only hands out API keys names the b
 
 With `"built_in": true`, `issuer` must be `<public_url>/oauth` and `jwks_uri` must be `<public_url>/oauth/jwks`. `subjects` may not be empty. Browser sign-ins at the built-in authorization server are approved in the Command Center of the full ax. A headless Ax has no place to approve them, so with this configuration only the API keys get in. The `-server` container image writes a configuration of this shape.
 
-`sha256` is the SHA-256 of the key in hexadecimal, never the key itself. For example:
+`sha256` is the SHA-256 of the key in hexadecimal, never the key itself. One command creates a key and adds its hash to the configuration:
+
+```bash
+ax mcp remote key --config /absolute/path/remote-mcp.json --id ide-laptop --grant read
+```
+
+It prints the token once and the MCP address of each project the key may use. `--grant` is `read`, `write` or `admin` (the default); `--project my-project` limits the key to that project, and without it the key covers every project in the configuration. The file is changed only when the result is a configuration the server accepts. Restart `ax mcp remote serve` to load the key. Without `--config` the command writes nothing and prints the token, its hash and the entry to paste.
+
+By hand, the same hash comes from:
 
 ```bash
 KEY="$(openssl rand -hex 32)"
@@ -291,7 +299,7 @@ This is not a valid literal key hash. Generate and store the original key outsid
 
 Management tools (re-index, sync, policy reload, file list, usage reports and the MCP call log) are not offered remotely unless a credential has the admin grant. The grant is explicit and per project:
 
-- **API key:** add `"admin": true`. The key must also have `"write": true`.
+- **API key:** add `"admin": true`. The key must also have `"write": true`. `ax mcp remote key --config /absolute/path/remote-mcp.json` creates such a key and adds it.
 - **External OAuth provider:** add the subject to the project's `admin_subjects` (it must also be in `write_subjects`) and issue the access token with the `ax:admin` scope next to `ax:context` and `ax:write`.
 
 ```json

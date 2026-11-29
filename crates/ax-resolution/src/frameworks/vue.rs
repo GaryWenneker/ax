@@ -10,7 +10,7 @@ use ax_types::{Language, Node, NodeKind, ReferenceKind};
 
 use crate::types::UnresolvedRef;
 
-use super::extract::{is_js_family, now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{is_js_family, now_ms, stable_node_id, static_regex, FrameworkExtractResult};
 
 const VUE_COMPILER_MACROS: &[&str] = &[
     "defineProps",
@@ -232,17 +232,17 @@ fn make_route_node(
 
 fn pages_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?:^|/)pages/").expect("pages segment"))
+    RE.get_or_init(|| regex::Regex::new(r"(?:^|/)pages/").expect("valid static regex"))
 }
 
 fn api_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?:^|/)server/api/").expect("api segment"))
+    RE.get_or_init(|| regex::Regex::new(r"(?:^|/)server/api/").expect("valid static regex"))
 }
 
 fn mw_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?:^|/)middleware/").expect("middleware segment"))
+    RE.get_or_init(|| regex::Regex::new(r"(?:^|/)middleware/").expect("valid static regex"))
 }
 
 fn language_for_vue_sidecar(file_path: &str) -> Language {
@@ -265,9 +265,9 @@ fn file_path_to_nuxt_route(normalized: &str, after_pages_start: usize) -> Option
     } else {
         without_ext.trim_end_matches("/index")
     };
-    let catch_all = regex::Regex::new(r"\[\.\.\.([^\]]+)\]").expect("catch-all");
-    let optional = regex::Regex::new(r"\[\[([^\]]+)\]\]").expect("optional");
-    let dynamic = regex::Regex::new(r"\[([^\]]+)\]").expect("dynamic");
+    let catch_all = static_regex!(r"\[\.\.\.([^\]]+)\]");
+    let optional = static_regex!(r"\[\[([^\]]+)\]\]");
+    let dynamic = static_regex!(r"\[([^\]]+)\]");
     let mut route = format!("/{}", without_index);
     route = catch_all.replace_all(&route, "*$1").to_string();
     route = optional.replace_all(&route, ":$1?").to_string();

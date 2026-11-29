@@ -1,0 +1,29 @@
+# Kustomize base for the ax headless remote MCP server (ax-mcp) on Kubernetes:
+# one replica (Recreate), a ReadWriteOnce volume at /home/ax, a ClusterIP Service on port 80,
+# a NetworkPolicy and a non-root security context. This base is the source of
+# deploy/kubernetes/ax-mcp.yaml (regenerate with deploy/kubernetes/render.sh).
+# Deployment Center: https://getax.wenneker.io/deploy/
+#
+# Before applying, create the Secret yourself (never in a file):
+#
+#   kubectl create namespace ax
+#   kubectl -n ax create secret generic ax-mcp \
+#     --from-literal=AX_REPO_URL=<git url> --from-literal=AX_API_KEY=<key of 32+ characters>
+#
+# Then set AX_PUBLIC_URL in configmap.yaml (or patch it in an overlay) and run:
+#
+#   kubectl -n ax apply -k deploy/kustomize/base
+#
+# Ingress controller namespace: the NetworkPolicy admits traffic on 8080 only from the
+# namespace labelled kubernetes.io/metadata.name=ingress-nginx. Patch
+# /spec/ingress/0/from/0/namespaceSelector/matchLabels in an overlay for another controller.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - serviceaccount.yaml
+  - configmap.yaml
+  - pvc.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml

@@ -25,6 +25,8 @@ pub fn blame_authors(
             "-L",
             &format!("{start_line},{end_line}"),
             "--line-porcelain",
+            // A path such as `--contents=/etc/passwd` stays a path.
+            "--",
             file_path,
         ])
         .output()

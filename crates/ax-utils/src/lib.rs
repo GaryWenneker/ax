@@ -8,6 +8,7 @@ pub mod fs_safe;
 pub mod logger;
 pub mod memory;
 pub mod mutex;
+pub mod node_id;
 pub mod paths;
 pub mod process;
 pub mod security;
@@ -24,8 +25,9 @@ pub use fs_safe::{
 pub use logger::{get_logger, set_logger, Logger};
 pub use memory::{current_rss_bytes, MemoryMonitor};
 pub use mutex::AsyncMutex;
+pub use node_id::stable_node_id;
 pub use paths::{is_test_path, validate_path_within_root};
-pub use process::{is_pid_alive, kill_listening_on_port, pids_listening_on_port};
+pub use process::{is_pid_alive, pids_listening_on_port};
 pub use security::{is_config_leaf_node, CONFIG_LEAF_LANGUAGES, SENSITIVE_PATHS};
 pub use text::{
     ceil_char_boundary, floor_char_boundary, prefix_bytes, slice_bytes, suffix_bytes,

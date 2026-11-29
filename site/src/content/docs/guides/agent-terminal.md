@@ -11,4 +11,4 @@ Run your coding agent in its own app or terminal instead (Cursor, Claude Code, C
 ax install
 ```
 
-`ax install` writes the MCP configuration for the agents it detects. It is part of the headless build too; the headless installer script does not run it for you. Then run `ax init` in each project. See the [CLI reference](/reference/cli/#ax--ax-install) and [Integrations](/reference/integrations/).
+`ax install` writes the MCP configuration for the agents it detects. It is part of headless ax too; the headless installer script does not run it for you. Then run `ax init` in each project. See the [CLI reference](/reference/cli/#ax--ax-install) and [Integrations](/reference/integrations/).
