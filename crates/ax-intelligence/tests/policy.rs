@@ -242,6 +242,8 @@ fn e5_each_kind_of_secret_is_detected() {
         "sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
         "see https://example.com/docs/api-keys for how keys work",
         "let token = lexer.next_token();",
+        "password = placeholder_value",
+        "token: refresh_token_name,",
         "The quick brown fox jumps over the lazy dog and keeps running far away",
     ] {
         assert_eq!(

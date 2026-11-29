@@ -668,3 +668,40 @@ fn k5_only_a_primary_or_an_unreplicated_node_runs_jobs() {
     assert!(jobs::may_run("primary") && jobs::may_run("standalone"));
     assert!(!jobs::may_run("replica") && !jobs::may_run("") && !jobs::may_run("Primary"));
 }
+
+/// A node that restarts under the same name takes its own expired job back.
+/// Only the fencing counter tells the two runs apart.
+#[tokio::test]
+async fn i10_the_same_node_restarted_cannot_finish_with_its_old_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = db(&dir).await;
+    jobs::enqueue(&pool, "proj-a", "memory", "k1", &json!({}), 3, NOON)
+        .await
+        .unwrap();
+    let before_restart = jobs::claim(&pool, "node-1", 60_000, NOON)
+        .await
+        .unwrap()
+        .unwrap();
+    let after_restart = jobs::claim(&pool, "node-1", 60_000, NOON + 60_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (before_restart.owner.as_str(), after_restart.owner.as_str()),
+        ("node-1", "node-1")
+    );
+    assert_eq!((before_restart.fencing, after_restart.fencing), (1, 2));
+    assert!(
+        !jobs::finish(&pool, &before_restart, true, 0, NOON + 61_000)
+            .await
+            .unwrap(),
+        "the old lease is refused"
+    );
+    assert_eq!(
+        jobs::jobs(&pool, "proj-a", 10).await.unwrap()[0].state,
+        "running"
+    );
+    assert!(jobs::finish(&pool, &after_restart, true, 0, NOON + 62_000)
+        .await
+        .unwrap());
+}
