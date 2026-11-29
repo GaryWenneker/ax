@@ -1430,15 +1430,11 @@ async fn post(
         }
         if name == "ax_knowledge_export" {
             if !knowledge_export_allowed(client.as_ref(), admin) {
-                let action = args
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .unwrap_or("status");
-                // Only a known action name is recorded, never the caller's own text.
-                let action = ["status", "export", "validate"]
-                    .into_iter()
-                    .find(|known| *known == action)
-                    .unwrap_or("other");
+                let action = known_action(
+                    &args,
+                    &["status", "export", "validate", "publish"],
+                    "status",
+                );
                 knowledge_audit(
                     &principal,
                     client.as_ref(),

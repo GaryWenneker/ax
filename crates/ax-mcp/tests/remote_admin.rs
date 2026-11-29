@@ -3187,10 +3187,10 @@ async fn knowledge_export_is_for_the_admin_grant_and_names_no_server_path() {
         .await
         .unwrap();
     let events: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    // The publish test exports too, as another credential; this key exported once.
     assert_eq!(
-        events
-            .iter()
-            .filter(|e| **e == "knowledge.exported")
+        rows.iter()
+            .filter(|r| r.0 == "knowledge.exported" && r.2.contains("key:adm"))
             .count(),
         1,
         "{events:?}"
@@ -3792,4 +3792,241 @@ async fn vault_folders_are_managed_by_the_admin_grant_and_every_change_is_record
             "no refusal recorded for {actor}: {rows:?}"
         );
     }
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+// Slice L, L3: the admin grant publishes the bundle to the project's wiki remote.
+#[tokio::test]
+async fn knowledge_is_published_to_the_wiki_by_the_admin_grant_only() {
+    // The commit in the wiki clone needs an author; a build machine may have none.
+    static IDENTITY: std::sync::Once = std::sync::Once::new();
+    IDENTITY.call_once(|| {
+        for (key, value) in [
+            ("GIT_AUTHOR_NAME", "Ax test"),
+            ("GIT_AUTHOR_EMAIL", "ax-test@example.invalid"),
+            ("GIT_COMMITTER_NAME", "Ax test"),
+            ("GIT_COMMITTER_EMAIL", "ax-test@example.invalid"),
+        ] {
+            std::env::set_var(key, value);
+        }
+    });
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    let wiki = dir.path().join("team-wiki.git");
+    std::fs::create_dir_all(&wiki).unwrap();
+    git_in(&wiki, &["init", "--bare", "-q"]);
+    let remote = wiki.to_str().unwrap().replace('\\', "/");
+    let commits = || {
+        std::process::Command::new("git")
+            .args(["rev-list", "--all", "--count"])
+            .current_dir(&wiki)
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .unwrap()
+    };
+
+    // An admin subject of the external provider: its audit rows stay apart from
+    // those of the API key the export test uses.
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let session = open(&app, "alpha", &admin).await;
+    let mut answers = Vec::new();
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        let admin = admin.clone();
+        async move {
+            call(
+                &app,
+                "alpha",
+                &admin,
+                &session,
+                "ax_knowledge_export",
+                arguments,
+            )
+            .await
+            .1
+        }
+    };
+
+    // Switched off, or without a remote: said in status, refused on publish.
+    let body = ask(json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["wiki"],
+        json!({"enabled": false, "remote": false}),
+        "{body}"
+    );
+    let body = ask(json!({"action":"publish"})).await;
+    assert_eq!(
+        text(&body),
+        "Publishing to a wiki is switched off for this project (okf.azdoWiki.enabled in ax.json)"
+    );
+    std::fs::write(
+        root.join("ax.json"),
+        r#"{"okf":{"azdoWiki":{"enabled":true}}}"#,
+    )
+    .unwrap();
+    let body = ask(json!({"action":"publish"})).await;
+    assert_eq!(
+        text(&body),
+        "No wiki remote is set for this project (okf.azdoWiki.remote in ax.json)"
+    );
+
+    std::fs::write(
+        root.join("ax.json"),
+        json!({"okf":{"azdoWiki":{"enabled":true,"remote":remote,"subdir":"ax-knowledge"}}})
+            .to_string(),
+    )
+    .unwrap();
+    let body = ask(json!({})).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["wiki"],
+        json!({"enabled": true, "remote": true}),
+        "{body}"
+    );
+    answers.push(body.to_string());
+
+    // A credential without the admin grant publishes nothing.
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        let other = open(&app, "alpha", secret).await;
+        let (status, _) = call(
+            &app,
+            "alpha",
+            secret,
+            &other,
+            "ax_knowledge_export",
+            json!({"action":"publish"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    // Nothing to publish before an export.
+    let body = ask(json!({"action":"publish"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    answers.push(body.to_string());
+    ask(json!({"action":"export"})).await;
+
+    // A call cannot name a remote, and the two switches are real booleans.
+    for arguments in [
+        json!({"action":"publish","remote":"https://attacker.example/wiki.git"}),
+        json!({"action":"publish","subdir":"../.."}),
+        json!({"action":"publish","dry_run":"yes"}),
+        json!({"action":"publish","no_push":1}),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        answers.push(body.to_string());
+    }
+    assert_eq!(commits(), "0");
+
+    // A dry run says what would be copied and changes nothing.
+    let body = ask(json!({"action":"publish","dry_run":true})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(got["dryRun"], json!(true), "{body}");
+    assert!(
+        got["filesCopied"].as_u64().is_some_and(|n| n >= 1),
+        "{body}"
+    );
+    assert_eq!(
+        (got["committed"].clone(), got["pushed"].clone()),
+        (json!(false), json!(false))
+    );
+    assert_eq!(got["subdir"], json!("ax-knowledge"));
+    assert_eq!(commits(), "0");
+    answers.push(body.to_string());
+
+    // The real thing commits and pushes to the project's remote.
+    let body = ask(json!({"action":"publish"})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(
+        (
+            got["committed"].clone(),
+            got["pushed"].clone(),
+            got["dryRun"].clone()
+        ),
+        (json!(true), json!(true), json!(false)),
+        "{body}"
+    );
+    assert_eq!(commits(), "1");
+    assert!(
+        git_in(&wiki, &["ls-tree", "-r", "--name-only", "HEAD"]).contains("ax-knowledge/index.md")
+    );
+    answers.push(body.to_string());
+    // Nothing new: nothing is committed or pushed again.
+    let body = ask(json!({"action":"publish"})).await;
+    let got = &body["result"]["structuredContent"];
+    assert_eq!(
+        (got["committed"].clone(), got["pushed"].clone()),
+        (json!(false), json!(false)),
+        "{body}"
+    );
+    assert_eq!(commits(), "1");
+    answers.push(body.to_string());
+
+    // A remote that cannot be reached is an answer without its address.
+    let secret_remote = "https://user:hunter2@wiki.invalid/secret-wiki.git";
+    std::fs::remove_dir_all(root.join(".ax/okf-wiki")).ok();
+    std::fs::write(
+        root.join("ax.json"),
+        json!({"okf":{"azdoWiki":{"enabled":true,"remote":secret_remote,"local":".ax/other-wiki"}}}).to_string(),
+    )
+    .unwrap();
+    let body = ask(json!({"action":"publish"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    answers.push(body.to_string());
+
+    let here = dir.path().to_str().unwrap();
+    for answer in &answers {
+        assert!(!answer.contains(here), "{answer}");
+        assert!(
+            !answer.contains("hunter2") && !answer.contains("wiki.invalid"),
+            "{answer}"
+        );
+        assert!(!answer.contains("team-wiki"), "{answer}");
+    }
+
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT event_type, details FROM security_audit_log WHERE subject_type = 'knowledge_export' AND event_type LIKE 'knowledge.publish%' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2, "the dry run is not a publication: {rows:?}");
+    assert!(
+        rows[0].1.contains("\"pushed\":true") && rows[0].1.contains("\"via\":\"remote-mcp\""),
+        "{}",
+        rows[0].1
+    );
+    assert!(rows[1].1.contains("\"pushed\":false"), "{}", rows[1].1);
+    for (_, details) in &rows {
+        assert!(
+            !details.contains("team-wiki") && !details.contains(here),
+            "{details}"
+        );
+    }
+    let denied: Vec<(String,)> = sqlx::query_as("SELECT details FROM security_audit_log WHERE event_type = 'knowledge.denied' AND details LIKE '%\"action\":\"publish\"%'")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(denied.len() >= 2, "{denied:?}");
 }
