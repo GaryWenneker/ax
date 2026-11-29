@@ -4,6 +4,7 @@
 
 pub mod context;
 pub mod memory;
+pub mod replay;
 pub mod specs;
 
 /// Words that say nothing about a topic.
