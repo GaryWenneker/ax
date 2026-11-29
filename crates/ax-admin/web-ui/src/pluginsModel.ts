@@ -1,5 +1,5 @@
 // What the Plugins section of Settings knows without React: how an
-// `ax_plugins` answer reads. The list is read-only.
+// `ax_plugins` answer reads, and what is asked before trust changes.
 
 export interface PluginRow {
   name: string;
@@ -7,6 +7,8 @@ export interface PluginRow {
   extensions: string[];
   /** "Program" or "WebAssembly". */
   kind: string;
+  /** What it runs: the command with its arguments, or the module file. */
+  runs: string;
   /** The machine allows this plugin to run. */
   trusted: boolean;
 }
@@ -25,6 +27,7 @@ export function parsePlugins(raw: unknown): PluginRow[] | null {
       name: text(p.name),
       extensions: Array.isArray(p.extensions) ? p.extensions.filter((e): e is string => typeof e === 'string') : [],
       kind: KINDS[text(p.mode)] ?? 'Unknown kind',
+      runs: text(p.runs),
       trusted: p.trusted === true,
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -36,3 +39,30 @@ export function pluginsSummary(rows: readonly PluginRow[]): string {
   if (rows.length === 1) return `1 plugin, ${trusted === 1 ? 'trusted' : 'not trusted'} to run.`;
   return `${rows.length} plugins, ${trusted === 0 ? 'none' : trusted} trusted to run.`;
 }
+
+export interface Question {
+  title: string;
+  message: string;
+  confirm: string;
+}
+
+/** The question before a plugin is trusted: it shows what will run. */
+export function trustAsk(environment: string, row: PluginRow): Question {
+  const what = row.kind === 'WebAssembly'
+    ? 'The server will run this WebAssembly module for every matching file'
+    : 'The server will start this program with its own rights for every matching file';
+  return {
+    title: `Let ${row.name} run on ${environment}?`,
+    message: `${what}: ${row.runs || '(its manifest names no command)'}`,
+    confirm: 'Trust',
+  };
+}
+
+export function untrustAsk(environment: string, row: PluginRow): Question {
+  return {
+    title: `Stop trusting ${row.name}?`,
+    message: `It no longer runs on ${environment}. Files it handled are not read by it at the next index run.`,
+    confirm: 'Stop trusting',
+  };
+}
+

@@ -41,6 +41,8 @@ cleanup() {
 trap cleanup EXIT
 
 export HOME="$WORK/home"
+# The wiki publish step commits with git; the sandbox home has no git identity.
+export GIT_AUTHOR_NAME="Ax e2e" GIT_AUTHOR_EMAIL="ax-e2e@example.invalid" GIT_COMMITTER_NAME="Ax e2e" GIT_COMMITTER_EMAIL="ax-e2e@example.invalid"
 export AX_USAGE_DB="$WORK/home/usage.db"
 export AX_TELEMETRY=0
 unset AX_MCP_TOOLS

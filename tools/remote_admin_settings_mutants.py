@@ -60,6 +60,8 @@ F_NODE = ["node", "--experimental-strip-types", "--test", "src/pluginsModel.test
 H_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "vault_folders"]
 H_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::vault_folders"]
 H_NODE = ["node", "--experimental-strip-types", "--test", "src/vaultModel.test.ts"]
+L_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin", "--", "plugins_are_listed", "knowledge_is_published", "the_server_is_stopped"]
+L_NODE = ["node", "--experimental-strip-types", "--test", "src/pluginsModel.test.ts", "src/knowledgeModel.test.ts", "src/settingsModel.test.ts", "src/serverModel.test.ts"]
 REPL_LIB = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--lib", "remote::replication"]
 
 # (name, file, original text, mutated text, command, working directory)
@@ -145,7 +147,7 @@ MUTANTS = [
     ("D: port 0 is accepted", TOOL, ".filter(|port| *port >= 1)", ".filter(|_| true)", LIB, "."),
     ("D: the port changes under a running Command Center", TOOL, ".is_some_and(port_in_use);", ".is_some_and(|_| false);", LIB, "."),
     ("D: a running Command Center blocks every save", TOOL, "    if before.get(WEB_PORT) != after.get(WEB_PORT) {", "    if true {", LIB, "."),
-    ("D: the found repositories can be overwritten", TOOL, 'GIT_ROOTS | POLICY_DIR => return Err(format!("{key} is read-only")),', 'POLICY_DIR => return Err(format!("{key} is read-only")),\n        GIT_ROOTS => {}', LIB, "."),
+    ("D: the found repositories can be overwritten", TOOL, 'GIT_ROOTS => return Err(format!("{key} is read-only")),', "GIT_ROOTS => {}", LIB, "."),
     ("D: the repositories are shown on one line", TOOL, 'ship.ship.git_roots.join("\\n")', 'ship.ship.git_roots.join(", ")', LIB, "."),
     ("D: the repositories row is not marked read-only", TOOL, '                entry["readOnly"] = json!(true);\n', "", LIB, "."),
     ("D: the server says nothing about itself", SERVER, 'settings_call = name == "ax_settings";', "settings_call = false;", D_REMOTE, "."),
@@ -166,7 +168,6 @@ MUTANTS = [
     ("D: the VS Code entry uses the Cursor shape", CONNECT_MODEL, "return { servers: { [name]: { type: 'http', url } } };", "return { mcpServers: { [name]: { url } } };", D_NODE, UI),
     ("D: any text from the server is shown as the address", CONNECT_MODEL, " && /^https?:\\/\\//i.test(reported)", "", D_NODE, UI),
     # The remaining settings, slice E (docs/specs/remote-admin-settings-rest/SPEC-E.md)
-    ("E: the rules folder can be renamed from outside", TOOL, 'GIT_ROOTS | POLICY_DIR => return Err(format!("{key} is read-only")),', 'GIT_ROOTS => return Err(format!("{key} is read-only")),\n        POLICY_DIR => {}', LIB, "."),
     ("E: any text is saved as the policy storage", TOOL, "let mode = one_of(key, value, STORAGES)?;", "let mode = value.as_str().unwrap_or_default().to_string();", LIB, "."),
     ("E: policy sync is filed under the policy section", TOOL, '.insert("policySync".into(), json!(on));', '.insert("sync".into(), json!(on));', LIB, "."),
     ("E: policy settings are written to ship.toml", TOOL, ' && !key.starts_with("policy.")', "", LIB, "."),
@@ -175,7 +176,7 @@ MUTANTS = [
     ("E: any credential exports the knowledge", SERVER, "fn knowledge_export_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() && admin\n", "fn knowledge_export_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none()\n", E_REMOTE, "."),
     ("E: a refused export is not recorded", SERVER, '                    "knowledge.denied",', '                    "knowledge.checked",', E_REMOTE, "."),
     ("E: an export is not recorded", EXPORT, 'event: "knowledge.exported",', 'event: "knowledge.checked",', E_REMOTE, "."),
-    ("E: a call may carry more than an action", EXPORT, '        .find(|key| !matches!(key.as_str(), "action" | "session"))', "        .find(|_| false)", E_REMOTE, "."),
+    ("E: a call may carry more than an action", EXPORT, '        .find(|key| !matches!(key.as_str(), "action" | "session" | "dry_run" | "no_push"))', "        .find(|_| false)", E_REMOTE, "."),
     ("E: an export goes ahead with a folder outside the project", EXPORT, "            checked_dir(&config, root)?;\n", "", E_REMOTE, "."),
     ("E: the neural status is offered to every credential", SERVER, 'const CONTEXT_TOOLS: &[&str] = &[', 'const CONTEXT_TOOLS: &[&str] = &[\n    "ax_neural_status",', E_REMOTE, "."),
     ("E: two exports of one project run at once", EXPORT, ".insert(project.to_string())\n", ".insert(project.to_string())\n            .max(true)\n", E_LIB, "."),
@@ -192,9 +193,6 @@ MUTANTS = [
     ("E: a capability is active whatever its status", NEURAL_MODEL, "active: value.status === 'active',", "active: Boolean(value.status),", E_NODE, UI),
     # The remaining settings, slice F (docs/specs/remote-admin-settings-rest/SPEC-F.md)
     ("F: any credential reads the plugins", SERVER, "fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {\n    client.is_none() && admin\n", "fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {\n    client.is_none() || admin\n", F_REMOTE, "."),
-    ("F: the plugins tool is described as one that changes things", SERVER, '                        | "ax_vault_folders"\n                );\n            // ax_remember', '                        | "ax_vault_folders"\n                        | "ax_plugins"\n                );\n            // ax_remember', F_REMOTE, "."),
-    ("F: the answer carries the command a plugin runs", PLUGINS, '                "trusted": trusted,\n', '                "trusted": trusted,\n                "command": plugin.manifest.command,\n', F_REMOTE, "."),
-    ("F: the plugins tool accepts arguments", PLUGINS, 'if arguments.keys().any(|key| key != "session") {', "if false {", F_REMOTE, "."),
     ("F: every plugin is shown as trusted", PLUGINS, "store.is_some_and(|store| ax_plugins::trust::is_trusted_in(store, plugin));", "store.is_some();", F_LIB, "."),
     ("F: a program plugin is called WebAssembly", PLUGINS, 'if plugin.manifest.wasm.is_some() {', 'if plugin.manifest.command.is_some() {', F_LIB, "."),
     ("F: the trusted count counts every plugin", PLUGINS, '.filter(|p| p["trusted"] == json!(true))', ".filter(|_| true)", F_LIB, "."),
@@ -222,6 +220,33 @@ MUTANTS = [
     ("H: the same name in another case passes the form", VAULT_MODEL, "existing.some((f) => f.name.toLowerCase() === trimmed.toLowerCase())", "existing.some((f) => f.name === trimmed)", H_NODE, UI),
     ("H: removing an imported folder does not mention its memories", VAULT_MODEL, "    message: folder.index\n", "    message: !folder.index\n", H_NODE, UI),
     ("H: skipped files are left out of the summary", VAULT_MODEL, "    report.skipped > 0 ? `${report.skipped} skipped (too large or unreadable)` : '',\n", "", H_NODE, UI),
+    # Slice L: four limits lifted (docs/specs/remote-admin-settings-rest/SPEC-L.md)
+    ("L: the plugins tool takes any argument", PLUGINS, '        .find(|key| !matches!(key.as_str(), "action" | "name" | "session"))', "        .find(|_| false)", L_REMOTE, "."),
+    ("L: the list hides what a plugin runs", PLUGINS, '                "runs": runs(&plugin.manifest),\n', "", L_REMOTE, "."),
+    ("L: untrust trusts", PLUGINS, "    if trust {\n        ax_plugins::trust::trust_in(store, &plugin)", "    if true {\n        ax_plugins::trust::trust_in(store, &plugin)", L_REMOTE, "."),
+    ("L: a change of trust is recorded as nothing", PLUGINS, '        event: if trust {\n            "plugin.trusted"\n        } else {\n            "plugin.untrusted"\n        },', '        event: "plugin.listed",', L_REMOTE, "."),
+    ("L: the audit row of a trusted plugin does not say what runs", PLUGINS, 'details: json!({ "runs": runs(&plugin.manifest) }),', "details: json!({}),", L_REMOTE, "."),
+    ("L: a refused trust is not recorded", SERVER, '                    "plugin.denied",', '                    "plugin.checked",', L_REMOTE, "."),
+    ("L: the plugins tool is described as read-only", SERVER, '                        | "ax_vault_folders"\n                        | "ax_plugins"\n                        | "ax_server"\n                );\n            // ax_remember', '                        | "ax_vault_folders"\n                        | "ax_server"\n                );\n            // ax_remember', L_REMOTE, "."),
+    ("L: a rename saves the name and moves nothing", TOOL, "    if changed.contains(&POLICY_DIR) {\n", "    if false {\n", LIB, "."),
+    ("L: a failed move still saves the other values", TOOL, '            .map_err(|problem| format!("{POLICY_DIR} {problem}"))?;', "            .ok();", LIB, "."),
+    ("L: any text is taken as the folder name", TOOL, 'let name = ax_policy::validate_agents_dir_name(text(key, value)?)\n                .map_err(|problem| format!("{key} {problem}"))?;', "let name = value.as_str().unwrap_or(\"x\").trim().to_string();", LIB, "."),
+    ("L: publish runs while it is switched off", EXPORT, "            if !config.azdo_wiki.enabled {", "            if false {", L_REMOTE, "."),
+    ("L: a dry run is recorded as a publication", EXPORT, "            if !report.dry_run {", "            if true {", L_REMOTE, "."),
+    ("L: a git error shows the wiki remote", EXPORT, '.map_err(|message| scrub(&message, root).replace(&remote, "<wiki remote>"))?;', ".map_err(|message| scrub(&message, root))?;", L_REMOTE, "."),
+    ("L: status says a remote is set when none is", EXPORT, '"remote": !config.azdo_wiki.remote.trim().is_empty(),', '"remote": true,', E_LIB, "."),
+    ("L: any text counts as a dry run", EXPORT, '        Some(_) => Err(format!("{name} must be true or false")),', "        Some(_) => Ok(true),", L_REMOTE, "."),
+    ("L: any credential stops the server", SERVER, "fn server_stop_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() && admin\n", "fn server_stop_allowed(\n    client: Option<&ax_global_db::access::ClientPrincipal>,\n    admin: bool,\n) -> bool {\n    client.is_none() || admin\n", L_REMOTE, "."),
+    ("L: the server stops without the confirmation", SERVER, '                if args.get("confirm") != Some(&Value::Bool(true)) {', "                if false {", L_REMOTE, "."),
+    ("L: the stop is not recorded", SERVER, '                    "server.stopped",', '                    "server.checked",', L_REMOTE, "."),
+    ("L: the stop is answered and never happens", SERVER, "                if shutdown.send(true).is_err() {", "                if false {", L_REMOTE, "."),
+    ("L: the question before trust hides what runs", PLUGINS_MODEL, "    message: `${what}: ${row.runs || '(its manifest names no command)'}`,", "    message: `${what}.`,", L_NODE, UI),
+    ("L: saving the same folder name asks to move it", MODEL, "  if (to === from) return null;\n", "", L_NODE, UI),
+    ("L: an empty folder name is not the default", MODEL, "  const to = next.trim() || '.agents';", "  const to = next.trim();", L_NODE, UI),
+    ("L: anything truthy offers a publish", KNOWLEDGE_MODEL, "raw.wiki.enabled === true && raw.wiki.remote === true", "Boolean(raw.wiki.enabled) && Boolean(raw.wiki.remote)", L_NODE, UI),
+    ("L: a preview is summed up as a publication", KNOWLEDGE_MODEL, "  if (result.dryRun) return `A publish would copy", "  if (false) return `A publish would copy", L_NODE, UI),
+    ("L: anything truthy counts as stopping", f"{UI}/src/serverModel.ts", "raw.stopping === true", "Boolean(raw.stopping)", L_NODE, UI),
+    ("L: the stop question leaves out the other projects", f"{UI}/src/serverModel.ts", "const scope = projects > 1 ?", "const scope = projects > 99 ?", L_NODE, UI),
 ]
 
 RAN_AND_FAILED = re.compile(r"test result: FAILED|^ℹ fail [1-9]", re.M)

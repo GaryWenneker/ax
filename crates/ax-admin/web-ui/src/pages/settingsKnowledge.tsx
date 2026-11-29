@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
 import {
-  exportAsk, exportSummary, parseExport, parseKnowledge, parseValidation, statusLine, validationSummary,
-  type ExportResult, type KnowledgeStatus, type Validation,
+  exportAsk, exportSummary, parseExport, parseKnowledge, parsePublish, parseValidation, publishAsk, publishSummary, statusLine, validationSummary,
+  type ExportResult, type KnowledgeStatus, type PublishResult, type Validation,
 } from '../knowledgeModel';
 import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
@@ -22,7 +22,8 @@ export function KnowledgePanel() {
   const [exported, setExported] = useState<ExportResult | null>(null);
   const [checked, setChecked] = useState<Validation | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
-  const [working, setWorking] = useState<'export' | 'validate' | null>(null);
+  const [published, setPublished] = useState<PublishResult | null>(null);
+  const [working, setWorking] = useState<'export' | 'validate' | 'publish' | 'preview' | null>(null);
 
   const refresh = useCallback(async () => {
     const parsed = parseKnowledge(await call({}));
@@ -46,6 +47,16 @@ export function KnowledgePanel() {
     const result = parseValidation(await call({ action: 'validate' }));
     setWorking(null);
     if (result) setChecked(result);
+  };
+
+  const runPublish = async (dryRun: boolean) => {
+    setWorking(dryRun ? 'preview' : 'publish');
+    const result = parsePublish(await call(dryRun ? { action: 'publish', dry_run: true } : { action: 'publish' }));
+    setWorking(null);
+    if (result) {
+      setPublished(result);
+      if (!dryRun) toast('ok', `${publishSummary(result)} From ${environment}.`);
+    }
   };
 
   const line = status ? statusLine(status, Date.now()) : null;
@@ -77,7 +88,31 @@ export function KnowledgePanel() {
               {working === 'validate' ? <><span className="stg-spinner" aria-hidden="true" /> Checking…</> : <><Icon name="checklist" /> Check the bundle</>}
             </button>
           </div>
-          <p className="stg-panel-about">The folder is the one the project configures; it cannot be chosen here, and the bundle is not downloaded through the admin. Publishing to a wiki is done on the machine itself.</p>
+          <p className="stg-panel-about">The folder is the one the project configures; it cannot be chosen here, and the bundle is not downloaded through the admin.</p>
+          <h3 className="stg-sub">Wiki</h3>
+          {status.canPublish ? (
+            <>
+              <p className="stg-panel-about">Copies the bundle into the wiki remote the project names in <code>ax.json</code>, with git on the server machine.</p>
+              <div className="acc-actions">
+                <button type="button" className="stg-btn" disabled={busy || !status.bundle} onClick={() => void runPublish(true)}>
+                  {working === 'preview' ? <><span className="stg-spinner" aria-hidden="true" /> Checking…</> : <><Icon name="eye" /> Preview</>}
+                </button>
+                <button
+                  type="button"
+                  className="stg-btn"
+                  disabled={busy || !status.bundle}
+                  onClick={() => {
+                    const question = publishAsk(environment);
+                    setAsk({ title: question.title, message: question.message, label: question.confirm, run: () => runPublish(false) });
+                  }}
+                >
+                  {working === 'publish' ? <><span className="stg-spinner" aria-hidden="true" /> Publishing…</> : <><Icon name="cloud-upload" /> Publish to wiki</>}
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="stg-panel-about" data-testid="wiki-off">Publishing is not set up for this project. Set <code>okf.azdoWiki.enabled</code> and <code>okf.azdoWiki.remote</code> in its <code>ax.json</code>.</p>
+          )}
         </>
       )}
       {exported && (
@@ -98,6 +133,11 @@ export function KnowledgePanel() {
               {checked.danglingLinks.map((link) => <li key={link}><code>{link}</code></li>)}
             </ul>
           )}
+        </div>
+      )}
+      {published && (
+        <div className="stg-result" data-testid="knowledge-published" role="status">
+          <strong>{publishSummary(published)}</strong>
         </div>
       )}
       {ask && <ConfirmDialog title={ask.title} message={ask.message} confirmLabel={ask.label} onCancel={() => setAsk(null)} onConfirm={() => { const run = ask.run; setAsk(null); void run(); }} />}

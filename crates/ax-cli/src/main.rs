@@ -1334,6 +1334,12 @@ enum MemoryCommands {
         on: bool,
         #[arg(long, help = "Only memories that are switched off")]
         off: bool,
+        #[arg(
+            long,
+            value_parser = ["kept", "automatic", "all"],
+            help = "kept: memories kept on purpose; automatic: records ax writes by itself (turns, graph changes); all: both (default)"
+        )]
+        scope: Option<String>,
         #[arg(long, help = "At most this many (default 50, at most 100)")]
         limit: Option<u32>,
         #[arg(long, help = "Skip this many (paging)")]
@@ -2504,6 +2510,7 @@ async fn async_main() {
                 from_session,
                 on,
                 off,
+                scope,
                 limit,
                 offset,
                 json,
@@ -2515,6 +2522,7 @@ async fn async_main() {
                         text,
                         from_session,
                         enabled,
+                        scope,
                         limit,
                         offset,
                     },
@@ -3625,6 +3633,17 @@ mod option_value_tests {
         assert!(!parses(&["ax", "files", "--format", "tree"]));
         assert!(parses(&["ax", "index", "--quiet"]));
         assert!(!parses(&["ax", "index", "--verbose"]));
+    }
+
+    #[test]
+    fn memory_list_scope_accepts_its_three_names_only() {
+        assert!(parses(&["ax", "memory", "list"]));
+        assert!(parses(&["ax", "memory", "list", "--scope", "kept"]));
+        assert!(parses(&["ax", "memory", "list", "--scope", "automatic"]));
+        assert!(parses(&["ax", "memory", "list", "--scope", "all"]));
+        assert!(!parses(&["ax", "memory", "list", "--scope", "everything"]));
+        assert!(!parses(&["ax", "memory", "list", "--scope", "Kept"]));
+        assert!(!parses(&["ax", "memory", "list", "--scope"]));
     }
 
     #[test]

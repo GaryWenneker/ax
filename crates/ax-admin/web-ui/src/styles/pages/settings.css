@@ -416,3 +416,10 @@ section[aria-label='Knowledge export'] .acc-actions { margin-top: 14px; }
 .stg-check { display: flex; align-items: center; gap: 8px; color: var(--stg-text); }
 .stg-check input { width: 16px; height: 16px; accent-color: var(--stg-accent); }
 @media (max-width: 640px) { .stg-vault-form { grid-template-columns: 1fr; } .stg-vault-form > .stg-check, .stg-vault-form > .stg-row-problem, .stg-vault-form > .acc-actions { grid-column: 1; } }
+
+/* ---------- Slice L: stop the server ---------- */
+.stg-danger-zone { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 16px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--stg-danger) 45%, var(--stg-line)); border-radius: var(--stg-radius); }
+.stg-danger-zone strong { color: var(--stg-hi); }
+.stg-danger-zone .stg-panel-about { margin: 2px 0 0; }
+.stg-danger-zone .stg-btn { white-space: nowrap; }
+.stg .stg-sub { margin-top: 26px; }
