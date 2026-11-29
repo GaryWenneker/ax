@@ -819,8 +819,7 @@ fn remote_rule_frontmatter_allowed(frontmatter: &Value) -> bool {
 /// and no policy root of its own.
 fn remote_policy_manage_allowed(args: &Value) -> bool {
     let fm = &args["item"]["frontmatter"];
-    !(fm
-        .get("scope")
+    !(fm.get("scope")
         .and_then(Value::as_str)
         .is_some_and(|scope| scope != "project")
         || fm.get("rootId").is_some_and(|id| !id.is_null())
@@ -1492,7 +1491,8 @@ fn durable_branch(params: Option<&Value>) -> Option<String> {
 /// the admin tools for an admin grant, OAuth scopes and hints per tool, and
 /// no arguments the remote server sets itself.
 fn rewrite_tool_list(
-    state: &RemoteState,
+    // Only the replication tool needs the server state.
+    #[cfg_attr(not(feature = "replication"), allow(unused_variables))] state: &RemoteState,
     value: &mut Value,
     principal: &Principal,
     project: &Project,
