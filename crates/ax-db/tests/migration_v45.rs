@@ -1,9 +1,7 @@
-use ax_db::migrations::CURRENT_SCHEMA_VERSION;
 use ax_db::Database;
 
 #[tokio::test]
 async fn schema_45_adds_neural_tables_beside_hash_embeddings() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 46);
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(&dir.path().join("ax.db"))
         .await

@@ -5,10 +5,11 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { providerLogo } from '../src/lib/provider-logos.mjs';
+import { contrastOnCard, markColor, providerLogo } from '../src/lib/provider-logos.mjs';
+import { PILLS, providerCards } from '../src/lib/deploy-groups.mjs';
 import { axEnv, build, hasResources, needsHostname, newKey, userData, zip } from '../src/scripts/deploy-centre.ts';
 
-// The deployment centre (/deploy/) and its configurator, generated from deploy/registry.
+// The Deployment Center (/deploy/) and its configurator, generated from deploy/registry.
 const site = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repo = path.resolve(site, '..');
 const data = JSON.parse(readFileSync(path.join(site, 'src/generated/deploy-registry.json'), 'utf8'));
@@ -37,10 +38,39 @@ test('the generated data is the registry, and every template is published on the
 test('every entry has a mark, and the page builds its cards and filters from the registry', () => {
   for (const e of registry.entries) assert.match(providerLogo(e.logo, e.provider), /^<svg[^>]+role="img"/, e.id);
   assert.match(page, /import data from '\.\.\/\.\.\/generated\/deploy-registry\.json'/);
-  assert.match(page, /entries\.map\(\(e: any\) =>/);
-  for (const id of ['dc-search', 'dc-category', 'dc-status', 'dc-profile', 'dc-platform', 'dc-download']) assert.match(page, new RegExp(`id="${id}"`));
+  assert.match(page, /cards\.map\(\(c: any\) =>/);
+  assert.match(page, /<h1 id="dc-title">Deploy Ax anywhere\.<\/h1>/);
+  for (const id of ['dc-search', 'dc-providers', 'dc-platform', 'dc-download']) assert.match(page, new RegExp(`id="${id}"`));
+  assert.deepEqual(PILLS.map(([, label]: [string, string]) => label), ['All platforms', 'Cloud', 'Containers', 'Enterprise', 'Self-hosted']);
   // The configurator lists only platforms that can run ax.
   assert.match(page, /e\.status !== 'unsupported'\)\.map/);
+});
+
+test('every registry entry is on exactly one provider card, and each card has one action', () => {
+  const cards = providerCards(registry);
+  const ids = cards.flatMap((c: any) => c.entries.map((e: any) => e.id));
+  assert.equal(ids.length, registry.entries.length);
+  assert.deepEqual(new Set(ids), new Set(registry.entries.map((e: any) => e.id)));
+  assert.deepEqual(cards.slice(0, 4).map((c: any) => c.name), ['Microsoft Azure', 'Amazon Web Services', 'Google Cloud', 'Docker']);
+  const byKey = Object.fromEntries(cards.map((c: any) => [c.key, c]));
+  assert.equal(byKey.azure.action.label, 'Deploy to Azure');
+  assert.equal(byKey.azure.action.entry, 'azure-container-apps');
+  assert.equal(byKey.aws.action.kind, 'configure', 'AWS has no Launch Stack button');
+  assert.ok(byKey.azure.tags.includes('cloud') && byKey.docker.tags.includes('self-hosted') && byKey.kubernetes.tags.includes('containers'));
+  for (const c of cards) assert.ok(c.action.label && c.services.length && c.services.length <= 3, c.key);
+  assert.deepEqual(byKey.azure.services, ['Container Apps', 'AKS', 'VM']);
+  assert.deepEqual(byKey.aws.services, ['ECS', 'Fargate', 'EC2']);
+});
+
+test('brand colours on the cards are readable, or fall back to the text colour', () => {
+  assert.ok(contrastOnCard('2496ED') >= 3, 'Docker blue is used');
+  assert.equal(markColor('24175B'), 'currentColor', 'Fly.io purple is too dark on the card');
+  for (const e of registry.entries) {
+    for (const m of providerLogo(e.logo, e.provider).matchAll(/fill="#([0-9A-Fa-f]{6})"/g)) {
+      if (['azure', 'aws', 'ax'].includes(e.logo)) continue;
+      assert.ok(contrastOnCard(m[1]) >= 3, `${e.logo} #${m[1]}`);
+    }
+  }
 });
 
 test('one-click buttons only where the provider offers one; AWS has none', () => {
@@ -108,8 +138,11 @@ test('keys come from the cryptographic generator and the package is a valid ZIP'
   assert.equal(execFileSync('unzip', ['-p', file, 'ax/a.txt'], { encoding: 'utf8' }), 'hello\n');
 });
 
-test('the deployment centre is in the docs navigation and nothing is posted anywhere', () => {
-  assert.match(readFileSync(path.join(site, 'astro.config.mjs'), 'utf8'), /label: 'Deployment centre', link: '\/deploy\/'/);
+test('the Deployment Center is in the docs navigation and nothing is posted anywhere', () => {
+  assert.match(readFileSync(path.join(site, 'astro.config.mjs'), 'utf8'), /label: 'Deployment Center', link: '\/deploy\/'/);
+  // The top navigation of the homepage and of the docs links it.
+  assert.match(readFileSync(path.join(site, 'src/components/MinimalHome.astro'), 'utf8'), /<a href=\{base \+ '\/deploy\/'\} aria-label="Deployment Center"><span class="ax-nav-full">Deployment Center<\/span>/);
+  assert.match(readFileSync(path.join(site, 'src/components/SocialIcons.astro'), 'utf8'), /href=\{`\$\{base\}\/deploy\/`\}>Deployment Center<\/a>/);
   const script = readFileSync(path.join(site, 'src/scripts/deploy-centre.ts'), 'utf8');
   assert.doesNotMatch(script, /method:\s*'POST'|sendBeacon|XMLHttpRequest|localStorage/);
   assert.match(script, /crypto\.getRandomValues/);

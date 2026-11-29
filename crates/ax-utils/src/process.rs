@@ -1,4 +1,8 @@
-//! Process liveness checks and port cleanup (no heavy deps).
+//! Process liveness checks and port listener lookup (no heavy deps).
+//!
+//! There is deliberately no "kill whatever listens on this port" helper:
+//! a caller must check that a listener is ax before it stops it (see
+//! `stop_previous_ax_web` in ax-web).
 
 /// PIDs with a TCP listener on `port`.
 pub fn pids_listening_on_port(port: u16) -> Result<Vec<u32>, String> {
@@ -10,20 +14,6 @@ pub fn pids_listening_on_port(port: u16) -> Result<Vec<u32>, String> {
     {
         pids_listening_on_port_unix(port)
     }
-}
-
-/// Stop processes listening on `port`, excluding `self_pid`. Returns how many were stopped.
-pub fn kill_listening_on_port(port: u16, self_pid: u32) -> Result<usize, String> {
-    let mut killed = 0usize;
-    for pid in pids_listening_on_port(port)? {
-        if pid == self_pid {
-            continue;
-        }
-        if kill_pid_force(pid)? {
-            killed += 1;
-        }
-    }
-    Ok(killed)
 }
 
 #[cfg(any(windows, test))]
@@ -144,28 +134,6 @@ fn parse_ss_pids(text: &str) -> Vec<u32> {
     pids.sort_unstable();
     pids.dedup();
     pids
-}
-
-fn kill_pid_force(pid: u32) -> Result<bool, String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        return Ok(std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false));
-    }
-    #[cfg(unix)]
-    {
-        Ok(std::process::Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false))
-    }
 }
 
 /// Whether `pid` is a running process.

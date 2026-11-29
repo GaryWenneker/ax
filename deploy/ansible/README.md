@@ -1,6 +1,6 @@
 # ax remote MCP server with Ansible
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 [`playbook.yml`](playbook.yml) installs the ax remote MCP server on Linux hosts (bare metal
 or VMs): Podman, the Quadlet units for ax (`ghcr.io/garywenneker/ax-slim:10.1.2-server`)

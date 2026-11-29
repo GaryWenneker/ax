@@ -1,6 +1,6 @@
 # Terraform and OpenTofu modules for the ax remote MCP server
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 | Module | What it creates | State of ax |
 |---|---|---|

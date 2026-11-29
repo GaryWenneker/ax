@@ -289,6 +289,8 @@ From v10.1.1, releases ship two headless ax binaries for Linux (x64 and arm64) a
 | Full ax: Linux | x64, arm64 | shell installer (`install.sh`) or GitHub Releases |
 | Full ax: WSL2 | x64, arm64 | **Use the Linux installer** inside WSL — `curl -fsSL https://getax.wenneker.io/install.sh \| sh` |
 
+The headless ax binaries for Linux are static and run on any distribution. The full ax and `ax-admin` for Linux use the system C library and need glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and later, and the default WSL2 distributions. Releases up to v10.1.3 needed glibc 2.43 for the full ax, which only very new distributions have; install v10.1.4 or later.
+
 WSL2 notes:
 
 - Run `install-slim.sh` or `install.sh` from a WSL shell (Ubuntu, etc.), not from PowerShell on the Windows host.

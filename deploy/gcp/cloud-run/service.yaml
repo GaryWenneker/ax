@@ -5,7 +5,7 @@
 # "ghcr", the API key and repository URL from Secret Manager. No volume: the checkout and
 # the index are rebuilt at every start. Replace <REGION>, <PROJECT> and <PROJECT_NUMBER>;
 # README.md next to this file has the commands that create the repository, the secrets and
-# the service account. Deployment centre: https://getax.wenneker.io/deploy/
+# the service account. Deployment Center: https://getax.wenneker.io/deploy/
 apiVersion: serving.knative.dev/v1
 kind: Service
 metadata:

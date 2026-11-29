@@ -1,5 +1,5 @@
 # Outputs of the Cloud Run module for the ax remote MCP server.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 
 output "mcp_url" {
   description = "MCP endpoint for agents; send Authorization: Bearer <api_key>."

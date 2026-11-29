@@ -1,7 +1,7 @@
 # ax remote MCP server on a Google Compute Engine VM (Ubuntu 24.04 LTS, Podman Quadlet, Caddy
 # for HTTPS), installed by the shared cloud-init user data. Shielded VM, static IP, a service
 # account that may only write logs and metrics. Works with Terraform and OpenTofu.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 
 locals {
   public_url = "https://${var.domain}"

@@ -1,5 +1,6 @@
 //! Cargo workspace crate map — CG: frameworks/cargo-workspace.ts
 
+use super::extract::static_regex;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -41,7 +42,7 @@ fn add_crate_alias(map: &mut HashMap<String, String>, crate_name: String, member
 
 fn parse_package_name(cargo_toml: &str) -> Option<String> {
     let section = get_section(cargo_toml, "package")?;
-    let re = regex::Regex::new(r#"name\s*=\s*["']([^"'\n]+)["']"#).expect("package name");
+    let re = static_regex!(r#"name\s*=\s*["']([^"'\n]+)["']"#);
     re.captures(&section)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().trim().to_string())

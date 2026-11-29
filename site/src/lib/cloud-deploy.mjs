@@ -1,6 +1,6 @@
 // One-click cloud deployments, read from the deployment registry (deploy/registry/registry.json),
 // the only list of deployment options. The homepage shows the server entries marked
-// `featured`; the deployment centre (/deploy/) shows every entry. Checked by
+// `featured`; the Deployment Center (/deploy/) shows every entry. Checked by
 // tests/azure-deploy.test.ts and tests/deploy-centre.test.ts.
 import registry from '../../../deploy/registry/registry.json' with { type: 'json' };
 

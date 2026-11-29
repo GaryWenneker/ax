@@ -1,6 +1,6 @@
 # ax remote MCP server on a Hetzner Cloud server (Ubuntu 24.04, Podman Quadlet, Caddy for
 # HTTPS), installed by the shared cloud-init user data. Works with Terraform and OpenTofu.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 
 locals {
   public_url = "https://${var.domain}"

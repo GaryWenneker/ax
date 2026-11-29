@@ -1,9 +1,9 @@
-<!-- ax on Amazon Web Services: CloudFormation templates for ECS on Fargate and EC2. Deployment centre: https://getax.wenneker.io/deploy/ -->
+<!-- ax on Amazon Web Services: CloudFormation templates for ECS on Fargate and EC2. Deployment Center: https://getax.wenneker.io/deploy/ -->
 # ax on AWS
 
 CloudFormation templates for the ax remote MCP server. Both run exactly one instance of
 `ghcr.io/garywenneker/ax-slim:10.1.2-server` (parameter `AxVersion`) in your own account.
-Deployment centre: <https://getax.wenneker.io/deploy/>.
+Deployment Center: <https://getax.wenneker.io/deploy/>.
 
 | Template | What it creates | State |
 |---|---|---|
@@ -109,7 +109,7 @@ sudo systemctl restart ax-mcp
 
 A Launch Stack link (`console.aws.amazon.com/cloudformation/home#/stacks/create/review?templateURL=...`)
 only accepts a `templateURL` on Amazon S3. ax's templates are served from GitHub and
-getax.wenneker.io, not from an S3 bucket, so the deployment centre opens the CloudFormation
+getax.wenneker.io, not from an S3 bucket, so the Deployment Center opens the CloudFormation
 console instead: choose **Upload a template file** and select the downloaded `template.yaml`.
 
 ## Why there is no App Runner template

@@ -16,7 +16,7 @@
 #   ax_reconfigure    true rewrites /etc/ax-mcp/ax.env on hosts that already have it
 #
 # Idempotent: a host that already has /etc/ax-mcp/ax.env keeps it unless ax_reconfigure is
-# true; changed unit files are applied with a restart. Deployment centre:
+# true; changed unit files are applied with a restart. Deployment Center:
 # https://getax.wenneker.io/deploy/
 - name: Install the ax remote MCP server
   hosts: all

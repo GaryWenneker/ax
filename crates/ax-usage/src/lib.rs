@@ -127,7 +127,7 @@ pub use retention::{
 pub use reuse_cache::{
     conversation_key, format_session_context, index_fingerprint, index_matches, render_hit,
     reuse_cacheable, reuse_enabled, reuse_lookup, reuse_record_hit, reuse_session_entries,
-    reuse_store, session_from_args, ContextEntry, IndexHashes, ReuseCandidate, ReuseHit,
+    reuse_store, session_from_args, ContextEntry, IndexHashes, IndexView, ReuseCandidate, ReuseHit,
     HOOK_SESSION_MAX_AGE, SESSION_CONTEXT_TOKENS,
 };
 pub use savings::{

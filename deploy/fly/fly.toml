@@ -12,7 +12,7 @@
 # No volume: a Fly volume is mounted owned by root, and the image runs as uid 10001, which
 # cannot write to it without changing the image. The checkout and the index live on the
 # Machine's root file system and are rebuilt at every start; memories written by clients are
-# lost on restart. Deployment centre: https://getax.wenneker.io/deploy/
+# lost on restart. Deployment Center: https://getax.wenneker.io/deploy/
 app = "ax-mcp-change-me"
 primary_region = "ams"
 kill_signal = "SIGTERM"

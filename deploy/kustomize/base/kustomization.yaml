@@ -2,7 +2,7 @@
 # one replica (Recreate), a ReadWriteOnce volume at /home/ax, a ClusterIP Service on port 80,
 # a NetworkPolicy and a non-root security context. This base is the source of
 # deploy/kubernetes/ax-mcp.yaml (regenerate with deploy/kubernetes/render.sh).
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 #
 # Before applying, create the Secret yourself (never in a file):
 #

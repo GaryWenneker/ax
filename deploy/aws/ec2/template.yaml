@@ -8,7 +8,7 @@
 #     DomainName=ax.example.com RepoUrl=... ApiKey=...
 #
 # No SSH: port 22 is not opened and no key pair is set; use Session Manager.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 AWSTemplateFormatVersion: "2010-09-09"
 Description: ax remote MCP server on one Amazon EC2 instance with Podman, Caddy and an encrypted EBS volume. https://getax.wenneker.io/deploy/
 

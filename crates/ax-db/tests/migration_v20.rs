@@ -34,7 +34,13 @@ fn cleanup(path: &Path) {
     }
 }
 
+/// Undo what v20 adds (the policy_revisions table) and its version row, so
+/// the reopen below must run the v20 migration itself.
 async fn rewind_to_v19(db: &Database) {
+    sqlx::query("DROP TABLE policy_revisions")
+        .execute(db.pool())
+        .await
+        .expect("drop policy_revisions");
     sqlx::query("DELETE FROM schema_versions WHERE version >= 20")
         .execute(db.pool())
         .await
@@ -65,7 +71,6 @@ async fn v19_database_upgrades_to_v20_without_losing_rules() {
         let db = Database::open(&path).await.expect("reopen and migrate");
         let version = get_current_version(db.pool()).await.expect("version");
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(CURRENT_SCHEMA_VERSION, 46);
 
         let kept: Option<String> =
             sqlx::query_scalar("SELECT level FROM policy_rules WHERE id = 'utf8-no-bom'")

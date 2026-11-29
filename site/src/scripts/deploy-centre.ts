@@ -1,4 +1,4 @@
-// Deployment centre (/deploy/): filters the platform cards and runs the configurator. The
+// Deployment Center (/deploy/): filters the platform cards and runs the configurator. The
 // configurator only shows settings the chosen platform supports, makes the API key with
 // crypto.getRandomValues, fills in the settings files, and builds the download package as a
 // ZIP in the browser from the published templates. Nothing is sent to any server: the only
@@ -47,7 +47,7 @@ export function axEnv(template: string, s: Settings): string {
 		.replace(/^AX_REPO_URL=.*$/m, `AX_REPO_URL=${s.repoUrl || 'https://github.com/OWNER/REPO'}`)
 		.replace(/^AX_API_KEY=.*$/m, `AX_API_KEY=${s.apiKey}`);
 	const extra = [s.write ? 'AX_API_KEY_WRITE=1' : '', s.projectId && s.projectId !== 'project' ? `AX_PROJECT_ID=${s.projectId}` : ''].filter(Boolean);
-	if (extra.length) text += `\n# Set by the deployment centre:\n${extra.join('\n')}\n`;
+	if (extra.length) text += `\n# Set by the Deployment Center:\n${extra.join('\n')}\n`;
 	return text;
 }
 
@@ -231,29 +231,30 @@ export function mountDeployCentre() {
 	const byId = new Map<string, Entry>(registry.entries.map((e: Entry) => [e.id, e]));
 	const profileName = Object.fromEntries(registry.profiles.map((p: any) => [p.id, p.name]));
 
-	// Filters.
-	const cards = [...document.querySelectorAll<HTMLElement>('.dc-card')];
+	// Search and the filter pills apply to the provider cards and to their option groups.
+	const filtered = [...document.querySelectorAll<HTMLElement>('.dc-provider, .dc-group')];
 	const search = document.getElementById('dc-search') as HTMLInputElement;
-	const category = document.getElementById('dc-category') as HTMLSelectElement;
-	const status = document.getElementById('dc-status') as HTMLSelectElement;
-	const profile = document.getElementById('dc-profile') as HTMLSelectElement;
-	const count = document.getElementById('dc-count')!;
+	const pills = [...document.querySelectorAll<HTMLButtonElement>('[data-pill]')];
 	const empty = document.getElementById('dc-empty')!;
+	let pill = 'all';
 	const filter = () => {
 		const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
 		let shown = 0;
-		for (const card of cards) {
-			const ok = words.every((w) => card.dataset.search!.includes(w)) &&
-				(!category.value || card.dataset.categories!.split(' ').includes(category.value)) &&
-				(!status.value || card.dataset.status === status.value) &&
-				(!profile.value || card.dataset.profiles!.split(' ').includes(profile.value));
-			card.hidden = !ok;
-			if (ok) shown++;
+		for (const el of filtered) {
+			const ok = words.every((w) => el.dataset.search!.includes(w)) && (pill === 'all' || el.dataset.tags!.split(' ').includes(pill));
+			el.hidden = !ok;
+			if (ok && el.classList.contains('dc-provider')) shown++;
 		}
-		count.textContent = `${shown} of ${cards.length} platforms`;
 		empty.hidden = shown > 0;
 	};
-	for (const el of [search, category, status, profile]) el.addEventListener('input', filter);
+	search.addEventListener('input', filter);
+	for (const button of pills) {
+		button.addEventListener('click', () => {
+			pill = button.dataset.pill!;
+			for (const b of pills) b.setAttribute('aria-pressed', String(b === button));
+			filter();
+		});
+	}
 
 	// Configurator.
 	const form = document.getElementById('dc-form') as HTMLFormElement;

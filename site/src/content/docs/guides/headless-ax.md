@@ -332,7 +332,7 @@ Without the script, create a job from `ghcr.io/garywenneker/ax-slim:<version>-ub
 
 ## Deploy to the cloud
 
-The [deployment centre](/deploy/) lists every platform ax runs on (containers, Kubernetes, virtual machines, NAS and cloud providers), with its compatibility status, templates and a configurator. These buttons run headless ax as a hosted **remote MCP server** for one repository. The `-server` image's entry point, `ax-serve-repo`, clones the repository, runs `ax init` and starts `ax mcp remote serve --bind 0.0.0.0 --port $PORT` behind the platform's HTTPS ingress. Agents and IDEs then connect to:
+The [Deployment Center](/deploy/) lists every platform ax runs on (containers, Kubernetes, virtual machines, NAS and cloud providers), with its compatibility status, templates and a configurator. These buttons run headless ax as a hosted **remote MCP server** for one repository. The `-server` image's entry point, `ax-serve-repo`, clones the repository, runs `ax init` and starts `ax mcp remote serve --bind 0.0.0.0 --port $PORT` behind the platform's HTTPS ingress. Agents and IDEs then connect to:
 
 ```text
 https://<your service>/projects/project/mcp

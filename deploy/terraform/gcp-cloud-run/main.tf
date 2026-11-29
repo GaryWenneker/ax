@@ -3,7 +3,7 @@
 # remote repository, with the repository URL and the API key in Secret Manager. Cloud Run has
 # no safe block storage, so there is no volume: the checkout and the index are rebuilt at every
 # start and memories written by clients are lost on restart. Works with Terraform and OpenTofu.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 
 locals {
   labels = merge({ "app" = "ax-mcp", "part-of" = "ax" }, var.labels)

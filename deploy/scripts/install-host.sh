@@ -8,7 +8,7 @@
 #
 # Point the domain at this host and open ports 80 and 443 first; Caddy then gets a
 # certificate. --units-dir DIR uses unit files already on disk (cloud-init writes them);
-# otherwise they are downloaded from the website. Deployment centre:
+# otherwise they are downloaded from the website. Deployment Center:
 # https://getax.wenneker.io/deploy/
 set -eu
 

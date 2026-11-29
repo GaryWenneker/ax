@@ -5,7 +5,7 @@
   /boot/config/plugins/dockerMan/templates-user/my-ax-mcp.xml, then Docker > Add Container >
   Template: ax-mcp. Before the first start create the appdata folder for uid 10001:
     mkdir -p /mnt/user/appdata/ax-mcp && chown 10001:10001 /mnt/user/appdata/ax-mcp
-  Deployment centre: https://getax.wenneker.io/deploy/
+  Deployment Center: https://getax.wenneker.io/deploy/
 -->
 <Container version="2">
   <Name>ax-mcp</Name>
@@ -18,7 +18,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/GaryWenneker/ax/issues</Support>
   <Project>https://getax.wenneker.io/</Project>
-  <Overview>ax headless remote MCP server: clones one git repository, indexes it and serves code context to coding agents at AX_PUBLIC_URL/projects/project/mcp with "Authorization: Bearer AX_API_KEY". Plain HTTP on port 8080: publish it through a reverse proxy with HTTPS (for example Nginx Proxy Manager, SWAG or Tailscale Serve) and set AX_PUBLIC_URL to that https:// address. Keep appdata on a pool disk, not on an SMB or NFS mount. Run one container per repository. Deployment centre: https://getax.wenneker.io/deploy/</Overview>
+  <Overview>ax headless remote MCP server: clones one git repository, indexes it and serves code context to coding agents at AX_PUBLIC_URL/projects/project/mcp with "Authorization: Bearer AX_API_KEY". Plain HTTP on port 8080: publish it through a reverse proxy with HTTPS (for example Nginx Proxy Manager, SWAG or Tailscale Serve) and set AX_PUBLIC_URL to that https:// address. Keep appdata on a pool disk, not on an SMB or NFS mount. Run one container per repository. Deployment Center: https://getax.wenneker.io/deploy/</Overview>
   <Category>Productivity: Tools: Network:Web</Category>
   <WebUI/>
   <TemplateURL>https://raw.githubusercontent.com/GaryWenneker/ax/main/deploy/nas/unraid/ax-mcp.xml</TemplateURL>

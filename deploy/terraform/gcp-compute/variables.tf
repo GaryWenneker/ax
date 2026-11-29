@@ -1,5 +1,5 @@
 # Inputs of the Google Compute Engine module for the ax remote MCP server.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 
 variable "project" {
   description = "Google Cloud project ID."

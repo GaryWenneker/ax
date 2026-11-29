@@ -8,7 +8,7 @@
 #
 # State: no volume. Fargate only offers EFS (NFS) for persistence, and SQLite WAL is not
 # safe on a network filesystem, so the checkout and index are rebuilt at every start.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 AWSTemplateFormatVersion: "2010-09-09"
 Description: ax remote MCP server on Amazon ECS (Fargate) behind an HTTPS Application Load Balancer. https://getax.wenneker.io/deploy/
 

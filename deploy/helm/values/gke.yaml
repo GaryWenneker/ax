@@ -1,6 +1,6 @@
 # Google Kubernetes Engine values for the ax-mcp Helm chart (ax headless remote MCP server):
 # a standard-rwo persistent disk and the GKE (gce) ingress with a Google-managed certificate.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 #
 #   kubectl create namespace ax
 #   kubectl -n ax create secret generic ax-mcp \

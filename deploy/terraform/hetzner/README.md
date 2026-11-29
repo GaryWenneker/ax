@@ -1,6 +1,6 @@
 # ax remote MCP server on Hetzner Cloud (Terraform / OpenTofu)
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 Creates one Hetzner Cloud server (Ubuntu 24.04, default `cax11`: 2 Arm vCPU, 4 GB), a
 firewall that allows only 80/tcp, 443/tcp and 443/udp (and 22/tcp from `ssh_source_cidrs`,

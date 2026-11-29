@@ -5,7 +5,7 @@
 # substitutes them below) and Caddy gets its site from the command line.
 # Set AX_PUBLIC_URL, AX_REPO_URL and AX_API_KEY in the stack editor. Agents connect to
 # <AX_PUBLIC_URL>/projects/<AX_PROJECT_ID>/mcp with "Authorization: Bearer <AX_API_KEY>".
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 name: ax-mcp
 
 services:

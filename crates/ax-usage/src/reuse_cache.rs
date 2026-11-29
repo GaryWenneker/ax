@@ -47,6 +47,65 @@ pub struct ReuseHit {
 /// Indexed `content_hash` per project-relative path, from the project's `files` table.
 pub type IndexHashes = BTreeMap<String, String>;
 
+/// The project index as the reuse cache reads it: a fingerprint that changes
+/// whenever any indexed file changes, and indexed hashes loaded only for the
+/// paths an entry cites.
+#[derive(Clone, Debug)]
+pub struct IndexView {
+    fingerprint: String,
+    source: IndexSource,
+}
+
+#[derive(Clone, Debug)]
+enum IndexSource {
+    /// The project's `ax.db`: hashes are read per cited path.
+    Project(SqlitePool),
+    /// A map that already holds every hash (tests, small callers).
+    Hashes(IndexHashes),
+}
+
+impl IndexView {
+    /// One row: the index generation of the project database at `pool`.
+    /// Per-file hashes are read later, and only for the files an entry
+    /// cites. The fingerprint is read first, so a write in between makes it
+    /// newer than those hashes, which is a miss, never a stale hit.
+    pub async fn of_project(pool: &SqlitePool) -> Result<Self, String> {
+        let fingerprint = ax_db::index_state::index_fingerprint(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            fingerprint,
+            source: IndexSource::Project(pool.clone()),
+        })
+    }
+
+    /// A view over a complete map of indexed hashes.
+    pub fn from_hashes(index: IndexHashes) -> Self {
+        Self {
+            fingerprint: index_fingerprint(&index),
+            source: IndexSource::Hashes(index),
+        }
+    }
+
+    /// Equal for two views when no indexed file changed in between.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// The indexed hash of each of `paths` that is indexed.
+    pub(crate) async fn hashes_for(&self, paths: &[String]) -> Result<IndexHashes, String> {
+        match &self.source {
+            IndexSource::Project(pool) => ax_db::index_state::indexed_hashes_for(pool, paths)
+                .await
+                .map_err(|e| e.to_string()),
+            IndexSource::Hashes(map) => Ok(paths
+                .iter()
+                .filter_map(|p| Some((p.clone(), map.get(p)?.clone())))
+                .collect()),
+        }
+    }
+}
+
 /// A disk-fresh entry; the caller confirms it against the current index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReuseCandidate {
@@ -253,10 +312,18 @@ pub(crate) fn index_unchanged(
             .all(|(path, hash)| current.get(path) == hash.as_ref())
 }
 
-/// The cited files and the whole index are as they were when the reply was stored.
-pub fn index_matches(candidate: &ReuseCandidate, current: &IndexHashes) -> bool {
-    index_unchanged(&candidate.indexed, current)
-        && index_fingerprint(current) == candidate.index_fingerprint
+/// The cited files and the whole index are as they were when the reply was
+/// stored. The fingerprint is compared first; hashes are then loaded only
+/// for the files the reply cites.
+pub async fn index_matches(candidate: &ReuseCandidate, current: &IndexView) -> bool {
+    if candidate.index_fingerprint != current.fingerprint() {
+        return false;
+    }
+    let paths: Vec<String> = candidate.indexed.iter().map(|(p, _)| p.clone()).collect();
+    current
+        .hashes_for(&paths)
+        .await
+        .is_ok_and(|hashes| index_unchanged(&candidate.indexed, &hashes))
 }
 
 /// Hash of every indexed path and content hash. A graph answer can depend on files it does
@@ -402,7 +469,7 @@ pub(crate) async fn store_reply(
     root: &Path,
     conversation: &str,
     reply: Reply<'_>,
-    index: &IndexHashes,
+    index: &IndexView,
     cap_bytes: i64,
 ) -> Result<Option<String>, String> {
     let Reply { tool, args, body } = reply;
@@ -434,11 +501,13 @@ pub(crate) async fn store_reply(
     let id = project_cache_id(root, body);
     store_project_body(pool, Some(root), &id, tool, body, tokens).await?;
     let turn = conversation_turn(pool, conversation).await?;
+    let cited: Vec<String> = snapshot.iter().map(|(path, _)| path.clone()).collect();
+    let indexed = index.hashes_for(&cited).await?;
     let snapshot: Snapshot = snapshot
         .into_iter()
         .map(|(path, disk)| {
-            let indexed = index.get(&path).cloned();
-            (path, disk, indexed)
+            let hash = indexed.get(&path).cloned();
+            (path, disk, hash)
         })
         .collect();
     let files_json = serde_json::to_string(&snapshot).map_err(|e| e.to_string())?;
@@ -458,7 +527,7 @@ pub(crate) async fn store_reply(
     .bind(body.len() as i64)
     .bind(tokens)
     .bind(files_json)
-    .bind(index_fingerprint(index))
+    .bind(index.fingerprint())
     .bind(turn)
     .bind(chrono::Utc::now().timestamp())
     .execute(pool)
@@ -549,7 +618,7 @@ pub(crate) async fn session_context(
     root: &Path,
     conversation: &str,
     max_tokens: i64,
-    index: &IndexHashes,
+    index: &IndexView,
 ) -> Option<String> {
     let entries = session_entries(pool, root, conversation, index).await?;
     let text = format_session_context(&entries, max_tokens);
@@ -561,9 +630,9 @@ pub(crate) async fn session_entries(
     pool: &SqlitePool,
     root: &Path,
     conversation: &str,
-    index: &IndexHashes,
+    index: &IndexView,
 ) -> Option<Vec<ContextEntry>> {
-    let current = index_fingerprint(index);
+    let current = index.fingerprint();
     let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
         "SELECT r.tool, r.args_summary, r.files_json, r.index_fingerprint, r.cache_id FROM mcp_reuse_cache r
          JOIN mcp_context_cache c ON c.id = r.cache_id
@@ -576,18 +645,26 @@ pub(crate) async fn session_entries(
     .fetch_all(pool)
     .await
     .ok()?;
-    // Cheap checks first: a row the index already rejects is never hashed.
+    // Cheap checks first: a row whose fingerprint is stale is never looked
+    // at again, and indexed hashes are loaded only for the files the
+    // remaining rows cite.
+    let rows: Vec<(String, String, Snapshot, String)> = rows
+        .into_iter()
+        .filter(|(_, _, _, fingerprint, _)| fingerprint == current)
+        .filter_map(|(tool, args_summary, files_json, _, id)| {
+            Some((tool, args_summary, parse_snapshot(&files_json)?, id))
+        })
+        .collect();
+    let cited: Vec<String> = rows
+        .iter()
+        .flat_map(|(_, _, files, _)| files.iter().map(|(p, _, _)| p.clone()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let hashes = index.hashes_for(&cited).await.ok()?;
     let candidates: Vec<(String, String, Snapshot, String)> = rows
         .into_iter()
-        .filter_map(|(tool, args_summary, files_json, fingerprint, id)| {
-            let files = parse_snapshot(&files_json)?;
-            (fingerprint == current && index_unchanged(&indexed_of(&files), index)).then_some((
-                tool,
-                args_summary,
-                files,
-                id,
-            ))
-        })
+        .filter(|(_, _, files, _)| index_unchanged(&indexed_of(files), &hashes))
         .collect();
     if candidates.is_empty() {
         return Some(Vec::new());
@@ -628,7 +705,7 @@ pub async fn reuse_store(
     tool: &str,
     args: &Value,
     body: &str,
-    index: &IndexHashes,
+    index: &IndexView,
 ) -> Result<Option<String>, String> {
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     store_reply(
@@ -650,7 +727,7 @@ pub async fn reuse_record_hit(key: &str, tokens_avoided: i64) -> Result<(), Stri
 pub async fn reuse_session_entries(
     root: &Path,
     conversation: &str,
-    index: &IndexHashes,
+    index: &IndexView,
 ) -> Vec<ContextEntry> {
     let Ok(pool) = open_pool().await else {
         return Vec::new();

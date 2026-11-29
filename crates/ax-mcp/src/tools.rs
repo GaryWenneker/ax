@@ -91,8 +91,8 @@ impl ToolHandler {
             "ax_policy_index" => policy_index_tool(ax, params).await,
             "ax_session" => {
                 let conversation = chat_of(&params);
-                let fingerprint = match indexed_hashes(ax.db_pool()).await {
-                    Ok(index) => ax_usage::index_fingerprint(&index),
+                let fingerprint = match ax_usage::IndexView::of_project(ax.db_pool()).await {
+                    Ok(index) => index.fingerprint().to_string(),
                     Err(_) => String::new(),
                 };
                 let action = params
@@ -1376,8 +1376,10 @@ async fn session_context(
             delivered,
         );
         let conversation = chat_of(params);
-        let index = indexed_hashes(ax.db_pool()).await;
-        let graph = index.as_ref().ok().map(ax_usage::index_fingerprint);
+        // One row of the index generation; hashes are loaded only for the
+        // files the listed replies cite.
+        let index = ax_usage::IndexView::of_project(ax.db_pool()).await;
+        let graph = index.as_ref().ok().map(|v| v.fingerprint().to_string());
         inject.push('\n');
         inject.push_str(&chat_line(&conversation, graph.as_deref()));
         if let Ok(index) = index.as_ref() {
@@ -1413,12 +1415,12 @@ async fn session_context(
                     text: known,
                 });
             }
-            let fingerprint = ax_usage::index_fingerprint(index);
+            let fingerprint = index.fingerprint();
             let known = params.get("known_context").and_then(Value::as_str);
             let working = ax_usage::working_context_block(
                 ax.project_root(),
                 &conversation,
-                &fingerprint,
+                fingerprint,
                 known,
             )
             .await;
@@ -2698,17 +2700,6 @@ fn format_subgraph_text(sym: &str, sg: &Subgraph) -> String {
         out.push('\n');
     }
     out
-}
-
-/// Indexed `content_hash` per path from the project `files` table; all files when `paths` is `None`.
-pub(crate) async fn indexed_hashes(
-    pool: &sqlx::SqlitePool,
-) -> Result<ax_usage::IndexHashes, String> {
-    let rows: Vec<(String, String)> = sqlx::query_as("SELECT path, content_hash FROM files")
-        .fetch_all(pool)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(rows.into_iter().collect())
 }
 
 const NODE_MAX_LINES: u32 = 400;

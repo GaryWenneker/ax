@@ -1,0 +1,54 @@
+{
+  "about": "Held-out paraphrase questions over the memories in coding.json. They were written after the lexical challenger's synonym table (crates/ax-neural/src/lexical.rs) and use none of its words, so they test whether the challenger generalizes. Do not edit the synonym table to fit them. Challenger admission replaces the coding.json paraphrase question with these.",
+  "questions": [
+    {
+      "id": "held-out-encoding",
+      "family": "paraphrase",
+      "prompt": "which numeric encoding do we use to compare stored notes",
+      "channel": "recall",
+      "relevant": ["hash-vectors"]
+    },
+    {
+      "id": "held-out-log-flush",
+      "family": "paraphrase",
+      "prompt": "when is the write-ahead log flushed now",
+      "channel": "recall",
+      "relevant": ["wal-new"]
+    },
+    {
+      "id": "held-out-turn-store",
+      "family": "paraphrase",
+      "prompt": "the function that stores one conversation turn",
+      "channel": "recall",
+      "relevant": ["renamed-symbol", "hop-writer"]
+    },
+    {
+      "id": "held-out-token-cap",
+      "family": "paraphrase",
+      "prompt": "how many tokens may the memory block use today",
+      "channel": "recall",
+      "relevant": ["asof-new"]
+    },
+    {
+      "id": "held-out-editor-hook",
+      "family": "paraphrase",
+      "prompt": "the callback wired into the editor before a prompt goes out",
+      "channel": "recall",
+      "relevant": ["hop-hook"]
+    },
+    {
+      "id": "held-out-cold-storage",
+      "family": "paraphrase",
+      "prompt": "old notes moved to cold storage can still be found",
+      "channel": "recall",
+      "relevant": ["archived"]
+    },
+    {
+      "id": "held-out-upkeep-steps",
+      "family": "paraphrase",
+      "prompt": "where the database upkeep label was split into named stages",
+      "channel": "recall",
+      "relevant": ["file-change"]
+    }
+  ]
+}

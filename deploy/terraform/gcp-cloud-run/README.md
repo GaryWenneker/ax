@@ -1,6 +1,6 @@
 # ax remote MCP server on Google Cloud Run (Terraform / OpenTofu)
 
-Deployment centre: <https://getax.wenneker.io/deploy/>
+Deployment Center: <https://getax.wenneker.io/deploy/>
 
 Creates:
 

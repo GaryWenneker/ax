@@ -1,6 +1,6 @@
 # Azure Kubernetes Service values for the ax-mcp Helm chart (ax headless remote MCP server):
 # an Azure Disk volume (managed-csi) and the application routing add-on ingress.
-# Deployment centre: https://getax.wenneker.io/deploy/
+# Deployment Center: https://getax.wenneker.io/deploy/
 #
 #   az aks approuting enable -g <resource group> -n <cluster>   # once per cluster
 #   kubectl create namespace ax
