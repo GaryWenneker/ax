@@ -509,7 +509,9 @@ pub fn validate_budget_patch(patch: &BudgetSectionPatch) -> Result<(), String> {
     }
     if let Some(raw) = patch.mode.as_deref() {
         if parse_mode(raw).is_none() {
-            return Err(format!("unknown mode {raw:?}: use cheap, balanced or quality"));
+            return Err(format!(
+                "unknown mode {raw:?}: use cheap, balanced or quality"
+            ));
         }
     }
     Ok(())

@@ -75,11 +75,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-lint
+
+      - name: Formatting
+        run: cargo fmt --all --check
 
       - name: Home dir goes through ax_utils
         run: ./scripts/check-home-dir.sh

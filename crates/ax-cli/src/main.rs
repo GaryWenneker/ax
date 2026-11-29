@@ -1034,9 +1034,15 @@ enum BudgetAction {
     },
     /// Store budget fields in ~/.ax/config.json (or the project's ax.json with --project)
     Set {
-        #[arg(long, help = "Write to this project's ax.json instead of ~/.ax/config.json")]
+        #[arg(
+            long,
+            help = "Write to this project's ax.json instead of ~/.ax/config.json"
+        )]
         project: bool,
-        #[arg(long, help = "true | false: check spend against the budget (saving switches it on)")]
+        #[arg(
+            long,
+            help = "true | false: check spend against the budget (saving switches it on)"
+        )]
         enabled: Option<bool>,
         #[arg(long)]
         monthly: Option<f64>,
