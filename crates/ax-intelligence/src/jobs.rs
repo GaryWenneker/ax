@@ -147,20 +147,19 @@ impl Cron {
     pub fn next_after(&self, after_ms: i64, utc_offset_minutes: i32) -> Option<i64> {
         let offset = i64::from(utc_offset_minutes) * MINUTE_MS;
         let local = after_ms + offset;
-        let mut day = local.div_euclid(DAY_MS);
-        let mut minute_of_day = local.rem_euclid(DAY_MS) / MINUTE_MS + 1;
-        for _ in 0..(366 * 5) {
-            if self.day_matches(day) {
-                for minute in minute_of_day..1_440 {
-                    if self.hours[(minute / 60) as usize] && self.minutes[(minute % 60) as usize] {
-                        return Some(day * DAY_MS + minute * MINUTE_MS - offset);
-                    }
-                }
+        let first_day = local.div_euclid(DAY_MS);
+        let first_minute = local.rem_euclid(DAY_MS) / MINUTE_MS + 1;
+        (first_day..first_day + 366 * 5).find_map(|day| {
+            if !self.day_matches(day) {
+                return None;
             }
-            day += 1;
-            minute_of_day = 0;
-        }
-        None
+            let from = if day == first_day { first_minute } else { 0 };
+            (from..1_440)
+                .find(|minute| {
+                    self.hours[(minute / 60) as usize] && self.minutes[(minute % 60) as usize]
+                })
+                .map(|minute| day * DAY_MS + minute * MINUTE_MS - offset)
+        })
     }
 }
 
