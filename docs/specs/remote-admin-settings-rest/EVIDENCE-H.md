@@ -44,6 +44,12 @@ RED was observed before the code: the remote test failed with "Tool is unavailab
 
 Two things in the first runs were mine to correct, and neither weakened a check: the remote test searched recall with the secret word itself, which the "no match" answer echoes back, so it now searches by another phrase; and one mutant did not compile, so it was replaced by one that does (a name used twice in another case) and is killed.
 
+## After the rebase
+
+`origin/main` moved by 66 commits while this slice was built, among them a rewrite of the tools list in `remote/server.rs`. The slice was rebased; one conflict in that file was resolved by taking main's code and adding the vault tool to it again. On the rebased tree: format clean (main's own differences are gone), lint clean, MCP unit 371, remote 35, 19 and 34, admin 20 and 34, Command Center 359, UI 261, all passing. The browser story on a new release build passed 23 of 23 in two of three runs; the third stopped in the step "A6, E9" on a focus check of the Connections dialog, the same check that failed once in slice C and that this work does not touch.
+
+Main's rewrite had left four mutants of earlier slices pointing at text that no longer exists (one of them stale since slice E, my own miss). They are repaired; a check that every mutant's target occurs exactly once now passes for all 151, and the four repaired ones are killed.
+
 ## Failure model, checked
 
 | Guard | Test |
