@@ -1,0 +1,106 @@
+import { useCallback, useEffect, useState } from 'react';
+import Badge from '../components/Badge';
+import ConfirmDialog from '../components/ConfirmDialog';
+import {
+  exportAsk, exportSummary, parseExport, parseKnowledge, parseValidation, statusLine, validationSummary,
+  type ExportResult, type KnowledgeStatus, type Validation,
+} from '../knowledgeModel';
+import { useToast } from '../store/hooks';
+import Icon from '../ui/Icon';
+import { Head, Problem, useAccess, type Ask } from './settingsAccess';
+
+export const KNOWLEDGE_SECTION = 'knowledge-export';
+
+const TONE_ICON = { ok: 'check', idle: 'circle-outline', warn: 'warning', error: 'error' } as const;
+const TONE = { ok: 'ok', idle: undefined, warn: 'warn', error: 'danger' } as const;
+
+/** The Open Knowledge Format bundle of this project: `ax_knowledge_export`. */
+export function KnowledgePanel() {
+  const { call, busy, error, environment } = useAccess('ax_knowledge_export');
+  const toast = useToast();
+  const [status, setStatus] = useState<KnowledgeStatus | null>(null);
+  const [exported, setExported] = useState<ExportResult | null>(null);
+  const [checked, setChecked] = useState<Validation | null>(null);
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const [working, setWorking] = useState<'export' | 'validate' | null>(null);
+
+  const refresh = useCallback(async () => {
+    const parsed = parseKnowledge(await call({}));
+    if (parsed) setStatus(parsed);
+  }, [call]);
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const runExport = async () => {
+    setWorking('export');
+    setChecked(null);
+    const result = parseExport(await call({ action: 'export' }));
+    setWorking(null);
+    if (result) {
+      setExported(result);
+      toast('ok', `${exportSummary(result)} On ${environment}.`);
+    }
+    await refresh();
+  };
+  const runValidate = async () => {
+    setWorking('validate');
+    const result = parseValidation(await call({ action: 'validate' }));
+    setWorking(null);
+    if (result) setChecked(result);
+  };
+
+  const line = status ? statusLine(status, Date.now()) : null;
+  return (
+    <section aria-label="Knowledge export">
+      <Head icon="export" title="Knowledge export" about={`Writes what Ax knows about the code of ${environment} as a folder of linked pages (Open Knowledge Format), on the machine that runs Ax.`} />
+      <Problem message={error} />
+      {status && line && (
+        <>
+          <dl className="stg-server" data-testid="knowledge-status">
+            <div><dt>Export folder</dt><dd><code>{status.outDir}</code> in the project</dd></div>
+            <div><dt>Bundle</dt><dd><Badge icon={TONE_ICON[line.tone]} label={line.label} tone={TONE[line.tone]} /></dd></div>
+          </dl>
+          {status.problem && <p className="stg-panel-about">{status.problem}. Change <code>okf.outDir</code> in the project's <code>ax.json</code>.</p>}
+          {!status.enabled && status.usable && <p className="stg-panel-about">Set <code>okf.enabled</code> to true in the project's <code>ax.json</code> to export again.</p>}
+          <div className="acc-actions">
+            <button
+              type="button"
+              className="stg-btn stg-btn--primary"
+              disabled={busy || !line.canExport}
+              onClick={() => {
+                const question = exportAsk(environment, status.outDir, status.bundle);
+                setAsk({ title: question.title, message: question.message, label: question.confirm, run: runExport });
+              }}
+            >
+              {working === 'export' ? <><span className="stg-spinner" aria-hidden="true" /> Exporting…</> : <><Icon name="export" /> Export</>}
+            </button>
+            <button type="button" className="stg-btn" disabled={busy || !line.canValidate} onClick={() => void runValidate()}>
+              {working === 'validate' ? <><span className="stg-spinner" aria-hidden="true" /> Checking…</> : <><Icon name="checklist" /> Check the bundle</>}
+            </button>
+          </div>
+          <p className="stg-panel-about">The folder is the one the project configures; it cannot be chosen here, and the bundle is not downloaded through the admin. Publishing to a wiki is done on the machine itself.</p>
+        </>
+      )}
+      {exported && (
+        <div className="stg-result" data-testid="knowledge-exported" role="status">
+          <strong>{exportSummary(exported)}</strong>
+          {exported.byKind.length > 0 && (
+            <ul className="stg-kinds">
+              {exported.byKind.map(([kind, n]) => <li key={kind}><span className="chip mono">{kind}</span> {n}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+      {checked && (
+        <div className={`stg-result${checked.ok ? '' : ' stg-result--warn'}`} data-testid="knowledge-checked" role="status">
+          <strong><Icon name={checked.ok ? 'check' : 'warning'} /> {validationSummary(checked)}</strong>
+          {checked.danglingLinks.length > 0 && (
+            <ul className="stg-links">
+              {checked.danglingLinks.map((link) => <li key={link}><code>{link}</code></li>)}
+            </ul>
+          )}
+        </div>
+      )}
+      {ask && <ConfirmDialog title={ask.title} message={ask.message} confirmLabel={ask.label} onCancel={() => setAsk(null)} onConfirm={() => { const run = ask.run; setAsk(null); void run(); }} />}
+    </section>
+  );
+}

@@ -986,7 +986,8 @@ mod wrap_tests {
 
     #[test]
     fn file_exclusions_keep_their_data_and_the_file_list_stays_text_only() {
-        let report = json!({"text": "10 built-in folders skipped", "builtin": ["target"], "configured": []});
+        let report =
+            json!({"text": "10 built-in folders skipped", "builtin": ["target"], "configured": []});
         assert_eq!(lean_structured("ax_files", &report), Some(report.clone()));
         assert_eq!(lean_structured("ax_files", &json!({"files": []})), None);
     }

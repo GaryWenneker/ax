@@ -54,6 +54,7 @@ export const SECTIONS: readonly SectionDef[] = [
   { id: 'reviews', label: 'Reviews', icon: 'comment-discussion', about: 'How agents write on pull requests.' },
   { id: 'ship', label: 'Ship', icon: 'rocket', about: 'The quality gate that runs before work is shipped.' },
   { id: 'provider', label: 'PR provider', icon: 'git-pull-request', about: 'Where ship opens and updates pull requests.' },
+  { id: 'policy', label: 'Policy', icon: 'law', about: 'How rules and skills are kept and shared for this project.' },
   { id: 'command-center', label: 'Command Center', icon: 'dashboard', about: 'Settings of the Command Center on the machine that runs Ax.' },
   { id: 'other', label: 'Other', icon: 'settings', about: 'Settings this version of the admin has no section for.' },
 ];

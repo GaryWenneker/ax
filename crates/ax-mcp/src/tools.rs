@@ -3511,7 +3511,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 ));
                 sessions.push(item);
             }
-            Ok(json!({ "text": text, "total": total, "activeToday": active_today, "sessions": sessions }))
+            Ok(
+                json!({ "text": text, "total": total, "activeToday": active_today, "sessions": sessions }),
+            )
         }
         "get" => {
             let id = params
@@ -4974,8 +4976,16 @@ mod tests {
             updated_at: 100,
         }];
         let active = vec![
-            ax_usage::ProjectSessionActivity { session_id: "axs_busy".into(), last_at_ms: 500_000, events: 29 },
-            ax_usage::ProjectSessionActivity { session_id: "axs_notes".into(), last_at_ms: 200_000, events: 3 },
+            ax_usage::ProjectSessionActivity {
+                session_id: "axs_busy".into(),
+                last_at_ms: 500_000,
+                events: 29,
+            },
+            ax_usage::ProjectSessionActivity {
+                session_id: "axs_notes".into(),
+                last_at_ms: 200_000,
+                events: 3,
+            },
         ];
         let merged = merge_sessions(&stored, &active);
         let ids: Vec<&str> = merged.iter().map(|m| m.id.as_str()).collect();
