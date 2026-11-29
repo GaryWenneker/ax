@@ -9,21 +9,23 @@ Status: **revision 1, 2026-11-29; in force with the spec approval of 2026-11-29.
 
 ## Tasks
 
-- [ ] `credentials.rs`: reference grammar `env:`, `keychain:`, `file:`
-- [ ] Keychain store under `io.wenneker.ax.intelligence`, memory store for tests
-- [ ] Scopes: user and project; several credentials per provider
-- [ ] Masking type whose `Debug` and `Display` never print the value; zero on drop
-- [ ] `credential set|test|remove|list`
+- [x] `credentials.rs`: reference grammar `env:`, `keychain:`, `file:`
+- [x] Keychain store under `io.wenneker.ax.intelligence`, memory store for tests
+- [x] Scopes: user and project; several credentials per provider (by name)
+- [x] Masking type whose `Debug` and `Display` never print the value; zero on drop
+- [ ] `credential set|test|remove|list` commands (plan 22; `set`, `remove`, `present` exist as functions and are tested; `test` needs the gateway of plan 03)
 - [ ] `canary-scan.sh`
 
 ## Acceptance
 
 A box is checked only with a reference to the test or evidence line that shows it.
 
-- [ ] D1 to D4
+- [x] D1 to D4 — evidence: `crates/ax-intelligence/tests/credentials.rs` (11 tests), mutants 63/63. D4 is in `tests/core.rs`. The real OS credential store is not exercised by any test (it would read the owner's keychain); `KeychainStore` is 25 lines over the `keyring` crate and is unverified by test
+- [ ] D1 file permission rule against container mounts: open question in SPEC.md
 - [ ] D5: canary scan over every artifact of the whole suite, with a negative control that plants the canary
-- [ ] D6 to D8
-- [ ] Rotation: replacing a credential takes effect on the next call with no restart
+- [x] D7, D8 — evidence: `crates/ax-intelligence/tests/credentials.rs` (11 tests), mutants 63/63
+- [ ] D6 `credential test` (plan 03)
+- [x] Rotation: replacing a credential takes effect on the next call with no restart — evidence: `crates/ax-intelligence/tests/credentials.rs` (11 tests), mutants 63/63
 
 ## Deferred, with reason
 
@@ -35,3 +37,4 @@ A box is checked only with a reference to the test or evidence line that shows i
 | Revision | Date | Change |
 |---|---|---|
 | 1 | 2026-11-29 | First draft |
+| 2 | 2026-11-29 | References, store, scopes and masking done and checked. Commands wait for plan 22, `test` for plan 03, the full canary scan for plan 24 |

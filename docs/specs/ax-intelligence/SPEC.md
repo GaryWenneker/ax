@@ -52,6 +52,10 @@ Each row says what changed and on whose words.
 
 | # | Date | What was wrong or missing | Change | Approved by |
 |---|---|---|---|---|
+| R1 | 2026-11-29 | D14 listed the crates the new crate uses and left out two. | `zeroize` 1 is a direct dependency (clears a credential from memory on drop) and `tempfile` 3 a dev-dependency (test databases and files). Both were already in `Cargo.lock` and in the headless tree; no crate is new to the workspace. | Not separately approved: same decision (D14, "none new") applied to two crates the draft had missed. Listed so the owner can object. |
+| R2 | 2026-11-29 | D1 refused "a symlink into the project". A key file that simply sits inside the project is the same leak (it can be committed). | A `file:` reference whose real path is inside the project root is refused, symlink or not. Scenario D1 otherwise unchanged. | Not separately approved: stricter than the scenario, same intent. Listed so the owner can object. |
+| R3 | 2026-11-29 | The spec named no code for a reference that points at nothing, or for an unsafe credential file. | Codes `credential_missing` and `credential_unsafe` (the second carries a fixed reason, never the path's content). | Not separately approved: names for outcomes the scenarios already require. |
+| R4 | 2026-11-29 | Plan 02 placed the `intelligence` cargo feature of `ax-cli` and `ax-mcp` in slice A. The feature has nothing to gate until the command and the tool exist. | The feature wiring, and with it scenarios A1 and A3, move to plan 22 (slice B). Slice A is checked inside the crate only. | Not separately approved: order of work; no scenario changed. |
 
 
 ## Deviations from the request
@@ -348,3 +352,7 @@ Plan 01 (this audit and a fresh baseline) comes first. Plans are in [plans/](pla
 ## Definition of done
 
 The request's section 11, with these changes: Bedrock, Vertex AI, streaming, agent definitions and export, and replicated intelligence data are recorded as deferred with their reason; "Quality improvements are demonstrated" means measured and reported, including when the measurement shows none.
+
+## Open question for the owner
+
+D1 says a credential file must not be readable by group or others. Docker secrets are mounted mode 0444 and Kubernetes secret volumes default to 0644, both owned by root, so the rule as approved refuses the standard container mounts that phase 04 of the request asks for ("container secret injection", "container-mounted secrets"). The code follows the approved rule. Changing it is a security decision and is not made here.
