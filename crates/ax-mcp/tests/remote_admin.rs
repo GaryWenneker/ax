@@ -40,6 +40,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_settings",
     "ax_access",
     "ax_api_keys",
+    "ax_knowledge_export",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
