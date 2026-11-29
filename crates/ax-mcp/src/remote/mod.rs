@@ -5,6 +5,7 @@ pub mod config;
 pub mod export;
 pub mod keys;
 pub mod knowledge_export;
+pub mod login;
 pub mod oauth;
 pub mod plugins;
 pub mod policy_pack;

@@ -55,6 +55,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_policy_review",
     "ax_policy_pack",
     "ax_policy_share",
+    "ax_login",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -4888,6 +4889,205 @@ async fn policy_sharing_is_set_up_by_the_admin_grant_and_never_returns_a_token()
     assert!(
         rows.iter()
             .any(|r| r.0 == "policy_share.denied" && r.1.contains("\"action\":\"ms_sign_out\"")),
+        "{rows:?}"
+    );
+}
+
+// Slice M: the admin grant sees who is signed in to the Command Center and
+// ends sessions and passkeys, but never the last way an owner can sign in.
+#[tokio::test]
+async fn command_center_sign_ins_are_listed_and_revoked_by_the_admin_grant() {
+    let (_dir, app) = fixture().await;
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    for (id, name, role) in [
+        ("login-owner", "Olive Owner", "owner"),
+        ("login-ann", "Ann Member", "member"),
+    ] {
+        sqlx::query(
+            "INSERT INTO team_members (id, display_name, role, status) VALUES (?, ?, ?, 'active')",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(role)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for (id, member, expires) in [
+        ("sess-ann-1", "login-ann", 3600),
+        ("sess-ann-2", "login-ann", 3600),
+        ("sess-owner", "login-owner", 3600),
+        ("sess-old", "login-ann", -10),
+    ] {
+        sqlx::query("INSERT INTO web_sessions (id, token_hash, member_id, expires_at) VALUES (?, ?, ?, unixepoch() + ?)")
+            .bind(id).bind(format!("hash-{id}")).bind(member).bind(expires).execute(&pool).await.unwrap();
+    }
+    for (id, member, label) in [
+        ("pk-owner-only", "login-owner", "Olive's laptop"),
+        ("pk-ann-1", "login-ann", "Ann's phone"),
+    ] {
+        sqlx::query("INSERT INTO web_passkeys (id, member_id, credential_id, credential_json, label) VALUES (?, ?, ?, '{}', ?)")
+            .bind(id).bind(member).bind(format!("cred-{id}")).bind(label).execute(&pool).await.unwrap();
+    }
+
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_login".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        let (status, _) = call(
+            &app,
+            "alpha",
+            secret,
+            &session,
+            "ax_login",
+            json!({"action":"revoke_session","id":"sess-ann-1"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let session = open(&app, "alpha", &admin).await;
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        let admin = admin.clone();
+        async move {
+            call(&app, "alpha", &admin, &session, "ax_login", arguments)
+                .await
+                .1
+        }
+    };
+    let ids = |body: &Value, list: &str| -> Vec<String> {
+        let mut ids: Vec<String> = body["result"]["structuredContent"][list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .filter(|id| id.starts_with("sess-") || id.starts_with("pk-"))
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    // Active sessions only, with the member's name; never a token or a token hash.
+    let body = ask(json!({})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(
+        ids(&body, "sessions"),
+        ["sess-ann-1", "sess-ann-2", "sess-owner"],
+        "{body}"
+    );
+    assert_eq!(ids(&body, "passkeys"), ["pk-ann-1", "pk-owner-only"]);
+    let ann = body["result"]["structuredContent"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "sess-ann-1")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (ann["member_id"].clone(), ann["member"].clone()),
+        (json!("login-ann"), json!("Ann Member"))
+    );
+    assert!(
+        !body.to_string().contains("hash-sess") && !body.to_string().contains("cred-pk"),
+        "{body}"
+    );
+
+    for (arguments, message) in [
+        (json!({"action":"revoke_session"}), "id is required"),
+        (
+            json!({"action":"revoke_session","id":"nobody"}),
+            "No such active session",
+        ),
+        (
+            json!({"action":"revoke_session","id":"sess-old"}),
+            "No such active session",
+        ),
+        (
+            json!({"action":"revoke_member_sessions"}),
+            "member_id is required",
+        ),
+        (
+            json!({"action":"revoke_member_sessions","member_id":"nobody"}),
+            "no active session",
+        ),
+        (
+            json!({"action":"revoke_passkey","id":"nobody"}),
+            "No such passkey",
+        ),
+        (json!({"action":"add_passkey","id":"x"}), "unknown action"),
+        (
+            json!({"action":"revoke_session","id":"sess-ann-1","all":true}),
+            "unknown argument",
+        ),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
+    }
+
+    // One session ends; the others stay.
+    let body = ask(json!({"action":"revoke_session","id":"sess-ann-1"})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    assert_eq!(ids(&body, "sessions"), ["sess-ann-2", "sess-owner"]);
+    // Every session of one member ends; another member's does not.
+    sqlx::query("INSERT INTO web_sessions (id, token_hash, member_id, expires_at) VALUES ('sess-ann-3', 'hash-3', 'login-ann', unixepoch() + 3600)").execute(&pool).await.unwrap();
+    let body = ask(json!({"action":"revoke_member_sessions","member_id":"login-ann"})).await;
+    assert_eq!(ids(&body, "sessions"), ["sess-owner"], "{body}");
+
+    // A member's passkey goes; the only passkey of an active owner without a password stays.
+    let body = ask(json!({"action":"revoke_passkey","id":"pk-ann-1"})).await;
+    assert_eq!(ids(&body, "passkeys"), ["pk-owner-only"], "{body}");
+    let body = ask(json!({"action":"revoke_passkey","id":"pk-owner-only"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+    assert!(
+        text(&body).contains("last way this owner can sign in"),
+        "{}",
+        text(&body)
+    );
+    assert_eq!(ids(&ask(json!({})).await, "passkeys"), ["pk-owner-only"]);
+    // With a second passkey the first can go.
+    sqlx::query("INSERT INTO web_passkeys (id, member_id, credential_id, credential_json, label) VALUES ('pk-owner-2', 'login-owner', 'cred-2', '{}', 'Key')").execute(&pool).await.unwrap();
+    let body = ask(json!({"action":"revoke_passkey","id":"pk-owner-only"})).await;
+    assert_eq!(ids(&body, "passkeys"), ["pk-owner-2"], "{body}");
+
+    let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT event_type, subject_id, details FROM security_audit_log WHERE event_type LIKE 'web_auth.%' AND details LIKE '%remote-mcp%' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let mine: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| r.0 != "web_auth.remote_denied")
+        .map(|r| (r.0.as_str(), r.1.as_str()))
+        .collect();
+    assert_eq!(
+        mine,
+        [
+            ("web_auth.session_revoked", "sess-ann-1"),
+            ("web_auth.sessions_revoked", "login-ann"),
+            ("web_auth.passkey_revoked", "pk-ann-1"),
+            ("web_auth.passkey_revoked", "pk-owner-only")
+        ],
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .filter(|r| r.0 == "web_auth.remote_denied")
+            .count()
+            >= 2,
         "{rows:?}"
     );
 }

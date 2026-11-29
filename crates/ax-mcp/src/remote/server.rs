@@ -944,6 +944,52 @@ async fn policy_review_call(
     rpc(id, Ok(result))
 }
 
+/// Runs `ax_login` against the access database of this machine.
+async fn login_call(
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let pool = match ax_global_db::global_db_path() {
+        Ok(path) => ax_global_db::open_and_init(&path).await.ok(),
+        Err(_) => None,
+    };
+    let Some(pool) = pool else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Access database unavailable",
+        );
+    };
+    let mut audit = Vec::new();
+    let result = super::login::tool(&pool, &args, &mut audit).await;
+    for row in audit {
+        let mut details = row.details;
+        details["project"] = json!(project.id);
+        admin_audit(
+            principal,
+            None,
+            row.subject_type,
+            &row.subject,
+            row.event,
+            details,
+        )
+        .await;
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
 /// Runs `ax_policy_share`. A save or a sync runs to its end also when this
 /// request is cancelled.
 async fn policy_share_call(
@@ -1497,6 +1543,8 @@ fn client_tool_permitted(
         "ax_policy_review" => return true,
         // Decided by `policy_review_allowed` as well: the same grant.
         "ax_policy_pack" | "ax_policy_share" => return true,
+        // Decided by `server_stop_allowed`: the admin grant.
+        "ax_login" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -1685,6 +1733,40 @@ async fn post(
                 );
             }
             return policy_review_call(request.id, &principal, &project, args).await;
+        }
+        if name == "ax_login" {
+            if !server_stop_allowed(client.as_ref(), admin) {
+                let action = known_action(
+                    &args,
+                    &[
+                        "status",
+                        "revoke_session",
+                        "revoke_member_sessions",
+                        "revoke_passkey",
+                    ],
+                    "status",
+                );
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "web_login",
+                    &project.id,
+                    "web_auth.remote_denied",
+                    json!({ "action": action }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return login_call(request.id, &principal, &project, args).await;
         }
         if name == "ax_policy_share" {
             if !policy_review_allowed(client.as_ref(), admin) {
@@ -2406,6 +2488,7 @@ fn rewrite_tool_list(
         }
         if server_stop_allowed(client, admin) {
             tools.push(server_definition());
+            tools.push(super::login::definition());
         }
         if policy_review_allowed(client, admin) {
             tools.push(super::policy_review::definition());
@@ -2427,6 +2510,7 @@ fn rewrite_tool_list(
                         | "ax_policy_review"
                         | "ax_policy_pack"
                         | "ax_policy_share"
+                        | "ax_login"
                 );
             let requires_write = WRITE_TOOLS.contains(&name.as_str())
                 || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
@@ -2460,6 +2544,7 @@ fn rewrite_tool_list(
                         | "ax_policy_review"
                         | "ax_policy_pack"
                         | "ax_policy_share"
+                        | "ax_login"
                 );
             // ax_remember action=purge deletes a memory permanently.
             let destructive = name == "ax_remember";
