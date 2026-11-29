@@ -647,13 +647,13 @@ async fn h1_h2_an_installation_at_version_1_moves_to_2_and_back_without_losing_v
 
 /// Two first uses at the same moment, from separate connection pools as two
 /// processes would have: both succeed and the schema is created once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn h1_concurrent_first_use_migrates_once() {
-    for round in 0..10 {
+    for round in 0..40 {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("intelligence.db");
         let mut tasks = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..8 {
             let path = path.clone();
             tasks.push(tokio::spawn(async move {
                 let pool = storage::open_user(&path).await.unwrap();
