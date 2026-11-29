@@ -422,3 +422,4 @@ section[aria-label='Knowledge export'] .acc-actions { margin-top: 14px; }
 .stg-danger-zone strong { color: var(--stg-hi); }
 .stg-danger-zone .stg-panel-about { margin: 2px 0 0; }
 .stg-danger-zone .stg-btn { white-space: nowrap; }
+.stg .stg-sub { margin-top: 26px; }

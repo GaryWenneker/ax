@@ -76,13 +76,14 @@ Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror hig
 | `ax_sessions` | The agents' sessions in this project: working context, memories and activity (see [Sessions](#sessions-ax_sessions)) |
 | `ax_specs` | The project's specs and plans: list, read revisions, save a draft, approve (see [Specs](#specs-ax_specs)) |
 | `ax_logs` | Read-only MCP call log of this project, newest first: time, tool, transport, outcome, duration, response size and the savings estimate (`savingsEligible`, `tokensSaved`, `counterfactualFiles`, `counterfactualTokens`, `counterfactualExactFiles`; `replicaOrigin` for a row copied from another machine). Numbers only: no arguments or result bodies. `limit` (default 100, maximum 500), `before` (the previous page's `nextBefore`) and `tool` (only that tool) are optional |
-| `ax_settings` | Read or change the project settings an admin manages. `action: "get"` (default) returns every value with its schema (type, allowed values, default, group). `action: "set"` with `values` changes only the keys it names. One invalid value fails the whole call and nothing is written. Keys: `ui.verbose_mcp`, `context.budgetTokens`, `ui.timezone`, `reviews.commentLanguage`, `ship.target_branch`, `quality_gate.tests.runner`, `quality_gate.index_mode`, `remote.provider` and `remote.azure_devops.org`, `.project`, `.repo_id`, `.token_env`, `ship.web_port` and the read-only `ship.git_roots`, `policy.sync`, `policy.requireReview`, `policy.storage` (`files` or `database`) and the read-only `policy.agentsDir`. The token setting holds the name of an environment variable, never the token. `ship.web_port` (1 to 65535) is refused while a program listens on the current port on that machine. Over remote MCP the answer also holds `status.remote`: the server's public address, the project and its address, how people sign in, and whether replication can run there; never a key, a key hash or a path. |
+| `ax_settings` | Read or change the project settings an admin manages. `action: "get"` (default) returns every value with its schema (type, allowed values, default, group). `action: "set"` with `values` changes only the keys it names. One invalid value fails the whole call and nothing is written. Keys: `ui.verbose_mcp`, `context.budgetTokens`, `ui.timezone`, `reviews.commentLanguage`, `ship.target_branch`, `quality_gate.tests.runner`, `quality_gate.index_mode`, `remote.provider` and `remote.azure_devops.org`, `.project`, `.repo_id`, `.token_env`, `ship.web_port` and the read-only `ship.git_roots`, `policy.sync`, `policy.requireReview`, `policy.storage` (`files` or `database`) and `policy.agentsDir`. Saving another `policy.agentsDir` moves the rules folder on the server: the name is one folder name (never `.ax` or `.git`), a folder that already exists is refused, and when the move fails no other value of that call is saved. The token setting holds the name of an environment variable, never the token. `ship.web_port` (1 to 65535) is refused while a program listens on the current port on that machine. Over remote MCP the answer also holds `status.remote`: the server's public address, the project and its address, how people sign in, and whether replication can run there; never a key, a key hash or a path. |
 | `ax_access` | Remote MCP only. Manage who may use this Ax machine: members and roles, client applications and scopes, client tokens, and replication nodes (see [Access](#access-ax_access)) |
 | `ax_api_keys` | Remote MCP only. The API keys of the server for the project of the connection: list, create, change grants, remove (see [API keys](#api-keys-ax_api_keys)) |
 | `ax_replication` | Remote MCP only, full build only. Set this Ax up as a replication Primary or Replica for the project of the connection (see [Replication setup](#replication-setup-ax_replication)) |
 | `ax_knowledge_export` | Remote MCP only. The Open Knowledge Format bundle of the project of the connection: status, export, validate (see [Knowledge export](#knowledge-export-ax_knowledge_export)) |
 | `ax_vault_folders` | Remote MCP only. The vault folders of the project of the connection: list, add, sync, switch importing, remove (see [Vault folders](#vault-folders-ax_vault_folders)) |
-| `ax_plugins` | Remote MCP only, read-only. The extractor plugins of the project of the connection: `name`, `extensions`, `mode` (`process` or `wasm`) and `trusted` per plugin, with `count` and `trustedCount`. It takes no argument and never returns a command line, a module file or a path. A plugin is trusted on the machine itself with `ax plugins trust` |
+| `ax_plugins` | Remote MCP only. The extractor plugins of the project of the connection: list them with what each runs, and trust or untrust one (see [Plugins](#plugins-ax_plugins)) |
+| `ax_server` | Remote MCP only. The server process itself: whether it can be stopped from here, and stop it (see [Stop the server](#stop-the-server-ax_server)) |
 
 `ax_sync` is **not** in this list — it is advertised by default, because `prefer-mcp-ops` requires agents to call it after edits rather than running `ax sync` in a shell.
 
@@ -102,7 +103,7 @@ ax_settings({ "action": "set", "values": { "ship.target_branch": "main", "review
 
 ### Management tools over remote MCP
 
-The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins` and `ax_vault_folders`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
+The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins`, `ax_vault_folders` and `ax_server`, whatever `AX_MCP_TOOLS` is set to. A full build of `ax` also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts only `action: "index"`. One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
 
 ## Policy tools
 
@@ -184,17 +185,57 @@ Remote MCP only, for a credential with the admin grant. It writes and checks the
 | `status` (default) | `outDir` (the export folder from the project's `ax.json`, relative to the project), `enabled`, `usable` (false when the folder is not inside the project, with `problem`), `bundle` (a bundle is there) and `written` (milliseconds since 1970, or null) |
 | `export` | Writes the bundle to that folder. Returns `exported`, `byKind` and `outDir` |
 | `validate` | Checks the bundle. Returns `ok`, `missingIndex`, `pages`, `danglingLinks` (at most 200) and `danglingLinkCount` |
+| `publish` | Copies the bundle into the wiki remote of the project with git on the server: clone or update, commit, push. Optional `dry_run: true` says what would be copied and changes nothing; `no_push: true` commits in the server's clone without pushing. Returns `filesCopied`, `committed`, `pushed`, `dryRun` and `subdir` |
 
-- A call takes `action` only. The folder comes from the project's configuration and cannot be named in a call.
+- A call takes `action`, and for `publish` the two switches. The folder and the wiki remote come from the project's `ax.json` (`okf.outDir`, `okf.azdoWiki`) and cannot be named in a call.
 - One export runs at a time per project; a second one is refused. An export runs to its end on the server when the request is cancelled.
 - No answer holds an absolute path of the server machine.
 - An export, and every call refused for a missing grant, is written to the audit table with who asked and `via: remote-mcp`.
-- Publishing the bundle to a wiki is not available remotely; use `ax export okf --publish-wiki` or the Command Center on the machine itself.
+- `publish` pushes with the git credentials of the server process. It is refused while `okf.azdoWiki.enabled` is false or no remote is set. `status` says whether publishing is set up (`wiki.enabled`, `wiki.remote`) and never shows the remote's address; an error of git has that address removed as well.
+- A publish is written to the audit table (`knowledge.published`, with whether it was pushed); a dry run is not.
 
 ```json
 ax_knowledge_export({})
 ax_knowledge_export({ "action": "export" })
 ax_knowledge_export({ "action": "validate" })
+```
+
+### Plugins: `ax_plugins`
+
+Remote MCP only, for a credential with the admin grant.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `list` (default) | | `plugins`: per plugin `name`, `extensions`, `mode` (`process` or `wasm`), `runs` (the command with its arguments, or the module file) and `trusted`; plus `count` and `trustedCount` |
+| `trust` | `name` | The plugin may run from now on |
+| `untrust` | `name` | The plugin may not run |
+
+- **What trusting means.** A trusted process plugin is a program the server starts, with the rights of the server process, for every matching file at the next index run. `runs` shows what that program is before you trust it.
+- Trust is bound to the plugin's files: when any of them changes, the plugin is untrusted until somebody trusts it again. It is recorded in the trust store of the server machine, the one `ax plugins trust` writes.
+- Every `trust` and `untrust` is written to the audit table with the plugin's name, what it runs and who asked; a call refused for a missing grant is recorded too.
+
+```json
+ax_plugins({})
+ax_plugins({ "action": "trust", "name": "proto" })
+ax_plugins({ "action": "untrust", "name": "proto" })
+```
+
+### Stop the server: `ax_server`
+
+Remote MCP only, for a credential with the admin grant.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `status` (default) | | `canStop` and `projects` (how many projects the server serves) |
+| `stop` | `confirm: true` | The server shuts down. Without `confirm: true` the call explains what would happen and stops nothing |
+
+- It stops the whole server process: every project it serves, for every connected client. Running index operations finish first, as on SIGTERM.
+- **It cannot be started again through this connection.** Somebody at the machine, or its service manager, starts it.
+- The stop is written to the audit table (`server.stopped`) before the shutdown begins.
+
+```json
+ax_server({})
+ax_server({ "action": "stop", "confirm": true })
 ```
 
 ### Vault folders: `ax_vault_folders`
