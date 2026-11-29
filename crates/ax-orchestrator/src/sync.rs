@@ -42,7 +42,8 @@ pub struct SyncOptions {
     pub agents: Vec<String>,
 }
 
-fn line_diff(old: &str, new: &str) -> Vec<String> {
+/// Lines only in `old` (prefixed `-`) and only in `new` (prefixed `+`).
+pub fn line_diff(old: &str, new: &str) -> Vec<String> {
     let old_lines: Vec<&str> = old.lines().collect();
     let new_lines: Vec<&str> = new.lines().collect();
     let removed = old_lines

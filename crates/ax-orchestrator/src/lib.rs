@@ -10,11 +10,14 @@
 /// Five-field cron expressions in a timezone.
 pub mod cron;
 mod error;
+/// Events and event triggers with loop protection.
+pub mod events;
 /// Execution of a claimed run through a runtime.
 pub mod exec;
 mod model;
 /// Limits and the rule that a higher layer only narrows them.
 pub mod narrow;
+mod redact;
 /// Layers and how they merge into one agent.
 pub mod resolve;
 /// Runs: state machine, queue, leases, kill switch, audit.
@@ -38,6 +41,7 @@ pub mod yaml;
 
 pub use error::{Error, Result};
 pub use model::*;
+pub use redact::redact;
 pub use resolve::{LayerKind, LayerRef, ResolvedAgent};
 pub use schema::ensure_schema;
 pub use settings::{orchestration_enabled, orchestration_enabled_from};

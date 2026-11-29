@@ -162,6 +162,11 @@ pub struct Run {
     pub node_id: Option<String>,
     pub correlation_id: Option<String>,
     pub accept_unenforced: bool,
+    /// How many event hops led to this run.
+    pub event_depth: i64,
+    pub replay_of: Option<String>,
+    /// `original` or `latest`.
+    pub replay_mode: Option<String>,
     pub attempt: i64,
     pub lease_owner: Option<String>,
     pub lease_expires_at: Option<i64>,
@@ -196,6 +201,9 @@ fn run_from(row: &SqliteRow) -> Result<Run> {
         node_id: row.try_get("node_id")?,
         correlation_id: row.try_get("correlation_id")?,
         accept_unenforced: row.try_get::<i64, _>("accept_unenforced")? != 0,
+        event_depth: row.try_get("event_depth")?,
+        replay_of: row.try_get("replay_of")?,
+        replay_mode: row.try_get("replay_mode")?,
         attempt: row.try_get("attempt")?,
         lease_owner: row.try_get("lease_owner")?,
         lease_expires_at: row.try_get("lease_expires_at")?,
@@ -235,6 +243,9 @@ pub struct NewRun {
     pub concurrency_limit: Option<i64>,
     /// Record the run as skipped instead of queueing it, with this reason.
     pub skip_reason: Option<String>,
+    pub event_depth: i64,
+    pub replay_of: Option<String>,
+    pub replay_mode: Option<String>,
 }
 
 fn project(registry: &Registry) -> Result<&SqlitePool> {
@@ -560,8 +571,10 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
         "INSERT INTO orch_runs
             (id, agent_id, agent_version, vendor, model, state, prompt, trigger_kind, trigger_ref,
              schedule_id, workflow_run_id, node_id, idempotency_key, correlation_id,
-             accept_unenforced, priority, concurrency_limit, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             accept_unenforced, priority, concurrency_limit, created_at, event_depth,
+             replay_of, replay_mode)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18, ?19, ?20)",
     )
     .bind(&id)
     .bind(&new.agent_id)
@@ -580,6 +593,9 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
     .bind(new.priority)
     .bind(new.concurrency_limit.unwrap_or(1_000_000))
     .bind(now_ms())
+    .bind(new.event_depth)
+    .bind(&new.replay_of)
+    .bind(&new.replay_mode)
     .execute(&mut *tx)
     .await;
     if let Err(error) = inserted {
@@ -917,4 +933,87 @@ pub async fn logs(pool: &SqlitePool, id: &str, after_seq: i64) -> Result<Vec<Log
             })
         })
         .collect()
+}
+
+/// Start a replay of a finished run. `original` reuses the agent exactly as
+/// the first run was given it; `latest` resolves the agent again. A replay
+/// never has push or deployment permission.
+pub async fn replay(
+    registry: &Registry,
+    id: &str,
+    mode: &str,
+    vendor: Option<String>,
+    actor: &str,
+) -> Result<Run> {
+    let pool = project(registry)?;
+    if !matches!(mode, "original" | "latest") {
+        return Err(Error::Invalid(
+            "the replay mode is original or latest".into(),
+        ));
+    }
+    let source = get_run(pool, id).await?;
+    if source.snapshot_hash.is_none() {
+        return Err(Error::Invalid(format!(
+            "run {id} has no snapshot to replay"
+        )));
+    }
+    let run = create_run(
+        registry,
+        NewRun {
+            agent_id: source.agent_id.clone(),
+            prompt: source.prompt.clone(),
+            trigger_kind: "replay".into(),
+            trigger_ref: Some(id.to_string()),
+            vendor: vendor.or(source.vendor.clone()),
+            correlation_id: source.correlation_id.clone(),
+            replay_of: Some(id.to_string()),
+            replay_mode: Some(mode.to_string()),
+            ..NewRun::default()
+        },
+    )
+    .await?;
+    audit(pool, actor, "run.replay", id, &run.id).await?;
+    Ok(run)
+}
+
+/// What a prune removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pruned {
+    pub log_lines: u64,
+    pub snapshots: u64,
+    pub events: u64,
+}
+
+/// Remove the logs, snapshots and output of finished runs that ended before
+/// `before_ms`, and processed events older than that. The run rows and their
+/// state changes stay.
+pub async fn prune(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
+    ensure_schema(pool).await?;
+    let log_lines = sqlx::query(
+        "DELETE FROM orch_run_logs WHERE run_id IN
+            (SELECT id FROM orch_runs WHERE ended_at IS NOT NULL AND ended_at < ?1)",
+    )
+    .bind(before_ms)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    let snapshots = sqlx::query(
+        "UPDATE orch_runs SET snapshot = NULL, output = NULL
+         WHERE ended_at IS NOT NULL AND ended_at < ?1 AND (snapshot IS NOT NULL OR output IS NOT NULL)",
+    )
+    .bind(before_ms)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    let events = sqlx::query("DELETE FROM orch_events WHERE processed_at IS NOT NULL AND at < ?1")
+        .bind(before_ms)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(Pruned {
+        log_lines,
+        snapshots,
+        events,
+    })
 }

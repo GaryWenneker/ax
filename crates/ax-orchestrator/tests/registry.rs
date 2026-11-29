@@ -1493,7 +1493,7 @@ async fn ensure_schema_is_idempotent_and_writes_nothing_when_complete() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(tables.len(), 17);
+    assert_eq!(tables.len(), 18);
     assert!(
         tables.contains(&"orch_agents".to_string()) && tables.contains(&"orch_runs".to_string())
     );
@@ -2109,7 +2109,7 @@ async fn a_partly_created_schema_is_completed() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(tables, 17);
+    assert_eq!(tables, 18);
 }
 
 #[tokio::test]

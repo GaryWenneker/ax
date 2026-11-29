@@ -26,6 +26,26 @@ pub enum Trigger {
     Startup,
     /// Only when a person or a caller triggers it.
     Manual,
+    /// When a matching event is recorded. See [`crate::events::process`].
+    #[serde(rename_all = "camelCase")]
+    Event {
+        event_type: String,
+        /// Payload fields that must equal these values.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        filter: std::collections::BTreeMap<String, String>,
+        /// Fold events inside this window into one run.
+        #[serde(default)]
+        debounce_secs: u64,
+        /// After a run, ignore events for this long.
+        #[serde(default)]
+        cooldown_secs: u64,
+        /// Ignore events more than this many hops from their first cause.
+        #[serde(default = "three")]
+        max_depth: u32,
+        /// Let the agent's own events trigger it again.
+        #[serde(default)]
+        allow_self: bool,
+    },
 }
 
 /// What happens when the previous run of a schedule is still going.
@@ -142,7 +162,7 @@ pub fn next_time(schedule: &Schedule, after_ms: i64) -> Result<Option<i64>> {
         }
         Trigger::Interval { every_secs } => Some(after + (*every_secs as i64) * 1000),
         Trigger::Once { at } => (*at > after).then_some(*at),
-        Trigger::Startup | Trigger::Manual => None,
+        Trigger::Startup | Trigger::Manual | Trigger::Event { .. } => None,
     };
     Ok(next.filter(|time| schedule.end_at.is_none_or(|end| *time <= end)))
 }

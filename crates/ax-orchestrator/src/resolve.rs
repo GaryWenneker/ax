@@ -5,14 +5,14 @@ use crate::model::{
     AgentDefinition, AgentKind, Fallback, ListMode, MemorySelector, Metadata, Patch, Scope,
 };
 use crate::narrow::{self, Budget, ExecutionPolicy, Limits, Permissions, Tools};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The longest allowed chain: the agent and its ancestors together.
 pub const MAX_CHAIN: usize = 8;
 
 /// What a layer is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LayerKind {
     Agent,
@@ -21,7 +21,7 @@ pub enum LayerKind {
 }
 
 /// Where a layer came from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerRef {
     pub kind: LayerKind,
@@ -38,7 +38,7 @@ pub struct Layer {
 }
 
 /// The merged fields of a stack of layers.
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Merged {
     pub instructions: String,
@@ -65,7 +65,7 @@ pub struct Widening {
 }
 
 /// An agent with its layers merged, as it would run.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedAgent {
     pub id: String,

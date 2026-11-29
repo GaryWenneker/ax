@@ -2,11 +2,11 @@
 //! keep or narrow what the layers below it grant.
 
 use crate::model::{Filesystem, Network, Patch};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// What an agent may touch. The default grants nothing.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Permissions {
     pub filesystem: Filesystem,
@@ -18,7 +18,7 @@ pub struct Permissions {
 }
 
 /// `None` means no limit.
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Budget {
     pub max_cost_usd: Option<f64>,
@@ -29,7 +29,7 @@ pub struct Budget {
 }
 
 /// Limits on one run. `None` means no limit.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionPolicy {
     pub timeout_secs: Option<u64>,
@@ -38,7 +38,7 @@ pub struct ExecutionPolicy {
 }
 
 /// `allow: None` means no allowlist was declared by any layer.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tools {
     pub allow: Option<BTreeSet<String>>,
@@ -46,7 +46,7 @@ pub struct Tools {
 }
 
 /// Everything a higher layer may only keep or narrow.
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
     pub permissions: Permissions,

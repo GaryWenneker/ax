@@ -3,7 +3,7 @@
 use crate::error::Result;
 use sqlx::SqlitePool;
 
-const TABLES: [&str; 17] = [
+const TABLES: [&str; 18] = [
     "orch_agents",
     "orch_agent_revisions",
     "orch_agent_overrides",
@@ -21,6 +21,7 @@ const TABLES: [&str; 17] = [
     "orch_workflow_revisions",
     "orch_workflow_runs",
     "orch_workflow_nodes",
+    "orch_events",
 ];
 
 const SCHEMA: &str = "
@@ -94,6 +95,9 @@ CREATE TABLE IF NOT EXISTS orch_runs (
     idempotency_key TEXT UNIQUE,
     correlation_id TEXT,
     accept_unenforced INTEGER NOT NULL DEFAULT 0,
+    event_depth INTEGER NOT NULL DEFAULT 0,
+    replay_of TEXT,
+    replay_mode TEXT,
     attempt INTEGER NOT NULL DEFAULT 1,
     priority INTEGER NOT NULL DEFAULT 0,
     concurrency_limit INTEGER NOT NULL DEFAULT 1000000,
@@ -197,6 +201,20 @@ CREATE TABLE IF NOT EXISTS orch_workflow_nodes (
     ready_at INTEGER,
     message TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (workflow_run_id, node_id)
+);
+CREATE TABLE IF NOT EXISTS orch_events (
+    id TEXT PRIMARY KEY,
+    envelope_version INTEGER NOT NULL DEFAULT 1,
+    type TEXT NOT NULL,
+    source TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    correlation_id TEXT NOT NULL,
+    causation_run TEXT,
+    origin_agent TEXT,
+    depth INTEGER NOT NULL DEFAULT 0,
+    dedupe_key TEXT UNIQUE,
+    payload TEXT NOT NULL DEFAULT '{}',
+    processed_at INTEGER
 )";
 
 /// Create the tables that are missing. A complete schema is only read, so a
