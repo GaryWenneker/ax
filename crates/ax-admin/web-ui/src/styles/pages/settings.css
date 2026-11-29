@@ -375,3 +375,17 @@ li.acc-empty { padding: 24px 4px; }
   .acc-levels { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { .acc-check, .acc-level { transition: none; } }
+
+/* ---------- Slice D: read-only rows, server facts, Connect an IDE ---------- */
+.stg .stg-readonly { width: 100%; height: auto; min-height: 0; padding: 8px 10px; line-height: 1.5; resize: vertical; color: var(--stg-text); background: var(--stg-side); cursor: default; white-space: pre; overflow: auto; }
+.stg-facts + .stg-sub { margin-top: 28px; }
+.stg-server { display: grid; gap: 0; margin: 12px 0 0; border-top: 1px solid var(--stg-line); }
+.stg-server > div { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--stg-line); }
+.stg-server dt { color: var(--stg-dim); }
+.stg-server dd { margin: 0; color: var(--stg-hi); overflow-wrap: anywhere; }
+.stg-fact--wide { margin-top: 14px; }
+.stg-fact-code { font-family: var(--stg-mono); font-size: 13px; color: var(--stg-hi); overflow-wrap: anywhere; }
+.stg-entry { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--stg-line); }
+.stg-entry-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--stg-hi); }
+.stg-entry-file { font-weight: 400; color: var(--stg-dim); }
+.stg-entry .stg-readonly { margin-top: 8px; }

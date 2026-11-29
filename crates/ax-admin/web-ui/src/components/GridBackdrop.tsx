@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { accentStore } from '../accent';
 import { buildGrid, dotRadii } from '../gridBackdrop';
+import { themeStore } from '../theme';
 
 const TAU = Math.PI * 2;
 /** The grid breathes slowly; 30 redraws a second is plenty. */
@@ -82,10 +83,13 @@ export default function GridBackdrop() {
     };
 
     // Another accent: the dots take it at once, also when they stand still.
-    const offAccent = accentStore.subscribe(() => {
+    const recolor = () => {
       color = readColor();
       draw((performance.now() - start) / 1000);
-    });
+    };
+    const offAccent = accentStore.subscribe(recolor);
+    // Another theme changes the accent shade as well.
+    const offTheme = themeStore.subscribe(recolor);
 
     resize();
     schedule();
@@ -95,6 +99,7 @@ export default function GridBackdrop() {
     return () => {
       stop();
       offAccent();
+      offTheme();
       window.removeEventListener('resize', resize);
       document.removeEventListener('visibilitychange', onChange);
       reduce.removeEventListener('change', onChange);

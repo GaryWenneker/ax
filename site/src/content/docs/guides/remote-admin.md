@@ -177,7 +177,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
 | | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | One-screen dashboard: savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend, and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation; tokens and cost; the busiest tools and savings advice |
 | System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
-| | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship and PR provider. Access: users and roles, clients and tokens, replication nodes. And the accent color and experience mode of this browser |
+| | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship, PR provider and the Command Center port. Access: users and roles, clients and tokens, replication nodes. The entry an IDE needs to connect. And the theme, accent color and experience mode of this browser |
 | | Tools | always | Every tool the server offers, with a form built from its input schema |
 
 Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the access level of the active connection: read, write or admin. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
@@ -199,6 +199,10 @@ How much of all this you see is your choice, under the gear icon (top right), th
 | Hardcore | *Every switch, every wire. You asked for it.* | Everything: Tools and the raw data of every answer |
 
 A mode only hides things; what a connection is allowed to do is decided by the server. The mode is remembered in this browser.
+
+### Theme
+
+The interface is dark by default. Under **Settings → This browser** you choose **Dark** or **Light**. The light theme uses the same layout with dark text on a light ground, and a darker shade of your accent color so that text and buttons stay readable. The choice is remembered in this browser only; nothing is sent to the server.
 
 ### Accent color
 
@@ -228,14 +232,24 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Reviews | Language of the comments an agent posts on a pull request |
 | Ship | Target branch, test runner, index scope |
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
-| Status | Read-only: the environment and its embeddings model |
+| Command Center | The dashboard port of the Command Center on that machine, and (read-only) the git repositories it found in the project |
+| Status | Read-only: the environment, its embeddings model, and what the server reports about itself: public address, project address, how people sign in, and whether replication can run there |
 | Users & roles | Members, their roles, add, disable, enable, remove |
 | Clients & tokens | Applications per member, their permissions, issue, rotate and revoke tokens |
 | Replication | This node: set up as Primary or Replica, start, stop, credential, remove. Trusted nodes: block, allow re-enrollment, remove |
 | API keys | The server's API keys for this project: create, change access, remove |
-| This browser | The accent color and the experience mode. Both are kept in the browser; nothing is sent to the server |
+| Connect an IDE | The MCP address of this project and the entry to copy for Cursor, VS Code, Claude Code and the Ax proxy |
+| This browser | The theme, the accent color and the experience mode. All three are kept in the browser; nothing is sent to the server |
 
 An edited row is marked as modified and a bar shows how many changes are unsaved. **Save changes** sends them in one call. If the server refuses a value, nothing is saved and the row says why. **Discard** drops the edits, and the arrow on a row sets it back to its default. Leaving the page with unsaved changes asks first; choosing **Leave** drops them.
+
+### Command Center port
+
+The dashboard port cannot change while a program listens on the current port on that machine: the Command Center itself refuses that change too. Stop the Command Center there, save the new port, and start it again. The list of git repositories is found by the Command Center and cannot be edited here.
+
+### Connect an IDE
+
+**Settings → Connect an IDE** shows the MCP address of the project and a ready entry for each client, in the formats of the [remote MCP guide](/guides/remote-mcp/#copy-a-projects-remote-configuration). Merge the entry into the client's file. An entry names the address only: it holds no key or token, the client signs in itself, and nothing is installed on the server.
 
 ### Access
 
@@ -273,7 +287,7 @@ At the top of **Replication**, the card **This node** sets the Ax behind the env
 
 The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
 
-Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installs, plugins, the vault mount, passkeys and member passwords, sharing, policy sync and the Command Center theme.
+Settings that act on the machine itself stay in the Command Center (`ax web`) on that machine: IDE installers, plugins, the vault mount, passkeys and member passwords, sharing, policy sharing and policy sync. The server is not started or stopped from the admin: stopping it would cut the admin's own connection.
 
 ## Give a key the admin grant
 

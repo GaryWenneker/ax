@@ -2,7 +2,7 @@
 // read, which rows a section shows, what changed, and what may be sent.
 
 export type SettingValue = string | number | boolean | null;
-export type SettingKind = 'boolean' | 'integer' | 'string' | 'enum' | 'timezone' | 'envName';
+export type SettingKind = 'boolean' | 'integer' | 'string' | 'enum' | 'timezone' | 'envName' | 'text';
 export type Values = Readonly<Record<string, SettingValue>>;
 
 export interface SettingDef {
@@ -16,6 +16,8 @@ export interface SettingDef {
   min?: number;
   max?: number;
   nullable?: boolean;
+  /** The server shows this value and refuses a change of it. */
+  readOnly?: boolean;
   /** The row is shown only while another setting has this value. */
   when?: { key: string; equals: SettingValue };
 }
@@ -24,7 +26,19 @@ export interface SettingsData {
   settings: Record<string, SettingValue>;
   schema: SettingDef[];
   embeddings: { backend: string; model: string } | null;
+  /** What a remote server says about itself; `null` from a local or older one. */
+  remote: RemoteFacts | null;
   warnings: string[];
+}
+
+export interface RemoteFacts {
+  publicUrl: string;
+  project: string;
+  projectUrl: string;
+  /** How people sign in, as a sentence part. */
+  signIn: string;
+  /** Replication can run on that server. */
+  replication: boolean;
 }
 
 export interface SectionDef {
@@ -40,10 +54,11 @@ export const SECTIONS: readonly SectionDef[] = [
   { id: 'reviews', label: 'Reviews', icon: 'comment-discussion', about: 'How agents write on pull requests.' },
   { id: 'ship', label: 'Ship', icon: 'rocket', about: 'The quality gate that runs before work is shipped.' },
   { id: 'provider', label: 'PR provider', icon: 'git-pull-request', about: 'Where ship opens and updates pull requests.' },
+  { id: 'command-center', label: 'Command Center', icon: 'dashboard', about: 'Settings of the Command Center on the machine that runs Ax.' },
   { id: 'other', label: 'Other', icon: 'settings', about: 'Settings this version of the admin has no section for.' },
 ];
 
-const KINDS: readonly string[] = ['boolean', 'integer', 'string', 'enum', 'timezone', 'envName'];
+const KINDS: readonly string[] = ['boolean', 'integer', 'string', 'enum', 'timezone', 'envName', 'text'];
 
 const isValue = (v: unknown): v is SettingValue =>
   v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v));
@@ -69,10 +84,27 @@ function parseDef(raw: unknown): SettingDef | null {
   if (typeof raw.min === 'number') def.min = raw.min;
   if (typeof raw.max === 'number') def.max = raw.max;
   if (raw.nullable === true) def.nullable = true;
+  if (raw.readOnly === true) def.readOnly = true;
   if (isRecord(raw.when) && text(raw.when.key) && isValue(raw.when.equals)) {
     def.when = { key: text(raw.when.key), equals: raw.when.equals };
   }
   return def;
+}
+
+function parseRemote(raw: unknown): RemoteFacts | null {
+  if (!isRecord(raw)) return null;
+  const publicUrl = text(raw.public_url);
+  const project = text(raw.project);
+  const projectUrl = text(raw.project_url);
+  if (!publicUrl || !project || !projectUrl) return null;
+  const signIn = isRecord(raw.sign_in) ? raw.sign_in : {};
+  return {
+    publicUrl,
+    project,
+    projectUrl,
+    signIn: signIn.built_in === true ? 'Built-in sign-in of this server' : text(signIn.provider) || 'An external sign-in provider',
+    replication: raw.replication === true,
+  };
 }
 
 /** Reads the structured answer of `ax_settings`. `null` when it is not one. */
@@ -89,6 +121,7 @@ export function parseSettings(raw: unknown): SettingsData | null {
     settings,
     schema,
     embeddings: embed ? { backend: text(embed.backend), model: text(embed.model) } : null,
+    remote: isRecord(raw.status) ? parseRemote(raw.status.remote) : null,
     warnings: Array.isArray(raw.warnings) ? raw.warnings.filter((w): w is string => typeof w === 'string') : [],
   };
 }
@@ -115,7 +148,7 @@ export function matches(def: SettingDef, query: string): boolean {
 
 /** Keys whose draft differs from the server, in schema order. */
 export function changedKeys(schema: readonly SettingDef[], server: Values, draft: Values): string[] {
-  return schema.map((def) => def.key).filter((key) => draft[key] !== server[key]);
+  return schema.filter((def) => !def.readOnly).map((def) => def.key).filter((key) => draft[key] !== server[key]);
 }
 
 /** The `values` of one `set`: only what changed. */
@@ -147,6 +180,8 @@ export function check(def: SettingDef, value: SettingValue): string | null {
       return typeof value === 'string' && (value.trim() === '' || value.trim() === 'UTC' || /^[A-Za-z]+(\/[A-Za-z0-9_+-]+){1,2}$/.test(value.trim()))
         ? null
         : 'Enter a zone such as Europe/Amsterdam, or leave it empty for local time.';
+    case 'text':
+      return typeof value === 'string' ? null : 'Enter text.';
     case 'string':
       if (typeof value !== 'string') return 'Enter text.';
       return value.trim().length > 200 ? 'Use at most 200 characters.' : null;

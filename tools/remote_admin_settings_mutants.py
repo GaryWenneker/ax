@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Hand-written mutants for the remote admin settings (docs/specs/remote-admin-settings/SPEC.md).
 
-    python3 tools/remote_admin_settings_mutants.py
+    python3 tools/remote_admin_settings_mutants.py            # every mutant
+    python3 tools/remote_admin_settings_mutants.py "D: "      # only the mutants whose name contains the text
 
 Each mutant is one plausible bug. It is applied, the named test command runs,
 and the mutant counts as killed only when tests ran and failed: a build error
@@ -29,6 +30,9 @@ REPL_TOOL = "crates/ax-replication-setup/src/tool.rs"
 REPL_SETUP = "crates/ax-replication-setup/src/setup.rs"
 REPL_MCP = "crates/ax-mcp/src/remote/replication.rs"
 REPL_MODEL = f"{UI}/src/replicationModel.ts"
+THEME_MODEL = f"{UI}/src/themeModel.ts"
+CONNECT_MODEL = f"{UI}/src/connectModel.ts"
+DESIGN_CSS = f"{UI}/src/styles/design.css"
 
 LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "settings_tool"]
 REMOTE = ["cargo", "test", "-p", "ax-mcp", "--test", "remote_admin"]
@@ -37,6 +41,8 @@ ACCESS_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "access_tool"]
 KEYS_LIB = ["cargo", "test", "-p", "ax-mcp", "--lib", "remote::api_keys"]
 REPL = ["cargo", "test", "-p", "ax-replication-setup", "--features", "test-fake-node"]
 REPL_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--test", "remote_admin", "replication"]
+D_REMOTE = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--test", "remote_admin", "settings_report"]
+D_NODE = ["node", "--experimental-strip-types", "--test", "src/settingsModel.test.ts", "src/themeModel.test.ts", "src/connectModel.test.ts"]
 REPL_LIB = ["cargo", "test", "-p", "ax-mcp", "--features", "replication", "--lib", "remote::replication"]
 
 # (name, file, original text, mutated text, command, working directory)
@@ -118,6 +124,30 @@ MUTANTS = [
     ("a number outside the range passes the check", MODEL, "value < min || value > max", "value < min && value > max", NODE, UI),
     ("a clean page holds the navigation", GUARD, "if (!guard || guard.page !== from || !guard.dirty()) return false;", "if (!guard || guard.page !== from) return false;", NODE, UI),
     ("a page in the background holds navigation between other pages", GUARD, "if (!guard || guard.page !== from || !guard.dirty()) return false;", "if (!guard || !guard.dirty()) return false;", NODE, UI),
+    # The remaining settings, slice D (docs/specs/remote-admin-settings-rest/SPEC-D.md)
+    ("D: port 0 is accepted", TOOL, ".filter(|port| *port >= 1)", ".filter(|_| true)", LIB, "."),
+    ("D: the port changes under a running Command Center", TOOL, ".is_some_and(port_in_use);", ".is_some_and(|_| false);", LIB, "."),
+    ("D: a running Command Center blocks every save", TOOL, "    if before.get(WEB_PORT) != after.get(WEB_PORT) {", "    if true {", LIB, "."),
+    ("D: the found repositories can be overwritten", TOOL, 'GIT_ROOTS => return Err(format!("{key} is read-only")),', "GIT_ROOTS => {}", LIB, "."),
+    ("D: the repositories are shown on one line", TOOL, 'ship.ship.git_roots.join("\\n")', 'ship.ship.git_roots.join(", ")', LIB, "."),
+    ("D: the repositories row is not marked read-only", TOOL, '                entry["readOnly"] = json!(true);\n', "", LIB, "."),
+    ("D: the server says nothing about itself", SERVER, 'settings_call = name == "ax_settings";', "settings_call = false;", D_REMOTE, "."),
+    ("D: the server facts carry the signing key address", SERVER, '            "sign_in": sign_in,\n', '            "sign_in": sign_in,\n            "jwks_uri": config.oauth.jwks_uri,\n', D_REMOTE, "."),
+    ("D: the sign-in provider is reported as its full address", SERVER, ".and_then(|issuer| issuer.host_str().map(str::to_owned));", ".map(|issuer| issuer.to_string());", D_REMOTE, "."),
+    ("D: every server claims it can replicate", SERVER, "    let replication = state.replication.is_some();", "    let replication = true;", D_REMOTE, "."),
+    ("D: a read-only row counts as a change", MODEL, "schema.filter((def) => !def.readOnly).map((def) => def.key)", "schema.map((def) => def.key)", D_NODE, UI),
+    ("D: anything truthy makes a row read-only", MODEL, "if (raw.readOnly === true) def.readOnly = true;", "if (raw.readOnly) def.readOnly = true;", D_NODE, UI),
+    ("D: half an answer is shown as server facts", MODEL, "  if (!publicUrl || !project || !projectUrl) return null;\n", "", D_NODE, UI),
+    ("D: anything truthy means replication can run", MODEL, "replication: raw.replication === true,", "replication: Boolean(raw.replication),", D_NODE, UI),
+    ("D: an unknown stored theme is light", THEME_MODEL, "return THEMES.find((def) => def.id === value)?.id ?? DEFAULT_THEME;", "return THEMES.find((def) => def.id === value)?.id ?? 'light';", D_NODE, UI),
+    ("D: the chosen theme is not remembered", THEME_MODEL, "        env.storage().setItem(THEME_KEY, next);", "        void next;", D_NODE, UI),
+    ("D: the same theme again wakes every listener", THEME_MODEL, "if (!next || next === current) return;", "if (!next) return;", D_NODE, UI),
+    ("D: dim text is too pale on the light theme", THEME_MODEL, "'text-dim': '#566156'", "'text-dim': '#8a958c'", D_NODE, UI),
+    ("D: the stylesheet drifts from the checked colors", DESIGN_CSS, "  --text-dim: #566156;", "  --text-dim: #8a958c;", D_NODE, UI),
+    ("D: white text on a pale light accent", THEME_MODEL, "lime: { accent: '#3a6b00', dim: '#47800a', ink: '#ffffff' }", "lime: { accent: '#8fc94f', dim: '#47800a', ink: '#ffffff' }", D_NODE, UI),
+    ("D: an IDE entry carries a credential header", CONNECT_MODEL, "return { mcpServers: { [name]: { url } } };", "return { mcpServers: { [name]: { url, headers: { Authorization: 'Bearer KEY' } } } };", D_NODE, UI),
+    ("D: the VS Code entry uses the Cursor shape", CONNECT_MODEL, "return { servers: { [name]: { type: 'http', url } } };", "return { mcpServers: { [name]: { url } } };", D_NODE, UI),
+    ("D: any text from the server is shown as the address", CONNECT_MODEL, " && /^https?:\\/\\//i.test(reported)", "", D_NODE, UI),
 ]
 
 RAN_AND_FAILED = re.compile(r"test result: FAILED|^ℹ fail [1-9]", re.M)
@@ -130,6 +160,12 @@ def run(command, cwd):
 
 
 def main():
+    only = sys.argv[1] if len(sys.argv) > 1 else ""
+    global MUTANTS
+    MUTANTS = [m for m in MUTANTS if only in m[0]]
+    if not MUTANTS:
+        print(f"FAIL no mutant name contains {only!r}")
+        return 1
     for command, cwd in {(tuple(m[4]), m[5]) for m in MUTANTS}:
         code, out = run(list(command), cwd)
         if code != 0 or not RAN_AND_PASSED.search(out):

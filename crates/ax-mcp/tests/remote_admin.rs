@@ -1900,7 +1900,7 @@ async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
         json!("main"),
         "{body}"
     );
-    assert_eq!(got["schema"].as_array().map(Vec::len), Some(12), "{body}");
+    assert_eq!(got["schema"].as_array().map(Vec::len), Some(14), "{body}");
 
     let (status, body) = call(
         &app,
@@ -2964,4 +2964,60 @@ async fn replication_is_offered_only_where_it_can_run_and_only_to_the_right_cred
         assert_eq!(details["actor"], json!(format!("client:{nodes_client}")));
     }
     assert!(!format!("{rows:?}").contains("a-primary-credential"));
+}
+
+// Slice D, D4: the server reports its own address and sign-in, and no secret.
+#[tokio::test]
+async fn settings_report_what_the_server_says_about_itself_and_no_secret() {
+    let (dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    for arguments in [
+        json!({}),
+        json!({"action":"set","values":{"ui.verbose_mcp":false}}),
+    ] {
+        let (status, body) =
+            call(&app, "alpha", ADMIN_KEY, &session, "ax_settings", arguments).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let remote = &body["result"]["structuredContent"]["status"]["remote"];
+        assert_eq!(remote["public_url"], json!(common::AUDIENCE), "{body}");
+        assert_eq!(remote["project"], json!("alpha"));
+        assert_eq!(
+            remote["project_url"],
+            json!(format!("{}/projects/alpha/mcp", common::AUDIENCE))
+        );
+        let issuer = reqwest::Url::parse(common::ISSUER).unwrap();
+        assert_eq!(
+            remote["sign_in"],
+            json!({"built_in": false, "provider": issuer.host_str().unwrap()})
+        );
+        // This server was not given a replication host.
+        assert_eq!(remote["replication"], json!(false));
+        assert_eq!(remote.as_object().unwrap().len(), 5, "{remote}");
+        // The embeddings status of the settings tool is still there.
+        assert!(body["result"]["structuredContent"]["status"]["embeddings"].is_object());
+        let whole = body.to_string();
+        for secret in [ADMIN_KEY, WRITE_KEY, CONTEXT_KEY, BETA_KEY] {
+            assert!(!whole.contains(secret));
+            assert!(!whole.contains(&key("x", secret, "alpha", false, false).sha256));
+        }
+        assert!(!whole.contains(dir.path().to_str().unwrap()), "{whole}");
+        assert!(!whole.contains("jwks"), "{whole}");
+        assert!(
+            !whole.contains("beta"),
+            "another project is not named: {whole}"
+        );
+    }
+
+    #[cfg(feature = "replication")]
+    {
+        use ax_mcp::remote::replication::Host;
+        let (_dir, app) = fixture_with(|state| state.with_replication(Host::new())).await;
+        let session = open(&app, "alpha", ADMIN_KEY).await;
+        let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_settings", json!({})).await;
+        assert_eq!(
+            body["result"]["structuredContent"]["status"]["remote"]["replication"],
+            json!(true),
+            "{body}"
+        );
+    }
 }

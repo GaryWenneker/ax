@@ -18,6 +18,20 @@
   --env-c9: #d7c79a; /* sand */
   --env-c-none: #5d6a60;
 }
+/* The same slots on a light ground: darker, still 3:1 or more on --bg-panel. */
+:root[data-theme='light'] .env-page {
+  --env-c0: #457a0c;
+  --env-c1: #0b7fa8;
+  --env-c2: #8a6800;
+  --env-c3: #3f5fd0;
+  --env-c4: #0c7d63;
+  --env-c5: #b65014;
+  --env-c6: #7a4fd0;
+  --env-c7: #c23a80;
+  --env-c8: #c23a3a;
+  --env-c9: #7d6b3a;
+  --env-c-none: #6d786f;
+}
 .env-c0 { --env-c: var(--env-c0); }
 .env-c1 { --env-c: var(--env-c1); }
 .env-c2 { --env-c: var(--env-c2); }

@@ -181,3 +181,62 @@ test('a server error keeps its meaning when the transport puts words in front of
   assert.equal(errorDetail('remote.provider must be text', 'remote.provider'), 'Must be text');
   assert.equal(errorDetail('something else', 'remote.provider'), 'something else');
 });
+
+// Slice D
+const WITH_D = {
+  ...ANSWER,
+  settings: { ...ANSWER.settings, 'ship.web_port': 7070, 'ship.git_roots': 'api\nweb' },
+  schema: [
+    ...ANSWER.schema,
+    { key: 'ship.web_port', group: 'command-center', label: 'Dashboard port', description: 'Local port.', type: 'integer', default: 7070, min: 1, max: 65535 },
+    { key: 'ship.git_roots', group: 'command-center', label: 'Git repositories', description: 'Found folders.', type: 'text', default: '', readOnly: true },
+  ],
+  status: { ...ANSWER.status, remote: { public_url: 'https://ax.example.com', project: 'alpha', project_url: 'https://ax.example.com/projects/alpha/mcp', sign_in: { built_in: false, provider: 'login.example.com' }, replication: true } },
+};
+
+test('D2: the Command Center rows are read, in their own section before Other', () => {
+  const parsed = parseSettings(WITH_D);
+  assert.ok(parsed);
+  assert.equal(parsed.schema.length, 6);
+  assert.equal(parsed.settings['ship.git_roots'], 'api\nweb');
+  const roots = parsed.schema.find((d) => d.key === 'ship.git_roots');
+  assert.equal(roots?.type, 'text');
+  assert.equal(roots?.readOnly, true);
+  assert.equal(parsed.schema.find((d) => d.key === 'ship.web_port')?.readOnly, undefined);
+  assert.deepEqual(sectionsOf(parsed.schema).map((s) => s.section.id), ['agent', 'provider', 'command-center']);
+  // Truthy is not true.
+  const loose = parseSettings({ ...WITH_D, schema: WITH_D.schema.map((d) => (d.key === 'ship.web_port' ? { ...d, readOnly: 'yes' } : d)) });
+  assert.equal(loose?.schema.find((d) => d.key === 'ship.web_port')?.readOnly, undefined);
+});
+
+test('D2: a read-only row is never changed, sent or checked', () => {
+  const parsed = parseSettings(WITH_D);
+  assert.ok(parsed);
+  const draft = { ...parsed.settings, 'ship.git_roots': 'other', 'ship.web_port': 8080 };
+  assert.deepEqual(changedKeys(parsed.schema, parsed.settings, draft), ['ship.web_port']);
+  assert.deepEqual(payload(parsed.schema, parsed.settings, draft), { 'ship.web_port': 8080 });
+  assert.deepEqual(problems(parsed.schema, parsed.settings, draft), {});
+});
+
+test('D2: the dashboard port is checked against its bounds', () => {
+  const parsed = parseSettings(WITH_D);
+  const port = parsed?.schema.find((d) => d.key === 'ship.web_port');
+  assert.ok(port);
+  for (const good of [1, 7070, 65535]) assert.equal(check(port, good), null);
+  for (const bad of [0, 65536, -1]) assert.equal(check(port, bad), 'Enter a number from 1 to 65535.');
+  assert.equal(check(port, 70.5), 'Enter a whole number.');
+  assert.equal(check(port, null), 'Enter a number.');
+});
+
+test('D4: what the server says about itself is read, and nothing else is', () => {
+  assert.deepEqual(parseSettings(WITH_D)?.remote, { publicUrl: 'https://ax.example.com', project: 'alpha', projectUrl: 'https://ax.example.com/projects/alpha/mcp', signIn: 'login.example.com', replication: true });
+  assert.equal(parseSettings(ANSWER)?.remote, null, 'a local or older server reports none');
+  const builtIn = parseSettings({ ...WITH_D, status: { remote: { ...WITH_D.status.remote, sign_in: { built_in: true }, replication: 'yes', api_keys: ['secret'] } } });
+  assert.deepEqual(builtIn?.remote, { publicUrl: 'https://ax.example.com', project: 'alpha', projectUrl: 'https://ax.example.com/projects/alpha/mcp', signIn: 'Built-in sign-in of this server', replication: false });
+  for (const odd of [7, 'text', [], { public_url: 7 }, {}]) {
+    assert.equal(parseSettings({ ...WITH_D, status: { remote: odd } })?.remote, null);
+  }
+  const noProvider = parseSettings({ ...WITH_D, status: { remote: { ...WITH_D.status.remote, sign_in: { built_in: false, provider: null } } } });
+  assert.equal(noProvider?.remote?.signIn, 'An external sign-in provider');
+});
+
