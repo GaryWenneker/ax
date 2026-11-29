@@ -31,6 +31,18 @@ const WRITE_KEY: &str = "write-only-key";
 const ADMIN_KEY: &str = "alpha-admin-key";
 const BETA_KEY: &str = "beta-context-key";
 
+/// The grant a test key stands for, for assertion messages: the key itself is a
+/// secret and stays out of test output.
+fn grant(secret: &str) -> &'static str {
+    match secret {
+        CONTEXT_KEY => "context key",
+        WRITE_KEY => "write key",
+        ADMIN_KEY => "admin key",
+        BETA_KEY => "beta key",
+        _ => "another key",
+    }
+}
+
 const ADMIN_TOOLS: &[&str] = &[
     "ax_sync",
     "ax_index",
@@ -249,7 +261,12 @@ async fn e1_non_admin_credentials_see_the_recorded_list_and_cannot_call_admin_to
         let session = open(&app, "alpha", secret).await;
         for tool in ADMIN_TOOLS {
             let (status, body) = call(&app, "alpha", secret, &session, tool, json!({})).await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{tool} with {secret}");
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{tool} with the {}",
+                grant(secret)
+            );
             assert_eq!(body["error"], "Tool is unavailable remotely", "{tool}");
         }
     }
@@ -937,7 +954,7 @@ async fn policy_reload_history_and_project_restore_are_the_policy_actions_availa
                 json!({"action": action, "id": "rules/utf8-no-bom.mdc"}),
             )
             .await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{secret} {action}");
+            assert_eq!(status, StatusCode::FORBIDDEN, "{} {action}", grant(secret));
         }
     }
 
@@ -1445,7 +1462,7 @@ async fn f4_policy_manage_refuses_non_admins_other_scopes_roots_paths_and_bad_id
                 arguments,
             )
             .await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{secret}");
+            assert_eq!(status, StatusCode::FORBIDDEN, "{}", grant(secret));
             assert_eq!(body["error"], "Tool is unavailable remotely");
         }
     }
@@ -5319,25 +5336,46 @@ async fn orchestration_previews_validates_and_installs_templates() {
     assert_eq!(installed["isError"], json!(false), "{installed}");
     assert_eq!(installed["structuredContent"]["enabled"], json!(false));
     let templates = ask(json!({"action":"templates"})).await;
-    assert_eq!(templates["structuredContent"]["templates"].as_array().map(Vec::len), Some(15));
+    assert_eq!(
+        templates["structuredContent"]["templates"]
+            .as_array()
+            .map(Vec::len),
+        Some(15)
+    );
     let preview = ask(json!({"action":"schedulePreview","body":{
         "id":"nightly","agent":"code-reviewer","trigger":{"kind":"cron","expression":"30 2 * * *"}}}))
     .await;
-    assert_eq!(preview["structuredContent"]["times"].as_array().map(Vec::len), Some(60), "{preview}");
+    assert_eq!(
+        preview["structuredContent"]["times"]
+            .as_array()
+            .map(Vec::len),
+        Some(60),
+        "{preview}"
+    );
     let bad = ask(json!({"action":"schedulePreview","body":{
         "id":"nightly","agent":"code-reviewer","trigger":{"kind":"cron","expression":"61 * * * *"}}}))
     .await;
     assert_eq!(bad["isError"], json!(true), "{bad}");
-    let cycle = ask(json!({"action":"workflowValidate","body":{"id":"f","nodes":[
-        {"id":"a","kind":"approval","needs":["b"]},{"id":"b","kind":"approval","needs":["a"]}]}}))
+    let cycle = ask(
+        json!({"action":"workflowValidate","body":{"id":"f","nodes":[
+        {"id":"a","kind":"approval","needs":["b"]},{"id":"b","kind":"approval","needs":["a"]}]}}),
+    )
     .await;
     assert_eq!(cycle["isError"], json!(true), "{cycle}");
     let valid = ask(json!({"action":"workflowValidate","body":{"id":"f","nodes":[
         {"id":"a","kind":"agent","agent":"code-reviewer"},{"id":"b","kind":"approval","needs":["a"]}]}}))
     .await;
-    assert_eq!(valid["structuredContent"]["order"], json!(["a", "b"]), "{valid}");
+    assert_eq!(
+        valid["structuredContent"]["order"],
+        json!(["a", "b"]),
+        "{valid}"
+    );
     let limits = ask(json!({"action":"limitsSet","body":{"maxRunsPerDay":5}})).await;
-    assert_eq!(limits["structuredContent"]["maxRunsPerDay"], json!(5), "{limits}");
+    assert_eq!(
+        limits["structuredContent"]["maxRunsPerDay"],
+        json!(5),
+        "{limits}"
+    );
 }
 
 /// alpha and beta behind a server that runs the built-in sign-in.
@@ -5426,7 +5464,7 @@ async fn sign_ins_are_decided_by_the_admin_grant_where_the_built_in_sign_in_runs
         for arguments in [json!({}), json!({"action":"approve","id":"req-alpha"})] {
             let (status, body) =
                 call(&app, project, secret, &session, "ax_sign_ins", arguments).await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{secret}: {body}");
+            assert_eq!(status, StatusCode::FORBIDDEN, "{}: {body}", grant(secret));
             assert_eq!(body["error"], "Tool is unavailable remotely");
         }
     }
@@ -5582,25 +5620,46 @@ async fn agents_need_the_admin_grant_to_change_and_not_to_read() {
     // Without the admin grant: ax_agents is listed, ax_policy_manage is not, and a call is refused.
     for secret in [CONTEXT_KEY, WRITE_KEY] {
         let names = tool_names(&app, "alpha", secret).await;
-        assert!(names.contains(&"ax_agents".to_owned()), "{secret}");
-        assert!(!names.contains(&"ax_policy_manage".to_owned()), "{secret}");
+        assert!(names.contains(&"ax_agents".to_owned()), "{}", grant(secret));
+        assert!(
+            !names.contains(&"ax_policy_manage".to_owned()),
+            "{}",
+            grant(secret)
+        );
         let session = open(&app, "alpha", secret).await;
-        let (_, refused) = call(&app, "alpha", secret, &session, "ax_policy_manage", save.clone()).await;
+        let (_, refused) = call(
+            &app,
+            "alpha",
+            secret,
+            &session,
+            "ax_policy_manage",
+            save.clone(),
+        )
+        .await;
         assert!(is_error(&refused), "{refused}");
         let (status, listed) = call(&app, "alpha", secret, &session, "ax_agents", json!({})).await;
         assert_eq!(status, StatusCode::OK);
         assert!(!is_error(&listed), "{listed}");
         assert_eq!(structured(&listed)["agents"], json!([]));
     }
-    assert!(!dir.path().join("alpha/.agents/agents/spec-validator.md").exists());
+    assert!(!dir
+        .path()
+        .join("alpha/.agents/agents/spec-validator.md")
+        .exists());
 
     // With it: the save works and every credential reads the result.
     let admin = open(&app, "alpha", ADMIN_KEY).await;
     let (_, saved) = manage(&app, &admin, save).await;
     assert!(!is_error(&saved), "{saved}");
     assert_eq!(structured(&saved)["kind"], "agent");
-    assert!(text(&saved).contains("agent spec-validator created"), "{saved}");
-    assert!(dir.path().join("alpha/.agents/agents/spec-validator.md").is_file());
+    assert!(
+        text(&saved).contains("agent spec-validator created"),
+        "{saved}"
+    );
+    assert!(dir
+        .path()
+        .join("alpha/.agents/agents/spec-validator.md")
+        .is_file());
 
     let reader = open(&app, "alpha", CONTEXT_KEY).await;
     let (_, listed) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_agents", json!({})).await;
@@ -5630,9 +5689,22 @@ async fn agents_need_the_admin_grant_to_change_and_not_to_read() {
         json!({"action":"delete","kind":"agent","id":"spec-validator"}),
         json!({"action":"import","kind":"agent","id":"spec-validator"}),
     ] {
-        let (_, refused) = call(&app, "alpha", WRITE_KEY, &reader, "ax_policy_manage", arguments.clone()).await;
+        let (_, refused) = call(
+            &app,
+            "alpha",
+            WRITE_KEY,
+            &reader,
+            "ax_policy_manage",
+            arguments.clone(),
+        )
+        .await;
         assert!(is_error(&refused), "{arguments}");
     }
-    let (_, deleted) = manage(&app, &admin, json!({"action":"delete","kind":"agent","id":"spec-validator"})).await;
+    let (_, deleted) = manage(
+        &app,
+        &admin,
+        json!({"action":"delete","kind":"agent","id":"spec-validator"}),
+    )
+    .await;
     assert!(!is_error(&deleted), "{deleted}");
 }
