@@ -42,6 +42,9 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_api_keys",
     "ax_knowledge_export",
     "ax_neural_status",
+    // Present in a build with the `intelligence` feature only.
+    #[cfg(feature = "intelligence")]
+    "ax_intelligence",
     "ax_plugins",
 ];
 

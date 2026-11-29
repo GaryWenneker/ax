@@ -11,7 +11,7 @@ Status: **revision 1, 2026-11-29; in force with the spec approval of 2026-11-29.
 
 - [x] `dispatch.rs` action table (`dispatch.rs` and `actions.rs`)
 - [x] `ax intelligence` command group (`crates/ax-cli/src/commands/intelligence.rs`)
-- [x] `ax_intelligence` tool, tool classes (admin, R9), server fact `remote.intelligence`
+- [x] `ax_intelligence` tool, tool classes (admin, R9). No server fact: an existing test fixes the exact status JSON, and the admin hides the section when the tool is not listed
 - [ ] REST routes and OpenAPI file (D3)
 - [x] Help text; guide page, CLI and MCP reference, sidebar, README row
 

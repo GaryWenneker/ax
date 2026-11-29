@@ -593,7 +593,6 @@ fn add_remote_status(value: &mut Value, state: &RemoteState, project: &str) {
             "project_url": format!("{}/projects/{project}/mcp", config.public_url),
             "sign_in": sign_in,
             "replication": replication,
-            "intelligence": cfg!(feature = "intelligence"),
         }),
     );
 }

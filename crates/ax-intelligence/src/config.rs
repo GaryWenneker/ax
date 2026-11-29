@@ -966,6 +966,28 @@ pub fn status(loaded: &Loaded) -> Value {
             (name.clone(), row)
         })
         .collect();
+    let models: Vec<Value> = config
+        .models
+        .iter()
+        .flat_map(|(provider, models)| {
+            models.iter().map(move |(model, settings)| {
+                serde_json::json!({
+                    "provider": provider,
+                    "model": model,
+                    "qualityRank": settings.quality_rank,
+                    "inputPrice": settings.input_price,
+                    "outputPrice": settings.output_price,
+                    "priceCurrency": settings.price_currency,
+                    "contextWindow": settings.context_window,
+                    "maxOutputTokens": settings.max_output_tokens,
+                    "jsonSchema": settings.json_schema,
+                    "structuredOutput": settings.structured_output,
+                    "reasoning": settings.reasoning,
+                    "embeddings": settings.embeddings,
+                })
+            })
+        })
+        .collect();
     serde_json::json!({
         "schemaVersion": CONFIG_SCHEMA_VERSION,
         "enabled": config.enabled,
@@ -981,5 +1003,24 @@ pub fn status(loaded: &Loaded) -> Value {
         },
         "providers": providers,
         "capabilities": capabilities,
+        "security": {
+            "externalProcessing": config.security.external_processing,
+            "allowInternal": config.security.allow_internal,
+            "allowLoopback": config.security.allow_loopback,
+            "secretDetection": config.security.secret_detection,
+            "redaction": config.security.redaction,
+            "auditEnabled": config.security.audit_enabled,
+            "crossProjectAccess": config.security.cross_project_access,
+            "allowConfidential": config.security.allow_confidential,
+            "providerAllowlist": config.security.provider_allowlist,
+            "modelAllowlist": config.security.model_allowlist,
+            "exclude": config.security.exclude,
+        },
+        "limits": {
+            "maxRequestBytes": config.limits.max_request_bytes,
+            "maxResponseBytes": config.limits.max_response_bytes,
+            "maxConcurrency": config.limits.max_concurrency,
+        },
+        "models": models,
     })
 }
