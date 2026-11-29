@@ -187,6 +187,8 @@ pub struct RemoteState {
     shutdown: Option<tokio::sync::watch::Sender<bool>>,
     /// The projects a knowledge export is running for.
     exports: super::knowledge_export::Running,
+    /// The projects whose vault folders are being changed.
+    vault_changes: super::knowledge_export::Running,
     /// Set when this process can run the replication service; `ax_replication`
     /// exists only then.
     #[cfg(feature = "replication")]
@@ -213,6 +215,7 @@ impl RemoteState {
             control: None,
             shutdown: None,
             exports: super::knowledge_export::Running::default(),
+            vault_changes: super::knowledge_export::Running::default(),
             #[cfg(feature = "replication")]
             replication: None,
             client_db: Arc::new(tokio::sync::OnceCell::new()),
@@ -709,6 +712,106 @@ fn knowledge_export_allowed(
     client.is_none() && admin
 }
 
+/// Who may use `ax_vault_folders`: a credential with the project admin grant.
+/// By the owner's decision that credential may add any folder the server
+/// process can read; a client token never holds the grant.
+fn vault_folders_allowed(
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> bool {
+    client.is_none() && admin
+}
+
+/// One audit row for `ax_vault_folders`. Best effort.
+async fn vault_audit(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    event: &str,
+    folder: &str,
+    mut details: Value,
+) {
+    let Ok(path) = ax_global_db::global_db_path() else {
+        return;
+    };
+    let Ok(pool) = ax_global_db::open_and_init(&path).await else {
+        return;
+    };
+    details["actor"] = json!(principal.id);
+    details["via"] = json!("remote-mcp");
+    let _ = ax_global_db::access::audit(
+        &pool,
+        client.map(|c| c.member_id.as_str()),
+        client.map(|c| c.client_id.as_str()),
+        event,
+        "vault_folder",
+        folder,
+        &details,
+    )
+    .await;
+}
+
+/// Runs `ax_vault_folders`. A change runs to its end also when this request
+/// is cancelled: the list and the memories never disagree because nobody waited.
+async fn vault_folders_call(
+    state: &RemoteState,
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let running = state.vault_changes.clone();
+    let root = project.root.clone();
+    let project_id = project.id.clone();
+    let work = async move {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.join(".ax/ax.db"))
+                    .busy_timeout(Duration::from_secs(15)),
+            )
+            .await;
+        let mut audit = Vec::new();
+        let result = match pool {
+            Ok(pool) => {
+                let result = super::vault_folders::tool(
+                    &running,
+                    &project_id,
+                    &root,
+                    &pool,
+                    &args,
+                    &mut audit,
+                )
+                .await;
+                pool.close().await;
+                result
+            }
+            Err(_) => Err("Cannot open the project database".to_string()),
+        };
+        (result, audit)
+    };
+    let Ok((result, audit)) = tokio::spawn(work).await else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Vault folders unavailable");
+    };
+    for row in audit {
+        let mut details = row.details;
+        details["project"] = json!(project.id);
+        vault_audit(principal, None, row.event, &row.folder, details).await;
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
 /// Who may use `ax_plugins`: a credential with the project admin grant.
 fn plugins_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {
     client.is_none() && admin
@@ -1028,6 +1131,8 @@ fn client_tool_permitted(
         "ax_knowledge_export" => return true,
         // Decided by `plugins_allowed`.
         "ax_plugins" => return true,
+        // Decided by `vault_folders_allowed`.
+        "ax_vault_folders" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -1191,6 +1296,35 @@ async fn post(
                 args,
             )
             .await;
+        }
+        if name == "ax_vault_folders" {
+            if !vault_folders_allowed(client.as_ref(), admin) {
+                let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+                // Only a known action name is recorded, never the caller's own text.
+                let action = ["list", "add", "sync", "set_index", "remove"]
+                    .into_iter()
+                    .find(|known| *known == action)
+                    .unwrap_or("other");
+                vault_audit(
+                    &principal,
+                    client.as_ref(),
+                    "vault.denied",
+                    &project.id,
+                    json!({ "action": action, "project": project.id }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return vault_folders_call(&state, request.id, &principal, &project, args).await;
         }
         if name == "ax_plugins" {
             if !plugins_allowed(client.as_ref(), admin) {
@@ -1773,6 +1907,9 @@ fn rewrite_tool_list(
         if plugins_allowed(client, admin) {
             tools.push(super::plugins::definition());
         }
+        if vault_folders_allowed(client, admin) {
+            tools.push(super::vault_folders::definition());
+        }
         for tool in tools {
             let name = tool["name"].as_str().unwrap_or("").to_owned();
             let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
@@ -1783,6 +1920,7 @@ fn rewrite_tool_list(
                         | "ax_replication"
                         | "ax_knowledge_export"
                         | "ax_plugins"
+                        | "ax_vault_folders"
                 );
             let requires_write = WRITE_TOOLS.contains(&name.as_str())
                 || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
@@ -1810,6 +1948,7 @@ fn rewrite_tool_list(
                         | "ax_api_keys"
                         | "ax_replication"
                         | "ax_knowledge_export"
+                        | "ax_vault_folders"
                 );
             // ax_remember action=purge deletes a memory permanently.
             let destructive = name == "ax_remember";

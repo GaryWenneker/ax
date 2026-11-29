@@ -20,7 +20,7 @@ const MAX_LINKS: usize = 200;
 pub struct Running(Arc<Mutex<HashSet<String>>>);
 
 /// Held while an export runs; dropping it lets the next one start.
-struct Slot {
+pub(crate) struct Slot {
     running: Running,
     project: String,
 }
@@ -36,7 +36,7 @@ impl Drop for Slot {
 }
 
 impl Running {
-    fn take(&self, project: &str) -> Option<Slot> {
+    pub(crate) fn take(&self, project: &str) -> Option<Slot> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

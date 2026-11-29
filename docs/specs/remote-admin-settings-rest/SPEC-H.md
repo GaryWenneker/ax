@@ -11,7 +11,7 @@ The Command Center section **Vault connection** has two cards.
 | Card | What it really does | Code |
 |---|---|---|
 | Vault mount | Mounts rules, skills and memories as a WebDAV drive **on that computer** (for Obsidian or an editor), served by the `ax web` process | `crates/ax-web/src/dav/` |
-| Vault folders | A list of extra folders of that machine, each with a name, an **absolute path** and an "index" switch. A folder with index on is imported: its files become memories of the project. Actions: replace the list, sync one folder, remove one | `crates/ax-web/src/vault_folders.rs`, list kept in `.ax/vault-folders.json`, import by `ax_memory::sync_folder` |
+| Vault folders | A list of extra folders of that machine, each with a name, an **absolute path** and an "index" switch. A folder with index on is imported: its text files become memories of the project, in the archive (found by a recall with `depth: "archive"`, never injected). Actions: replace the list, sync one folder, remove one | `crates/ax-web/src/vault_folders.rs`, list kept in `.ax/vault-folders.json`, import by `ax_memory::sync_folder` |
 
 - Only the local browser on that machine may use these addresses ("only the local browser on this machine can manage vault folders").
 - The time and result of the last sync are kept in the memory of the `ax web` process, not on disk.
