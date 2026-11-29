@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { clickableRowProps } from '../lib/clickableRow';
 
 import { useLive, useNewKeys } from '../lib/useLive';
@@ -32,7 +32,7 @@ import {
   chartX,
   chartY,
   formatContextLength,
-  mergeCatalog,
+  builtinHistoryPoint,
   pickDefaultModelId,
   providerLabel,
   providerSlug,
@@ -48,7 +48,7 @@ function fmtUsd(n: number): string {
 }
 
 function RateChart({ points }: { points: PricingHistoryPoint[] }) {
-  const series = points.filter((p) => p.source === 'openrouter' || p.source === 'builtin');
+  const series = points.filter((p) => p.source === 'openrouter' || p.source === 'builtin' || p.source === 'user');
   if (series.length < 1) {
     return (
       <p className="page-hint">
@@ -138,6 +138,8 @@ export default function PricesPage() {
   usePageContext('Prices', 'model rates');
   const [status, setStatus] = useState<PricingStatus | null>(null);
   const [models, setModels] = useState<PricingCatalogRow[]>([]);
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
   const [selected, setSelected] = useState<string | null>(null);
   const [history, setHistory] = useState<PricingHistoryPoint[]>([]);
   const [filter, setFilter] = useState('');
@@ -152,7 +154,7 @@ export default function PricesPage() {
     setErr(null);
     try {
       const catalog = await fetchPricingCatalog('openrouter');
-      const models = mergeCatalog(catalog.models ?? []);
+      const models = catalog.models ?? [];
       setStatus(catalog.status);
       setModels(models);
       setSelected((prev) => {
@@ -161,9 +163,6 @@ export default function PricesPage() {
       });
     } catch (e) {
       setErr(String(e));
-      const models = mergeCatalog([]);
-      setModels(models);
-      setSelected((prev) => prev ?? pickDefaultModelId(models));
     } finally {
       setBusy(false);
     }
@@ -189,19 +188,9 @@ export default function PricesPage() {
           source: selected.startsWith('cursor/') ? undefined : 'openrouter',
           days: 60,
         });
-        if (selected.startsWith('cursor/') && rows.length === 0) {
-          const curated = mergeCatalog([]).find((m) => m.model_id === selected);
-          if (curated) {
-            rows = [
-              {
-                date: new Date().toISOString().slice(0, 10),
-                source: 'builtin',
-                input_per_mtok: curated.input_per_mtok,
-                output_per_mtok: curated.output_per_mtok,
-                blended_3_to_1: null,
-              },
-            ];
-          }
+        if (rows.length === 0) {
+          const point = builtinHistoryPoint(modelsRef.current, selected, new Date().toISOString().slice(0, 10));
+          if (point) rows = [point];
         }
         if (!cancelled) setHistory(rows);
       } catch {

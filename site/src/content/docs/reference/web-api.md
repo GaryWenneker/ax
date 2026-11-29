@@ -163,7 +163,7 @@ The `/api/ship/sonar/*` endpoints (discover, install, start, stop, bootstrap, se
 | POST | `/api/usage/savings/import` | Import IDE session logs |
 | GET | `/api/usage/savings/call/{id}` | One recorded tool call |
 | POST | `/api/usage/tokenize` | Token count for a text (body up to 512 KiB; text beyond the tokenizer's input cap is answered as truncated) |
-| GET | `/api/usage/pricing` | Model price catalog |
+| GET | `/api/usage/pricing` | Model price catalog. For the OpenRouter catalog (the default `source`) it also lists the Cursor Composer models OpenRouter lacks, priced from the Savings price table (`source` is `builtin`, or `user` with a `pricing.toml` override; `date` is empty) |
 | GET | `/api/usage/pricing/status` | Last price sync |
 | GET | `/api/usage/pricing/history` | Price over time |
 | GET | `/api/usage/pricing/agents` | Coding-agent rows from the last `days` calendar days (default 30, 1-365). ax does not fetch this source yet, so the list is empty unless rows were stored by an earlier version |
