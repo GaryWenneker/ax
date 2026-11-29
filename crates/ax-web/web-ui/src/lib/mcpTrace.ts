@@ -74,6 +74,62 @@ export function traceKindBadge(kind: TraceKind): string {
   return TRACE_KIND_BADGES[kind];
 }
 
+/** The label for each kind, as the filter chips and the inspector show it. */
+const TRACE_KIND_LABELS: Record<TraceKind, string> = {
+  inbound: 'Inbound',
+  outbound: 'Outbound',
+  preview: 'Preview',
+  error: 'Error',
+  internal: 'Internal',
+  enrich: 'Enrich',
+  plugin: 'Plugin',
+  lsp: 'LSP',
+  ship: 'Ship',
+  share: 'Share',
+  workspace: 'Workspace',
+  embed: 'Embed',
+  action: 'Action',
+  memory: 'Memory',
+  policy: 'Policy',
+  cli: 'CLI',
+  hook: 'Hook',
+  agent: 'Agent',
+  other: 'Other',
+};
+
+export function traceKindLabel(kind: TraceKind): string {
+  return TRACE_KIND_LABELS[kind];
+}
+
+export interface TraceFilterOptions {
+  kindCounts: Record<TraceKind, number>;
+  dateOptions: string[];
+  toolOptions: string[];
+  textPayloadCount: number;
+}
+
+/** What the Logging filter sheet offers for the loaded entries: counts per kind, days (newest first), tools. */
+export function traceFilterOptions(entries: TraceEntry[]): TraceFilterOptions {
+  const kindCounts = Object.fromEntries(
+    (Object.keys(TRACE_KIND_LABELS) as TraceKind[]).map((kind) => [kind, 0]),
+  ) as Record<TraceKind, number>;
+  const days = new Set<string>();
+  const tools = new Set<string>();
+  let textPayloadCount = 0;
+  for (const e of entries) {
+    kindCounts[e.kind] += 1;
+    if (e.day) days.add(e.day);
+    if (e.tool) tools.add(e.tool);
+    if (entryHasTextPayload(e)) textPayloadCount += 1;
+  }
+  return {
+    kindCounts,
+    dateOptions: [...days].sort((a, b) => b.localeCompare(a)),
+    toolOptions: [...tools].sort((a, b) => a.localeCompare(b)),
+    textPayloadCount,
+  };
+}
+
 /** Human-readable text option keys (and leaf path segments) to promote in Logging. */
 export const TEXT_PAYLOAD_KEYS = ['prompt', 'query', 'text', 'message', 'q'] as const;
 export type TextPayloadKey = (typeof TEXT_PAYLOAD_KEYS)[number];

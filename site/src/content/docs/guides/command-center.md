@@ -279,7 +279,7 @@ The Agent terminal and Quality Gates pages have been removed. Old `/agent` and `
 | **Files** | Indexed file tree — folders expand lazily; root-level files (`README.md`, `Cargo.toml`, …) show as files, not folders |
 | **Memory** | Browse, search, compose memories (modal composer); capture from git |
 | **Savings** | Token and dollar savings from graph queries; activity heatmap, trends, tool audit |
-| **Prices** | OpenRouter rates grouped by provider (jump legend), plus curated Cursor Composer rates OpenRouter does not list; chart legend uses distinct input/output colors |
+| **Prices** | OpenRouter rates grouped by provider (jump legend), plus the Cursor Composer rates OpenRouter does not list. The server adds those rows from the same price table Savings uses, so a `~/.ax/pricing.toml` override shows here too (source `user`; otherwise `builtin`). Chart legend uses distinct input/output colors |
 | **Unresolved** | Unresolved graph references with kind filters and a scrolling list |
 | **Logging** | Live verbose log for the active project in the app chrome, newest first by default. Event keeps the headline and direction details together (**Inbound** / **Outbound** / **Internal**); Time and Context show timestamps, kinds and tools. MCP and CLI both write here — CLI uses the same `inbound tool=` / `outbound tool=` bodies with an `[ax]` brand (from 8.4.4). Resize individual columns, sort headings and filter loaded rows. Incoming events honor those settings and keyboard navigation follows the visible order. Kind/tool/date/text filters and Scroll to new remain available. Narrow screens show cards with a Columns menu. Open an event for its full payload and call steps; Full expands the view. On connect it loads the last 4 MiB of today's log (whole lines only) and then follows new lines; earlier days load as you scroll. |
 | **Policy** | View-first rule/skill editors with **Scope** (company → private); master-detail blade (slide-in on open, content reveal when switching rows); resizable list / metadata / source / preview columns (drag grips; double-click resets); Rules/Skills list **label autocomplete** (tag chips, multi-label AND filter, click table tags to toggle); **Rules and Skills grouped** by a shared catalog (collapsible folders with **Collapse all** / **Expand all**; **Groups** multiselect filter; empty groups hidden on the list but still assignable in the editor); Markdown **source** overlay and textarea share font-size / line-height so caret and selection match visible glyphs; tags required on save; layer filters; **Database** column plus teal (this project `ax.db`) vs gold (`~/.ax/global.db`) row bars and badges; right-click **context menu** (move between project and global.db); **History** (hash-on-change revisions, Restore); **Package** / **Restore package** (compose stays large; restore starts compact with drag-and-drop zip, then a near-full-width preview: select all, skill descriptions, one-line compare (red Local newer, orange Package newer, green Identical) plus Reject/Accept or **per-change** hunks labeled **Old** / **New** above the code, blake3 content hashes; re-index skips Cursor-native files in `.agents`); **Sync** (pack export/import + `policySync` hooks); **Review** queue for staged imports |
@@ -479,6 +479,20 @@ See also [Share Command Center](/guides/share/) for LAN/PWA collaboration.
 
 Draft PRs call the AzDO REST API; the local git remote can be GitHub or AzDO — the remote provider only affects where PRs are created.
 
+
+## Run the browser tests
+
+The Command Center has Playwright tests in `crates/ax-web/web-ui/e2e`. `e2e/backends.ts` lists each spec as `mocked` (it answers every API call itself) or `live` (it needs a running `ax web` with project data). A unit test fails when a spec is missing from that list.
+
+```bash
+cd crates/ax-web/web-ui
+npm ci
+npm run test:e2e -- --project=desktop-chrome
+```
+
+By default this runs the `mocked` specs. Playwright starts its own Vite server on `127.0.0.1:5190` and sends API calls that a spec does not mock to a closed port, so the run never reads from or writes to a real `ax web`. CI runs the same set.
+
+To run the `live` specs, start `ax web` on a scratch project and set `AX_E2E_BACKEND=live` (or `all`). They use `AX_WEB_URL` (default `http://127.0.0.1:7070`). `memory-files` and `vault-folders` add a memory and a vault folder to that project and remove them when they finish. Setting `AX_WEB_URL` for a mocked run uses that server instead of starting one.
 
 ## Recreate documentation screenshots
 

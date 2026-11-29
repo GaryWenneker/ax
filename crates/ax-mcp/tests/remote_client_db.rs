@@ -98,11 +98,23 @@ async fn client_tokens_use_one_shared_pool_instead_of_opening_the_database_per_r
         !moved.exists(),
         "a request opened and re-initialized the global database again"
     );
+    // The shared pool may still open another connection to the deleted path (for
+    // example while the previous request's connection is on its way back to the
+    // pool), and SQLite then creates an empty file there. That is not a reopen;
+    // a reopen would run the schema setup, so the file would hold tables.
     #[cfg(unix)]
-    assert!(
-        !global.exists(),
-        "a request opened and re-initialized the global database again"
-    );
+    if global.exists() {
+        let check = ax_global_db::open_pool(&global, false).await.unwrap();
+        let tables: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master")
+            .fetch_one(&check)
+            .await
+            .unwrap();
+        check.close().await;
+        assert_eq!(
+            tables, 0,
+            "a request opened and re-initialized the global database again"
+        );
+    }
 
     // The pool the server opened at startup authenticates client tokens.
     let pool = ax_global_db::open_and_init(&dir.path().join("server.db"))

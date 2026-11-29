@@ -111,6 +111,12 @@ fn default_models() -> HashMap<String, ModelPricing> {
     m.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
+/// The built-in Savings rate for `model`, ignoring pricing.toml and the synced catalog.
+#[cfg(test)]
+pub(crate) fn builtin_rate(model: &str) -> Option<ModelPricing> {
+    match_in_map(model, &default_models())
+}
+
 pub fn pricing_config_path() -> PathBuf {
     ax_utils::paths::home_dir()
         .map(|h| h.join(".ax").join(PRICING_FILENAME))

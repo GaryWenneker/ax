@@ -997,3 +997,17 @@
   font-size: 11px;
   font-weight: 700;
 }
+
+/* Write-only share API token: "Token set" with Replace and Clear, or a field with Save token. */
+.share-token-stored,
+.share-token-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.share-token-state {
+  font-size: 13px;
+}

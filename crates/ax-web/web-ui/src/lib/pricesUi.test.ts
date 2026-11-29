@@ -3,11 +3,10 @@ import { describe, it } from 'node:test';
 import {
   CHART_INPUT,
   CHART_OUTPUT,
-  CURATED_CURSOR_MODELS,
+  builtinHistoryPoint,
   chartDomain,
   chartX,
   formatContextLength,
-  mergeCatalog,
   allZeroPrices,
   pickDefaultModelId,
   providerLabel,
@@ -40,22 +39,25 @@ describe('prices UI', () => {
     assert.equal(formatContextLength(null), '—');
   });
 
-  it('P5 merge adds Cursor when OpenRouter omits it', () => {
-    const merged = mergeCatalog([row({ model_id: 'amazon/nova-micro-v1', provider: 'amazon' })]);
-    assert.ok(merged.some((m) => m.provider === 'cursor'));
-    assert.ok(CURATED_CURSOR_MODELS.length >= 2);
-    assert.ok(merged.some((m) => m.model_id === 'cursor/composer-2.5'));
+  it('P5 keeps no second copy of the built-in Cursor rates', async () => {
+    const mod = await import('./pricesUi.ts');
+    assert.equal('CURATED_CURSOR_MODELS' in mod, false, 'the server lists the built-in rows');
+    assert.equal('mergeCatalog' in mod, false);
   });
 
-  it('P5 merge does not duplicate Cursor if already present', () => {
-    const existing = row({
-      model_id: 'cursor/composer-2.5',
-      provider: 'cursor',
-      display_name: 'from-or',
+  it('P5 a built-in row without history charts as one point from the catalog row', () => {
+    const builtin = row({ model_id: 'cursor/composer-2.5', provider: 'cursor', source: 'builtin', date: '', input_per_mtok: 1.25, output_per_mtok: 10 });
+    assert.deepEqual(builtinHistoryPoint([builtin], 'cursor/composer-2.5', '2026-11-29'), {
+      date: '2026-11-29',
+      source: 'builtin',
+      input_per_mtok: 1.25,
+      output_per_mtok: 10,
+      blended_3_to_1: null,
     });
-    const merged = mergeCatalog([existing]);
-    assert.equal(merged.filter((m) => m.model_id === 'cursor/composer-2.5').length, 1);
-    assert.equal(merged.find((m) => m.model_id === 'cursor/composer-2.5')?.display_name, 'from-or');
+    const user = row({ model_id: 'cursor/composer-2.5', source: 'user', date: '' });
+    assert.equal(builtinHistoryPoint([user], 'cursor/composer-2.5', '2026-11-29')?.source, 'user');
+    assert.equal(builtinHistoryPoint([builtin], 'cursor/other', '2026-11-29'), null);
+    assert.equal(builtinHistoryPoint([row({ model_id: 'openai/gpt-4o' })], 'openai/gpt-4o', '2026-11-29'), null, 'only rows the server adds');
   });
 
   it('P7 provider labels', () => {

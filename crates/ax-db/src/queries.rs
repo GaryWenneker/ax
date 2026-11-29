@@ -603,7 +603,8 @@ impl QueryBuilder {
              AND NOT EXISTS (SELECT 1 FROM edges e WHERE e.target = n.id AND e.kind != ?) \
              ORDER BY n.file_path, n.start_line, n.id LIMIT ? OFFSET ?"
         );
-        let mut query = sqlx::query_as::<_, NodeRow>(&sql);
+        // Safe: only a `?` placeholder list is interpolated; kinds are bound.
+        let mut query = sqlx::query_as::<_, NodeRow>(sqlx::AssertSqlSafe(sql));
         for kind in kinds {
             query = query.bind(kind.as_str());
         }
@@ -650,7 +651,8 @@ impl QueryBuilder {
                 "SELECT source, target, kind, metadata, line, col, provenance, confidence FROM edges WHERE source = ? AND kind IN ({})",
                 placeholders.iter().map(|_| "?").collect::<Vec<_>>().join(",")
             );
-            let mut query = sqlx::query_as::<_, EdgeRow>(&sql).bind(node_id);
+            // Safe: only a `?` placeholder list is interpolated.
+            let mut query = sqlx::query_as::<_, EdgeRow>(sqlx::AssertSqlSafe(sql)).bind(node_id);
             for k in kinds {
                 query = query.bind(k.as_str());
             }
@@ -899,7 +901,8 @@ impl QueryBuilder {
             }
             Self::push_path_filters(&mut sql, &mut binds, "file_path", opts);
             sql.push_str(" LIMIT ? OFFSET ?");
-            let mut q = sqlx::query_as::<_, NodeRow>(&sql);
+            // Safe: only `?` placeholder lists are appended; values are bound.
+            let mut q = sqlx::query_as::<_, NodeRow>(sqlx::AssertSqlSafe(sql));
             for b in &binds {
                 q = q.bind(b);
             }
@@ -928,7 +931,8 @@ impl QueryBuilder {
                 }
                 Self::push_path_filters(&mut sql, &mut binds, "n.file_path", opts);
                 sql.push_str(" ORDER BY rank LIMIT ? OFFSET ?");
-                let mut q = sqlx::query_as::<_, NodeRow>(&sql);
+                // Safe: only `?` placeholder lists are appended; values are bound.
+                let mut q = sqlx::query_as::<_, NodeRow>(sqlx::AssertSqlSafe(sql));
                 for b in &binds {
                     q = q.bind(b);
                 }
@@ -959,7 +963,8 @@ impl QueryBuilder {
                 }
                 Self::push_path_filters(&mut sql, &mut binds, "file_path", opts);
                 sql.push_str(" LIMIT ? OFFSET ?");
-                let mut q = sqlx::query_as::<_, NodeRow>(&sql);
+                // Safe: only `?` placeholder lists are appended; values are bound.
+                let mut q = sqlx::query_as::<_, NodeRow>(sqlx::AssertSqlSafe(sql));
                 for b in &binds {
                     q = q.bind(b);
                 }
@@ -1125,7 +1130,8 @@ impl QueryBuilder {
             "SELECT * FROM unresolved_refs WHERE file_path IN ({})",
             placeholders
         );
-        let mut query = sqlx::query_as::<_, UnresolvedRefRow>(&sql);
+        // Safe: only a `?` placeholder list is interpolated.
+        let mut query = sqlx::query_as::<_, UnresolvedRefRow>(sqlx::AssertSqlSafe(sql));
         for f in files {
             query = query.bind(f);
         }
@@ -1294,7 +1300,8 @@ impl QueryBuilder {
         let sql = format!(
             "DELETE FROM unresolved_refs WHERE from_node_id NOT GLOB 'ax-replica/*' AND reference_kind = 'calls' AND reference_name IN ({placeholders})"
         );
-        let mut query = sqlx::query(&sql);
+        // Safe: only a `?` placeholder list is interpolated.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         for name in EXTERNAL {
             query = query.bind(*name);
         }
@@ -1370,14 +1377,15 @@ impl QueryBuilder {
 
     async fn count_grouped(
         &self,
-        table: &str,
-        column: &str,
+        table: &'static str,
+        column: &'static str,
     ) -> Result<HashMap<String, i64>, AxError> {
         let sql = format!(
             "SELECT {}, COUNT(*) as cnt FROM {} GROUP BY {}",
             column, table, column
         );
-        let rows: Vec<(String, i64)> = sqlx::query_as(&sql)
+        // Safe: table and column are `'static` identifiers chosen by the caller.
+        let rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .fetch_all(&self.pool)
             .await
             .map_err(|e| self.sql_err(e))?;

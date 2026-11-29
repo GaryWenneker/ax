@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { fetchPolicySkill, savePolicySkill } from '../policyApi';
 import PolicyBodyCard from './PolicyBodyCard';
 import ModalShell from './ModalShell';
@@ -13,6 +13,7 @@ import { POLICY_SCOPES, type SkillFrontmatter } from '../policyTypes';
 import { SKILL_GROUPS, resolveSkillGroup } from '../skillGroups';
 import SettingsSelect from './ui/SettingsSelect';
 import { cleanPolicyList } from '../lib/policyList';
+import { usePolicyDoc } from '../hooks/usePolicyDoc';
 
 interface Props {
   skillName: string;
@@ -40,79 +41,34 @@ function normalizeSkillFm(fm: SkillFrontmatter): SkillFrontmatter {
   };
 }
 
-function editorSnapshot(fm: unknown, body: string, ...lists: string[][]): string {
-  return JSON.stringify([fm, body, ...lists]);
-}
+const skillLists = (fm: SkillFrontmatter) => [fm.triggers, fm.tags];
 
 export default function PolicySkillInlineWorkspace({ skillName, origin, projectId, onClose, onSaved, openProperties = false, propertiesTick = 0, onDirtyChange }: Props) {
-  const [fm, setFm] = useState<SkillFrontmatter | null>(null);
-  const [body, setBody] = useState('');
-  /** Bumped after each save so the links, which come from the saved body, load again. */
-  const [savedTick, setSavedTick] = useState(0);
-  const links = useItemLinks('skill', skillName, origin, body, savedTick);
-  const [triggers, setTriggers] = useState<string[]>([]);
-  const [tags, setTags] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const doc = usePolicyDoc({
+    itemId: skillName,
+    origin,
+    projectId,
+    load: () => fetchPolicySkill(skillName, { origin, projectId }),
+    normalize: normalizeSkillFm,
+    listsOf: skillLists,
+    onSaved,
+    onDirtyChange,
+  });
+  const { fm, setFm, body, setBody, loading, saving, error, reveal } = doc;
+  const [triggers = [], tags = []] = doc.lists;
+  const setTriggers = (v: string[]) => doc.setList(0, v);
+  const setTags = (v: string[]) => doc.setList(1, v);
+  const links = useItemLinks('skill', skillName, origin, body, doc.savedTick);
   const [propsOpen, setPropsOpen] = useState(openProperties);
-  /** Reveal content when switching rows; first open uses the blade slide-in only. */
-  const [reveal, setReveal] = useState(false);
-  const prevSkillNameRef = useRef<string | null>(null);
-  /** Snapshot of the editor right after load or save; differs once there are unsaved edits. */
-  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
-  const currentSnapshot = fm ? editorSnapshot(fm, body, triggers, tags) : null;
-  const dirty = savedSnapshot !== null && currentSnapshot !== null && currentSnapshot !== savedSnapshot;
-  useEffect(() => {
-    onDirtyChange?.(dirty);
-  }, [dirty, onDirtyChange]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const switching = prevSkillNameRef.current !== null && prevSkillNameRef.current !== skillName;
-    prevSkillNameRef.current = skillName;
-    setReveal(switching);
-    setLoading(true);
-    setError('');
-    setFm(null);
-    setBody('');
-    setSavedSnapshot(null);
-    fetchPolicySkill(skillName, { origin, projectId })
-      .then((doc) => {
-        if (cancelled) return;
-        const normalized = normalizeSkillFm(doc.frontmatter);
-        setFm(normalized);
-        setBody(doc.body);
-        setTriggers(normalized.triggers);
-        setTags(normalized.tags);
-        setSavedSnapshot(editorSnapshot(normalized, doc.body, normalized.triggers, normalized.tags));
-      })
-      .catch((e: Error) => {
-        if (!cancelled) setError(e.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [skillName, origin, projectId]);
 
   useEffect(() => {
     if (openProperties) setPropsOpen(true);
   }, [openProperties, skillName, propertiesTick]);
 
-  async function save() {
-    if (!fm) return;
-    const snapshotAtSave = currentSnapshot;
-    setSaving(true);
-    setError('');
-    try {
+  function save() {
+    return doc.save(async (fm) => {
       const savedTags = cleanPolicyList(tags);
-      if (savedTags.length === 0) {
-        setError('At least one tag is required so skills can be filtered in the list.');
-        return;
-      }
+      if (savedTags.length === 0) return 'At least one tag is required so skills can be filtered in the list.';
       const frontmatter: SkillFrontmatter = {
         ...fm,
         enabled: fm.enabled !== false,
@@ -120,14 +76,7 @@ export default function PolicySkillInlineWorkspace({ skillName, origin, projectI
         tags: savedTags,
       };
       await savePolicySkill(skillName, frontmatter, body, { origin, projectId });
-      setSavedSnapshot(snapshotAtSave);
-      setSavedTick((t) => t + 1);
-      onSaved?.();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Save failed');
-    } finally {
-      setSaving(false);
-    }
+    });
   }
 
   return (
@@ -144,22 +93,7 @@ export default function PolicySkillInlineWorkspace({ skillName, origin, projectI
           <PolicyRevisionHistory
             kind="skill"
             itemId={skillName}
-            onRestored={() => {
-              setLoading(true);
-              fetchPolicySkill(skillName, { origin, projectId })
-                .then((doc) => {
-                  const normalized = normalizeSkillFm(doc.frontmatter);
-                  setFm(normalized);
-                  setBody(doc.body);
-                  setTriggers(normalized.triggers);
-                  setTags(normalized.tags);
-                  setSavedSnapshot(editorSnapshot(normalized, doc.body, normalized.triggers, normalized.tags));
-                  setSavedTick((t) => t + 1);
-                  onSaved?.();
-                })
-                .catch((e: Error) => setError(e.message))
-                .finally(() => setLoading(false));
-            }}
+            onRestored={doc.reload}
           />
           )}
           <button type="button" className="btn primary" disabled={saving || loading || !fm} onClick={() => void save()}>
