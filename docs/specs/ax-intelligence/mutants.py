@@ -82,7 +82,7 @@ MUTANTS = [
     ('parent traversal in a file reference accepted', 'src/credentials.rs', 'path.starts_with(\'/\') && path.len() > 1 && !path.contains("..")', "path.starts_with('/') && path.len() > 1"),
     ('relative file reference accepted', 'src/credentials.rs', "if path.starts_with('/') && path.len() > 1", 'if path.len() > 1'),
     ('present hides a store failure', 'src/credentials.rs', '            Err(error) => Err(error),\n        }\n    }\n}', '            Err(_) => Ok(false),\n        }\n    }\n}'),
-    ('keychain name with a slash accepted', 'src/credentials.rs', 'name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))', 'name.chars().all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c))'),
+    ('keychain name with a slash accepted', 'src/credentials.rs', '            .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))\n}', '            .all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c))\n}'),
     ("credential codes collide", "src/error.rs", 'Self::CredentialMissing => "credential_missing",', 'Self::CredentialMissing => "credential_unsafe",'),
 ]
 
