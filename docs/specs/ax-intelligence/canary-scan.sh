@@ -29,6 +29,11 @@ printf '%s' "$canary" > "$work/control.txt"
 grep -R -q -a -F "$canary" "$work/control.txt" || { echo "FAIL: the scan cannot find a planted canary" >&2; exit 1; }
 rm "$work/control.txt"
 
+# The binary must be one with the feature, or every command below fails and
+# the scan would pass on error text alone.
+( cd "$work/project" && AX_HOME_DIR="$work/home" HOME="$work/home" AX_TELEMETRY=0 AX_NO_UPDATE_CHECK=1 "$ax" intelligence status ) > /dev/null 2>&1 \
+  || { echo "FAIL: $ax has no working 'intelligence status'; build it with the intelligence feature" >&2; exit 1; }
+
 run enable
 run provider add --set name=byenv --set type=openai --set credentialRef=env:AX_CANARY_KEY --set enabled=true
 run provider add --set name=byfile --set type=anthropic --set "credentialRef=file:$work/secrets/key" --set enabled=true

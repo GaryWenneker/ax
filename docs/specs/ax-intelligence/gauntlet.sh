@@ -64,6 +64,9 @@ cargo clippy --offline -p ax-intelligence --all-targets -- -D warnings
 step "ax-cli headless with the feature: the command through the real binary"
 cargo test --offline -p ax-cli --no-default-features --features "$WITH" --test intelligence_cli
 
+step "D5: canary scan, on the binary the step above built with the feature"
+sh "$here/canary-scan.sh"
+
 step "ax-cli headless without the feature: the command is absent (A1)"
 cargo test --offline -p ax-cli --no-default-features --features "$BASE" --test intelligence_cli
 
@@ -72,9 +75,6 @@ cargo test --offline -p ax-mcp --features intelligence --test new_tools_smoke --
 
 step "ax-mcp without the feature: unchanged"
 cargo test --offline -p ax-mcp --test new_tools_smoke --test catalog_payload_size --test remote_admin
-
-step "D5: canary scan"
-sh "$here/canary-scan.sh"
 
 step "mutants"
 python3 "$here/mutants.py"
