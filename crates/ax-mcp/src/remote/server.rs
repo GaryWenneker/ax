@@ -944,6 +944,66 @@ async fn policy_review_call(
     rpc(id, Ok(result))
 }
 
+/// Runs `ax_policy_share`. A save or a sync runs to its end also when this
+/// request is cancelled.
+async fn policy_share_call(
+    id: Option<Value>,
+    principal: &Principal,
+    project: &Project,
+    args: Value,
+) -> Response {
+    let root = project.root.clone();
+    let work = async move {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.join(".ax/ax.db"))
+                    .busy_timeout(Duration::from_secs(15)),
+            )
+            .await;
+        let mut audit = Vec::new();
+        let result = match pool {
+            Ok(pool) => {
+                let result = super::policy_share::tool(&root, &pool, &args, &mut audit).await;
+                pool.close().await;
+                result
+            }
+            Err(_) => Err("Cannot open the project database".to_string()),
+        };
+        (result, audit)
+    };
+    let Ok((result, audit)) = tokio::spawn(work).await else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Policy sharing unavailable",
+        );
+    };
+    for row in audit {
+        admin_audit(
+            principal,
+            None,
+            "policy_share",
+            &project.id,
+            row.event,
+            row.details,
+        )
+        .await;
+    }
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
 /// Runs `ax_policy_pack`. A change runs to its end also when this request is
 /// cancelled: an import or a restore is never left half done.
 async fn policy_pack_call(
@@ -1436,7 +1496,7 @@ fn client_tool_permitted(
         // Decided by `policy_review_allowed`.
         "ax_policy_review" => return true,
         // Decided by `policy_review_allowed` as well: the same grant.
-        "ax_policy_pack" => return true,
+        "ax_policy_pack" | "ax_policy_share" => return true,
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
@@ -1625,6 +1685,43 @@ async fn post(
                 );
             }
             return policy_review_call(request.id, &principal, &project, args).await;
+        }
+        if name == "ax_policy_share" {
+            if !policy_review_allowed(client.as_ref(), admin) {
+                let action = known_action(
+                    &args,
+                    &[
+                        "status",
+                        "set_config",
+                        "sync",
+                        "ms_start",
+                        "ms_poll",
+                        "ms_set_client",
+                        "ms_sign_out",
+                    ],
+                    "status",
+                );
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    "policy_share",
+                    &project.id,
+                    "policy_share.denied",
+                    json!({ "action": action }),
+                )
+                .await;
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return policy_share_call(request.id, &principal, &project, args).await;
         }
         if name == "ax_policy_pack" {
             if !policy_review_allowed(client.as_ref(), admin) {
@@ -2313,6 +2410,7 @@ fn rewrite_tool_list(
         if policy_review_allowed(client, admin) {
             tools.push(super::policy_review::definition());
             tools.push(super::policy_pack::definition());
+            tools.push(super::policy_share::definition());
         }
         for tool in tools {
             let name = tool["name"].as_str().unwrap_or("").to_owned();
@@ -2328,6 +2426,7 @@ fn rewrite_tool_list(
                         | "ax_server"
                         | "ax_policy_review"
                         | "ax_policy_pack"
+                        | "ax_policy_share"
                 );
             let requires_write = WRITE_TOOLS.contains(&name.as_str())
                 || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
@@ -2360,6 +2459,7 @@ fn rewrite_tool_list(
                         | "ax_server"
                         | "ax_policy_review"
                         | "ax_policy_pack"
+                        | "ax_policy_share"
                 );
             // ax_remember action=purge deletes a memory permanently.
             let destructive = name == "ax_remember";

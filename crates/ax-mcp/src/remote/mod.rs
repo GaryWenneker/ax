@@ -9,6 +9,7 @@ pub mod oauth;
 pub mod plugins;
 pub mod policy_pack;
 pub mod policy_review;
+pub mod policy_share;
 pub mod probe;
 pub mod publications;
 #[cfg(feature = "replication")]

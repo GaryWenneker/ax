@@ -54,6 +54,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_server",
     "ax_policy_review",
     "ax_policy_pack",
+    "ax_policy_share",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -4733,4 +4734,160 @@ async fn the_policy_pack_and_zip_packages_are_handled_by_the_admin_grant() {
         );
     }
     assert!(rows.iter().filter(|r| r.0 == "policy_pack.denied").count() >= 4);
+}
+
+// Slice K: the admin grant reads and saves the share settings and starts a sync.
+// The Microsoft actions are not called here: they act on this computer's own
+// account store and on Microsoft's servers.
+#[tokio::test]
+async fn policy_sharing_is_set_up_by_the_admin_grant_and_never_returns_a_token() {
+    let (dir, app) = fixture().await;
+    let here = dir.path().to_str().unwrap().to_owned();
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        assert!(!tool_names(&app, "alpha", secret)
+            .await
+            .contains(&"ax_policy_share".to_string()));
+        let session = open(&app, "alpha", secret).await;
+        for arguments in [json!({}), json!({"action":"ms_sign_out"})] {
+            let (status, _) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_policy_share",
+                arguments,
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+    }
+
+    let admin = jwt("alpha", "ax:context ax:write ax:admin");
+    let session = open(&app, "alpha", &admin).await;
+    let ask = |arguments: Value| {
+        let app = app.clone();
+        let session = session.clone();
+        let admin = admin.clone();
+        async move {
+            call(
+                &app,
+                "alpha",
+                &admin,
+                &session,
+                "ax_policy_share",
+                arguments,
+            )
+            .await
+            .1
+        }
+    };
+
+    let body = ask(json!({})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let got = body["result"]["structuredContent"].clone();
+    assert!(got["config"]["provider"].is_string(), "{body}");
+    assert!(
+        got["config"]["github"].get("token").is_none(),
+        "a token is never returned: {body}"
+    );
+    assert!(
+        got["sync"].is_object() && got["microsoft"].is_object(),
+        "{body}"
+    );
+    assert!(!body.to_string().contains(&here), "{body}");
+
+    for (arguments, message) in [
+        (json!({"action":"set_config"}), "config is required"),
+        (
+            json!({"action":"set_config","config":"x"}),
+            "config is required",
+        ),
+        (
+            json!({"action":"set_config","config":{"provider":"carrier-pigeon"}}),
+            "not a valid share configuration",
+        ),
+        (
+            json!({"action":"sync","direction":"sideways"}),
+            "direction must be pull, push or both",
+        ),
+        (json!({"action":"ms_set_client"}), "client_id is required"),
+        (
+            json!({"action":"ms_set_client","client_id":"  "}),
+            "client_id is required",
+        ),
+        (json!({"action":"anything"}), "unknown action"),
+        (
+            json!({"action":"sync","remote":"https://elsewhere.example"}),
+            "unknown argument",
+        ),
+    ] {
+        let body = ask(arguments.clone()).await;
+        assert_eq!(
+            body["result"]["isError"],
+            json!(true),
+            "{arguments}: {body}"
+        );
+        assert!(
+            text(&body).contains(message),
+            "{arguments}: {}",
+            text(&body)
+        );
+    }
+
+    // Saved settings are read back, in the project.
+    let mut config = got["config"].clone();
+    config["provider"] = json!("github");
+    config["autoSyncMinutes"] = json!(45);
+    config["github"]["repoUrl"] = json!(dir.path().join("no-such-repo.git"));
+    let body = ask(json!({"action":"set_config","config":config})).await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let saved = body["result"]["structuredContent"]["config"].clone();
+    assert_eq!(
+        (saved["provider"].clone(), saved["autoSyncMinutes"].clone()),
+        (json!("github"), json!(45)),
+        "{body}"
+    );
+    assert!(saved["github"].get("token").is_none(), "{body}");
+    assert_eq!(
+        ask(json!({})).await["result"]["structuredContent"]["config"]["autoSyncMinutes"],
+        json!(45)
+    );
+
+    // A sync against a repository that is not there fails as an answer.
+    let body = ask(json!({"action":"sync","direction":"pull"})).await;
+    assert_eq!(body["result"]["isError"], json!(true), "{body}");
+
+    let pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT event_type, details FROM security_audit_log WHERE subject_type = 'policy_share' ORDER BY rowid")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.0 == "policy_share.config_changed")
+            .count(),
+        1,
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.0 == "policy_share.config_changed" && r.1.contains("\"tokenGiven\":false")),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.iter().filter(|r| r.0 == "policy_share.synced").count(),
+        0,
+        "a failed sync is not recorded as one"
+    );
+    assert!(
+        rows.iter().filter(|r| r.0 == "policy_share.denied").count() >= 4,
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.0 == "policy_share.denied" && r.1.contains("\"action\":\"ms_sign_out\"")),
+        "{rows:?}"
+    );
 }
