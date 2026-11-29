@@ -960,6 +960,9 @@ async fn revoke_session(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ErrorResponse> {
+    if hub.readonly {
+        return Err(err(StatusCode::FORBIDDEN, "Read-only"));
+    }
     let pool = db().await?;
     let actor = browser_member(&pool, &headers, peer, &hub).await?;
     require_recent_if_enabled(&pool, &headers).await?;
@@ -994,6 +997,9 @@ async fn rotate_recovery(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ErrorResponse> {
+    if hub.readonly {
+        return Err(err(StatusCode::FORBIDDEN, "Read-only"));
+    }
     let pool = db().await?;
     let actor = browser_member(&pool, &headers, peer, &hub).await?;
     require_recent_if_enabled(&pool, &headers).await?;
@@ -1137,6 +1143,9 @@ async fn register_start(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ErrorResponse> {
+    if hub.readonly {
+        return Err(err(StatusCode::FORBIDDEN, "Read-only"));
+    }
     let pool = db().await?;
     let actor = browser_member(&pool, &headers, peer, &hub).await?;
     require_recent_if_enabled(&pool, &headers).await?;
@@ -1173,6 +1182,9 @@ async fn register_finish(
     headers: HeaderMap,
     Json(body): Json<CeremonyBody>,
 ) -> Result<Json<serde_json::Value>, ErrorResponse> {
+    if hub.readonly {
+        return Err(err(StatusCode::FORBIDDEN, "Read-only"));
+    }
     let pool = db().await?;
     let actor = browser_member(&pool, &headers, peer, &hub).await?;
     require_recent_if_enabled(&pool, &headers).await?;
@@ -1344,6 +1356,9 @@ async fn remove_key(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ErrorResponse> {
+    if hub.readonly {
+        return Err(err(StatusCode::FORBIDDEN, "Read-only"));
+    }
     let pool = db().await?;
     let actor = browser_member(&pool, &headers, peer, &hub).await?;
     require_recent_if_enabled(&pool, &headers).await?;
@@ -1374,6 +1389,9 @@ async fn rename_key(
     Path(id): Path<String>,
     Json(body): Json<PasskeyLabel>,
 ) -> Result<Json<serde_json::Value>, ErrorResponse> {
+    if hub.readonly {
+        return Err(err(StatusCode::FORBIDDEN, "Read-only"));
+    }
     let pool = db().await?;
     let actor = browser_member(&pool, &headers, peer, &hub).await?;
     if body.label.trim().is_empty() || body.label.len() > 80 {
@@ -1394,9 +1412,13 @@ async fn rename_key(
     Ok(Json(serde_json::json!({"updated":true})))
 }
 async fn save_avatar(
+    State(hub): State<WebHub>,
     headers: HeaderMap,
     Json(body): Json<AvatarBody>,
 ) -> Result<Json<serde_json::Value>, ErrorResponse> {
+    if hub.readonly {
+        return Err(err(StatusCode::FORBIDDEN, "Read-only"));
+    }
     let pool = db().await?;
     let id = member_for_session(&pool, &headers)
         .await
