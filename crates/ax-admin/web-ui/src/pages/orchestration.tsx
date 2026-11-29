@@ -9,6 +9,7 @@ import {
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { PageCard, PageEmpty, Skeleton } from '../ui/Layout';
+import { AgentDetail, AgentEditor, ScheduleEditor, WorkflowEditor } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
 
@@ -132,16 +133,20 @@ const AGENT_COLUMNS: readonly Column[] = [
 export function AgentsPage() {
   const query = useQuery(TOOL, { action: 'agents' }, { refreshMs: 15_000 });
   const act = useAction();
+  const [open, setOpen] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | 'new' | null>(null);
   return (
-    <Frame title="Agents" about="Agents defined once in ax. Definitions are edited with the CLI or the Tools page; here you see them, switch them and start a run.">
+    <Frame title="Agents" about="Agents defined once in ax, for every vendor. Open one to see what it resolves to; edit its definition to store a new revision.">
       <Status />
-      <PageCard title="Agents" description="The project column is this project; global agents are shared by every project on the machine.">
+      <PageCard title="Agents" description="Global agents are shared by every project on the machine."
+        actions={<button type="button" className="btn btn-sm" onClick={() => setEditing('new')}>New agent</button>}>
         <Listing query={query} empty="No agents yet. Create one with `ax agent create` or install a template with `ax agent install`.">
           {(data) => {
             const rows = agentRows(data);
             return rows.length === 0 ? null : (
               <SortTable label="Agents" columns={AGENT_COLUMNS} rows={rows} initial="name" actions={(row) => (
                 <>
+                  <Act label="Open" onClick={() => { setOpen(String(row.id)); setEditing(null); }} />
                   {row.status === 'enabled' && <Act label="Run" onClick={() => void act({ action: 'runStart', id: row.id })} />}
                   {row.status !== 'archived' && <Act label={row.status === 'enabled' ? 'Disable' : 'Enable'} onClick={() => void act({ action: row.status === 'enabled' ? 'agentDisable' : 'agentEnable', id: row.id })} />}
                 </>
@@ -150,6 +155,8 @@ export function AgentsPage() {
           }}
         </Listing>
       </PageCard>
+      {editing && <AgentEditor key={editing} id={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
+      {open && !editing && <AgentDetail key={open} id={open} onClose={() => setOpen(null)} onEdit={() => setEditing(open)} />}
     </Frame>
   );
 }
@@ -182,9 +189,12 @@ export function SchedulesPage() {
   const query = useQuery(TOOL, { action: 'schedules' }, { refreshMs: 15_000 });
   const act = useAction();
   const [open, setOpen] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const agents = useQuery(TOOL, creating ? { action: 'agents' } : null);
+  const names = agentRows(agents.result?.structuredContent ?? null).filter((row) => row.status !== 'archived').map((row) => String(row.id));
   return (
     <Frame title="Schedules" about="When agents run. A schedule is its own record; an agent can have several. New schedules are paused.">
-      <PageCard title="Schedules">
+      <PageCard title="Schedules" actions={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}>New schedule</button>}>
         <Listing query={query} empty="No schedules yet. Create one with `ax schedule create`.">
           {(data) => {
             const rows = scheduleRows(data);
@@ -200,6 +210,7 @@ export function SchedulesPage() {
           }}
         </Listing>
       </PageCard>
+      {creating && (agents.loading ? <Skeleton lines={4} /> : <ScheduleEditor key={names.join(',')} agents={names} onClose={() => setCreating(false)} />)}
       {open && <NextTimes id={open} />}
     </Frame>
   );
@@ -265,20 +276,31 @@ export function WorkflowsPage() {
   const flows = useQuery(TOOL, { action: 'workflows' });
   const runs = useQuery(TOOL, { action: 'workflowRuns', limit: 30 }, { refreshMs: 5_000 });
   const act = useAction();
+  const [editing, setEditing] = useState<{ source: string | null } | null>(null);
+  const sources = new Map<string, string>(
+    (((flows.result?.structuredContent ?? null) as { workflows?: { workflow?: { id?: string } }[] } | null)?.workflows ?? [])
+      .map((entry) => [String(entry.workflow?.id ?? ''), JSON.stringify(entry.workflow, null, 2)]),
+  );
   return (
-    <Frame title="Workflows" about="Several agents in a graph that ax has checked for cycles. The structured source of a workflow is its YAML or JSON definition (ax workflow create).">
-      <PageCard title="Workflows">
+    <Frame title="Workflows" about="Several agents in a graph that ax has checked for cycles. Edit the source and see the graph beside it.">
+      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" onClick={() => setEditing({ source: null })}>New workflow</button>}>
         <Listing query={flows} empty="No workflows yet. Create one with `ax workflow create`.">
           {(data) => {
             const rows = workflowRows(data);
             return rows.length === 0 ? null : (
               <SortTable label="Workflows" initial="id" rows={rows}
                 columns={[{ key: 'id', label: 'Workflow' }, { key: 'name', label: 'Name' }, { key: 'nodes', label: 'Nodes' }, { key: 'version', label: 'Version', render: (value) => `v${value}` }]}
-                actions={(row) => <Act label="Start" onClick={() => void act({ action: 'workflowStart', id: row.id })} />} />
+                actions={(row) => (
+                  <>
+                    <Act label="Edit" onClick={() => setEditing({ source: sources.get(String(row.id)) ?? null })} />
+                    <Act label="Start" onClick={() => void act({ action: 'workflowStart', id: row.id })} />
+                  </>
+                )} />
             );
           }}
         </Listing>
       </PageCard>
+      {editing && <WorkflowEditor key={editing.source ?? 'new'} source={editing.source} onClose={() => setEditing(null)} />}
       <PageCard title="Workflow runs" description="Each node with its recorded state. An approval node waits for a person.">
         <Listing query={runs} empty="No workflow runs yet.">
           {(data) => {

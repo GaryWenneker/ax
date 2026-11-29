@@ -55,3 +55,64 @@ test('the vendor matrix keeps every state and marks what is installed', () => {
   assert.equal(capabilityLabel('headlessExecution'), 'Headless execution');
   assert.equal(workflowRunRows({ workflowRuns: [{ id: 'w', workflowId: 'f', state: 'running', nodes: [{ node: 'gate', state: 'waiting_for_approval', message: '' }] }] })[0]?.nodes[0]?.state, 'waiting_for_approval');
 });
+
+import { calendar, describeCron, parseSource, scheduleBody, scheduleProblems, show, workflowGraph, EMPTY_SCHEDULE, CRON_PRESETS } from './orchestrationModel.ts';
+
+test('a cron expression is described in words and never beyond what it says', () => {
+  assert.equal(describeCron('*/30 * * * *'), 'Every 30 minutes');
+  assert.equal(describeCron('0 * * * *'), 'Every hour, on the hour');
+  assert.equal(describeCron('30 2 * * *'), 'Every day at 02:30');
+  assert.equal(describeCron('0 9 * * 1-5'), 'Weekdays at 09:00');
+  assert.equal(describeCron('0 8 * * 1'), 'Every Monday at 08:00');
+  assert.equal(describeCron('0 6 1 * *'), 'Day 1 of every month at 06:00');
+  assert.equal(describeCron('5 4 1,15 * *'), 'minute 5, hour 4, day of month 1,15, month *, day of week *');
+  assert.match(describeCron('* *'), /five fields/);
+  for (const preset of CRON_PRESETS) assert.equal(describeCron(preset.expression), preset.label === 'Every hour' ? 'Every hour, on the hour' : preset.label === 'Mondays at 08:00' ? 'Every Monday at 08:00' : preset.label === 'First day of the month at 06:00' ? 'Day 1 of every month at 06:00' : preset.label);
+});
+
+test('the schedule form says what is missing and builds the stored definition', () => {
+  assert.deepEqual(scheduleProblems(EMPTY_SCHEDULE), ['The id is 1 to 64 of a-z, 0-9 and -.', 'Choose an agent.']);
+  const form = { ...EMPTY_SCHEDULE, id: 'nightly', agent: 'reviewer' };
+  assert.deepEqual(scheduleProblems(form), []);
+  assert.deepEqual(scheduleBody(form).trigger, { kind: 'cron', expression: '*/30 * * * *' });
+  assert.deepEqual(scheduleBody({ ...form, kind: 'interval', everyMinutes: 30 }).trigger, { kind: 'interval', everySecs: 1800 });
+  assert.deepEqual(scheduleBody({ ...form, kind: 'event', eventType: 'git.commit' }).trigger, { kind: 'event', eventType: 'git.commit' });
+  assert.deepEqual(scheduleBody({ ...form, kind: 'manual' }).trigger, { kind: 'manual' });
+  assert.deepEqual(scheduleProblems({ ...form, kind: 'once' }), ['Choose a date and time.']);
+  assert.deepEqual(scheduleProblems({ ...form, kind: 'interval', everyMinutes: 0.1 }), ['An interval is at least 10 seconds.']);
+});
+
+test('fire times group per day for the calendar', () => {
+  const day = new Date(2027, 0, 5, 9, 0).getTime();
+  const grouped = calendar([day, day + 3_600_000, day + 86_400_000]);
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0]?.times.length, 2);
+});
+
+test('a workflow lays out in columns and a cycle or a missing node is named', () => {
+  const graph = workflowGraph({ nodes: [
+    { id: 'plan', kind: 'agent', agent: 'planner' },
+    { id: 'build', kind: 'agent', agent: 'developer', needs: ['plan'] },
+    { id: 'review', kind: 'agent', agent: 'reviewer', needs: ['plan'] },
+    { id: 'gate', kind: 'approval', needs: ['build', 'review'] },
+  ] });
+  assert.equal(graph.error, null);
+  assert.deepEqual(graph.nodes.map((n) => [n.id, n.column, n.row]), [['plan', 0, 0], ['build', 1, 0], ['review', 1, 1], ['gate', 2, 0]]);
+  assert.equal(graph.columns, 3);
+  assert.equal(graph.rows, 2);
+  assert.match(workflowGraph({ nodes: [{ id: 'a', kind: 'approval', needs: ['b'] }, { id: 'b', kind: 'approval', needs: ['a'] }] }).error ?? '', /wait for each other/);
+  assert.match(workflowGraph({ nodes: [{ id: 'a', kind: 'approval', needs: ['ghost'] }] }).error ?? '', /does not exist/);
+  assert.match(workflowGraph({ nodes: [{ id: 'a', kind: 'approval' }, { id: 'a', kind: 'approval' }] }).error ?? '', /own id/);
+  assert.equal(workflowGraph(null).error, null);
+});
+
+test('the structured source is JSON and says why it is not', () => {
+  assert.deepEqual(parseSource('{"id":"a"}').value, { id: 'a' });
+  assert.equal(parseSource('').error, 'The definition is empty.');
+  assert.equal(parseSource('[1]').error, 'A definition is a JSON object.');
+  assert.ok(parseSource('{').error);
+  assert.equal(show([]), 'none');
+  assert.equal(show(['a', 'b']), 'a, b');
+  assert.equal(show(null), '-');
+  assert.equal(show({ a: 1 }), '{"a":1}');
+});

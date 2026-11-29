@@ -144,3 +144,148 @@ export function stateTone(state: string): 'ok' | 'warn' | 'danger' | 'info' | un
   if (['running', 'preparing', 'queued', 'pending'].includes(state)) return 'info';
   return undefined;
 }
+
+// Editors: what the forms know without React.
+
+/** Parses the structured source of a definition. JSON only: the server stores JSON. */
+export function parseSource(source: string): { value: Record<string, unknown> | null; error: string | null } {
+  if (!source.trim()) return { value: null, error: 'The definition is empty.' };
+  try {
+    const value: unknown = JSON.parse(source);
+    return isRecord(value) ? { value, error: null } : { value: null, error: 'A definition is a JSON object.' };
+  } catch (e) {
+    return { value: null, error: e instanceof Error ? e.message : 'This is not valid JSON.' };
+  }
+}
+
+export const CRON_PRESETS: readonly { label: string; expression: string }[] = [
+  { label: 'Every 30 minutes', expression: '*/30 * * * *' },
+  { label: 'Every hour', expression: '0 * * * *' },
+  { label: 'Every day at 02:30', expression: '30 2 * * *' },
+  { label: 'Weekdays at 09:00', expression: '0 9 * * 1-5' },
+  { label: 'Mondays at 08:00', expression: '0 8 * * 1' },
+  { label: 'First day of the month at 06:00', expression: '0 6 1 * *' },
+];
+
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const two = (n: string) => n.padStart(2, '0');
+
+/**
+ * A cron expression in words, for the common shapes. Anything else is shown
+ * as its five fields, so the description never says more than the expression.
+ */
+export function describeCron(expression: string): string {
+  const parts = expression.trim().split(/\s+/);
+  if (parts.length !== 5) return 'A cron expression has five fields: minute, hour, day of month, month, day of week.';
+  const [minute, hour, day, month, weekday] = parts as [string, string, string, string, string];
+  const plain = (field: string) => /^\d+$/.test(field);
+  const everyDay = day === '*' && month === '*';
+  const step = /^\*\/(\d+)$/.exec(minute);
+  if (step && hour === '*' && everyDay && weekday === '*') return `Every ${step[1]} minutes`;
+  if (plain(minute) && hour === '*' && everyDay && weekday === '*') return minute === '0' ? 'Every hour, on the hour' : `Every hour at minute ${minute}`;
+  if (plain(minute) && plain(hour)) {
+    const at = `${two(hour)}:${two(minute)}`;
+    if (everyDay && weekday === '*') return `Every day at ${at}`;
+    if (everyDay && weekday === '1-5') return `Weekdays at ${at}`;
+    if (everyDay && plain(weekday)) return `Every ${DAYS[Number(weekday)] ?? `day ${weekday}`} at ${at}`;
+    if (plain(day) && month === '*' && weekday === '*') return `Day ${day} of every month at ${at}`;
+  }
+  return `minute ${minute}, hour ${hour}, day of month ${day}, month ${month}, day of week ${weekday}`;
+}
+
+export interface ScheduleForm {
+  id: string; agent: string; kind: 'cron' | 'interval' | 'once' | 'startup' | 'manual' | 'event';
+  expression: string; everyMinutes: number; at: string; eventType: string;
+  timezone: string; overlap: string; missed: string; prompt: string;
+}
+
+export const EMPTY_SCHEDULE: ScheduleForm = {
+  id: '', agent: '', kind: 'cron', expression: '*/30 * * * *', everyMinutes: 30, at: '', eventType: 'git.commit',
+  timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: '',
+};
+
+/** The definition the server stores, from the form. */
+export function scheduleBody(form: ScheduleForm): Record<string, unknown> {
+  const trigger: Record<string, unknown> =
+    form.kind === 'cron' ? { kind: 'cron', expression: form.expression.trim() }
+      : form.kind === 'interval' ? { kind: 'interval', everySecs: Math.round(form.everyMinutes * 60) }
+        : form.kind === 'once' ? { kind: 'once', at: form.at ? new Date(form.at).getTime() : 0 }
+          : form.kind === 'event' ? { kind: 'event', eventType: form.eventType.trim() }
+            : { kind: form.kind };
+  return { id: form.id.trim(), agent: form.agent, trigger, timezone: form.timezone, overlap: form.overlap, missed: form.missed, prompt: form.prompt };
+}
+
+/** What the form cannot send yet, in words; empty when it can be previewed. */
+export function scheduleProblems(form: ScheduleForm): string[] {
+  const problems: string[] = [];
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(form.id.trim())) problems.push('The id is 1 to 64 of a-z, 0-9 and -.');
+  if (!form.agent) problems.push('Choose an agent.');
+  if (form.kind === 'cron' && form.expression.trim().split(/\s+/).length !== 5) problems.push('A cron expression has five fields.');
+  if (form.kind === 'interval' && !(form.everyMinutes * 60 >= 10)) problems.push('An interval is at least 10 seconds.');
+  if (form.kind === 'once' && !form.at) problems.push('Choose a date and time.');
+  if (form.kind === 'event' && !form.eventType.trim()) problems.push('Name the event type.');
+  return problems;
+}
+
+/** Fire times grouped per local calendar day, in order: the calendar view. */
+export function calendar(times: readonly number[]): { day: string; times: string[] }[] {
+  const days = new Map<string, string[]>();
+  for (const time of times) {
+    const date = new Date(time);
+    const day = date.toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+    const list = days.get(day) ?? [];
+    list.push(date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+    days.set(day, list);
+  }
+  return [...days].map(([day, list]) => ({ day, times: list }));
+}
+
+export interface GraphNode { id: string; kind: string; label: string; needs: string[]; column: number; row: number }
+
+/**
+ * Lays a workflow out in columns: a node sits one column after the last node
+ * it needs. `error` names what stops the layout: a missing node or a cycle.
+ */
+export function workflowGraph(definition: Record<string, unknown> | null): { nodes: GraphNode[]; columns: number; rows: number; error: string | null } {
+  const empty = { nodes: [], columns: 0, rows: 0 };
+  if (!definition) return { ...empty, error: null };
+  const raw = list(definition.nodes);
+  if (raw.length === 0) return { ...empty, error: 'A workflow needs at least one node.' };
+  const ids = raw.map((n) => text(n.id));
+  if (new Set(ids).size !== ids.length || ids.some((id) => !id)) return { ...empty, error: 'Every node needs its own id.' };
+  const needs = new Map(raw.map((n) => [text(n.id), Array.isArray(n.needs) ? n.needs.filter((x): x is string => typeof x === 'string') : []]));
+  for (const [id, wanted] of needs) {
+    const missing = wanted.find((need) => !needs.has(need));
+    if (missing) return { ...empty, error: `Node ${id} needs ${missing}, which does not exist.` };
+  }
+  const column = new Map<string, number>();
+  let left = ids.filter((id) => !column.has(id));
+  while (left.length > 0) {
+    const ready = left.filter((id) => (needs.get(id) ?? []).every((need) => column.has(need)));
+    if (ready.length === 0) return { ...empty, error: `These nodes wait for each other: ${left.join(', ')}.` };
+    for (const id of ready) column.set(id, Math.max(-1, ...(needs.get(id) ?? []).map((need) => column.get(need) ?? 0)) + 1);
+    left = left.filter((id) => !column.has(id));
+  }
+  const perColumn = new Map<number, number>();
+  const nodes = raw.map((n) => {
+    const id = text(n.id);
+    const at = column.get(id) ?? 0;
+    const row = perColumn.get(at) ?? 0;
+    perColumn.set(at, row + 1);
+    const kind = text(n.kind);
+    return { id, kind, label: kind === 'agent' ? text(n.agent) : kind === 'wait' ? `wait ${num(n.secs) ?? 0}s` : kind, needs: needs.get(id) ?? [], column: at, row };
+  });
+  return { nodes, columns: Math.max(...nodes.map((n) => n.column)) + 1, rows: Math.max(...perColumn.values()), error: null };
+}
+
+/** The tabs of one agent, in the order the page shows them. */
+export const AGENT_TABS = ['Overview', 'Instructions', 'Context', 'Skills & Rules', 'Scheduling', 'Permissions', 'Budget', 'History', 'Logs', 'Versions'] as const;
+export type AgentTab = (typeof AGENT_TABS)[number];
+
+/** A value as short readable text for a detail row. */
+export function show(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '-';
+  if (Array.isArray(value)) return value.length === 0 ? 'none' : value.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join(', ');
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
