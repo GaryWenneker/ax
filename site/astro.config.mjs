@@ -216,6 +216,7 @@ export default defineConfig({
 						{ label: 'Integrations', slug: 'reference/integrations' },
 						{ label: 'Rust API', slug: 'reference/api' },
 						{ label: 'Languages', slug: 'reference/languages' },
+						{ label: 'Code signing and privacy', slug: 'reference/code-signing' },
 					],
 				},
 				{ label: 'Troubleshooting', slug: 'troubleshooting' },

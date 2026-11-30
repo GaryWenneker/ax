@@ -21,7 +21,7 @@ Every command on this page is in headless ax, except these:
 | [`ax share`](#ax-share-path) | Exits with a message that it is not part of this build |
 | [`ax desktop`](#ax-desktop-path) | Exits with a message that it is not part of this build |
 | [`ax ship --watch`](#ax-ship-path) | Exits with a message that it is not part of this build. `ax ship --evaluate`, `--ci` and `--draft` work |
-| [`ax upgrade`](#ax-upgrade-version) | Exits with a message that self-update is disabled. Run the installer again to upgrade. The update notice after other commands is off too |
+| [`ax upgrade`](#ax-upgrade-version) | Exits with the installer command to run for the newest build. The update notice after other commands is off too |
 
 These commands belong to the full ax. Their sections below are marked "Full ax only" and are kept for installations that still run it.
 
@@ -1102,13 +1102,15 @@ ax version
 ax --version
 ```
 
-Headless ax adds the build to `ax version`: `ax 10.1.4 (headless)`. `ax --version` prints the version only.
+Headless ax adds the build to `ax version`: `ax 2026.1.0 (headless)`. Versions are numbered by year and build: `2026.1.0`, `2026.2.0`, and `2027.1.0` for the first build of the next year; see [Versions](/getting-started/installation/#versions). `ax --version` prints the version only.
 
 ### `ax upgrade [version]`
 
 Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
-To upgrade headless ax, run its installer again or pull a newer image; see [Headless ax](/guides/headless-ax/#install).
+To upgrade headless ax, run its installer again or pull a newer image; see [Headless ax](/guides/headless-ax/#install). In headless ax, `ax upgrade` prints that installer command.
+
+In a full ax, `ax upgrade` installs headless ax: each release carries migration bundles under the archive names the full ax downloads, and they hold headless ax.
 
 Self-update from GitHub Releases, with [getax.wenneker.io/releases](https://getax.wenneker.io/releases/latest.txt) as the fallback. Non-interactive — no confirmation prompt.
 

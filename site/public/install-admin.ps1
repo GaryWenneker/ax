@@ -128,6 +128,7 @@ function Resolve-Tag {
 $tag = Resolve-Tag
 Say "installing ax-admin $tag (win32-$arch) to $exe"
 
+$stagingDir = $null
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("ax-admin-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp -Force | Out-Null
 try {
@@ -149,16 +150,32 @@ try {
   $source = Join-Path (Join-Path $temp $name) 'ax-admin.exe'
   if (-not (Test-Path -LiteralPath $source)) { throw "archive $asset does not contain $name\ax-admin.exe" }
 
+  # The new program is tried in the install folder, not in %TEMP%: device policy
+  # (AppLocker, App Control, attack surface reduction, antivirus) often blocks
+  # programs in the temp folder while it allows them under %LOCALAPPDATA%.
+  New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+  $stagingDir = Join-Path $installDir ('staging-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+  $staged = Join-Path $stagingDir 'ax-admin.exe'
+  Copy-Item -LiteralPath $source -Destination $staged -Force
+
   # The working program is replaced only by one that runs on this computer.
-  $installed = & $source version
+  $installed = $null
+  try {
+    $installed = & $staged version
+  } catch {
+    throw "Windows did not allow ax-admin to run from $stagingDir ($($_.Exception.Message)). A device policy (AppLocker, App Control, attack surface reduction or antivirus) probably blocks programs there; ask your IT department to allow ax-admin, or set AX_ADMIN_INSTALL_DIR to a folder where programs may run. $exe was left as it was."
+  }
   if ($LASTEXITCODE -ne 0) { throw "the downloaded ax-admin does not run on this computer; $exe was left as it was" }
 
-  New-Item -ItemType Directory -Path $binDir -Force | Out-Null
-  $staged = "$exe.new"
-  Copy-Item -LiteralPath $source -Destination $staged -Force
-  Move-Item -LiteralPath $staged -Destination $exe -Force
+  try {
+    Move-Item -LiteralPath $staged -Destination $exe -Force
+  } catch {
+    throw "cannot replace $exe; close ax-admin and run this again. ($($_.Exception.Message))"
+  }
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+  if ($stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Say "installed $installed"
 

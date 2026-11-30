@@ -23,12 +23,15 @@ The full ax is no longer released. That was the installation from `install.sh` a
 
 - Headless ax for Linux, macOS and Windows, on x64 and arm64: six archives named `ax-slim-…`, and container images. The Linux binary is static and is also the one for WSL2. See [Headless ax](/guides/headless-ax/).
 - `ax-admin` for Windows, macOS and Linux, on x64 and arm64: six archives named `ax-admin-…`. See [ax-admin](/guides/remote-admin/).
+- Six migration bundles named `ax-<platform>` (for example `ax-darwin-arm64.tar.gz`): the names the full ax's `ax upgrade` downloads. Each holds only headless ax, the same binary as the matching `ax-slim-…` archive.
 
-A release ships no archive of the full ax. `install.sh` and `install.ps1` install nothing: they print the installers of headless ax and `ax-admin`.
+A release ships no full ax. `install.sh` and `install.ps1` run the headless installer.
 
 ## If you have the full ax installed
 
-It keeps running and receives no updates; `ax upgrade` finds nothing newer. Install headless ax and `ax-admin` beside it or in its place: see [Installation](/getting-started/installation/) and [Move from the full ax to headless ax](/troubleshooting/#move-from-the-full-ax-to-headless-ax). Project data in `.ax/` and user data in `~/.ax/` stay as they are.
+The next install or update moves it to headless ax: `install-slim.sh`, `install-slim.ps1`, the old `install.sh` and `install.ps1` commands, and `ax upgrade` in the full ax all install headless ax in its place. The installers also remove the full ax's program folders and point agents at headless ax with `ax init --all`. Install `ax-admin` for the visual interface. See [Move from the full ax to headless ax](/troubleshooting/#move-from-the-full-ax-to-headless-ax).
+
+Project data in `.ax/` and user data in `~/.ax/` stay as they are. Full and headless ax share one database schema; headless ax brings an older database up to date when it opens it.
 
 ## What stays the same
 

@@ -243,6 +243,8 @@ Dependabot proposes dependency updates. A separate monitor audits Rust and npm l
 
 ## License
 
-See the repository license file.
+ax is open source under the [MIT license](LICENSE).
+
+Windows releases are code-signed: free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [Code signing and privacy](https://getax.wenneker.io/reference/code-signing/) for the signing policy, the privacy policy and how to check where a download was built.
 
 <sub>AX · AgentXpansion</sub>

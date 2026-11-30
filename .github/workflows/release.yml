@@ -14,6 +14,7 @@ permissions:
   actions: read
   pages: write
   id-token: write
+  attestations: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -67,7 +68,7 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' > /tmp/release-draft 2>/dev/null; then
             if [ "$(cat /tmp/release-draft)" = false ]; then
               gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > /tmp/release-assets
-              for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz SHA256SUMS; do
+              for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz ax-win32-x64.zip ax-win32-arm64.zip SHA256SUMS; do
                 grep -Fxq "$asset" /tmp/release-assets || { echo "::error::Published release is incomplete: $asset"; exit 1; }
               done
               echo "Release $TAG is already published; published releases are immutable."
@@ -203,12 +204,22 @@ jobs:
           cargo build --locked -p ax-cli \
             --no-default-features --features "minimal-grammars mimalloc replication" \
             --profile release-slim --target ${{ matrix.target }}
-      - name: Check and package
+      - name: Take the built program
         shell: bash
         run: |
           bin="target-dev/${{ matrix.target }}/release-slim/ax.exe"
           [ -f "$bin" ] || bin="target/${{ matrix.target }}/release-slim/ax.exe"
           cp "$bin" ./ax-slim.exe
+      - name: Code-sign (SignPath Foundation)
+        uses: ./.github/actions/sign-windows
+        with:
+          file: ax-slim.exe
+          artifact-name: unsigned-ax-slim-win32-${{ matrix.arch }}
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      - name: Check and package
+        shell: bash
+        run: |
           # The x64 runner cannot run the arm64 program.
           if [ "${{ matrix.arch }}" = x64 ]; then ./ax-slim.exe version; fi
           bash scripts/package-slim-release.sh win32-${{ matrix.arch }} ./ax-slim.exe
@@ -278,13 +289,28 @@ jobs:
         env:
           AX_SKIP_WEB_BUILD: "1"
         run: cargo build --release --locked -p ax-admin --target ${{ matrix.target }}
-      - name: Package archive
+      - name: Take the built program
         shell: bash
         run: |
           bin="target-dev/${{ matrix.target }}/release/ax-admin"
           [ -f "$bin" ] || bin="target/${{ matrix.target }}/release/ax-admin"
           [ -f "$bin" ] || bin="$bin.exe"
           [ -f "$bin" ] || bin="target-dev/${{ matrix.target }}/release/ax-admin.exe"
+          mkdir -p staged
+          case "$bin" in *.exe) cp "$bin" staged/ax-admin.exe ;; *) cp "$bin" staged/ax-admin ;; esac
+      - name: Code-sign (SignPath Foundation)
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/sign-windows
+        with:
+          file: staged/ax-admin.exe
+          artifact-name: unsigned-ax-admin-${{ matrix.bundle }}
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      - name: Package archive
+        shell: bash
+        run: |
+          bin=staged/ax-admin
+          [ -f "$bin" ] || bin=staged/ax-admin.exe
           if [ "${{ runner.os }}" = Linux ]; then bash scripts/check-glibc.sh "$bin" 2.35; fi
           bash scripts/package-admin-release.sh ${{ matrix.bundle }} "$bin"
       - uses: actions/upload-artifact@v4
@@ -304,11 +330,32 @@ jobs:
           path: dist
           pattern: ax-*
           merge-multiple: true
-      - name: Verify every headless ax and ax-admin asset, and write checksums
+      - name: Migration bundles, so ax upgrade on a full ax installs the headless ax
+        run: bash scripts/package-migration-bundles.sh dist
+      - name: Verify every headless ax, ax-admin and migration asset, and write checksums
         run: |
           bash scripts/verify-release-assets.sh dist
           cd dist
           sha256sum ax-* > SHA256SUMS
+      - name: Attest build provenance of every archive
+        # Signed SLSA provenance (Sigstore) that ties each archive to this workflow run and
+        # main commit. Check one with: gh attestation verify <archive> --repo GaryWenneker/ax
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/ax-*.tar.gz
+            dist/ax-*.zip
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign every archive with Sigstore (keyless)
+        # Free signatures for every platform, tied to this workflow's GitHub identity. Each
+        # archive gets <archive>.sigstore.json; verify with cosign verify-blob (docs:
+        # reference/code-signing). Windows programs inside are also Authenticode-signed.
+        run: |
+          cd dist
+          for f in ax-*.tar.gz ax-*.zip; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" >/dev/null
+          done
+          find . -maxdepth 1 -name '*.sigstore.json' | wc -l
       - name: Stage complete release from validated main commit
         uses: softprops/action-gh-release@v3
         with:
@@ -321,6 +368,7 @@ jobs:
             Ax built from main commit ${{ needs.prepare.outputs.sha }} after successful workspace CI.
             ax, headless (CLI and MCP server): ax-slim-linux-x64/arm64 for Linux, WSL2, sandboxes and containers; ax-slim-darwin-x64/arm64 for macOS; ax-slim-win32-x64/arm64 for Windows. Install with install-slim.sh / install-slim.ps1.
             ax-admin, the visual interface for a remote Ax, for Windows, macOS and Linux on x64 and arm64: install-admin.sh / install-admin.ps1.
+            ax-linux-*, ax-darwin-* and ax-win32-* are migration bundles: they hold the same headless ax, under the names the retired full ax upgrades from, so `ax upgrade` on a full ax installs the headless ax.
           files: |
             dist/ax-slim-linux-x64.tar.gz
             dist/ax-slim-linux-arm64.tar.gz
@@ -334,15 +382,23 @@ jobs:
             dist/ax-admin-linux-x64.tar.gz
             dist/ax-admin-win32-arm64.zip
             dist/ax-admin-win32-x64.zip
+            dist/ax-linux-x64.tar.gz
+            dist/ax-linux-arm64.tar.gz
+            dist/ax-darwin-x64.tar.gz
+            dist/ax-darwin-arm64.tar.gz
+            dist/ax-win32-x64.zip
+            dist/ax-win32-arm64.zip
             dist/SHA256SUMS
+            dist/*.sigstore.json
       - name: Verify uploaded assets before publishing
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > /tmp/release-assets
-          for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz SHA256SUMS; do
+          for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz ax-win32-x64.zip ax-win32-arm64.zip SHA256SUMS; do
             grep -Fxq "$asset" /tmp/release-assets || { echo "::error::Missing uploaded asset: $asset"; exit 1; }
+            case "$asset" in SHA256SUMS) ;; *) grep -Fxq "$asset.sigstore.json" /tmp/release-assets || { echo "::error::Missing signature: $asset.sigstore.json"; exit 1; } ;; esac
           done
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 

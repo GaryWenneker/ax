@@ -60,7 +60,7 @@ As root it installs to `/usr/local/bin`, otherwise to `~/.local/bin`. Options: `
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --bin-dir /opt/ax/bin
 ```
 
-The installer does not touch agent configuration or create an `~/.ax` install tree, and headless ax never updates itself: run the installer again to upgrade. It refuses to replace a full ax at the same path unless you pass `--force`. A download that does not run on the machine is not installed, so an existing `ax` keeps working.
+The installer does not touch agent configuration or create an `~/.ax` install tree, and headless ax never updates itself: run the installer again to upgrade. On a machine that still runs the full ax, it replaces that ax, removes its program folders (`~/.ax/current`, `~/.ax/versions`) and runs `ax init --all`; `AX_SKIP_PROJECT_INIT=1` skips that last step. Data in `~/.ax` stays. `--uninstall --force` also removes a full ax. A download that does not run on the machine is not installed, so an existing `ax` keeps working.
 
 | System | Release asset | Released |
 |---|---|---|
@@ -89,9 +89,9 @@ It installs `%LOCALAPPDATA%\ax-slim\bin\ax.exe` and adds that folder to your use
 
 With options, download the script first: `.\install-slim.ps1 -Version vX.Y.Z` pins a release (or set `AX_VERSION`), `-Uninstall` removes the program and its `PATH` entry, and `AX_SLIM_INSTALL_DIR` picks another folder.
 
-An older full ax is in another folder and stays where it is. When it comes first on `PATH`, the installer names the `ax` your shell will run.
+An older full ax under `%LOCALAPPDATA%\ax` is replaced: the installer stops it, removes its program folders and `PATH` entries, replaces a full ax in `%USERPROFILE%\.cargo\bin`, and runs `ax init --all` (skip with `AX_SKIP_PROJECT_INIT=1`). When another `ax` still comes first on `PATH`, the installer names it.
 
-`ax diff`, `ax affected` and `ax ship` call `git`, so they need Git for Windows on `PATH`. The program is not code-signed.
+`ax diff`, `ax affected` and `ax ship` call `git`, so they need Git for Windows on `PATH`. Releases sign the program with a certificate Windows trusts once code signing is set up; `Get-AuthenticodeSignature` shows whether yours is signed. See [Code signing and privacy](/reference/code-signing/).
 
 ### WSL2 on Windows
 
@@ -129,7 +129,7 @@ To install to `/usr/local/bin` instead, which is on `PATH` already:
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sudo sh
 ```
 
-An older full ax, for example from Homebrew, stays where it is. When it comes before the headless one on `PATH`, the installer names the `ax` your shell will run. Put the headless directory first, or remove the full ax (`brew uninstall ax` for Homebrew; otherwise delete its binary).
+An older full ax in the install directory, in `~/.cargo/bin` or under `~/.ax/current` is replaced. One from Homebrew stays where it is. When it comes before the headless one on `PATH`, the installer names the `ax` your shell will run. Put the headless directory first, or remove the full ax (`brew uninstall ax` for Homebrew; otherwise delete its binary).
 
 The binary is not notarized. The installer downloads it with curl, which macOS does not quarantine. If you download the archive with a browser instead, remove the quarantine mark before the first run: `xattr -d com.apple.quarantine ax`.
 

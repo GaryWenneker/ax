@@ -62,7 +62,7 @@ The newest one is always at this address (replace the file name):
 https://github.com/GaryWenneker/ax/releases/latest/download/ax-admin-linux-x64.tar.gz
 ```
 
-Each archive holds one folder with the `ax-admin` program (`ax-admin.exe` on Windows). Check the download against `SHA256SUMS` of the same release, unpack it and put the program in a folder on your `PATH`. The binaries are not code-signed: macOS and Windows may ask you to confirm the first start.
+Each archive holds one folder with the `ax-admin` program (`ax-admin.exe` on Windows). Check the download against `SHA256SUMS` of the same release, or its build provenance with `gh attestation verify <archive> --repo GaryWenneker/ax` (see [Check where an archive was built](/getting-started/installation/#check-where-an-archive-was-built)), unpack it and put the program in a folder on your `PATH`. Releases sign the Windows program with a certificate Windows trusts once code signing is set up, and every archive has a Sigstore signature; see [Code signing and privacy](/reference/code-signing/). macOS may ask you to confirm the first start of a program downloaded with a browser.
 
 To build from source instead (Node.js and Rust required):
 
