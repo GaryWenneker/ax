@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use ax_db::integrity::{
-    check_database, record_incident, repair_database, CheckOptions, CheckReport, RepairOptions,
-    RepairReport,
+    check_database, clear_incident, is_transient, record_incident, repair_database, CheckOptions,
+    CheckReport, Finding, RepairOptions, RepairReport,
 };
 use serde::Serialize;
 
@@ -32,9 +32,7 @@ pub async fn run_check(
             },
         )
         .await;
-        if !report.ok {
-            let _ = record_incident(&target.path, &report);
-        }
+        settle_incident(&target.path, &report.path, &report.findings);
         reports.push(report);
     }
     emit_checks(&reports, json);
@@ -97,15 +95,8 @@ pub async fn run_repair(
         )
         .await;
         settle_remaining(&mut repair, after.findings, follow_error);
-        if !repair.ok && !dry_run {
-            let _ = record_incident(
-                &target.path,
-                &CheckReport {
-                    path: repair.path.clone(),
-                    ok: false,
-                    findings: repair.remaining.clone(),
-                },
-            );
+        if !dry_run {
+            settle_incident(&target.path, &repair.path, &repair.remaining);
         }
         reports.push(repair);
     }
@@ -114,6 +105,30 @@ pub async fn run_repair(
         return Err("integrity repair left findings".into());
     }
     Ok(())
+}
+
+/// Makes the incident file match a check that just ran. Damage is recorded, which
+/// blocks writers until `ax db repair`. A clean result, or one where every finding is
+/// transient (WAL frames not yet checkpointed, another writer active), is not damage:
+/// it clears an older incident instead of blocking writes, as the daemon's quick check does.
+fn settle_incident(db_path: &Path, report_path: &str, findings: &[Finding]) {
+    if is_incident(findings) {
+        let _ = record_incident(
+            db_path,
+            &CheckReport {
+                path: report_path.to_string(),
+                ok: false,
+                findings: findings.to_vec(),
+            },
+        );
+    } else {
+        clear_incident(db_path);
+    }
+}
+
+/// True when the findings describe damage, not a busy database.
+fn is_incident(findings: &[Finding]) -> bool {
+    findings.iter().any(|finding| !is_transient(&finding.code))
 }
 
 /// Sets what is left after a repair: the re-check's findings, plus a failed follow-up step
@@ -218,7 +233,7 @@ fn project_root_of(path: &Path) -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{project_root_of, settle_remaining};
+    use super::{is_incident, project_root_of, settle_incident, settle_remaining};
     use ax_db::integrity::{Finding, RepairReport};
     use std::path::Path;
 
@@ -281,6 +296,37 @@ mod tests {
         settle_remaining(&mut repair, Vec::new(), None);
         assert!(repair.ok);
         assert!(repair.remaining.is_empty());
+    }
+
+    #[test]
+    fn only_transient_findings_are_not_an_incident() {
+        assert!(!is_incident(&[]));
+        assert!(!is_incident(&[finding("wal_uncheckpointed", "frames")]));
+        assert!(!is_incident(&[
+            finding("wal_uncheckpointed", "frames"),
+            finding("writers_active", "daemon"),
+        ]));
+        assert!(is_incident(&[
+            finding("wal_uncheckpointed", "frames"),
+            finding("orphan_file_contents", "1 row"),
+        ]));
+    }
+
+    #[test]
+    fn a_check_with_only_wal_frames_clears_an_older_incident_and_damage_records_one() {
+        let dir = std::env::temp_dir().join(format!("ax-db-incident-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("ax.db");
+        let incident = ax_db::integrity::incident_path(&db);
+
+        settle_incident(&db, "ax.db", &[finding("orphan_file_contents", "1 row")]);
+        assert!(ax_db::integrity::writers_blocked(&db));
+
+        settle_incident(&db, "ax.db", &[finding("wal_uncheckpointed", "frames")]);
+        assert!(!incident.exists());
+        assert!(!ax_db::integrity::writers_blocked(&db));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
