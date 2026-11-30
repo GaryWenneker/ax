@@ -2,7 +2,7 @@
 
 Deployment Center: <https://getax.wenneker.io/deploy/>
 
-[`fly.toml`](fly.toml) runs `ghcr.io/garywenneker/ax-slim:10.2.0-server` on one shared-CPU
+[`fly.toml`](fly.toml) runs `ghcr.io/garywenneker/ax-slim:2026.1.0-server` on one shared-CPU
 Machine with 1 GB, always on (`auto_stop_machines = "off"`, `min_machines_running = 1`),
 HTTPS on `<app>.fly.dev`, and an HTTP check on `/health` with a 15-minute grace period for
 the first clone and index.

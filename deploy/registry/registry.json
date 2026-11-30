@@ -1,7 +1,7 @@
 {
   "$schema": "./schema.json",
   "schemaVersion": 1,
-  "axVersion": "10.2.0",
+  "axVersion": "2026.1.0",
   "minimumAxVersion": "10.1.2",
   "image": {
     "repository": "ghcr.io/garywenneker/ax-slim",
@@ -3343,7 +3343,7 @@
       "deploy": {
         "kind": "one-click",
         "label": "Deploy to Koyeb",
-        "url": "https://app.koyeb.com/deploy?type=docker&name=ax-mcp&image=ghcr.io%2Fgarywenneker%2Fax-slim%3A10.2.0-server&ports=8080%3Bhttp%3B%2F&env%5BPORT%5D=8080&env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&env%5BAX_API_KEY%5D=CHANGE_ME&env%5BAX_PROJECT_ID%5D=project"
+        "url": "https://app.koyeb.com/deploy?type=docker&name=ax-mcp&image=ghcr.io%2Fgarywenneker%2Fax-slim%3A2026.1.0-server&ports=8080%3Bhttp%3B%2F&env%5BPORT%5D=8080&env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&env%5BAX_API_KEY%5D=CHANGE_ME&env%5BAX_PROJECT_ID%5D=project"
       },
       "status": "validated",
       "statusReason": "The deploy link is in the registry and checked for an answer and the pinned image; not deployed in this change.",

@@ -11,7 +11,7 @@ Two ways, with different storage:
 
 ## App Platform
 
-The spec runs `ghcr.io/garywenneker/ax-slim:10.2.0-server` (registry type GHCR) as one
+The spec runs `ghcr.io/garywenneker/ax-slim:2026.1.0-server` (registry type GHCR) as one
 service with one `apps-s-1vcpu-2gb` instance on port 8080, a health check on `/health`
 that waits 10 minutes before the first probe, and HTTPS on the app's own domain.
 `AX_PUBLIC_URL` is `${APP_URL}`, the app's bindable URL. `AX_REPO_URL` and `AX_API_KEY` are
