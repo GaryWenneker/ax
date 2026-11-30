@@ -152,7 +152,9 @@ test('installer offers commands with manual OS selection and keeps optional rele
   assert.match(home, /<MinimalDownload\s*\/>/);
   for (const icon of ['macOS', 'Linux', 'Windows']) assert.match(download, new RegExp(`platformIcons\\.${icon}`));
   assert.match(download, /AX_RELEASE_VERSION/);
-  assert.match(download, /data-ax-platform-toggle/);
+  // The platform and app choice is always visible: no toggle button, no hidden panel.
+  assert.doesNotMatch(download, /data-ax-platform-toggle|Platforms and apps/);
+  assert.match(download, /<div class="ax-platform-panel"[^>]*data-ax-platform-panel>/);
   assert.match(download, /data-ax-install-code/);
   assert.match(download, /data-ax-install-copy/);
   assert.match(download, /<button[^>]*data-ax-download/);
@@ -233,7 +235,7 @@ test('homepage installer offers headless ax as Ax and the admin app, and not the
   assert.match(css, /\.ax-platform-options button\[hidden\]\{display:none/);
 });
 
-test('choosing a product limits the platforms, keeps the menu open and copies its own command', async () => {
+test('choosing a product limits the platforms, keeps the picker visible and copies its own command', async () => {
   const copied: string[] = [];
   type El = {
     sel: string; dataset: Record<string, string>; hidden: boolean; textContent: string; innerHTML: string;
@@ -246,7 +248,7 @@ test('choosing a product limits the platforms, keeps the menu open and copies it
   };
   function el(sel: string, dataset: Record<string, string> = {}): El {
     const e: El = {
-      sel, dataset, hidden: sel === '[data-ax-install-panel]' || sel === '[data-ax-platform-panel]',
+      sel, dataset, hidden: sel === '[data-ax-install-panel]',
       textContent: '', innerHTML: '', href: '', attrs: {}, kids: [], on: new Map(), events: [],
       classList: { add() {}, remove() {}, contains: () => false },
       setAttribute(n, v) { e.attrs[n] = v; },
@@ -267,7 +269,7 @@ test('choosing a product limits the platforms, keeps the menu open and copies it
   const root = el('[data-ax-downloader]');
   const parts = Object.fromEntries([
     'data-ax-download', 'data-ax-download-label', 'data-ax-main-icon', 'data-ax-platform-label',
-    'data-ax-platform-toggle', 'data-ax-platform-panel', 'data-ax-platform-help', 'data-ax-install-panel',
+    'data-ax-platform-panel', 'data-ax-platform-help', 'data-ax-install-panel',
     'data-ax-install-code', 'data-ax-install-instruction', 'data-ax-install-copy', 'data-ax-install-status',
     'data-ax-guide',
   ].map(name => [name, el(`[${name}]`)]));
@@ -296,9 +298,8 @@ test('choosing a product limits the platforms, keeps the menu open and copies it
     assert.deepEqual(copied, ['curl -fsSL https://getax.wenneker.io/install-slim.sh | sh'], 'the primary button copies the headless installer');
     copied.length = 0;
 
-    click(parts['data-ax-platform-toggle']);
     click(admin);
-    assert.equal(parts['data-ax-platform-panel'].hidden, false, 'choosing a product keeps the menu open');
+    assert.equal(parts['data-ax-platform-panel'].hidden, false, 'the picker stays visible');
     assert.equal(admin.attrs['aria-pressed'], 'true');
     assert.equal(slim.attrs['aria-pressed'], 'false');
     assert.equal(parts['data-ax-install-code'].textContent, 'curl -fsSL https://getax.wenneker.io/install-admin.sh | sh');
@@ -313,8 +314,8 @@ test('choosing a product limits the platforms, keeps the menu open and copies it
     assert.deepEqual(parts['data-ax-download'].events, []);
     click(windows);
     await Promise.resolve();
-    assert.equal(parts['data-ax-platform-panel'].hidden, true);
-    // The platform button vanishes with the menu, so the copy light runs on the main button.
+    assert.equal(parts['data-ax-platform-panel'].hidden, false, 'choosing a platform keeps the picker visible');
+    // The copy light runs on the main button, where "Copied" appears.
     assert.deepEqual(parts['data-ax-download'].events, ['ax:sheen']);
     assert.deepEqual(copied, ['irm https://getax.wenneker.io/install-admin.ps1 | iex']);
     assert.equal(parts['data-ax-install-code'].textContent, 'irm https://getax.wenneker.io/install-admin.ps1 | iex');
@@ -356,6 +357,7 @@ test('copied install popup closes for another choice and fades out after 1.5 sec
       classList: { add: (c: string) => void; remove: (c: string) => void; contains: (c: string) => boolean };
       _listeners: Map<string, (() => void)[]>;
       setAttribute: (name: string, value: string) => void;
+      dispatchEvent: () => boolean;
       addEventListener: (type: string, fn: () => void) => void;
       contains: (node: unknown) => boolean;
       querySelector: (sel: string) => ReturnType<typeof make> | null;
@@ -363,7 +365,7 @@ test('copied install popup closes for another choice and fades out after 1.5 sec
     } = {
       selectors,
       dataset: { ...dataset },
-      hidden: selectors.includes('[data-ax-install-panel]') || selectors.includes('[data-ax-platform-panel]'),
+      hidden: selectors.includes('[data-ax-install-panel]'),
       textContent: '',
       innerHTML: '',
       _kids: [],
@@ -375,6 +377,7 @@ test('copied install popup closes for another choice and fades out after 1.5 sec
       },
       _listeners: new Map(),
       setAttribute() {},
+      dispatchEvent() { return true; },
       addEventListener(type: string, fn: () => void) {
         const list = el._listeners.get(type) ?? [];
         list.push(fn);
@@ -403,7 +406,6 @@ test('copied install popup closes for another choice and fades out after 1.5 sec
   const title = make(['[data-ax-download-label]']);
   const icon = make(['[data-ax-main-icon]']);
   const summary = make(['[data-ax-platform-label]']);
-  const toggle = make(['[data-ax-platform-toggle]']);
   const panel = make(['[data-ax-platform-panel]']);
   const help = make(['[data-ax-platform-help]']);
   const install = make(['[data-ax-install-panel]']);
@@ -411,7 +413,8 @@ test('copied install popup closes for another choice and fades out after 1.5 sec
   const instruction = make(['[data-ax-install-instruction]']);
   const copy = make(['[data-ax-install-copy]']);
   const status = make(['[data-ax-install-status]']);
-  root._kids.push(main, title, icon, summary, toggle, panel, help, install, code, instruction, copy, status);
+  const linux = make(['[data-ax-os]'], { axOs: 'linux' });
+  root._kids.push(main, title, icon, summary, panel, help, linux, install, code, instruction, copy, status);
   const previous = {
     document: globalThis.document,
     window: globalThis.window,
@@ -466,8 +469,11 @@ test('copied install popup closes for another choice and fades out after 1.5 sec
     click(main);
     await Promise.resolve();
     assert.equal(install.hidden, false);
-    click(toggle);
-    assert.equal(install.hidden, true, 'other platforms closes the copied popup');
+    click(linux);
+    await Promise.resolve();
+    assert.equal(install.hidden, false, 'another platform shows its own copied command');
+    for (const fn of listeners.get('keydown') ?? []) fn({ key: 'Escape' });
+    assert.equal(install.hidden, true, 'Escape closes the copied popup');
     click(main);
     await Promise.resolve();
     assert.equal(install.hidden, false);
@@ -488,12 +494,14 @@ test('copied install popup closes for another choice and fades out after 1.5 sec
   }
 });
 
-test('phone landing stacks the install controls and opens menus on a solid surface', () => {
+test('phone landing stacks the install controls and shows the picker on a solid surface', () => {
   const phone = css.slice(css.indexOf('@media (max-width: 600px)'));
   assert.ok(phone.startsWith('@media'), 'missing phone layout');
   assert.match(phone, /\.ax-download-row \{ flex-direction: column; \}/);
-  assert.match(phone, /\.ax-other-platforms \{ width: 100%; min-height: 44px; \}/);
-  assert.match(css, /\.ax-landing \.ax-platform-panel \{[^}]*position: absolute;[^}]*top: calc\(100% \+ 8px\);[^}]*background: var\(--ax-surface\)/);
+  assert.match(phone, /\.ax-platform-options \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
+  assert.doesNotMatch(css, /ax-other-platforms/);
+  assert.match(css, /\.ax-landing \.ax-platform-panel \{[^}]*margin-top: 12px;[^}]*background: var\(--ax-surface\)/);
+  assert.doesNotMatch(css, /\.ax-landing \.ax-platform-panel \{[^}]*position: absolute/);
   assert.match(css, /\.ax-landing \.ax-install-command \{[^}]*position: absolute;[^}]*background: var\(--ax-surface\)/);
 });
 

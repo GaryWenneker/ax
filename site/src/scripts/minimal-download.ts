@@ -68,8 +68,6 @@ export function mountMinimalDownload(): void {
   const title = root.querySelector<HTMLElement>('[data-ax-download-label]');
   const icon = root.querySelector<HTMLElement>('[data-ax-main-icon]');
   const summary = root.querySelector<HTMLElement>('[data-ax-platform-label]');
-  const toggle = root.querySelector<HTMLButtonElement>('[data-ax-platform-toggle]');
-  const panel = root.querySelector<HTMLElement>('[data-ax-platform-panel]');
   const help = root.querySelector<HTMLElement>('[data-ax-platform-help]');
   const install = root.querySelector<HTMLElement>('[data-ax-install-panel]');
   const code = root.querySelector<HTMLElement>('[data-ax-install-code]');
@@ -77,7 +75,7 @@ export function mountMinimalDownload(): void {
   const copy = root.querySelector<HTMLButtonElement>('[data-ax-install-copy]');
   const status = root.querySelector<HTMLElement>('[data-ax-install-status]');
   const guide = root.querySelector<HTMLAnchorElement>('[data-ax-guide]');
-  if (!main || !title || !icon || !summary || !toggle || !panel || !help || !install || !code || !instruction || !copy || !status) return;
+  if (!main || !title || !icon || !summary || !help || !install || !code || !instruction || !copy || !status) return;
   root.dataset.ready = 'true';
   let os: InstallOS | null = null;
   let product: Product = defaultProduct;
@@ -109,12 +107,6 @@ export function mountMinimalDownload(): void {
     install.hidden = false;
     dismissTimer = window.setTimeout(() => concealInstall(false), 1500);
   }
-  function openPanel(open: boolean): void {
-    if (!panel || !toggle) return;
-    panel.hidden = !open;
-    toggle.setAttribute('aria-expanded', String(open));
-    if (open) concealInstall(true);
-  }
   function render(): void {
     if (!title || !summary || !main || !icon || !code || !instruction || !status) return;
     const supported = installProducts[product].platforms;
@@ -127,7 +119,7 @@ export function mountMinimalDownload(): void {
     if (guide) guide.href = installProducts[product].guide;
     status.textContent = '';
     title.textContent = os ? productTitle(product, os) : 'Choose your platform';
-    // Without a platform the main button opens the menu instead of copying.
+    // Without a platform the main button points at the platform choice instead of copying.
     main.dataset.axAction = os ? 'copy' : 'choose';
     summary.textContent = os ? `${osLabel[os]} · ${installerShell(os)}` : 'Select your development computer';
     icon.innerHTML = os ? icons.get(os) || '' : '';
@@ -139,10 +131,8 @@ export function mountMinimalDownload(): void {
     if (selected !== 'macos' && selected !== 'linux' && selected !== 'windows' && selected !== 'wsl2') return;
     os = selected;
     render();
-    openPanel(false);
     copyCommand(selected);
-    // The chosen platform button disappears with the menu, so its light would never be
-    // seen; on phones this is the only way to copy. Run the copy light on the main button,
+    // Choosing a platform copies its command; the copy light runs on the main button,
     // where "Copied" appears.
     main.dispatchEvent(new CustomEvent('ax:sheen', { bubbles: true }));
   }));
@@ -153,7 +143,6 @@ export function mountMinimalDownload(): void {
     os = platformFor(product, os);
     render();
   }));
-  toggle.addEventListener('click', () => openPanel(panel.hidden));
   function copyCommand(selected: InstallOS): void {
     revealInstall();
     const chosen = product;
@@ -177,7 +166,7 @@ export function mountMinimalDownload(): void {
     if (!navigator.clipboard) status.textContent = 'Select and copy the command above.';
   }
   main.addEventListener('click', () => {
-    if (!os) { openPanel(true); return; }
+    if (!os) { buttons.find(button => !button.hidden)?.focus(); return; }
     copyCommand(os);
   });
   copy.addEventListener('click', () => {
@@ -186,12 +175,10 @@ export function mountMinimalDownload(): void {
   });
   document.addEventListener('pointerdown', event => {
     if (!(event.target instanceof Node) || root.contains(event.target)) return;
-    openPanel(false);
     concealInstall(true);
   });
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
-    openPanel(false);
     concealInstall(true);
   });
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
