@@ -271,7 +271,7 @@ body.ax-landing {
 .ax-landing .ax-download-caption a:hover {
   color: var(--ax-ink);
 }
-/* The code signing credit SignPath Foundation asks for: small, under the caption. */
+/* The attestation note: small, under the caption. */
 .ax-landing .ax-download-signing {
   margin: 6px 0 0;
   font-size: 11px;

@@ -7,7 +7,7 @@ Ax is two programs. `ax` is headless: the CLI and the MCP server. `ax-admin` is 
 
 ax is a **native Rust binary**. No Node.js and no Rust toolchain are required.
 
-<small>Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [Code signing](#code-signing).</small>
+<small>Every release archive carries a GitHub artifact attestation. See [Check where an archive was built](#check-where-an-archive-was-built).</small>
 
 | You have | Install | Section |
 |---|---|---|
@@ -183,9 +183,9 @@ WSL2 notes:
 - Keep the project and `.ax/` index on the **Linux filesystem** (`~/…`), not under `/mnt/c/…`, for reliable SQLite locking.
 - Windows and WSL should use **separate** `.ax/` directories if you work on the same checkout from both sides.
 
-### Code signing
+### Signatures
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/): releases sign the Windows programs `ax.exe` and `ax-admin.exe` once code signing is set up. Every archive on every platform also carries a Sigstore signature and a GitHub build attestation. See [Code signing and privacy](/reference/code-signing/) for the signing policy and the privacy policy.
+Every archive on every platform carries a GitHub artifact attestation and a Sigstore signature; the Windows programs carry no Authenticode signature. See [Signatures and privacy](/reference/code-signing/) for the details and the privacy policy.
 
 ### Download an archive by hand
 
@@ -214,7 +214,7 @@ Every release archive carries a GitHub artifact attestation: signed build proven
 gh attestation verify ax-slim-linux-x64.tar.gz --repo GaryWenneker/ax
 ```
 
-The command fails for an archive that was not built by that workflow, or that was changed afterwards. Every archive also has a Sigstore signature (`<archive>.sigstore.json`) that `cosign` checks, and releases sign the Windows programs with Authenticode once code signing is set up; see [Code signing and privacy](/reference/code-signing/).
+The command fails for an archive that was not built by that workflow, or that was changed afterwards. Every archive also has a Sigstore signature (`<archive>.sigstore.json`) that `cosign` checks; see [Signatures and privacy](/reference/code-signing/).
 
 ## Uninstall
 

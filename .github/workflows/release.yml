@@ -210,13 +210,6 @@ jobs:
           bin="target-dev/${{ matrix.target }}/release-slim/ax.exe"
           [ -f "$bin" ] || bin="target/${{ matrix.target }}/release-slim/ax.exe"
           cp "$bin" ./ax-slim.exe
-      - name: Code-sign (SignPath Foundation)
-        uses: ./.github/actions/sign-windows
-        with:
-          file: ax-slim.exe
-          artifact-name: unsigned-ax-slim-win32-${{ matrix.arch }}
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
       - name: Check and package
         shell: bash
         run: |
@@ -298,14 +291,6 @@ jobs:
           [ -f "$bin" ] || bin="target-dev/${{ matrix.target }}/release/ax-admin.exe"
           mkdir -p staged
           case "$bin" in *.exe) cp "$bin" staged/ax-admin.exe ;; *) cp "$bin" staged/ax-admin ;; esac
-      - name: Code-sign (SignPath Foundation)
-        if: runner.os == 'Windows'
-        uses: ./.github/actions/sign-windows
-        with:
-          file: staged/ax-admin.exe
-          artifact-name: unsigned-ax-admin-${{ matrix.bundle }}
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
       - name: Package archive
         shell: bash
         run: |
@@ -351,7 +336,7 @@ jobs:
       - name: Sign every archive with Sigstore (keyless)
         # Free signatures for every platform, tied to this workflow's GitHub identity. Each
         # archive gets <archive>.sigstore.json; verify with cosign verify-blob (docs:
-        # reference/code-signing). Windows programs inside are also Authenticode-signed.
+        # reference/code-signing).
         run: |
           cd dist
           for f in ax-*.tar.gz ax-*.zip; do
