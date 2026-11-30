@@ -137,6 +137,14 @@ cd site
 - **Telemetry:** `POST https://getax.wenneker.io/v1/events` (redirect to Netlify Function)
 - **Env vars** (Netlify UI): `POSTHOG_KEY`, optional `POSTHOG_HOST`
 
+A website change is no application change, so it does not wait for workspace CI. `deploy-netlify.ps1` deploys production from a clean `main` that equals `origin/main` after the site's own `npm run build` and `npm test` pass; it does not ask for a CI run.
+
+### What a website-only change runs
+
+- **CI** (`ci.yml`, started by hand) compares the commit against the newest commit that already passed CI, through `scripts/ci-changes.py`, and runs only the jobs for what changed since: Rust (`backend`), the admin and web UI (`frontend`), the installers (`installers`). A change under `site/` alone runs none of them. When no earlier passing commit is found, everything runs.
+- **Dependency Policy** runs only on pull requests that change a lockfile or manifest, a workflow or Dockerfile (PHP pins), or its own scripts. A website change to `site/package.json` or `site/package-lock.json` is a dependency change and still runs it.
+- **CodeQL** uses GitHub's default setup and scans every pull request and push, the site's JavaScript included.
+
 ### Cloudflare Worker (optional alternate)
 
 Legacy/alternate ingest at `telemetry.getax.wenneker.io` via `telemetry-worker/`:
