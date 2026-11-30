@@ -118,7 +118,7 @@ The context dataset has 12 scenarios written by the same agent that wrote the ca
 - **No real provider was called.** The six adapters are checked against the request and response shapes in the providers' documentation (`PROVIDERS.md`), through a recording transport and a local listener. A run with a real key needs the owner's key reference and a spending cap.
 - **The model-assisted paths are not reachable from a command.** `context::plan_assisted` and the engine are tested with mock providers. The `context_analyse` action and the preflight hook use the deterministic plan.
 - **I3, neural reranking:** not built. No reranker sits behind `ax_neural::recovery::select_context`, and no benchmark arm compares one. Production ranking defaults are untouched.
-- **The admin section was never rendered in a browser.** It type-checks and its model and registry are tested; there is no Playwright story and no contrast measurement.
+- **The admin section was opened only by hand.** On 2026-11-30 the installed ax-admin, connected to the installed headless ax, showed all 17 Intelligence pages with live data and no error message. Nothing was changed through them. There is no Playwright story and no contrast measurement.
 - **Jobs that need data from other crates** (memory quality, spec drift, cost report) are not run by the runner; such a job fails with that reason.
 - **Agent definitions and export, Bedrock, Vertex AI, streaming, replicated intelligence data, daylight-saving-aware schedules:** deferred, with reasons in SPEC.md.
 - **Release-slim size** is measured with the release build for the owner's test.
