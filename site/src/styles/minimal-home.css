@@ -271,6 +271,21 @@ body.ax-landing {
 .ax-landing .ax-download-caption a:hover {
   color: var(--ax-ink);
 }
+/* The code signing credit SignPath Foundation asks for: small, under the caption. */
+.ax-landing .ax-download-signing {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ax-dim);
+}
+.ax-landing .ax-download-signing a {
+  color: var(--ax-dim);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ax-landing .ax-download-signing a:hover {
+  color: var(--ax-ink);
+}
 
 /* Menus open below their control on a solid surface. */
 .ax-landing .ax-platform-panel {

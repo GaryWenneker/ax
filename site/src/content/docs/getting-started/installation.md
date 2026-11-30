@@ -7,6 +7,8 @@ Ax is two programs. `ax` is headless: the CLI and the MCP server. `ax-admin` is 
 
 ax is a **native Rust binary**. No Node.js and no Rust toolchain are required.
 
+<small>Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [Code signing](#code-signing).</small>
+
 | You have | Install | Section |
 |---|---|---|
 | Linux, macOS, Windows, WSL2, a container, a sandbox or CI | headless `ax` with `install-slim.sh` / `install-slim.ps1` | [1](#1-install-ax-headless-on-linux) |
