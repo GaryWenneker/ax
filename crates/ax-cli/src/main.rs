@@ -1198,6 +1198,53 @@ enum McpAction {
 
 #[derive(Subcommand)]
 enum RemoteMcpAction {
+    /// Write a new configuration for a project, with the built-in sign-in and an API key (printed once)
+    Init {
+        #[arg(
+            long,
+            help = "Configuration file to create; an existing file is never replaced"
+        )]
+        config: std::path::PathBuf,
+        #[arg(
+            long,
+            default_value = ".",
+            help = "Project folder; it needs `ax init` first"
+        )]
+        path: std::path::PathBuf,
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "Project ID in the MCP address (default: made from the folder name)"
+        )]
+        project: Option<String>,
+        #[arg(
+            long,
+            value_name = "URL",
+            help = "HTTPS origin of a tunnel or proxy in front of the server (default: https://localhost, for this computer)"
+        )]
+        public_url: Option<String>,
+        #[arg(
+            long = "key-id",
+            default_value = "admin",
+            help = "Name of the API key in the configuration"
+        )]
+        key_id: String,
+        #[arg(
+            long,
+            default_value = "admin",
+            value_parser = ["read", "write", "admin"],
+            help = "read: context; write: also memory and policy; admin: also the admin tools ax-admin uses"
+        )]
+        grant: String,
+        #[arg(
+            long,
+            default_value = "7081",
+            help = "Port to suggest for `ax mcp remote serve` in the output"
+        )]
+        port: u16,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
     /// Register public project export metadata without starting a server or signing in
     Register {
         #[arg(long)]
@@ -3343,6 +3390,7 @@ async fn async_main() {
                         Err(error) => Err(error),
                     }
                 }
+                RemoteMcpAction::Init { config, path, project, public_url, key_id, grant, port, json } => commands::mcp::run_remote_init(config, path, project, public_url, key_id, grant, port, json),
                 RemoteMcpAction::Key { config, id, grant, projects, json } => commands::mcp::run_remote_key(config, id, grant, projects, json),
                 RemoteMcpAction::Login { url, client_id, write } => ax_mcp::remote::client::login(url, client_id, write).await,
                 RemoteMcpAction::Status => ax_mcp::remote::credentials::connections().map(|connections| {
