@@ -20,30 +20,26 @@ const productOptions = Object.entries(installProducts).map(([id, product]) => ({
       <span data-ax-download-label>Copy macOS install command</span>
       <span class="ax-download-glyph" aria-hidden="true">⧉</span>
     </button>
-    <div class="ax-download-controls">
-      <button class="ax-other-platforms" type="button" data-ax-platform-toggle aria-expanded="false" aria-controls="ax-platform-menu">
-        Platforms and apps <span aria-hidden="true">⌄</span>
-      </button>
-      <div class="ax-platform-panel" id="ax-platform-menu" data-ax-platform-panel hidden>
-        <p class="ax-panel-title">Select what to install</p>
-        <div class="ax-platform-options ax-product-options" role="group" aria-label="What to install">
-          {productOptions.map(product => (
-            <button type="button" data-ax-product={product.id} aria-pressed={product.id === defaultProduct ? 'true' : 'false'}>
-              {product.label}
-            </button>
-          ))}
-        </div>
-        <p class="ax-panel-title ax-panel-title-next">Select platform</p>
-        <div class="ax-platform-options" role="group" aria-label="Operating system">
-          {osOptions.map(os => (
-            <button type="button" data-ax-os={os.id} aria-pressed={os.id === 'macos' ? 'true' : 'false'}>
-              <span class="ax-os-icon" set:html={os.icon} /> {os.label}
-            </button>
-          ))}
-        </div>
-        <p class="ax-platform-help" data-ax-platform-help>The installer selects the correct CPU architecture.</p>
-      </div>
+  </div>
+  <!-- Always visible: what to install and on which platform, chosen without opening a menu. -->
+  <div class="ax-platform-panel" id="ax-platform-menu" data-ax-platform-panel>
+    <p class="ax-panel-title">Select what to install</p>
+    <div class="ax-platform-options ax-product-options" role="group" aria-label="What to install">
+      {productOptions.map(product => (
+        <button type="button" data-ax-product={product.id} aria-pressed={product.id === defaultProduct ? 'true' : 'false'}>
+          {product.label}
+        </button>
+      ))}
     </div>
+    <p class="ax-panel-title ax-panel-title-next">Select platform</p>
+    <div class="ax-platform-options" role="group" aria-label="Operating system">
+      {osOptions.map(os => (
+        <button type="button" data-ax-os={os.id} aria-pressed={os.id === 'macos' ? 'true' : 'false'}>
+          <span class="ax-os-icon" set:html={os.icon} /> {os.label}
+        </button>
+      ))}
+    </div>
+    <p class="ax-platform-help" data-ax-platform-help>The installer selects the correct CPU architecture.</p>
   </div>
   <div id="ax-install-command" class="ax-install-command" hidden data-ax-install-panel>
     <p data-ax-install-instruction>Copy and run in Terminal.</p>

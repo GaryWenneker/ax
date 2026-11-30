@@ -231,29 +231,6 @@ body.ax-landing {
   font-size: 18px;
   font-weight: 400;
 }
-.ax-landing .ax-download-controls {
-  position: relative;
-  display: flex;
-  align-items: stretch;
-}
-.ax-landing .ax-other-platforms {
-  min-height: 48px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 0 16px;
-  border: 1px solid var(--ax-border);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ax-ink);
-  font-size: 14px;
-  white-space: nowrap;
-}
-.ax-landing .ax-other-platforms:hover {
-  background: var(--ax-surface);
-  border-color: var(--ax-dim);
-}
 .ax-landing .ax-download-caption {
   display: flex;
   flex-wrap: wrap;
@@ -287,20 +264,13 @@ body.ax-landing {
   color: var(--ax-ink);
 }
 
-/* Menus open below their control on a solid surface. */
+/* What to install and the platform: always visible under the install button. */
 .ax-landing .ax-platform-panel {
-  position: absolute;
-  z-index: 7;
-  right: 0;
-  top: calc(100% + 8px);
-  width: min(380px, calc(100vw - 40px));
+  margin-top: 12px;
   padding: 16px;
   border: 1px solid var(--ax-border);
   border-radius: 10px;
   background: var(--ax-surface);
-}
-.ax-landing .ax-platform-panel[hidden] {
-  display: none !important;
 }
 .ax-landing .ax-panel-title {
   margin: 0 0 10px;
@@ -312,11 +282,11 @@ body.ax-landing {
 }
 .ax-landing .ax-platform-options {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 .ax-download .ax-platform-options.ax-product-options {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .ax-landing .ax-platform-options button {
   display: flex;
@@ -518,9 +488,7 @@ body.ax-landing {
   .ax-landing .ax-navigation { gap: 18px; }
   .ax-landing .ax-main { align-items: flex-start; padding-block: 40px 56px; }
   .ax-landing .ax-download-row { flex-direction: column; }
-  .ax-landing .ax-download-controls { display: block; }
-  .ax-landing .ax-other-platforms { width: 100%; min-height: 44px; }
-  .ax-landing .ax-platform-panel { left: 0; right: auto; width: 100%; }
+  .ax-landing .ax-platform-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ax-landing .ax-deploy-row { grid-template-columns: 1fr; }
   .ax-landing .ax-footer { padding-block: 16px; }
 }
