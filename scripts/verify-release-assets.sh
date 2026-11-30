@@ -64,8 +64,10 @@ import hashlib, sys, tarfile, zipfile
 mode, path = sys.argv[1], sys.argv[2]
 if path.endswith(".zip"):
     z = zipfile.ZipFile(path)
-    names = [n for n in z.namelist() if not n.endswith("/")]
-    read = lambda n: z.read(n)
+    # Compress-Archive on Windows writes backslashes; compare with forward slashes.
+    members = {n.replace("\\", "/"): n for n in z.namelist() if not n.endswith(("/", "\\"))}
+    names = list(members)
+    read = lambda n: z.read(members[n])
 else:
     t = tarfile.open(path, "r:gz")
     names = [m.name for m in t.getmembers() if m.isfile()]

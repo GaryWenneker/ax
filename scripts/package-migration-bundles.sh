@@ -26,8 +26,18 @@ for bundle in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm6
   mkdir -p "${WORK}/in" "${WORK}/out/ax-${bundle}"
   if [[ "$ext" == zip ]]; then
     python3 - "$src" "${WORK}/in" <<'PY'
-import sys, zipfile
-zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+import os, sys, zipfile
+# Windows PowerShell's Compress-Archive writes entries with backslashes
+# (ax-slim-win32-x64\ax.exe); extract them as real folders.
+z = zipfile.ZipFile(sys.argv[1])
+for info in z.infolist():
+    name = info.filename.replace("\\", "/")
+    if name.endswith("/") or name.startswith("/") or ".." in name.split("/"):
+        continue
+    out = os.path.join(sys.argv[2], *name.split("/"))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "wb") as f:
+        f.write(z.read(info))
 PY
   else
     tar -xzf "$src" -C "${WORK}/in"
