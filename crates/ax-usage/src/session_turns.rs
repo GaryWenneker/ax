@@ -153,7 +153,9 @@ pub fn session_context(calls: &[SessionCall]) -> SessionContext {
             }
         })
         .collect();
-    context.parts.sort_by_key(|part| std::cmp::Reverse(part.tokens));
+    context
+        .parts
+        .sort_by_key(|part| std::cmp::Reverse(part.tokens));
     context
 }
 
@@ -306,13 +308,15 @@ async fn session_calls_with(
     .map_err(|e| e.to_string())?;
     Ok(rows
         .into_iter()
-        .map(|(tool, summary, created_at, tokens, shortened)| SessionCall {
-            tool,
-            summary,
-            at_ms: created_at.saturating_mul(1000),
-            tokens: tokens.unwrap_or(0).max(0),
-            shortened,
-        })
+        .map(
+            |(tool, summary, created_at, tokens, shortened)| SessionCall {
+                tool,
+                summary,
+                at_ms: created_at.saturating_mul(1000),
+                tokens: tokens.unwrap_or(0).max(0),
+                shortened,
+            },
+        )
         .collect())
 }
 
@@ -421,17 +425,30 @@ mod tests {
         assert_eq!(ctx.total_tokens, 1280);
         assert_eq!(ctx.calls, 5);
         assert_eq!(ctx.shortened_calls, 0);
-        assert_eq!(ctx.parts.iter().map(|p| p.tokens).sum::<i64>(), ctx.total_tokens);
+        assert_eq!(
+            ctx.parts.iter().map(|p| p.tokens).sum::<i64>(),
+            ctx.total_tokens
+        );
         assert_eq!(ctx.parts.iter().map(|p| p.calls).sum::<u32>(), ctx.calls);
         for part in &ctx.parts {
-            assert_eq!(part.tools.iter().map(|t| t.tokens).sum::<i64>(), part.tokens);
+            assert_eq!(
+                part.tools.iter().map(|t| t.tokens).sum::<i64>(),
+                part.tokens
+            );
             assert_eq!(part.tools.iter().map(|t| t.calls).sum::<u32>(), part.calls);
         }
         let policy = &ctx.parts[0];
-        assert_eq!((policy.id, policy.label, policy.tokens, policy.calls), ("policy", "Policy", 1050, 3));
+        assert_eq!(
+            (policy.id, policy.label, policy.tokens, policy.calls),
+            ("policy", "Policy", 1050, 3)
+        );
         assert_eq!(
             policy.tools[0],
-            ContextTool { tool: "ax_preflight".into(), tokens: 1000, calls: 2 }
+            ContextTool {
+                tool: "ax_preflight".into(),
+                tokens: 1000,
+                calls: 2
+            }
         );
     }
 
@@ -483,11 +500,18 @@ mod tests {
         let turns = group_session_calls(&calls);
         let per_turn: Vec<i64> = turns.iter().map(|t| t.context_tokens).collect();
         assert_eq!(per_turn, vec![100, 305, 900]);
-        assert_eq!(per_turn.iter().sum::<i64>(), session_context(&calls).total_tokens);
+        assert_eq!(
+            per_turn.iter().sum::<i64>(),
+            session_context(&calls).total_tokens
+        );
         // Rows without tokens group exactly as before.
         let plain: Vec<SessionIndexEvent> = calls
             .iter()
-            .map(|c| SessionIndexEvent { tool: c.tool.clone(), summary: None, at_ms: c.at_ms })
+            .map(|c| SessionIndexEvent {
+                tool: c.tool.clone(),
+                summary: None,
+                at_ms: c.at_ms,
+            })
             .collect();
         let old = group_session_turns(&plain);
         assert_eq!(old.len(), turns.len());
@@ -525,7 +549,9 @@ mod tests {
     #[tokio::test]
     async fn context_ignores_other_sessions_prompt_rows_and_bad_numbers() {
         let dir = tempfile::tempdir().unwrap();
-        let pool = crate::store::open_pool_at(&dir.path().join("usage.db")).await.unwrap();
+        let pool = crate::store::open_pool_at(&dir.path().join("usage.db"))
+            .await
+            .unwrap();
         for (session, tool, tokens, cache) in [
             ("axs_mine", "ax_preflight", 700_i64, None),
             ("axs_mine", "user_prompt", 40, None),
@@ -553,6 +579,9 @@ mod tests {
         assert_eq!(ctx.total_tokens, 9700);
         assert_eq!(ctx.calls, 3, "the prompt row is not a call");
         assert_eq!(ctx.shortened_calls, 1);
-        assert!(session_calls_with(&pool, "axs_nobody").await.unwrap().is_empty());
+        assert!(session_calls_with(&pool, "axs_nobody")
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

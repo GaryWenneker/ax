@@ -2918,7 +2918,10 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
         text.push_str(&format!("Not managed by Ax: {}\n", file.path));
     }
     for problem in &problems {
-        text.push_str(&format!("Not used: {} ({})\n", problem.path, problem.reason));
+        text.push_str(&format!(
+            "Not used: {} ({})\n",
+            problem.path, problem.reason
+        ));
     }
     let rows: Vec<Value> = agents.iter().map(|a| agent_summary(&root, a)).collect();
     // Paths are inside the project; the server's own folders are not named.
@@ -3019,7 +3022,11 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             let export = &deleted.export;
             // Every file Ax had to leave in place is named in the text.
             let mut text = format!("agent {id} deleted");
-            if let Some(reason) = export.reason.as_deref().filter(|_| export.state == "conflict") {
+            if let Some(reason) = export
+                .reason
+                .as_deref()
+                .filter(|_| export.state == "conflict")
+            {
                 text.push_str(&format!(". {reason}"));
             }
             if let Some(reason) = &deleted.policy_file_left {
@@ -4007,11 +4014,16 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let id = session_id_checked(id)?.to_string();
             let until = match params.get("until") {
                 None | Some(Value::Null) => None,
-                Some(v) => Some(v.as_i64().ok_or("until must be a time in Unix milliseconds")?),
+                Some(v) => Some(
+                    v.as_i64()
+                        .ok_or("until must be a time in Unix milliseconds")?,
+                ),
             };
             // Only a session of this project: one with notes, activity or calls in its call log here.
             let project = root.display().to_string();
-            let known = ax_usage::project_working_context(&root, &id).await?.is_some()
+            let known = ax_usage::project_working_context(&root, &id)
+                .await?
+                .is_some()
                 || ax_usage::project_session_activity(&root, SESSIONS_SCAN_MAX)
                     .await?
                     .iter()
@@ -5585,8 +5597,6 @@ mod tests {
         assert!(!BUDGET_WRITE_ACTIONS.contains(&"check"));
     }
 
-
-
     #[tokio::test]
     async fn specs_start_empty_and_reject_bad_ids_and_actions() {
         let dir = tempfile::tempdir().unwrap();
@@ -5695,7 +5705,10 @@ mod tests {
         let part = |key: &str| json[key].as_i64().unwrap_or(-1);
         assert!(part("title") > 0 && part("body") > part("title") && part("tags") > 0);
         assert_eq!(part("files"), 0);
-        assert_eq!(part("total"), part("title") + part("body") + part("tags") + part("files"));
+        assert_eq!(
+            part("total"),
+            part("title") + part("body") + part("tags") + part("files")
+        );
     }
 
     #[test]
@@ -5739,7 +5752,10 @@ mod tests {
             })
         );
         assert_eq!(json["parts"][1]["id"], json!("policy"));
-        assert_eq!(json["parts"][1]["tools"][1], json!({ "tool": "ax_skill", "tokens": 50, "calls": 1 }));
+        assert_eq!(
+            json["parts"][1]["tools"][1],
+            json!({ "tool": "ax_skill", "tokens": 50, "calls": 1 })
+        );
         assert_eq!(json["parts"].as_array().map(Vec::len), Some(2));
         assert_eq!(
             session_context_line(&context),
@@ -5755,10 +5771,19 @@ mod tests {
     #[test]
     fn list_carries_context_tokens_only_for_sessions_with_calls() {
         assert_eq!(list_context_tokens(&[]), None);
-        assert_eq!(list_context_tokens(&[index_call("user_prompt", 1, 40)]), None);
-        let calls = [index_call("ax_preflight", 1, 700), index_call("ax_node", 2, 200)];
+        assert_eq!(
+            list_context_tokens(&[index_call("user_prompt", 1, 40)]),
+            None
+        );
+        let calls = [
+            index_call("ax_preflight", 1, 700),
+            index_call("ax_node", 2, 200),
+        ];
         assert_eq!(list_context_tokens(&calls), Some(900));
-        assert_eq!(list_context_tokens(&[index_call("ax_guard", 1, 0)]), Some(0));
+        assert_eq!(
+            list_context_tokens(&[index_call("ax_guard", 1, 0)]),
+            Some(0)
+        );
     }
 
     #[test]
@@ -5771,7 +5796,10 @@ mod tests {
         ];
         let turns = ax_usage::group_session_calls(&calls);
         let json = session_turns_json(&turns, &[], 999_000_000);
-        assert!(json[0].get("contextTokens").is_none(), "a turn without tokens has no field");
+        assert!(
+            json[0].get("contextTokens").is_none(),
+            "a turn without tokens has no field"
+        );
         assert_eq!(json[1]["contextTokens"], json!(700));
     }
 
@@ -5959,19 +5987,35 @@ mod tests {
         assert_eq!(saved["item"]["raw"], on_disk);
         assert!(on_disk.contains("color: blue"), "{on_disk}");
 
-        let again =
-            ToolHandler::call_tool(&mut ax, "ax_policy_manage", agent_save("Another description."))
-                .await
-                .unwrap();
+        let again = ToolHandler::call_tool(
+            &mut ax,
+            "ax_policy_manage",
+            agent_save("Another description."),
+        )
+        .await
+        .unwrap();
         assert_eq!(again["text"], "agent spec-validator updated");
-        assert_eq!(std::fs::read_dir(dir.path().join(".agents/agents")).unwrap().count(), 1);
-        assert!(std::fs::read_to_string(&file).unwrap().contains("Another description."));
+        assert_eq!(
+            std::fs::read_dir(dir.path().join(".agents/agents"))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("Another description."));
 
-        let got = manage_tool(&mut ax, json!({"action":"get","kind":"agent","id":"spec-validator"}))
-            .await
-            .unwrap();
+        let got = manage_tool(
+            &mut ax,
+            json!({"action":"get","kind":"agent","id":"spec-validator"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(got["item"]["frontmatter"]["color"], "blue");
-        assert_eq!(got["item"]["frontmatter"]["description"], "Another description.");
+        assert_eq!(
+            got["item"]["frontmatter"]["description"],
+            "Another description."
+        );
 
         // A6: other scopes and roots, with the messages rules and skills give.
         let mut company = agent_save("d");
@@ -5987,9 +6031,12 @@ mod tests {
             "rootId is not accepted; only project scope can be saved"
         );
         assert_eq!(
-            manage_tool(&mut ax, json!({"action":"get","kind":"agent","id":"spec-validator","rootId":"team"}))
-                .await
-                .unwrap_err(),
+            manage_tool(
+                &mut ax,
+                json!({"action":"get","kind":"agent","id":"spec-validator","rootId":"team"})
+            )
+            .await
+            .unwrap_err(),
             "rootId is not accepted; only project scope can be managed"
         );
 
@@ -5999,15 +6046,32 @@ mod tests {
             ("name", json!("Has Upper"), ax_policy::AGENT_NAME_RULE),
             ("name", json!("a".repeat(65)), ax_policy::AGENT_NAME_RULE),
             ("description", Value::Null, "description is required"),
-            ("maxTurns", json!(0), "maxTurns must be a positive whole number"),
-            ("maxTurns", json!("many"), "maxTurns must be a positive whole number"),
+            (
+                "maxTurns",
+                json!(0),
+                "maxTurns must be a positive whole number",
+            ),
+            (
+                "maxTurns",
+                json!("many"),
+                "maxTurns must be a positive whole number",
+            ),
         ] {
             let mut bad = agent_save("d");
             bad["item"]["frontmatter"]["name"] = json!("refused");
             bad["item"]["frontmatter"][key] = value;
-            assert_eq!(manage_tool(&mut ax, bad).await.unwrap_err(), message, "{key}");
+            assert_eq!(
+                manage_tool(&mut ax, bad).await.unwrap_err(),
+                message,
+                "{key}"
+            );
         }
-        assert_eq!(std::fs::read_dir(dir.path().join(".agents/agents")).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(dir.path().join(".agents/agents"))
+                .unwrap()
+                .count(),
+            1
+        );
 
         // A8: disabled, the file stays with enabled: false.
         let off = manage_tool(
@@ -6018,7 +6082,9 @@ mod tests {
         .unwrap();
         assert_eq!(off["text"], "agent spec-validator disabled");
         assert_eq!(off["item"]["frontmatter"]["enabled"], false);
-        assert!(std::fs::read_to_string(&file).unwrap().contains("enabled: false"));
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("enabled: false"));
 
         // A7: a name that does not exist.
         for args in [
@@ -6026,7 +6092,10 @@ mod tests {
             json!({"action":"set_enabled","kind":"agent","id":"nobody","enabled":true}),
             json!({"action":"delete","kind":"agent","id":"nobody"}),
         ] {
-            assert_eq!(manage_tool(&mut ax, args).await.unwrap_err(), "agent not found: nobody");
+            assert_eq!(
+                manage_tool(&mut ax, args).await.unwrap_err(),
+                "agent not found: nobody"
+            );
         }
 
         // A9: delete, and a second delete.
@@ -6038,9 +6107,11 @@ mod tests {
             manage_tool(&mut ax, delete).await.unwrap_err(),
             "agent not found: spec-validator"
         );
-        assert!(manage_tool(&mut ax, json!({"action":"import","kind":"rule","id":"x"}))
-            .await
-            .is_err());
+        assert!(
+            manage_tool(&mut ax, json!({"action":"import","kind":"rule","id":"x"}))
+                .await
+                .is_err()
+        );
     }
 
     /// SPEC-1B A10, A11, C1, C4 to C6 through the tools.
@@ -6048,7 +6119,9 @@ mod tests {
     async fn ax_agents_lists_without_bodies_and_gets_one_with_its_body() {
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
-        let empty = ToolHandler::call_tool(&mut ax, "ax_agents", json!({})).await.unwrap();
+        let empty = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
+            .await
+            .unwrap();
         assert_eq!(empty["agents"], json!([]));
         assert_eq!(empty["unmanaged"], json!([]));
 
@@ -6062,9 +6135,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(saved["export"]["state"], "written");
-        assert!(dir.path().join(".claude/agents/spec-validator.md").is_file());
+        assert!(dir
+            .path()
+            .join(".claude/agents/spec-validator.md")
+            .is_file());
 
-        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({})).await.unwrap();
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
+            .await
+            .unwrap();
         let agents = listed["agents"].as_array().unwrap();
         assert_eq!(agents.len(), 1);
         let row = &agents[0];
@@ -6101,8 +6179,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(conflict["export"]["state"], "conflict");
-        assert!(conflict["text"].as_str().unwrap().contains(".claude/agents/spec-validator.md"));
-        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({})).await.unwrap();
+        assert!(conflict["text"]
+            .as_str()
+            .unwrap()
+            .contains(".claude/agents/spec-validator.md"));
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
+            .await
+            .unwrap();
         assert_eq!(listed["agents"][0]["export"]["state"], "conflict");
         assert_eq!(
             std::fs::read_to_string(dir.path().join(".claude/agents/spec-validator.md")).unwrap(),
@@ -6116,8 +6199,13 @@ mod tests {
             .unwrap();
         assert_eq!(imported["text"], "agent website-maintainer imported");
         assert_eq!(imported["item"]["body"], "You maintain the site.");
-        assert!(dir.path().join(".agents/agents/website-maintainer.md").is_file());
-        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({})).await.unwrap();
+        assert!(dir
+            .path()
+            .join(".agents/agents/website-maintainer.md")
+            .is_file());
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
+            .await
+            .unwrap();
         assert_eq!(listed["unmanaged"], json!([]));
         assert_eq!(listed["agents"].as_array().unwrap().len(), 2);
         assert!(ToolHandler::call_tool(&mut ax, "ax_policy_manage", import)
@@ -6153,7 +6241,8 @@ mod tests {
         let before = ToolHandler::call_tool(&mut ax, "ax_preflight", prompt.clone())
             .await
             .unwrap();
-        let mut save = agent_save("Checks the implementation against the specification, marker-zq7.");
+        let mut save =
+            agent_save("Checks the implementation against the specification, marker-zq7.");
         save["item"]["body"] = json!("Agent body marker-zq8.");
         ToolHandler::call_tool(&mut ax, "ax_policy_manage", save)
             .await
@@ -6162,7 +6251,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ids(&before, "rules", "id"), ids(&after, "rules", "id"));
-        assert_eq!(ids(&before, "skills", "name"), ids(&after, "skills", "name"));
+        assert_eq!(
+            ids(&before, "skills", "name"),
+            ids(&after, "skills", "name")
+        );
         let text = after.to_string();
         for marker in ["marker-zq7", "marker-zq8", "spec-validator"] {
             assert!(!text.contains(marker), "{marker} in {text}");
