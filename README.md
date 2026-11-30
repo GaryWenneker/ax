@@ -222,6 +222,7 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax schedule …` | Cron, interval and one-shot schedules; `ax schedule serve` is the scheduler and local worker. |
 | `ax workflow …` | Several agents in a validated graph with approval nodes. |
 | `ax vendor …`, `ax worker status` | The vendor capability matrix and what the local worker can run. |
+| `ax mcp remote init` | Writes a remote MCP configuration for a project, with the built-in sign-in and an API key it prints once; then `ax mcp remote serve --config …` starts the server ax-admin connects to. |
 
 A separate hierarchy mode stays off until `ax spec-flag on`, and `ax spec-flag off` restores the current list and capture. The commands are in the [CLI reference](https://getax.wenneker.io/reference/cli/#specifications-and-plans).
 

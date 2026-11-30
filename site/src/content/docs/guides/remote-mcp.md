@@ -27,7 +27,15 @@ The computer that runs Ax must remain powered on and reachable. Sleep, a stopped
 
 ## Configure the server
 
-Initialize each project normally with `ax init`. Create a private JSON configuration outside your repository. Paths and subjects below are examples; replace them with your actual canonical project root and OAuth subject.
+For one project with the built-in sign-in, one command writes the configuration. Run it in the project folder after `ax init`:
+
+```bash
+ax mcp remote init --config ~/.ax/remote-mcp.json
+```
+
+It creates the file with the project, the built-in sign-in and an admin API key, prints the key once (only its SHA-256 is stored), and prints the `serve` command and the address to connect to. It never replaces an existing file. `--public-url https://ax.example.com` sets the HTTPS address of a tunnel or proxy; without it the configuration is for this computer. See [`ax mcp remote init`](/reference/cli/#ax-mcp-remote) for every flag.
+
+For more projects, an external OAuth provider or other options, write or extend the file by hand. Initialize each project normally with `ax init`. Create a private JSON configuration outside your repository. Paths and subjects below are examples; replace them with your actual canonical project root and OAuth subject.
 
 ```json
 {

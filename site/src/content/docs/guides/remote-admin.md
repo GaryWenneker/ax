@@ -105,7 +105,7 @@ How it finds them: while it runs, `ax mcp remote serve` keeps a small file per s
 
 Below the form and below the list of saved connections, the connect screen shows a **Quick start** card with the commands for a computer where Ax is already set up: start the Ax server (`ax mcp remote serve`), create an admin key (`ax mcp remote key`) and start `ax-admin` again on the port it runs on now. Each has a copy button, and the program name and its flags are shown in colour.
 
-The **information** button next to **On this computer**, and **First time? All set-up steps** in the Quick start card, show the steps to set up, configure and start such a server, each with a copy button: index the project, create an API key and its hash, write the configuration, start the server on a fixed port, and connect.
+The **information** button next to **On this computer**, and **First time? All set-up steps** in the Quick start card, show the steps to set up, configure and start such a server, each with a copy button: index the project, create the configuration and an API key with `ax mcp remote init`, start the server on a fixed port, and connect with that key. In Windows PowerShell the commands use `"$HOME\.ax\remote-mcp.json"`.
 
 ### API key
 

@@ -18,6 +18,7 @@ pub mod publications;
 pub mod replication;
 pub mod runtime_file;
 pub mod server;
+pub mod setup;
 pub mod sign_ins;
 pub mod vault_folders;
 
