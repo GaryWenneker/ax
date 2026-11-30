@@ -14,6 +14,7 @@ permissions:
   actions: read
   pages: write
   id-token: write
+  attestations: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -311,6 +312,14 @@ jobs:
           bash scripts/verify-release-assets.sh dist
           cd dist
           sha256sum ax-* > SHA256SUMS
+      - name: Attest build provenance of every archive
+        # Signed SLSA provenance (Sigstore) that ties each archive to this workflow run and
+        # main commit. Check one with: gh attestation verify <archive> --repo GaryWenneker/ax
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/ax-*.tar.gz
+            dist/ax-*.zip
       - name: Stage complete release from validated main commit
         uses: softprops/action-gh-release@v3
         with:

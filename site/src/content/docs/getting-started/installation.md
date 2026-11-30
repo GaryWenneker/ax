@@ -200,6 +200,16 @@ tar -xzf ax-slim-linux-x64.tar.gz
 
 Each archive holds one folder with one program: `ax` (or `ax.exe`) in an `ax-slim-…` archive, `ax-admin` (or `ax-admin.exe`) in an `ax-admin-…` archive. Put it in a directory on your `PATH`.
 
+#### Check where an archive was built
+
+Every release archive carries a GitHub artifact attestation: signed build provenance that ties it to the Release workflow run and the `main` commit it was built from. With the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify ax-slim-linux-x64.tar.gz --repo GaryWenneker/ax
+```
+
+The command fails for an archive that was not built by that workflow, or that was changed afterwards. An attestation is not a code signature: Windows and macOS do not read it, so it does not change whether they let the program start.
+
 ## Uninstall
 
 ```bash

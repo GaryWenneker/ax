@@ -53,6 +53,8 @@ Every release publishes, for `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-a
 bash scripts/verify-release-assets.sh dist/
 ```
 
+The Release workflow also attests build provenance for every archive (`actions/attest-build-provenance`, permission `attestations: write`); `gh attestation verify <archive> --repo GaryWenneker/ax` checks one. Attestations do not replace Windows or macOS code signing.
+
 The verifier fails when an asset is missing, or when a migration bundle holds anything other than the headless binary of the matching `ax-slim-*` archive. Partial uploads break installs: **never** bump `site/public/releases/latest.txt` until every asset passes verification.
 
 ### Trunk-based releases
