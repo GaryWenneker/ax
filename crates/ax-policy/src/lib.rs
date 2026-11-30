@@ -104,8 +104,8 @@ pub use paths::{
 pub use review::{
     approve_pending, approve_pending_kind, ensure_pending_dirs, list_pending, list_pending_report,
     pending_details, pending_diff, reject_pending, reject_pending_kind, show_pending,
-    show_pending_kind, verify_pending_snapshot,
-    InvalidPending, PendingDiff, PendingItem, PendingQueue, ReviewActionResult,
+    show_pending_kind, verify_pending_snapshot, InvalidPending, PendingDiff, PendingItem,
+    PendingQueue, ReviewActionResult,
 };
 pub use revisions::{
     get_revision, list_revisions, record_if_changed, record_restore_writes, PolicyRevision,

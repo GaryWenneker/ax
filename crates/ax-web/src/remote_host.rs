@@ -1,11 +1,9 @@
 //! Persistent remote MCP service controlled only by the local owner API.
 use ax_global_db::remote_mcp_publications::{self as catalog, ClientRegistrations};
-use ax_mcp::{
-    remote::{
-        config::{OAuthConfig, Project},
-        oauth::OAuthStore,
-        publications, RemoteConfig,
-    },
+use ax_mcp::remote::{
+    config::{OAuthConfig, Project},
+    oauth::OAuthStore,
+    publications, RemoteConfig,
 };
 use ax_replication_setup::credentials::{self as replication_credentials, Credentials};
 use fs2::FileExt;

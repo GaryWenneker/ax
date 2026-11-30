@@ -57,10 +57,12 @@ impl Fixture {
             .await
             .unwrap();
         for table in ["memories", "policy_rules", "policy_skills"] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE {table} (id TEXT)")))
-                .execute(&graph)
-                .await
-                .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE TABLE {table} (id TEXT)"
+            )))
+            .execute(&graph)
+            .await
+            .unwrap();
         }
         let access = ax_global_db::open_and_init(&dir.path().join("global.db"))
             .await
