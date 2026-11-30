@@ -1,6 +1,6 @@
 [package]
 name = "ax-types"
-version = "10.2.0"
+version = "2026.1.0"
 edition = "2021"
 
 [dependencies]

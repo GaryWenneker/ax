@@ -11,11 +11,19 @@
 # Options (or the matching environment variables):
 #   --version vX.Y.Z   AX_VERSION     install this release instead of the newest one
 #   --bin-dir DIR      AX_BIN_DIR     default /usr/local/bin as root, else ~/.local/bin
-#   --force                           replace an existing full ax installation
 #   --uninstall                       remove the slim binary from the bin directory
+#   --force                           with --uninstall: also remove a full ax
+#   AX_SKIP_PROJECT_INIT=1            after replacing a full ax, skip `ax init --all`
 #
-# Installs one binary (static on Linux). No agent configuration, no ~/.ax install tree and no
-# self-update: re-run this script to upgrade.
+# Installs one binary (static on Linux). No ~/.ax install tree and no self-update:
+# re-run this script to upgrade.
+#
+# A machine that still runs the full ax is moved to the headless ax: the full ax in the
+# bin directory (and a copy in ~/.cargo/bin) is replaced, its install tree
+# (~/.ax/current, ~/.ax/versions and upgrade leftovers) is removed, and `ax init --all`
+# points agent hooks and MCP configurations at the headless ax. Project databases,
+# memories and settings in ~/.ax stay; the headless ax upgrades their schema when it
+# opens them.
 set -eu
 
 REPO="${AX_GITHUB_REPO:-GaryWenneker/ax}"
@@ -42,8 +50,10 @@ Headless ax installer for Linux, WSL2 and macOS, on x86_64 and arm64.
 Options (or environment variables):
   --version vX.Y.Z   AX_VERSION   install this release instead of the newest one
   --bin-dir DIR      AX_BIN_DIR   default /usr/local/bin as root, else ~/.local/bin
-  --force                         replace an existing full ax installation
   --uninstall                     remove the slim binary from the bin directory
+  --force                         with --uninstall: also remove a full ax
+
+A full ax found on this machine is replaced by the headless ax.
 USAGE
 }
 
@@ -64,6 +74,8 @@ while [ $# -gt 0 ]; do
 done
 case "$BIN_DIR" in /*) ;; *) BIN_DIR="$(pwd)/$BIN_DIR" ;; esac
 TARGET_BIN="$BIN_DIR/ax"
+# The full ax's install tree; only its program folders are removed, never its data.
+LEGACY_DIR="${AX_INSTALL_DIR:-${HOME:-/tmp}/.ax}"
 
 # A headless build says so in `ax version`. One from before that existed has no
 # `ax server`; a full ax has it and does not say headless.
@@ -193,8 +205,19 @@ resolve_version() {
   printf '%s\n' "$tag"
 }
 
-if [ -e "$TARGET_BIN" ] && is_full_ax "$TARGET_BIN" && [ "$FORCE" != 1 ]; then
-  die "$TARGET_BIN is the full ax; pass --force to replace it, or --bin-dir to install elsewhere"
+# Full ax programs that this install replaces: the one in the bin directory, the copy the
+# full installer kept in ~/.cargo/bin, and the one in its install tree.
+MIGRATE=0
+FULL_COPIES=""
+for candidate in "$TARGET_BIN" "${HOME:-/tmp}/.cargo/bin/ax"; do
+  if [ -e "$candidate" ] && is_full_ax "$candidate"; then
+    MIGRATE=1
+    FULL_COPIES="$FULL_COPIES $candidate"
+  fi
+done
+if [ -e "$LEGACY_DIR/current/ax" ]; then MIGRATE=1; fi
+if [ "$MIGRATE" = 1 ]; then
+  say "found the full ax; it is replaced by the headless ax (projects, memories and settings stay)"
 fi
 
 TAG="$(resolve_version)"
@@ -222,8 +245,48 @@ if ! "$TARGET_BIN.new" version >/dev/null 2>&1; then
   rm -f "$TARGET_BIN.new"
   die "the downloaded ax does not run on this host; $TARGET_BIN was left as it was"
 fi
+
+# Stop the full ax's long-running processes (Command Center, desktop, MCP servers started
+# from its install tree); agents start the headless ax the next time they need it.
+stop_full_ax() {
+  command -v pkill >/dev/null 2>&1 || return 0
+  pkill -f "$LEGACY_DIR/current/ax" 2>/dev/null || true
+  pkill -f '(^|/)ax (web|desktop)( |$)' 2>/dev/null || true
+}
+
+# Remove the full ax's program folders. global.db, project databases, memories, policy
+# and settings in the same folder are kept.
+retire_full_ax_tree() {
+  [ -d "$LEGACY_DIR" ] || return 0
+  for dir in current current.old versions; do
+    if [ -e "$LEGACY_DIR/$dir" ]; then rm -rf "${LEGACY_DIR:?}/$dir" && say "removed $LEGACY_DIR/$dir"; fi
+  done
+  find "$LEGACY_DIR" -maxdepth 1 -type d -name 'upgrade-staging-*' -exec rm -rf {} + 2>/dev/null || true
+  rm -f "$LEGACY_DIR/upgrade-status.txt"
+}
+
+if [ "$MIGRATE" = 1 ]; then stop_full_ax; fi
 mv -f "$TARGET_BIN.new" "$TARGET_BIN"
 say "installed $("$TARGET_BIN" version 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')"
+
+if [ "$MIGRATE" = 1 ]; then
+  for copy in $FULL_COPIES; do
+    [ "$copy" = "$TARGET_BIN" ] && continue
+    if cp "$TARGET_BIN" "$copy.new" 2>/dev/null && chmod 0755 "$copy.new" && mv -f "$copy.new" "$copy"; then
+      say "replaced the full ax at $copy"
+    else
+      rm -f "$copy.new"
+      say "note: $copy is still the full ax; remove it by hand"
+    fi
+  done
+  retire_full_ax_tree
+  if [ "${AX_SKIP_PROJECT_INIT:-}" = 1 ]; then
+    say "skipped project discovery (AX_SKIP_PROJECT_INIT=1); run 'ax init --all' to point agents at the headless ax"
+  else
+    say "pointing agent hooks and MCP configurations at the headless ax (ax init --all)"
+    "$TARGET_BIN" init --all >&2 || say "project discovery reported errors; re-run: ax init --all"
+  fi
+fi
 
 case ":${PATH:-}:" in
   *":$BIN_DIR:"*)

@@ -86,7 +86,7 @@ curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 irm https://getax.wenneker.io/install-slim.ps1 | iex
 ```
 
-An `ax` that does have `ax upgrade` is an older full ax. The full ax is no longer released, so that command finds nothing newer; see [Existing installations](#existing-installations).
+An `ax` that does have `ax upgrade` is an older full ax. The full ax is no longer released; `ax upgrade` there installs headless ax. See [Existing installations](#existing-installations).
 
 ## Wrong or old version
 
@@ -97,14 +97,14 @@ ax version
 Compare the output with [latest.txt](https://getax.wenneker.io/releases/latest.txt) and run the installer again to upgrade. `--version vX.Y.Z` (or `AX_VERSION`) installs a specific release:
 
 ```bash
-curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v10.1.4
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v2026.1.0
 ```
 
 See [Headless ax](/guides/headless-ax/#install) for every installer option. When the version stays the same after installing, another `ax` comes first on `PATH`; see below.
 
 ## Existing installations
 
-`ax version` of headless ax ends in `(headless)`. An `ax` without that ending is the full ax, which is no longer released: `install.sh` and `install.ps1` install nothing and print the commands for headless ax and `ax-admin`. An installed full ax keeps running and receives no updates.
+`ax version` of headless ax ends in `(headless)`. An `ax` without that ending is the full ax, which is no longer released. Running an installer, or `ax upgrade` in the full ax, replaces it with headless ax; see below.
 
 ### Which binary is active
 
@@ -126,16 +126,21 @@ Headless ax is one program: `/usr/local/bin/ax` or `~/.local/bin/ax` on Linux, W
 
 ### Move from the full ax to headless ax
 
-1. Close your agent's ax MCP server, terminals running ax, and `ax web` if it is running.
-2. Install headless ax. Its installer names the `ax` your shell will run when another one comes first on `PATH`. It refuses to replace a full ax at the same path unless you pass `--force`:
+1. Run the headless installer (or the old `install.sh` / `install.ps1` command, which runs it):
 
 ```bash
-curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --force
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 ```
 
-3. Remove the other copies that `which -a ax` or `Get-Command ax -All` lists, or put the headless directory first on `PATH`.
-4. Open a new terminal. `ax version` ends in `(headless)`.
-5. Run `ax install` again so your agents start the new program.
+```powershell
+irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+   It replaces the full ax in the bin directory and in `~/.cargo/bin`, stops `ax web` and `ax desktop`, removes the full ax's program folders (`~/.ax/current`, `~/.ax/versions` and upgrade leftovers; on Windows the same folders under `%LOCALAPPDATA%\ax` and their `PATH` entries) and runs `ax init --all`, so agent hooks and MCP configurations start headless ax. Set `AX_SKIP_PROJECT_INIT=1` to skip that last step and run `ax init --all` yourself.
+2. Open a new terminal. `ax version` ends in `(headless)`.
+3. If `which -a ax` or `Get-Command ax -All` still lists a full ax, for example from Homebrew (`brew uninstall ax`), remove it or put the headless directory first on `PATH`.
+
+In the full ax, `ax upgrade` also installs headless ax in place of the running binary. The program folders of the full ax stay until you run the installer once.
 
 Project data in each project's `.ax/` directory and user data in `~/.ax/` stay as they are. For the visual interface, install [`ax-admin`](/guides/remote-admin/#install); see [Headless ax and ax-admin](/guides/phase-out/) for what replaces each Command Center page.
 
