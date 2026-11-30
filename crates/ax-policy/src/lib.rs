@@ -35,8 +35,8 @@ pub mod zip_package;
 pub use agent_export::{AgentExport, UnmanagedAgent, IDE_AGENTS_DIR};
 pub use agents::{
     agent_export_state, agents_folder, delete_agent, get_agent, import_agent, index_agents,
-    is_valid_agent_name, list_agents, parse_agent, save_agent, serialize_agent,
-    set_agent_enabled, AgentFrontmatter, AgentIndexResult, AgentList, DeletedAgent, PolicyAgent, SavedAgent,
+    is_valid_agent_name, list_agents, parse_agent, save_agent, serialize_agent, set_agent_enabled,
+    AgentFrontmatter, AgentIndexResult, AgentList, DeletedAgent, PolicyAgent, SavedAgent,
     AGENT_NAME_RULE,
 };
 pub use agents_share::{

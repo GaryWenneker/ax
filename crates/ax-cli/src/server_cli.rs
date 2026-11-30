@@ -122,7 +122,8 @@ pub async fn enroll(config_path: &Path) -> Result<(), String> {
             ));
         }
         let reply =
-            ax_replication_setup::server_node_credential::enroll(primary, &config.node_id, &token).await?;
+            ax_replication_setup::server_node_credential::enroll(primary, &config.node_id, &token)
+                .await?;
         if reply["protocol_version"] != 3 {
             return Err(format!(
                 "the primary speaks replication protocol {}; this Ax requires protocol 3. Update the older node",

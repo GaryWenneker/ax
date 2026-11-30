@@ -1487,8 +1487,12 @@ mod tests {
         assert_eq!(enroll["ax_version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(enroll["project_ids"], serde_json::json!(["project"]));
         let a_credential = enroll["node_credential"].as_str().unwrap().to_owned();
-        ax_replication_setup::server_node_credential::save(&format!("http://{address}"), "a_1", &a_credential)
-            .unwrap();
+        ax_replication_setup::server_node_credential::save(
+            &format!("http://{address}"),
+            "a_1",
+            &a_credential,
+        )
+        .unwrap();
         // The shared key no longer reaches data once credentials exist.
         let shared = client
             .get(format!("http://{address}/v1/projects/project/snapshot"))
@@ -1555,9 +1559,13 @@ mod tests {
             .await
             .unwrap_err();
         assert!(unpaired.contains("ax server enroll"), "{unpaired}");
-        ax_replication_setup::server_node_credential::enroll(&format!("http://{address}"), "b", &token)
-            .await
-            .unwrap();
+        ax_replication_setup::server_node_credential::enroll(
+            &format!("http://{address}"),
+            "b",
+            &token,
+        )
+        .await
+        .unwrap();
         sync(&client, &a).await;
         sync(&client, &b).await;
         sync(&client, &a).await;
@@ -1609,9 +1617,13 @@ mod tests {
         let mut late = b.clone();
         late.node_id = "late".into();
         late.projects[0].path = late_root.path().into();
-        ax_replication_setup::server_node_credential::enroll(&format!("http://{address}"), "late", &token)
-            .await
-            .unwrap();
+        ax_replication_setup::server_node_credential::enroll(
+            &format!("http://{address}"),
+            "late",
+            &token,
+        )
+        .await
+        .unwrap();
         sync(&client, &late).await;
         let late_history:i64=sqlx::query_scalar("SELECT COUNT(*) FROM ax_durable_entry e JOIN ax_durable_scope s ON s.conversation=e.conversation_id WHERE s.project=? AND e.body='Conversation from a'").bind(ax_usage::project_scope(late_root.path())).fetch_one(&usage).await.unwrap();
         assert_eq!(late_history, 1);
@@ -1635,8 +1647,11 @@ mod tests {
             .fetch_one(primary_ax.db_pool())
             .await
             .unwrap();
-        let b_credential =
-            ax_replication_setup::server_node_credential::require(&format!("http://{address}"), "b").unwrap();
+        let b_credential = ax_replication_setup::server_node_credential::require(
+            &format!("http://{address}"),
+            "b",
+        )
+        .unwrap();
         let bad = client
             .post(format!("http://{address}/v1/projects/project/exchange"))
             .bearer_auth(&b_credential)

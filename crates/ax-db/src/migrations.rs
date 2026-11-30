@@ -844,8 +844,11 @@ mod tests {
         let opts = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true);
+        // A cancelled statement keeps the one connection until SQLite finishes it;
+        // on a loaded CI runner that can take longer than the default 30 seconds.
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_secs(180))
             .connect_with(opts)
             .await
             .unwrap();
@@ -888,11 +891,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pool = single_connection_pool(&dir.path().join("m.db")).await;
         // Seconds of work, so the future is dropped while the migration's
-        // transaction is open.
+        // transaction is open; small enough that the statement it leaves behind
+        // ends well within the pool's acquire timeout on a busy machine.
         let slow = [Migration {
             version: 1,
             description: "test: slow",
-            sql: "CREATE TABLE slow AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 30000000) SELECT count(*) AS n FROM c;",
+            sql: "CREATE TABLE slow AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10000000) SELECT count(*) AS n FROM c;",
         }];
         let cancelled = tokio::time::timeout(
             std::time::Duration::from_millis(200),
