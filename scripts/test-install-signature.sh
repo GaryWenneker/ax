@@ -73,7 +73,7 @@ install() {
   local dest="$WORK/inst-$RANDOM$RANDOM"
   rm -f "$WORK/cosign.args" "$WORK/gh.args"
   local common=(HOME="$WORK/home" STUB_LOG="$WORK" PATH="$prefix:$PATH" GITHUB_TOKEN= GH_TOKEN=
-    AX_SKIP_PROJECT_INIT=1 AX_GITHUB_API="http://127.0.0.1:$PORT/no-api" "$@")
+    AX_SKIP_PROJECT_INIT=1 AX_GITHUB_API="http://127.0.0.1:$PORT/no-api" AX_LATEST_URL="http://127.0.0.1:$PORT/no-latest.txt" "$@")
   case "$installer" in
     install-slim.sh)
       env "${common[@]}" AX_SLIM_DOWNLOAD_BASE="http://127.0.0.1:$PORT" \

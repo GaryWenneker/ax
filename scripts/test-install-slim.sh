@@ -56,7 +56,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 run_as() {
   local system="$1" machine="$2" release="$3" bin_dir="$4"; shift 4
   HOME="$WORK/home" FAKE_SYSTEM="$system" FAKE_MACHINE="$machine" FAKE_RELEASE="$release" PATH="$SHIM:$PATH" \
-    AX_SLIM_DOWNLOAD_BASE="file://$RELEASES" AX_GITHUB_API="file://$WORK/no-api" GITHUB_TOKEN= GH_TOKEN= \
+    AX_SLIM_DOWNLOAD_BASE="file://$RELEASES" AX_GITHUB_API="file://$WORK/no-api" AX_LATEST_URL="file://$WORK/no-latest.txt" GITHUB_TOKEN= GH_TOKEN= \
     sh "$ROOT/install-slim.sh" --bin-dir "$bin_dir" --version "$TAG" "$@"
 }
 # expect_asset LABEL EXPECTED-PLATFORM SYSTEM MACHINE KERNEL-RELEASE
@@ -177,7 +177,7 @@ O="$WORK/bin-old-command"
 full_ax "$O/ax"
 HOME="$WORK/home" FAKE_SYSTEM=Linux FAKE_MACHINE=x86_64 FAKE_RELEASE=6.8.0-generic PATH="$SHIM:$PATH" \
   AX_INSTALL_SLIM_URL="file://$ROOT/install-slim.sh" AX_SKIP_PROJECT_INIT=1 \
-  AX_SLIM_DOWNLOAD_BASE="file://$RELEASES" AX_GITHUB_API="file://$WORK/no-api" GITHUB_TOKEN= GH_TOKEN= \
+  AX_SLIM_DOWNLOAD_BASE="file://$RELEASES" AX_GITHUB_API="file://$WORK/no-api" AX_LATEST_URL="file://$WORK/no-latest.txt" GITHUB_TOKEN= GH_TOKEN= \
   sh "$ROOT/install.sh" --bin-dir "$O" --version "$TAG" 2>"$WORK/old-command.log" \
   || { cat "$WORK/old-command.log" >&2; fail "install.sh"; }
 [[ "$(sha "$O/ax")" == "$(sha "$BIN")" ]] || fail "install.sh did not install the headless ax over the full ax"

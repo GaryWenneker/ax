@@ -113,6 +113,8 @@ jobs:
           cmp install-slim.ps1 site/public/install-slim.ps1
       - name: Installer signature check (cosign, gh attestation, AX_VERIFY), all four installers
         run: bash scripts/test-install-signature.sh
+      - name: Installers find the release when the GitHub API refuses (all four installers)
+        run: bash scripts/test-install-latest.sh
 
   headless-build:
     needs: changes
