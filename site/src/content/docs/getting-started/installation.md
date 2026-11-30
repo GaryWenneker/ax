@@ -181,6 +181,10 @@ WSL2 notes:
 - Keep the project and `.ax/` index on the **Linux filesystem** (`~/…`), not under `/mnt/c/…`, for reliable SQLite locking.
 - Windows and WSL should use **separate** `.ax/` directories if you work on the same checkout from both sides.
 
+### Code signing
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/): releases sign the Windows programs `ax.exe` and `ax-admin.exe` once code signing is set up. Every archive on every platform also carries a Sigstore signature and a GitHub build attestation. See [Code signing and privacy](/reference/code-signing/) for the signing policy and the privacy policy.
+
 ### Download an archive by hand
 
 The installers download from [GitHub Releases](https://github.com/GaryWenneker/ax/releases/latest) and check the archive against the release's `SHA256SUMS`. To fetch an archive yourself, take the one for your program, system and CPU:
