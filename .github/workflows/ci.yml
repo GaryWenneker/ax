@@ -5,6 +5,8 @@ on:
 
 permissions:
   contents: read
+  # The change detection reads earlier CI runs to find the last tested commit.
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,6 +23,7 @@ jobs:
     outputs:
       backend: ${{ steps.paths.outputs.backend }}
       frontend: ${{ steps.paths.outputs.frontend }}
+      installers: ${{ steps.paths.outputs.installers }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,6 +35,7 @@ jobs:
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: python scripts/ci-changes.py
 
   test:
@@ -89,6 +93,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   installers:
+    needs: changes
+    if: needs.changes.outputs.installers == 'true'
     name: install-slim-${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:

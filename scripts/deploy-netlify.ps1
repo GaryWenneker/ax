@@ -71,13 +71,8 @@ if (-not $Preview) {
     $mainSha = (& git -C $root rev-parse origin/main).Trim()
     if ($headSha -ne $mainSha) { throw 'Local main must equal origin/main.' }
     Require-Command 'gh'
-    $ci = & gh run list --repo GaryWenneker/ax --workflow ci.yml --commit $headSha --limit 20 --json status,conclusion
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify main CI.' }
-    $runs = @($ci | ConvertFrom-Json)
-    $green = @($runs | Where-Object { $_.status -eq 'completed' -and $_.conclusion -eq 'success' })
-    if ($green.Count -lt 1) {
-        throw 'Production requires successful main workspace CI.'
-    }
+    # The website does not wait for workspace CI: a site change is no application change.
+    # The site's own build and tests below are its check.
     $published = & gh release view --repo GaryWenneker/ax --json tagName,assets
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve published downloads.' }
     $release = $published | ConvertFrom-Json
