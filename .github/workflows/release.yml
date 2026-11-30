@@ -332,17 +332,35 @@ jobs:
           subject-path: |
             dist/ax-*.tar.gz
             dist/ax-*.zip
+            dist/SHA256SUMS
       - uses: sigstore/cosign-installer@v3
-      - name: Sign every archive with Sigstore (keyless)
+      - name: Sign every archive and SHA256SUMS with Sigstore (keyless)
         # Free signatures for every platform, tied to this workflow's GitHub identity. Each
-        # archive gets <archive>.sigstore.json; verify with cosign verify-blob (docs:
+        # archive and SHA256SUMS gets <file>.sigstore.json. The installers check
+        # SHA256SUMS.sigstore.json, which with the checksum check covers the archive (docs:
         # reference/code-signing).
         run: |
           cd dist
-          for f in ax-*.tar.gz ax-*.zip; do
+          for f in ax-*.tar.gz ax-*.zip SHA256SUMS; do
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" >/dev/null
           done
           find . -maxdepth 1 -name '*.sigstore.json' | wc -l
+      - name: Check every signature and attestation before upload
+        # The same checks users and the installers run; a broken signature stops the release
+        # here instead of reaching users.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          for f in ax-*.tar.gz ax-*.zip SHA256SUMS; do
+            cosign verify-blob "$f" --bundle "$f.sigstore.json" \
+              --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          done
+          for f in ax-slim-linux-x64.tar.gz ax-admin-win32-x64.zip SHA256SUMS; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" >/dev/null
+          done
+          echo "all signatures and attestations verify"
       - name: Stage complete release from validated main commit
         uses: softprops/action-gh-release@v3
         with:
@@ -385,8 +403,17 @@ jobs:
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > /tmp/release-assets
           for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz ax-win32-x64.zip ax-win32-arm64.zip SHA256SUMS; do
             grep -Fxq "$asset" /tmp/release-assets || { echo "::error::Missing uploaded asset: $asset"; exit 1; }
-            case "$asset" in SHA256SUMS) ;; *) grep -Fxq "$asset.sigstore.json" /tmp/release-assets || { echo "::error::Missing signature: $asset.sigstore.json"; exit 1; } ;; esac
+            grep -Fxq "$asset.sigstore.json" /tmp/release-assets || { echo "::error::Missing signature: $asset.sigstore.json"; exit 1; }
           done
+          # What users download: the uploaded SHA256SUMS, its signature and one archive,
+          # checked the way the installers check them.
+          mkdir -p /tmp/uploaded
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir /tmp/uploaded \
+            --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json --pattern ax-slim-linux-x64.tar.gz
+          cosign verify-blob /tmp/uploaded/SHA256SUMS --bundle /tmp/uploaded/SHA256SUMS.sigstore.json \
+            --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          (cd /tmp/uploaded && grep ' ax-slim-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c -)
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   publish-slim-image:
@@ -395,6 +422,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -429,6 +457,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Push distroless image
+        id: distroless
         uses: docker/build-push-action@v7
         with:
           context: image
@@ -443,6 +472,7 @@ jobs:
             org.opencontainers.image.description=Headless ax (CLI + MCP server) for Linux containers
             org.opencontainers.image.version=${{ steps.image.outputs.version }}
       - name: Push Ubuntu image (shell and git)
+        id: ubuntu
         uses: docker/build-push-action@v7
         with:
           context: image
@@ -457,6 +487,7 @@ jobs:
             org.opencontainers.image.description=Headless ax (CLI + MCP server) with git, for Linux containers
             org.opencontainers.image.version=${{ steps.image.outputs.version }}
       - name: Push server image (ax-serve-repo entry point)
+        id: server
         uses: docker/build-push-action@v7
         with:
           context: image
@@ -470,6 +501,27 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=Headless ax as a hosted remote MCP server for one repository
             org.opencontainers.image.version=${{ steps.image.outputs.version }}
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign the images with Sigstore (keyless) and check the signatures
+        # Signs each pushed image by digest, so every tag that points at it is covered. Users
+        # check one with cosign verify (docs: reference/code-signing).
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGESTS: >-
+            ${{ steps.distroless.outputs.digest }}
+            ${{ steps.ubuntu.outputs.digest }}
+            ${{ steps.server.outputs.digest }}
+        run: |
+          signed=0
+          for digest in $DIGESTS; do
+            signed=$((signed + 1))
+            cosign sign --yes "$IMAGE@$digest"
+            cosign verify "$IMAGE@$digest" \
+              --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          done
+          [ "$signed" -eq 3 ] || { echo "::error::expected 3 image digests, got $signed"; exit 1; }
+          echo "signed and checked: $signed images"
 
   # Moves the deployment registry and every template to the images just published, checks
   # them (start-up test on the new image) and opens a pull request, which the Deployment

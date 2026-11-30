@@ -143,6 +143,8 @@ Docker Desktop and Podman on macOS and Windows run Linux containers, so the same
 | `ghcr.io/garywenneker/ax-slim:<version>-ubuntu` | Ubuntu 26.04 with `git` and the `ax-index-repo` job entry point |
 | `ghcr.io/garywenneker/ax-slim:<version>-server` | the same, with `ax-serve-repo` as entry point: a hosted remote MCP server ([Deploy to the cloud](#deploy-to-the-cloud)) |
 
+Every image is signed with Sigstore; `cosign verify` checks one ([Signatures and privacy](/reference/code-signing/#check-a-container-image)).
+
 To add ax to your own image, copy the binary from the published image:
 
 ```dockerfile

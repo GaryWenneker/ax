@@ -14,9 +14,15 @@
 #   --uninstall                       remove the slim binary from the bin directory
 #   --force                           with --uninstall: also remove a full ax
 #   AX_SKIP_PROJECT_INIT=1            after replacing a full ax, skip `ax init --all`
+#   AX_VERIFY=auto|require|off        signature check of the release (cosign, else gh; see below)
 #
 # Installs one binary (static on Linux). No ~/.ax install tree and no self-update:
 # re-run this script to upgrade.
+#
+# Every download is checked against the release's SHA256SUMS. With AX_VERIFY=auto (the
+# default) the installer also checks the Sigstore signature of SHA256SUMS when cosign is
+# on PATH, or the archive's GitHub attestation when gh is signed in; require refuses a
+# release it cannot check that way, off skips the signature check.
 #
 # A machine that still runs the full ax is moved to the headless ax: the full ax in the
 # bin directory (and a copy in ~/.cargo/bin) is replaced, its install tree
@@ -231,6 +237,41 @@ expected="$(awk -v a="$ASSET" '{ f = $2; sub(/^\*/, "", f) } f == a { print $1; 
 [ -n "$expected" ] || die "SHA256SUMS of $TAG has no entry for $ASSET"
 actual="$(sha256 "$TMP/$ASSET")"
 [ "$expected" = "$actual" ] || die "checksum mismatch for $ASSET (expected $expected, got $actual)"
+
+# Signature check, set with AX_VERIFY: auto (default), require or off. Releases sign
+# SHA256SUMS with Sigstore (SHA256SUMS.sigstore.json); with the checksum check above, a
+# valid signature on SHA256SUMS covers the archive. Without cosign, an authenticated gh
+# checks the archive's GitHub attestation instead. Releases from before signing have no
+# SHA256SUMS.sigstore.json; auto installs those on the checksum alone, require refuses.
+verify_signature() {
+  mode="${AX_VERIFY:-auto}"
+  case "$mode" in
+    off) return 0 ;;
+    auto|require) ;;
+    *) die "AX_VERIFY must be auto, require or off (got $mode)" ;;
+  esac
+  if ! fetch_to "$DOWNLOAD_BASE/$TAG/SHA256SUMS.sigstore.json" "$TMP/SHA256SUMS.sigstore.json" 2>/dev/null; then
+    [ "$mode" = require ] && die "$TAG has no signature (SHA256SUMS.sigstore.json); AX_VERIFY=require refuses it"
+    say "$TAG has no signature to check; the checksum was checked"
+    return 0
+  fi
+  if command -v cosign >/dev/null 2>&1; then
+    out="$(cosign verify-blob "$TMP/SHA256SUMS" --bundle "$TMP/SHA256SUMS.sigstore.json" \
+      --certificate-identity-regexp "^https://github.com/$REPO/.github/workflows/release.yml@" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com 2>&1)" \
+      || die "the Sigstore signature of SHA256SUMS in $TAG does not verify; nothing was installed ($out)"
+    say "Sigstore signature of $TAG checked with cosign"
+  elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1 && gh attestation verify --help >/dev/null 2>&1; then
+    out="$(gh attestation verify "$TMP/$ASSET" --repo "$REPO" 2>&1)" \
+      || die "the GitHub attestation of $ASSET does not verify; nothing was installed ($out)"
+    say "GitHub attestation of $ASSET checked with gh"
+  elif [ "$mode" = require ]; then
+    die "AX_VERIFY=require needs cosign, or gh signed in, on PATH"
+  else
+    say "install cosign (or sign in to gh) to have the signature checked; the checksum was checked"
+  fi
+}
+verify_signature
 
 tar -xzf "$TMP/$ASSET" -C "$TMP"
 SRC="$TMP/$NAME/ax"
