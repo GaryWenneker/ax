@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import ContextBreakdown from '../components/ContextBreakdown';
 import JsonTree from '../components/JsonTree';
 import { arrivedIds, compact, duration, logPageFrom, logStats, savedBy, type LogEntry } from '../logModel';
-import { ago } from '../memoryModel';
+import { ago, contextBreakdown, sessionContextFrom } from '../memoryModel';
 import type { PageId } from '../pages';
 import { callsOfSession, clipLabel, sessionsUnknown } from '../sessionLinkModel';
 import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
@@ -315,6 +316,7 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
         {session && <><dt>Session</dt><dd title={session}>{links.label(session)}</dd></>}
       </dl>
       <Savings entry={entry} />
+      {session && <CallContext entry={entry} session={session} />}
       <div className="log-detail-actions">
         <button type="button" className="btn btn-subtle btn-sm" onClick={onTool}><Icon name="filter" /> Only {entry.tool}</button>
         {session && !scoped && <button type="button" className="btn btn-subtle btn-sm" onClick={onSession}><Icon name="filter" /> Only this session</button>}
@@ -325,6 +327,31 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
     </div>
   );
 }
+
+/**
+ * The agent's context at the moment of this call: what ax had put into the call's session up
+ * to and including it, by part, with the part and tool of this call marked.
+ */
+function CallContext({ entry, session }: { entry: LogEntry; session: string }) {
+  const args = useMemo(() => ({ action: 'context', id: session, until: entry.at }), [session, entry.at]);
+  const query = useQuery('ax_sessions', args, { maxAgeMs: 60_000 });
+  const context = useMemo(() => (query.result?.isError ? null : sessionContextFrom(fields(query.result?.structuredContent).context)), [query.result]);
+  if (query.loading) return <Skeleton lines={3} />;
+  // An older environment, or a session that left no index rows: nothing to split.
+  if (!context) return null;
+  return (
+    <ContextBreakdown
+      breakdown={contextBreakdown(context)}
+      title="Context at this call"
+      count={`${context.calls} ${context.calls === 1 ? 'call' : 'calls'} in the session so far`}
+      totalHint="tokens ax had put into the agent's context, this call included"
+      highlight={entry.tool}
+      note={context.shortenedCalls > 0 ? `${context.shortenedCalls === 1 ? '1 reply was shortened' : `${context.shortenedCalls} replies were shortened`}; the full size is counted.` : undefined}
+    />
+  );
+}
+
+const fields = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 /** What this one answer saved compared with an agent reading the files itself. */
 function Savings({ entry }: { entry: LogEntry }) {

@@ -321,6 +321,51 @@ export function sessionContextFrom(value: unknown): SessionContext | null {
   return { totalTokens, calls: count(f.calls), shortenedCalls: count(f.shortenedCalls), parts };
 }
 
+// ---------- Breakdowns (Sessions, Call log, Vault) ----------
+
+export interface BreakdownItem { name: string; tokens: number; count: number }
+export interface BreakdownPart { id: string; label: string; tone: string; tokens: number; count: number; items: BreakdownItem[] }
+/** Tokens split into parts, the way the Sessions page shows the context from ax. */
+export interface Breakdown { totalTokens: number; count: number; parts: BreakdownPart[] }
+
+/** A session's context (whole, or up to one call) as a breakdown: parts by tool group, tools inside. */
+export function contextBreakdown(context: SessionContext): Breakdown {
+  return {
+    totalTokens: context.totalTokens,
+    count: context.calls,
+    parts: context.parts.map((part) => ({
+      id: part.id,
+      label: part.label,
+      tone: contextPartTone(part.id),
+      tokens: part.tokens,
+      count: part.calls,
+      items: part.tools.map((t) => ({ name: t.tool, tokens: t.tokens, count: t.calls })),
+    })),
+  };
+}
+
+/** The parts of one memory and their color slots, in the order a recall sends them. */
+const MEMORY_PARTS: readonly { id: string; label: string; tone: string }[] = [
+  { id: 'title', label: 'Title', tone: 'policy' },
+  { id: 'body', label: 'Text', tone: 'code' },
+  { id: 'tags', label: 'Tags', tone: 'memory' },
+  { id: 'files', label: 'Files', tone: 'session' },
+];
+
+/**
+ * The tokens of one memory by part, from `ax_memory_manage get` (`memory.tokens`); null from an
+ * older environment or for an empty memory. Parts without tokens are left out.
+ */
+export function memoryTokensFrom(structured: unknown): Breakdown | null {
+  const tokens = fields(fields(fields(structured).memory).tokens);
+  const parts: BreakdownPart[] = MEMORY_PARTS
+    .map((part) => ({ ...part, tokens: count(tokens[part.id]), count: 1, items: [] }))
+    .filter((part) => part.tokens > 0);
+  const totalTokens = parts.reduce((sum, part) => sum + part.tokens, 0);
+  if (totalTokens <= 0) return null;
+  return { totalTokens, count: 1, parts };
+}
+
 /** "999", "12.4K", "1.2M": a token count in at most six characters. */
 export function tokenLabel(tokens: number): string {
   const n = Number.isFinite(tokens) ? Math.max(0, Math.round(tokens)) : 0;

@@ -202,3 +202,33 @@ test('turn and list contextTokens are parsed', () => {
   const detail = sessionDetailFrom({ session: { id: 'x' }, turns: [{ id: 'turn-2', contextTokens: 305 }, { id: 'turn-1' }, { id: 'turn-0', contextTokens: -1 }] });
   assert.deepEqual(detail?.turns.map((t) => t.contextTokens), [305, null, null]);
 });
+
+import { contextBreakdown, memoryTokensFrom } from './memoryModel.ts';
+
+test('contextBreakdown keeps the parts, tones and tools of a context', () => {
+  const ctx = sessionContextFrom({
+    totalTokens: 300, calls: 3, shortenedCalls: 0,
+    parts: [
+      { id: 'code', label: 'Code graph', tokens: 200, calls: 2, tools: [{ tool: 'ax_explore', tokens: 200, calls: 2 }] },
+      { id: 'weird', label: 'Weird', tokens: 100, calls: 1, tools: [] },
+    ],
+  })!;
+  const b = contextBreakdown(ctx);
+  assert.equal(b.totalTokens, 300);
+  assert.equal(b.count, 3);
+  assert.deepEqual(b.parts.map((p) => [p.id, p.tone, p.count]), [['code', 'code', 2], ['weird', 'other', 1]]);
+  assert.deepEqual(b.parts[0]!.items, [{ name: 'ax_explore', tokens: 200, count: 2 }]);
+});
+
+test('memoryTokensFrom splits one memory into title, text, tags and files', () => {
+  const b = memoryTokensFrom({ memory: { id: 'm', tokens: { total: 130, title: 10, body: 100, tags: 20, files: 0 } } })!;
+  assert.equal(b.totalTokens, 130);
+  assert.deepEqual(b.parts.map((p) => [p.id, p.label, p.tone, p.tokens]), [['title', 'Title', 'policy', 10], ['body', 'Text', 'code', 100], ['tags', 'Tags', 'memory', 20]]);
+  assert.deepEqual(b.parts[1]!.items, []);
+});
+
+test('memoryTokensFrom is null for an older environment or an empty memory', () => {
+  assert.equal(memoryTokensFrom(undefined), null);
+  assert.equal(memoryTokensFrom({ memory: { id: 'm' } }), null);
+  assert.equal(memoryTokensFrom({ memory: { id: 'm', tokens: { title: 0, body: 0 } } }), null);
+});

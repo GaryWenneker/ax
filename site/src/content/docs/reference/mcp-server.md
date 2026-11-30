@@ -199,7 +199,7 @@ Lists and changes this project's memories through the same vault as `ax_remember
 | `action` | Arguments | Result |
 |---|---|---|
 | `list` | `limit` (default 50, maximum 100), `offset`, and the optional filters `kind`, `text` (case-insensitive, in title, body or tags), `fromSession` (memories stored in that session), `enabled` (`true` or `false`) | `{ total, memories: [...] }`, newest change first, without bodies |
-| `get` | `id` | `{ memory: { ..., body } }` |
+| `get` | `id` | `{ memory: { ..., body, tokens } }`; `tokens` is `{ total, title, body, tags, files }`, what the memory puts into an agent's context each time it is recalled |
 | `update` | `id` and at least one of `title`, `body`, `tags` (replace the old tags), `kind` | `{ ok, memory: { ..., body } }` |
 | `set_enabled` | `id`, `enabled` | `{ ok, memoryId, enabled }`; a memory that is off is not recalled |
 | `forget` | `id` | `{ ok, memoryId, forgotten }`; the memory, its cues, links and vectors are removed, and a tombstone keeps a sync or restore from bringing it back |
@@ -345,6 +345,7 @@ Lists the sessions that wrote working context (`ax_session`) in this project, an
 |---|---|---|
 | `list` (default) | `limit` (default 50, maximum 100), `offset` | `{ total, sessions: [{ id, objective, updatedAt, counts: { facts, decisions, openQuestions, files, symbols }, memories, agent?, model?, calls?, lastActivityAt?, turns?, contextTokens? }] }`, newest first |
 | `get` | `id` | `{ session: { id, objective, facts, files, symbols, decisions, openQuestions, updatedAt, agent?, model?, turnCount? }, memories: [memory rows], calls: [{ tool, at, ok, durationMs? }], turns: [{ id, number, startedAt, endedAt?, summary?, status, calls, tools: [{ tool, count }], memories: [{ id, kind, title }], contextTokens? }], context: { totalTokens, calls, shortenedCalls, parts: [{ id, label, tokens, calls, tools: [{ tool, tokens, calls }] }] } }` |
+| `context` | `id`, `until` (optional, Unix milliseconds) | `{ context, until }`: the same `context` as `get`, counted only over the calls up to and including the second of `until`, for example a call's `at` from `ax_logs`; without `until`, over the whole session. ax-admin's Call log shows it for an open call |
 
 `turns` lists the session's turns, newest first, at most 50 (`turns` in `list` and `turnCount` in `get` count all of them). They come from the session's MCP call index: a turn starts at a prompt the prompt hook recorded, or at an `ax_preflight` once the current turn already ran one. `summary` is the one-line prompt summary the hook stored (at most 120 characters, never the full prompt) and is left out when there is none. `status` is `active` for the newest turn while it had a call in the last 10 minutes, otherwise `finished`; an active turn has no `endedAt`. A turn's `memories` are the session's memories created between its start and the next turn's start.
 
@@ -355,6 +356,7 @@ Lists the sessions that wrote working context (`ax_session`) in this project, an
 ```json
 ax_sessions({ "action": "list", "limit": 20 })
 ax_sessions({ "action": "get", "id": "axs_0123456789abcdef" })
+ax_sessions({ "action": "context", "id": "axs_0123456789abcdef", "until": 1764491487000 })
 ```
 
 ### Specs: `ax_specs`
