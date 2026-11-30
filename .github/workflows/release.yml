@@ -149,17 +149,28 @@ jobs:
           cargo build --locked -p ax-cli \
             --no-default-features --features "minimal-grammars mimalloc replication" \
             --profile release-slim --target ${{ matrix.target }}
-      - name: Check the binary
+      - name: Take the built program
         run: |
           bin="target-dev/${{ matrix.target }}/release-slim/ax"
           [ -f "$bin" ] || bin="target/${{ matrix.target }}/release-slim/ax"
           cp "$bin" ./ax-slim
+      - name: Code-sign (Developer ID and notarization; ad-hoc until set up)
+        uses: ./.github/actions/sign-macos
+        with:
+          file: ax-slim
+          identity: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          certificate-p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          apple-id: ${{ secrets.APPLE_ID }}
+          team-id: ${{ secrets.APPLE_TEAM_ID }}
+          app-password: ${{ secrets.APPLE_APP_PASSWORD }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
+      - name: Check the binary
+        run: |
           file ./ax-slim
           [ "$(lipo -archs ./ax-slim)" = "${{ matrix.cpu }}" ]
+          codesign --verify --strict ./ax-slim
           if [ "${{ matrix.cpu }}" = arm64 ]; then
-            # Apple silicon runs only signed code; stripping must not leave a stale signature.
-            codesign --force --sign - ./ax-slim
-            codesign --verify --strict ./ax-slim
             ./ax-slim version
           elif arch -x86_64 /usr/bin/true 2>/dev/null; then
             arch -x86_64 ./ax-slim version
@@ -210,6 +221,17 @@ jobs:
           bin="target-dev/${{ matrix.target }}/release-slim/ax.exe"
           [ -f "$bin" ] || bin="target/${{ matrix.target }}/release-slim/ax.exe"
           cp "$bin" ./ax-slim.exe
+      - name: Code-sign (Azure Trusted Signing)
+        uses: ./.github/actions/sign-windows
+        with:
+          file: ax-slim.exe
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          account: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          profile: ${{ vars.AZURE_SIGNING_PROFILE }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
       - name: Check and package
         shell: bash
         run: |
@@ -291,6 +313,30 @@ jobs:
           [ -f "$bin" ] || bin="target-dev/${{ matrix.target }}/release/ax-admin.exe"
           mkdir -p staged
           case "$bin" in *.exe) cp "$bin" staged/ax-admin.exe ;; *) cp "$bin" staged/ax-admin ;; esac
+      - name: Code-sign (Azure Trusted Signing)
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/sign-windows
+        with:
+          file: staged/ax-admin.exe
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          account: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          profile: ${{ vars.AZURE_SIGNING_PROFILE }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
+      - name: Code-sign (Developer ID and notarization; ad-hoc until set up)
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/sign-macos
+        with:
+          file: staged/ax-admin
+          identity: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          certificate-p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          apple-id: ${{ secrets.APPLE_ID }}
+          team-id: ${{ secrets.APPLE_TEAM_ID }}
+          app-password: ${{ secrets.APPLE_APP_PASSWORD }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
       - name: Package archive
         shell: bash
         run: |
