@@ -281,12 +281,13 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_sessions",
-            "description": "The agents' sessions in this project: list (newest first: objective, last update, note counts, memories, agent and activity when known) or get one session's working context with its memories and recent activity. Only sessions of this project are shown.",
+            "description": "The agents' sessions in this project: list (newest first: objective, last update, note counts, memories, agent and activity when known), get one session's working context with its memories and recent activity, or context: the tokens ax put into one session's context, by part and tool, up to a moment (until). Only sessions of this project are shown.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "get"], "description": "Default list" },
-                    "id": { "type": "string", "description": "get: the session id" },
+                    "action": { "type": "string", "enum": ["list", "get", "context"], "description": "Default list" },
+                    "id": { "type": "string", "description": "get, context: the session id" },
+                    "until": { "type": "number", "description": "context: count only calls up to this time (Unix milliseconds), for example a call's time from ax_logs" },
                     "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
                     "offset": { "type": "number", "description": "list: rows to skip" }
                 }

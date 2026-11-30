@@ -3392,6 +3392,22 @@ fn memory_tags_param(value: &Value) -> Result<Vec<String>, String> {
     Ok(tags)
 }
 
+/// Tokens of one memory's parts, as a recall puts them into an agent's context.
+fn memory_tokens_json(row: &ax_memory::MemoryRow) -> Value {
+    let count = |text: &str| ax_usage::count_tokens(text) as i64;
+    let title = count(&row.title);
+    let body = count(&row.body);
+    let tags = count(&row.tags.join(", "));
+    let files = count(&row.files.join("\n"));
+    json!({
+        "total": title + body + tags + files,
+        "title": title,
+        "body": body,
+        "tags": tags,
+        "files": files,
+    })
+}
+
 /// List, read, edit, switch off and forget memories of this project.
 async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let action = params
@@ -3442,6 +3458,7 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
             let mut memory = memory_list_row(&row, session.get(&row.id));
             memory["body"] = json!(row.body);
+            memory["tokens"] = memory_tokens_json(&row);
             let tags = if row.tags.is_empty() {
                 String::new()
             } else {
@@ -3670,6 +3687,23 @@ fn session_context_json(context: &ax_usage::SessionContext) -> Value {
         "calls": context.calls,
         "shortenedCalls": context.shortened_calls,
         "parts": parts,
+    })
+}
+
+/// `ax_sessions context`: what ax put into a session's context up to and including the
+/// second of `until` (Unix ms), or over the whole session without it. The session index
+/// keeps seconds, so a call in the same second as `until` counts.
+fn session_context_until_json(calls: &[ax_usage::SessionCall], until: Option<i64>) -> Value {
+    let upto: Vec<ax_usage::SessionCall> = calls
+        .iter()
+        .filter(|call| until.is_none_or(|u| call.at_ms.div_euclid(1000) <= u.div_euclid(1000)))
+        .cloned()
+        .collect();
+    let context = ax_usage::session_context(&upto);
+    json!({
+        "text": session_context_line(&context),
+        "context": session_context_json(&context),
+        "until": until,
     })
 }
 
@@ -3965,7 +3999,33 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 "context": session_context_json(&context),
             }))
         }
-        other => Err(format!("unknown action {other}: use list or get")),
+        "context" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("id is required")?;
+            let id = session_id_checked(id)?.to_string();
+            let until = match params.get("until") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_i64().ok_or("until must be a time in Unix milliseconds")?),
+            };
+            // Only a session of this project: one with notes, activity or calls in its call log here.
+            let project = root.display().to_string();
+            let known = ax_usage::project_working_context(&root, &id).await?.is_some()
+                || ax_usage::project_session_activity(&root, SESSIONS_SCAN_MAX)
+                    .await?
+                    .iter()
+                    .any(|a| a.session_id == id)
+                || !ax_usage::recent_mcp_calls(&project, Some(1), None, None, Some(id.as_str()))
+                    .await?
+                    .is_empty();
+            if !known {
+                return Err(format!("no session {id} in this project"));
+            }
+            let calls = ax_usage::session_calls(&id).await?;
+            Ok(session_context_until_json(&calls, until))
+        }
+        other => Err(format!("unknown action {other}: use list, get or context")),
     }
 }
 
@@ -5613,6 +5673,47 @@ mod tests {
             tokens,
             shortened: false,
         }
+    }
+
+    #[test]
+    fn memory_tokens_split_title_body_tags_and_files() {
+        let row = ax_memory::MemoryRow {
+            id: "m".into(),
+            kind: "decision".into(),
+            title: "Use WAL mode".into(),
+            body: "SQLite runs in WAL mode so readers never block the writer.".into(),
+            tags: vec!["sqlite".into(), "db".into()],
+            files: vec![],
+            confidence: 1.0,
+            source: "mcp".into(),
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+            tier: "t2".into(),
+        };
+        let json = memory_tokens_json(&row);
+        let part = |key: &str| json[key].as_i64().unwrap_or(-1);
+        assert!(part("title") > 0 && part("body") > part("title") && part("tags") > 0);
+        assert_eq!(part("files"), 0);
+        assert_eq!(part("total"), part("title") + part("body") + part("tags") + part("files"));
+    }
+
+    #[test]
+    fn session_context_until_counts_calls_up_to_that_second() {
+        let calls = [
+            index_call("ax_preflight", 1, 700),
+            index_call("ax_explore", 2, 300),
+            index_call("ax_recall", 3, 50),
+        ];
+        // A call logged at 2.400 s: the index has its second, 2, so it counts; 3 does not.
+        let json = session_context_until_json(&calls, Some(2_400));
+        assert_eq!(json["context"]["totalTokens"], json!(1000));
+        assert_eq!(json["context"]["calls"], json!(2));
+        assert_eq!(json["until"], json!(2_400));
+        let all = session_context_until_json(&calls, None);
+        assert_eq!(all["context"]["totalTokens"], json!(1050));
+        let before = session_context_until_json(&calls, Some(500));
+        assert_eq!(before["context"]["calls"], json!(0));
     }
 
     #[test]

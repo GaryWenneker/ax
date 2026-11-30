@@ -9,11 +9,12 @@ import { QueryCard } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import JsonTree from '../components/JsonTree';
 import Markdown from '../components/Markdown';
+import ContextBreakdown from '../components/ContextBreakdown';
 import {
-  ago, DEFAULT_FILTER, emptyTitle, filterFrom, formatCount, kindAfterScopeChange, kindCountsFrom, kindInfo,
-  kindOptions, lastSeen, memoryOf, memoryPageFrom, oneLine, sessionDetailFrom, sessionListFrom, statLabel,
+  ago, contextBreakdown, DEFAULT_FILTER, emptyTitle, filterFrom, formatCount, kindAfterScopeChange, kindCountsFrom, kindInfo,
+  kindOptions, lastSeen, memoryOf, memoryPageFrom, memoryTokensFrom, oneLine, sessionDetailFrom, sessionListFrom, statLabel,
   tierLabel, toolLabel, turnDuration, type Memory, type MemoryScope, type SessionSummary, type SessionTurn,
-  sessionTitle, contextPartTone, contextShares, tokenLabel, type SessionContext } from '../memoryModel';
+  sessionTitle, tokenLabel, type SessionContext } from '../memoryModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import type { PageId } from '../pages';
 import { SESSIONS_LIST_ARGS, callsOfSession, takeVaultSession } from '../sessionLinkModel';
@@ -462,6 +463,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
 }) {
   const query = useQuery('ax_memory_manage', { action: 'get', id }, { maxAgeMs: 20_000 });
   const memory = memoryOf(query.result?.structuredContent);
+  const tokens = memoryTokensFrom(query.result?.structuredContent);
   if (query.loading) return <PageCard className="detail-card"><Skeleton lines={8} /></PageCard>;
   if (!memory) {
     return (
@@ -511,6 +513,17 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSessio
         </div>
       </div>
       <div className="detail-body">{memory.body ? <Markdown text={memory.body} /> : <p className="hint">No text.</p>}</div>
+      {tokens && (
+        <div className="memory-tokens">
+          <ContextBreakdown
+            breakdown={tokens}
+            title="Context per recall"
+            icon="layers"
+            count="this memory"
+            totalHint="tokens it puts into an agent's context each time it is recalled"
+          />
+        </div>
+      )}
       {showRaw && <details className="admin-json detail-raw"><summary>Raw data</summary><JsonTree value={query.result?.structuredContent} /></details>}
     </PageCard>
   );
@@ -704,45 +717,14 @@ const CONTEXT_TITLE = 'Tokens ax put into the context';
 
 /** What ax put into the session's context: a total, one stacked bar and a row per part. */
 function ContextSection({ context }: { context: SessionContext }) {
-  const [open, setOpen] = useState<string | null>(null);
-  const shares = contextShares(context.parts);
-  const spoken = context.parts.map((part, i) => `${part.label} ${shares[i]!.percent.toFixed(1)}%`).join(', ');
   return (
-    <section className="session-section ctx">
-      <h3 className="session-section-title"><Icon name="layers" /> Context from ax <span className="hint">{context.calls} {context.calls === 1 ? 'call' : 'calls'}</span></h3>
-      <p className="ctx-total"><span className="ctx-total-value num">{tokenLabel(context.totalTokens)}</span> <span className="hint">tokens put into the agent's context</span></p>
-      <div className="ctx-bar" role="img" aria-label={`Context from ax by part: ${spoken}`}>
-        {context.parts.map((part, i) => shares[i]!.grow > 0 && (
-          <span key={part.id} className={`ctx-seg ctx-tone--${contextPartTone(part.id)}`} style={{ flexGrow: shares[i]!.grow, minWidth: shares[i]!.minPx }} />
-        ))}
-      </div>
-      <ul className="ctx-parts">
-        {context.parts.map((part, i) => {
-          const expanded = open === part.id;
-          return (
-            <li key={part.id} className={`ctx-tone--${contextPartTone(part.id)}`}>
-              <button type="button" className="ctx-row" aria-expanded={expanded} disabled={part.tools.length === 0} onClick={() => setOpen(expanded ? null : part.id)}>
-                <span className="ctx-swatch" aria-hidden="true" />
-                <span className="ctx-label">{part.label}</span>
-                <span className="ctx-tokens num">{tokenLabel(part.tokens)}</span>
-                <span className="ctx-share num">{shares[i]!.percent.toFixed(1)}%</span>
-                <Icon name={expanded ? 'chevron-up' : 'chevron-down'} className="turn-caret" />
-              </button>
-              {expanded && (
-                <ul className="calm-list ctx-tools">
-                  {part.tools.map((t) => (
-                    <li key={t.tool}><span className="mono">{t.tool}</span><span className="num hint">{t.calls} {t.calls === 1 ? 'call' : 'calls'}</span><span className="ctx-tokens num">{tokenLabel(t.tokens)}</span></li>
-                  ))}
-                </ul>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {context.shortenedCalls > 0 && (
-        <p className="hint ctx-note">{context.shortenedCalls === 1 ? '1 reply was shortened' : `${context.shortenedCalls} replies were shortened`}; the full size is counted.</p>
-      )}
-    </section>
+    <ContextBreakdown
+      breakdown={contextBreakdown(context)}
+      title="Context from ax"
+      count={`${context.calls} ${context.calls === 1 ? 'call' : 'calls'}`}
+      totalHint="tokens put into the agent's context"
+      note={context.shortenedCalls > 0 ? `${context.shortenedCalls === 1 ? '1 reply was shortened' : `${context.shortenedCalls} replies were shortened`}; the full size is counted.` : undefined}
+    />
   );
 }
 

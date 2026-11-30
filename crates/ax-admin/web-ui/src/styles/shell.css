@@ -463,6 +463,9 @@ kbd {
 .ctx-tools { list-style: none; margin: 2px 0 6px 20px; padding: 0; }
 .ctx-tools li { display: grid; grid-template-columns: minmax(0, 1fr) auto 64px; gap: 10px; align-items: center; padding: 3px 4px; font-size: 12.5px; }
 .ctx-note { margin: 0; }
+/* The part and tool of the call that is open in the Call log. */
+.ctx-parts > li.is-current > .ctx-row { background: color-mix(in srgb, var(--accent) 9%, transparent); outline: 1px solid var(--accent-text); outline-offset: -1px; }
+.ctx-tools li.is-current { color: var(--text-hi); box-shadow: inset 2px 0 0 var(--ctx); background: color-mix(in srgb, var(--ctx) 10%, transparent); }
 .pillar-recent { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .pillar-recent button { width: 100%; padding: 3px 0; border: 0; background: transparent; color: var(--text); font-size: var(--fs-xs); text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pillar-recent button::before { content: '› '; color: var(--accent); }
@@ -698,7 +701,9 @@ button.tool-bar:hover { background: var(--bg-hover); }
 .log-detail-row > td { padding: 0 var(--card-pad-x) 14px; background: color-mix(in srgb, var(--accent-text) 6%, var(--bg-panel)); border-bottom: 1px solid var(--border); }
 .log-detail { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(260px, 1fr); gap: 8px 32px; padding: 6px 0 2px 28px; animation: rise-in var(--t-med) var(--ease-out) both; }
 .log-detail .log-savings { margin-top: 0; }
-.log-detail-actions, .log-detail .detail-raw, .log-detail .log-savings-none { grid-column: 1 / -1; }
+.log-detail-actions, .log-detail .detail-raw, .log-detail .log-savings-none, .log-detail > .ctx { grid-column: 1 / -1; }
+.log-detail > .ctx { max-width: 720px; }
+.memory-tokens { padding: 0 20px 18px; border-top: 1px solid var(--border); padding-top: 14px; }
 .log-detail .log-savings-none { margin: 0; }
 @media (max-width: 900px) { .log-detail { grid-template-columns: 1fr; padding-left: 0; } }
 
