@@ -58,9 +58,23 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|error| format!("neural task failed: {error}"))
+    let (thread, value) =
+        tokio::task::spawn_blocking(move || (std::thread::current().id(), work()))
+            .await
+            .map_err(|error| format!("neural task failed: {error}"))?;
+    #[cfg(test)]
+    LAST_WORK_THREAD.with(|last| last.set(Some(thread)));
+    #[cfg(not(test))]
+    let _ = thread;
+    Ok(value)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The thread the last [`off_runtime`] work ran on, recorded on the
+    /// caller's thread, so a test can show the work left the runtime thread.
+    static LAST_WORK_THREAD: std::cell::Cell<Option<std::thread::ThreadId>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Runs a fixture harness on the blocking pool. The harness scores in its own
@@ -818,35 +832,16 @@ mod tests {
         assert_eq!(stored as usize, found.len());
     }
 
-    /// Runs `tool` on a single-thread runtime and counts how often another
-    /// task got to run before the call returned. Zero means the call held the
-    /// only runtime thread for its whole computation.
-    async fn ticks_while(root: &Path, tool: &str, args: Value) -> usize {
-        ticks_while_on(root, tool, args, None).await
-    }
-
-    /// [`ticks_while`] with a database for commands that need one.
-    async fn ticks_while_on(
-        root: &Path,
-        tool: &str,
-        args: Value,
-        pool: Option<&SqlitePool>,
-    ) -> usize {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-        let ticks = Arc::new(AtomicUsize::new(0));
-        let counter = ticks.clone();
-        let ticker = tokio::spawn(async move {
-            loop {
-                counter.fetch_add(1, Ordering::SeqCst);
-                tokio::task::yield_now().await;
-            }
-        });
-        let result = handle(root, tool, &args, pool).await;
-        let seen = ticks.load(Ordering::SeqCst);
-        ticker.abort();
-        result.unwrap();
-        seen
+    /// Runs `tool` and tells whether its computation ran on a thread other
+    /// than the calling runtime thread. Counting how often another task got to
+    /// run was timing-dependent: a short job on the blocking pool can finish
+    /// before its handle is first polled, so the caller never yields.
+    async fn ran_off_runtime(root: &Path, tool: &str, args: Value) -> bool {
+        LAST_WORK_THREAD.with(|last| last.set(None));
+        handle(root, tool, &args, None).await.unwrap();
+        LAST_WORK_THREAD
+            .with(|last| last.get())
+            .is_some_and(|thread| thread != std::thread::current().id())
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -857,13 +852,23 @@ mod tests {
             r#"{"neural":{"graph":{"enabled":true}}}"#,
         )
         .unwrap();
+        crate::embed_bakeoff::RAN_ON_THIS_THREAD.with(|count| count.set(0));
         let edges: Vec<Value> = (0..2_000)
             .map(|i| json!({ "source": format!("n{i}"), "target": format!("hub{}", i % 7) }))
             .collect();
-        let graph = ticks_while(dir.path(), "graph", json!({ "edges": edges })).await;
-        assert!(graph > 0, "graph ran on the runtime thread");
-        let bakeoff = ticks_while(dir.path(), "embed_bakeoff", json!({})).await;
-        assert!(bakeoff > 0, "embed bake-off ran on the runtime thread");
+        assert!(
+            ran_off_runtime(dir.path(), "graph", json!({ "edges": edges })).await,
+            "graph ran on the runtime thread"
+        );
+        assert!(
+            ran_off_runtime(dir.path(), "embed_bakeoff", json!({})).await,
+            "embed bake-off ran on the runtime thread"
+        );
+        assert_eq!(
+            crate::embed_bakeoff::RAN_ON_THIS_THREAD.with(|count| count.get()),
+            0,
+            "embed bake-off ran on the runtime thread"
+        );
     }
 
     /// Promote measures the installed ONNX model through the embed bake-off.
@@ -873,8 +878,6 @@ mod tests {
     #[cfg(feature = "neural-ort")]
     #[tokio::test(flavor = "current_thread")]
     async fn promote_measures_the_installed_model_off_the_runtime_thread() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
         let Ok((path, tokenizer)) = crate::onnx_embed::model_paths() else {
             eprintln!("skip: no home directory");
             return;
@@ -895,22 +898,12 @@ mod tests {
             .await
             .unwrap();
         crate::embed_bakeoff::RAN_ON_THIS_THREAD.with(|count| count.set(0));
-        let ticks = Arc::new(AtomicUsize::new(0));
-        let counter = ticks.clone();
-        let ticker = tokio::spawn(async move {
-            loop {
-                counter.fetch_add(1, Ordering::SeqCst);
-                tokio::task::yield_now().await;
-            }
-        });
         let args = json!({
             "modelId": crate::learning::MEASURABLE_MODEL_ID,
             "version": "1",
             "explicit": true
         });
         let result = handle(dir.path(), "promote", &args, Some(pool)).await;
-        let seen = ticks.load(Ordering::SeqCst);
-        ticker.abort();
         // This refusal comes from comparing the measured file's checksum, so
         // the measurement (and its bake-off) ran.
         let error = result.unwrap_err();
@@ -918,7 +911,6 @@ mod tests {
             error.contains("registered with blake3:not-the-installed-file"),
             "{error}"
         );
-        assert!(seen > 0, "promote held the runtime thread");
         assert_eq!(
             crate::embed_bakeoff::RAN_ON_THIS_THREAD.with(|count| count.get()),
             0,

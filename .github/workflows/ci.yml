@@ -61,9 +61,7 @@ jobs:
           AX_TEST_UNIX_SOCKETS: "1"
         shell: bash
         run: |
-          # Cases in one binary share a database file. Parallel runs lock it and return
-          # "Database unavailable", on Windows every time and on Linux often enough to fail CI.
-          cargo test --workspace --locked --no-fail-fast -- --test-threads=1
+          cargo test --workspace --locked --no-fail-fast
 
   lint:
     needs: changes
