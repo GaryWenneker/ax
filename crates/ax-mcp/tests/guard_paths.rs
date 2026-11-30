@@ -134,6 +134,34 @@ async fn guard_does_not_block_on_a_fifo() {
     assert!(!violated(&result), "{result}");
 }
 
+/// The outside path is never even opened. A FIFO blocks whoever opens it, so
+/// a guard that read the file first and refused it afterwards would hang
+/// here; the violations alone cannot show that (#329 refuses the path first).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guard_never_opens_a_file_outside_the_project() {
+    common::isolate_process();
+    let (dir, mut ax) = project_with_marker_rule().await;
+    let fifo = dir.path().join("outside-pipe");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let path = fifo.to_string_lossy().into_owned();
+    let task = tokio::spawn(async move {
+        ToolHandler::call_tool(&mut ax, "ax_guard", json!({ "path": path })).await
+    });
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), task).await;
+    if outcome.is_err() {
+        // Release the blocked reader so the runtime can shut down.
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo));
+        panic!("ax_guard opened a file outside the project");
+    }
+    let result = outcome.unwrap().unwrap().expect("guard outside fifo");
+    assert!(!violated(&result), "{result}");
+}
+
 #[tokio::test]
 async fn diagnostics_does_not_read_files_outside_the_project() {
     common::isolate_process();

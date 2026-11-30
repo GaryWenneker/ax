@@ -153,6 +153,12 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<(), String> {
     let mut used = 0u64;
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+        // `enclosed_name` drops a leading `/`, so an absolute entry would land
+        // inside `dest` under another name. Refuse it, as the tar path does.
+        let raw = file.name().map_err(|e| e.to_string())?;
+        if !zip_name_is_relative(&raw) {
+            return Err("zip entry escapes the archive".into());
+        }
         let name = file
             .enclosed_name()
             .ok_or_else(|| "zip entry escapes the archive".to_string())?;
@@ -167,6 +173,17 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<(), String> {
         write_capped(&mut file, &target, &mut used)?;
     }
     Ok(())
+}
+
+/// Whether a zip entry name is a plain relative path: no root, no `\\`, no
+/// drive letter and no `..`.
+fn zip_name_is_relative(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    !drive
+        && !name.starts_with('/')
+        && !name.contains('\\')
+        && name.split('/').all(|part| part != "..")
 }
 
 fn extract_tar_gz(bytes: &[u8], dest: &Path) -> Result<(), String> {
@@ -436,6 +453,17 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         assert!(extract_zip(&bytes, &dest).is_err());
         assert!(!root.path().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn a_zip_entry_with_an_absolute_or_double_slash_path_is_refused() {
+        for name in ["/tmp/escape.txt", "//tmp/escape.txt", "C:/escape.txt"] {
+            let bytes = zip_of(&[("SKILL.md", PDF_V1), (name, b"x")]);
+            let dest = tempfile::tempdir().unwrap();
+            let err = extract_zip(&bytes, dest.path()).unwrap_err();
+            assert!(err.contains("escapes the archive"), "{name}: {err}");
+            assert!(!dest.path().join("tmp").exists(), "{name} was written");
+        }
     }
 
     #[test]
