@@ -74,6 +74,4 @@ test('deploy buttons are one uniform button with the provider logo, outside tabl
     assert.match(css, new RegExp(`\\.ax-deploy\\[data-provider="${provider}"\\] \\{ --ax-deploy-logo: url\\("/logos/${provider}\\.svg"\\); \\}`));
     assert.ok(read('public', 'logos', `${provider}.svg`).startsWith('<svg'), `${provider} logo`);
   }
-  const home = read('src/components/CloudDeploy.astro');
-  assert.match(home, /class="ax-deploy"[^>]*data-provider=\{d\.provider\}/);
 });

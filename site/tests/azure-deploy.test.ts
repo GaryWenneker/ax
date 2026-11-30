@@ -92,11 +92,11 @@ test('docs link every deploy button to the same URLs the homepage uses', () => {
 	assert.match(guide, /^## Deploy to the cloud$/m);
 });
 
-test('homepage shows the server deploy buttons', () => {
+test('homepage links to the deployment page instead of showing deploy buttons', () => {
 	const home = read(site, 'src', 'components', 'MinimalHome.astro');
 	const component = read(site, 'src', 'components', 'CloudDeploy.astro');
 	assert.match(home, /<MinimalDownload \/>\s*<CloudDeploy \/>/);
-	assert.match(component, /cloudDeploys\.filter\(\(d\) => d\.kind === 'MCP server' && d\.featured\)/);
 	assert.match(component, /'\/deploy\/'/);
+	assert.doesNotMatch(component, /class="ax-deploy"|cloudDeploys/);
 	assert.deepEqual(cloudDeploys.filter((d) => d.featured).map((d) => d.id), ['azure-server', 'render', 'koyeb']);
 });
