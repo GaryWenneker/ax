@@ -20,10 +20,13 @@ The command fails for an archive that the Release workflow did not build, or tha
 | Platform | What a release carries | Checked by |
 |---|---|---|
 | All | GitHub artifact attestation of every archive | You, with `gh attestation verify` |
-| All | Sigstore signature of every archive (`<archive>.sigstore.json`) | You, with `cosign verify-blob` |
+| All | Sigstore signature of every archive and of `SHA256SUMS` (`<file>.sigstore.json`) | The installers, and you, with `cosign verify-blob` |
+| Containers | Sigstore signature of every `ghcr.io/garywenneker/ax-slim` image | You, with `cosign verify` |
 | macOS | An ad-hoc signature on the program | macOS, to run it on Apple silicon. Gatekeeper does not trust it: that needs a paid Apple Developer ID. The installers download with curl, which macOS does not quarantine, so the program starts |
 
 The Windows programs carry no Authenticode signature, so Windows SmartScreen can warn about a file downloaded in a browser. The installers (`install-slim.ps1`, `install-admin.ps1`) download with PowerShell and check the archive against the release's `SHA256SUMS`.
+
+The Release workflow checks every signature and attestation before it uploads a release, and checks the uploaded `SHA256SUMS` again before it publishes; a signature that does not verify stops the release.
 
 Only the Release workflow attests and signs. It runs on GitHub Actions, on a commit of `main` that passed CI. Programs you build yourself carry neither.
 
@@ -39,6 +42,38 @@ cosign verify-blob ax-slim-linux-x64.tar.gz \
   --certificate-identity-regexp '^https://github.com/GaryWenneker/ax/.github/workflows/release.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+## What the installers check
+
+`install-slim.sh`, `install-slim.ps1`, `install-admin.sh` and `install-admin.ps1` always check the download against the release's `SHA256SUMS`. The environment variable `AX_VERIFY` sets the signature check on top of that:
+
+| `AX_VERIFY` | What happens |
+|---|---|
+| `auto` (default) | With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) on `PATH`, the installer checks the Sigstore signature of `SHA256SUMS`; together with the checksum that covers the archive. Without cosign but with the [GitHub CLI](https://cli.github.com/) signed in, it checks the archive's attestation. Without either, it installs on the checksum and says so. |
+| `require` | As `auto`, but the install stops when neither tool is there or the release has no signature. |
+| `off` | Checksum only. |
+
+A signature that does not verify always stops the install, and the installed program stays as it was. Releases published before `SHA256SUMS` was signed install on the checksum under `auto`.
+
+```bash
+curl -fsSL https://getax.wenneker.io/install-slim.sh | AX_VERIFY=require sh
+```
+
+```powershell
+$env:AX_VERIFY = 'require'; irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+## Check a container image
+
+The images on GHCR are signed by digest, so every tag of an image is covered:
+
+```bash
+cosign verify ghcr.io/garywenneker/ax-slim:latest \
+  --certificate-identity-regexp '^https://github.com/GaryWenneker/ax/.github/workflows/release.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Images published before signing was added have no signature.
 
 ## Privacy policy
 

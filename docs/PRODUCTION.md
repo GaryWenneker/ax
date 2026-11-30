@@ -55,8 +55,10 @@ bash scripts/verify-release-assets.sh dist/
 
 The Release workflow also signs every release, for free:
 
-- **Build provenance** for every archive (`actions/attest-build-provenance`, permission `attestations: write`); `gh attestation verify <archive> --repo GaryWenneker/ax` checks one.
-- **Sigstore signature** for every archive (`cosign sign-blob`, keyless through the workflow's OIDC identity): `<archive>.sigstore.json` is published next to it, and the publish step fails when one is missing.
+- **Build provenance** for every archive and `SHA256SUMS` (`actions/attest-build-provenance`, permission `attestations: write`); `gh attestation verify <archive> --repo GaryWenneker/ax` checks one.
+- **Sigstore signature** for every archive and `SHA256SUMS` (`cosign sign-blob`, keyless through the workflow's OIDC identity): `<file>.sigstore.json` is published next to it, and the publish step fails when one is missing. The installers check `SHA256SUMS.sigstore.json` (`AX_VERIFY`; `scripts/test-install-signature.sh` tests that).
+- **Self-check**: before upload the job verifies every signature (`cosign verify-blob`) and a sample of attestations (`gh attestation verify`); before publishing it downloads the uploaded `SHA256SUMS`, its signature and one archive and checks them again. A failure stops the release.
+- **Images**: `publish-slim-image` signs each pushed image by digest (`cosign sign`, permission `id-token: write`) and verifies it.
 - Windows programs carry no Authenticode signature; the attestation and the Sigstore signature are their provenance.
 - macOS programs carry an ad-hoc signature only: a Gatekeeper-trusted signature needs a paid Apple Developer ID.
 

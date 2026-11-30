@@ -11,7 +11,12 @@
 # Environment: AX_VERSION, AX_SLIM_INSTALL_DIR (default %LOCALAPPDATA%\ax-slim),
 # AX_INSTALL_DIR (the full ax's folder, default %LOCALAPPDATA%\ax),
 # AX_SKIP_PROJECT_INIT=1 (skip `ax init --all` after replacing a full ax),
-# AX_GITHUB_REPO, AX_SLIM_DOWNLOAD_BASE, AX_GITHUB_API.
+# AX_VERIFY (auto, require or off), AX_GITHUB_REPO, AX_SLIM_DOWNLOAD_BASE, AX_GITHUB_API.
+#
+# Every download is checked against the release's SHA256SUMS. AX_VERIFY=auto (the
+# default) also checks the Sigstore signature of SHA256SUMS when cosign is on PATH, or
+# the archive's GitHub attestation when gh is signed in; require refuses a release it
+# cannot check that way, off skips the signature check.
 #
 # Installs %LOCALAPPDATA%\ax-slim\bin\ax.exe and adds that folder to the user
 # PATH. No self-update: run this script again to upgrade.
@@ -39,6 +44,14 @@ $exe = Join-Path $binDir 'ax.exe'
 $legacyRoot = if ($env:AX_INSTALL_DIR) { $env:AX_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'ax' }
 
 function Say([string]$message) { Write-Host "ax: $message" }
+
+# Runs a native program and returns its exit code and output. Local 'Continue': Windows
+# PowerShell 5.1 turns a native program's stderr into errors, which 'Stop' would throw.
+function Invoke-Native([string]$file, [string[]]$arguments) {
+  $ErrorActionPreference = 'Continue'
+  $out = & $file @arguments 2>&1 | Out-String
+  return @{ Code = $LASTEXITCODE; Out = $out.Trim() }
+}
 
 # The user PATH is read and written unexpanded, so entries such as
 # %USERPROFILE%\bin stay as they are.
@@ -175,6 +188,43 @@ try {
   if (-not $expected) { throw "SHA256SUMS of $tag has no entry for $asset" }
   $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($actual -ne $expected) { throw "checksum mismatch for $asset (expected $expected, got $actual)" }
+
+  # Signature check, set with AX_VERIFY: auto (default), require or off. Releases sign
+  # SHA256SUMS with Sigstore (SHA256SUMS.sigstore.json); with the checksum check above, a
+  # valid signature on SHA256SUMS covers the archive. Without cosign, a signed-in gh
+  # checks the archive's GitHub attestation instead. Releases from before signing have no
+  # SHA256SUMS.sigstore.json; auto installs those on the checksum alone, require refuses.
+  $verify = if ($env:AX_VERIFY) { $env:AX_VERIFY.ToLowerInvariant() } else { 'auto' }
+  if ($verify -notin @('auto', 'require', 'off')) { throw "AX_VERIFY must be auto, require or off (got $verify)" }
+  if ($verify -ne 'off') {
+    $bundle = Join-Path $temp 'SHA256SUMS.sigstore.json'
+    $signed = $true
+    try {
+      Invoke-WebRequest -Uri "$downloadBase/$tag/SHA256SUMS.sigstore.json" -OutFile $bundle -Headers $headers -UseBasicParsing
+    } catch { $signed = $false }
+    $cosign = Get-Command cosign -ErrorAction SilentlyContinue
+    $gh = Get-Command gh -ErrorAction SilentlyContinue
+    if ($gh -and ((Invoke-Native $gh.Source @('auth', 'status')).Code -ne 0 -or
+                  (Invoke-Native $gh.Source @('attestation', 'verify', '--help')).Code -ne 0)) { $gh = $null }
+    if (-not $signed) {
+      if ($verify -eq 'require') { throw "$tag has no signature (SHA256SUMS.sigstore.json); AX_VERIFY=require refuses it" }
+      Say "$tag has no signature to check; the checksum was checked"
+    } elseif ($cosign) {
+      $r = Invoke-Native $cosign.Source @('verify-blob', $sums, '--bundle', $bundle,
+        '--certificate-identity-regexp', "^https://github.com/$repo/.github/workflows/release.yml@",
+        '--certificate-oidc-issuer', 'https://token.actions.githubusercontent.com')
+      if ($r.Code -ne 0) { throw "the Sigstore signature of SHA256SUMS in $tag does not verify; nothing was installed ($($r.Out))" }
+      Say "Sigstore signature of $tag checked with cosign"
+    } elseif ($gh) {
+      $r = Invoke-Native $gh.Source @('attestation', 'verify', $zip, '--repo', $repo)
+      if ($r.Code -ne 0) { throw "the GitHub attestation of $asset does not verify; nothing was installed ($($r.Out))" }
+      Say "GitHub attestation of $asset checked with gh"
+    } elseif ($verify -eq 'require') {
+      throw 'AX_VERIFY=require needs cosign, or gh signed in, on PATH'
+    } else {
+      Say 'install cosign (or sign in to gh) to have the signature checked; the checksum was checked'
+    }
+  }
 
   Expand-Archive -LiteralPath $zip -DestinationPath $temp -Force
   $source = Join-Path (Join-Path $temp $name) 'ax.exe'

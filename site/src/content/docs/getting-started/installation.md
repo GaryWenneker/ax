@@ -185,7 +185,13 @@ WSL2 notes:
 
 ### Signatures
 
-Every archive on every platform carries a GitHub artifact attestation and a Sigstore signature; the Windows programs carry no Authenticode signature. See [Signatures and privacy](/reference/code-signing/) for the details and the privacy policy.
+Every archive on every platform carries a GitHub artifact attestation and a Sigstore signature; the Windows programs carry no Authenticode signature. The installers check the signature themselves when [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) is installed or the GitHub CLI is signed in; set `AX_VERIFY=require` to refuse an install they cannot check:
+
+```bash
+curl -fsSL https://getax.wenneker.io/install-slim.sh | AX_VERIFY=require sh
+```
+
+See [Signatures and privacy](/reference/code-signing/#what-the-installers-check) for the details and the privacy policy.
 
 ### Download an archive by hand
 

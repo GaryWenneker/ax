@@ -104,6 +104,8 @@ jobs:
         run: |
           bash scripts/test-install-slim-ps1.sh
           cmp install-slim.ps1 site/public/install-slim.ps1
+      - name: Installer signature check (cosign, gh attestation, AX_VERIFY), all four installers
+        run: bash scripts/test-install-signature.sh
 
   headless-build:
     needs: changes
