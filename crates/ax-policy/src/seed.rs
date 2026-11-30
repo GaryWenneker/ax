@@ -1128,15 +1128,16 @@ mod tests {
     }
 
     #[test]
-    fn seed_writes_author_skill_rule_matching_repo_copy() {
+    fn seed_writes_author_skill_rule_from_its_template() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
         seed_default_policy(&ax).unwrap();
         let seeded =
             std::fs::read_to_string(dir.path().join(".agents/rules/author-skill-rule.mdc"))
                 .expect("author-skill-rule is seeded");
-        let repo_copy = include_str!("../../../.agents/rules/author-skill-rule.mdc");
-        assert_eq!(seeded, repo_copy);
+        // This repository's own policy no longer carries the rule; new projects get the template.
+        let template = include_str!("../templates/rules/author-skill-rule.mdc");
+        assert_eq!(seeded, template);
     }
 
     #[test]

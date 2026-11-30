@@ -42,19 +42,7 @@ pub async fn run(args: SessionArgs) -> Result<(), String> {
     } else {
         json!({})
     };
-    if let Some(obj) = params.as_object_mut() {
-        obj.insert("session".into(), json!(session));
-        let action = match args.action {
-            SessionAction::Start | SessionAction::Get | SessionAction::Resume => "get",
-            SessionAction::Add => "add",
-            SessionAction::Update => "update",
-            SessionAction::Compact => "compact",
-            SessionAction::Fork => "fork",
-            SessionAction::Handoff => "handoff",
-            SessionAction::End => "clear",
-        };
-        obj.entry("action").or_insert(json!(action));
-    }
+    apply_action(&args.action, &session, &mut params)?;
 
     // Ensure durable scope exists for this session.
     let _ = ax_usage::durable_project_apply(&root, &session, &json!({"action": "read"})).await;
@@ -106,6 +94,26 @@ fn uuid_lite() -> String {
         .hash(&mut h);
     std::process::id().hash(&mut h);
     format!("{:016x}{:016x}", h.finish(), h.finish().rotate_left(7))
+}
+
+/// Put the session id and the typed subcommand's action into the request.
+fn apply_action(action: &SessionAction, session: &str, params: &mut Value) -> Result<(), String> {
+    let Some(obj) = params.as_object_mut() else {
+        return Err("stdin JSON must be an object".into());
+    };
+    obj.insert("session".into(), json!(session));
+    let action = match action {
+        SessionAction::Start | SessionAction::Get | SessionAction::Resume => "get",
+        SessionAction::Add => "add",
+        SessionAction::Update => "update",
+        SessionAction::Compact => "compact",
+        SessionAction::Fork => "fork",
+        SessionAction::Handoff => "handoff",
+        SessionAction::End => "clear",
+    };
+    // An `action` key from stdin never replaces the typed subcommand.
+    obj.insert("action".into(), json!(action));
+    Ok(())
 }
 
 fn parse_stdin_json() -> Result<Value, String> {
@@ -312,5 +320,25 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    #[test]
+    fn get_never_turns_into_clear_from_stdin() {
+        let mut params = json!({"action": "clear", "note": "kept"});
+        apply_action(&SessionAction::Get, "s1", &mut params).unwrap();
+        assert_eq!(params["action"], json!("get"));
+        assert_eq!(params["session"], json!("s1"));
+        assert_eq!(params["note"], json!("kept"));
+    }
+
+    #[test]
+    fn a_stdin_payload_that_is_not_an_object_is_refused() {
+        let mut params = json!(["clear"]);
+        assert!(apply_action(&SessionAction::Get, "s1", &mut params).is_err());
     }
 }

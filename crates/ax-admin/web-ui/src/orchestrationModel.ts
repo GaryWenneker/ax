@@ -1,0 +1,291 @@
+// What the Agents, Schedules, Workflows, Runs, Workers and Vendors pages know
+// without React: how an `ax_orchestration` answer reads, and how rows sort.
+
+export type Cell = string | number | null;
+export type Row = Record<string, Cell>;
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isRecord) : []);
+
+/** Sorts rows by one column. Empty cells go last in either direction. */
+export function sortRows<T extends Row>(rows: readonly T[], column: string, descending: boolean): T[] {
+  return [...rows].sort((a, b) => {
+    const x = a[column] ?? null;
+    const y = b[column] ?? null;
+    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+    const order = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y));
+    return descending ? -order : order;
+  });
+}
+
+/** A moment as local date and time, or a dash. */
+export function when(ms: Cell): string {
+  return typeof ms === 'number' && ms > 0 ? new Date(ms).toLocaleString() : '-';
+}
+
+/** A share between 0 and 1 as a percentage, or a dash when there is no run yet. */
+export function percent(share: Cell): string {
+  return typeof share === 'number' ? `${Math.round(share * 100)}%` : '-';
+}
+
+/** Money that is known. Unknown cost is said, never shown as zero. */
+export function cost(usd: Cell, kind?: Cell): string {
+  if (typeof usd !== 'number') return 'unknown';
+  return `$${usd.toFixed(2)}${kind === 'reported' || !kind ? '' : ` (${kind})`}`;
+}
+
+export function agentRows(raw: unknown): Row[] {
+  if (!isRecord(raw)) return [];
+  return list(raw.agents).map((a) => ({
+    id: text(a.id), name: text(a.name), scope: text(a.scope), vendor: text(a.vendor) || null, model: text(a.model) || null,
+    status: text(a.status), schedules: num(a.schedules), lastRun: num(a.lastRun), nextRun: num(a.nextRun),
+    successRate: num(a.successRate), knownCostUsd: num(a.knownCostUsd), version: num(a.version),
+  }));
+}
+
+/** One line that says when a schedule fires. */
+export function describeTrigger(trigger: unknown, timezone: string): string {
+  if (!isRecord(trigger)) return 'unknown trigger';
+  switch (text(trigger.kind)) {
+    case 'cron': return `cron ${text(trigger.expression)} (${timezone})`;
+    case 'interval': {
+      const secs = num(trigger.everySecs) ?? 0;
+      return secs % 3600 === 0 ? `every ${secs / 3600} h` : secs % 60 === 0 ? `every ${secs / 60} min` : `every ${secs} s`;
+    }
+    case 'once': return `once at ${when(num(trigger.at))}`;
+    case 'startup': return 'when the scheduler starts';
+    case 'manual': return 'only when triggered';
+    case 'event': return `on event ${text(trigger.eventType)}`;
+    default: return 'unknown trigger';
+  }
+}
+
+export function scheduleRows(raw: unknown): Row[] {
+  if (!isRecord(raw)) return [];
+  return list(raw.schedules).map((record) => {
+    const s = isRecord(record.schedule) ? record.schedule : {};
+    return {
+      id: text(s.id), agent: text(s.agent), trigger: describeTrigger(s.trigger, text(s.timezone) || 'UTC'),
+      status: record.enabled === true ? 'active' : 'paused', overlap: text(s.overlap) || 'skip', missed: text(s.missed) || 'skip',
+      nextRun: num(record.nextRunAt), lastRun: num(record.lastRunAt), version: num(record.version),
+    };
+  });
+}
+
+export function runRows(raw: unknown): Row[] {
+  if (!isRecord(raw)) return [];
+  return list(raw.runs).map((r) => ({
+    id: text(r.id), agent: text(r.agentId), state: text(r.state), trigger: text(r.triggerKind), vendor: text(r.vendor) || null,
+    attempt: num(r.attempt), created: num(r.createdAt), ended: num(r.endedAt),
+    seconds: num(r.startedAt) !== null && num(r.endedAt) !== null ? Math.round(((num(r.endedAt) ?? 0) - (num(r.startedAt) ?? 0)) / 1000) : null,
+    costUsd: num(r.costUsd), costKind: text(r.costKind), error: text(r.error) || null,
+  }));
+}
+
+export function workflowRows(raw: unknown): Row[] {
+  if (!isRecord(raw)) return [];
+  return list(raw.workflows).map((entry) => {
+    const w = isRecord(entry.workflow) ? entry.workflow : {};
+    return { id: text(w.id), name: text(w.name), nodes: Array.isArray(w.nodes) ? w.nodes.length : 0, version: num(entry.version) };
+  });
+}
+
+export interface NodeRow { node: string; state: string; message: string; runId: string | null }
+export interface WorkflowRunRow { id: string; workflow: string; state: string; created: number | null; nodes: NodeRow[] }
+
+export function workflowRunRows(raw: unknown): WorkflowRunRow[] {
+  if (!isRecord(raw)) return [];
+  return list(raw.workflowRuns).map((r) => ({
+    id: text(r.id), workflow: text(r.workflowId), state: text(r.state), created: num(r.createdAt),
+    nodes: list(r.nodes).map((n) => ({ node: text(n.node), state: text(n.state), message: text(n.message), runId: text(n.runId) || null })),
+  }));
+}
+
+/** The six states a capability can be in, with the words shown for each. */
+export const CAPABILITY_STATES: Readonly<Record<string, { label: string; tone: 'ok' | 'warn' | 'danger' | 'info' | undefined }>> = {
+  supported: { label: 'Fully supported', tone: 'ok' },
+  partial: { label: 'Partially supported', tone: 'warn' },
+  export_only: { label: 'Configuration export only', tone: 'info' },
+  runtime_unavailable: { label: 'Runtime unavailable', tone: 'warn' },
+  unsupported: { label: 'Unsupported', tone: 'danger' },
+  not_verified: { label: 'Not yet verified', tone: undefined },
+};
+
+export interface VendorRow { id: string; name: string; configuration: string; runtime: string; adapter: boolean; installed: string | null; capabilities: Record<string, string>; notes: string }
+
+export function vendorRows(raw: unknown): { capabilities: string[]; vendors: VendorRow[] } {
+  if (!isRecord(raw) || !isRecord(raw.matrix)) return { capabilities: [], vendors: [] };
+  const detected = new Map(list(raw.detected).map((d) => [text(d.vendor), text(d.version) || (d.executable ? 'installed' : '')]));
+  const capabilities = Array.isArray(raw.matrix.capabilities) ? raw.matrix.capabilities.filter((c): c is string => typeof c === 'string') : [];
+  const vendors = list(raw.matrix.vendors).map((v) => {
+    const cells = isRecord(v.capabilities) ? v.capabilities : {};
+    return {
+      id: text(v.id), name: text(v.name), configuration: text(v.configuration), runtime: text(v.runtime), adapter: v.adapter === true,
+      installed: detected.get(text(v.id)) || null, notes: text(v.notes),
+      capabilities: Object.fromEntries(capabilities.map((c) => [c, isRecord(cells[c]) ? text((cells[c] as Record<string, unknown>).state) : 'not_verified'])),
+    };
+  });
+  return { capabilities, vendors };
+}
+
+/** A capability key such as "headlessExecution" as words. */
+export function capabilityLabel(key: string): string {
+  const words = key.replace(/([A-Z])/g, ' $1').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** The tone of a run or node state. */
+export function stateTone(state: string): 'ok' | 'warn' | 'danger' | 'info' | undefined {
+  if (state === 'completed' || state === 'enabled' || state === 'active') return 'ok';
+  if (['failed', 'timed_out', 'budget_exceeded', 'unknown_outcome', 'interrupted'].includes(state)) return 'danger';
+  if (['waiting_for_approval', 'cancelling', 'retrying', 'paused', 'disabled', 'skipped', 'cancelled', 'archived'].includes(state)) return 'warn';
+  if (['running', 'preparing', 'queued', 'pending'].includes(state)) return 'info';
+  return undefined;
+}
+
+// Editors: what the forms know without React.
+
+/** Parses the structured source of a definition. JSON only: the server stores JSON. */
+export function parseSource(source: string): { value: Record<string, unknown> | null; error: string | null } {
+  if (!source.trim()) return { value: null, error: 'The definition is empty.' };
+  try {
+    const value: unknown = JSON.parse(source);
+    return isRecord(value) ? { value, error: null } : { value: null, error: 'A definition is a JSON object.' };
+  } catch (e) {
+    return { value: null, error: e instanceof Error ? e.message : 'This is not valid JSON.' };
+  }
+}
+
+export const CRON_PRESETS: readonly { label: string; expression: string }[] = [
+  { label: 'Every 30 minutes', expression: '*/30 * * * *' },
+  { label: 'Every hour', expression: '0 * * * *' },
+  { label: 'Every day at 02:30', expression: '30 2 * * *' },
+  { label: 'Weekdays at 09:00', expression: '0 9 * * 1-5' },
+  { label: 'Mondays at 08:00', expression: '0 8 * * 1' },
+  { label: 'First day of the month at 06:00', expression: '0 6 1 * *' },
+];
+
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const two = (n: string) => n.padStart(2, '0');
+
+/**
+ * A cron expression in words, for the common shapes. Anything else is shown
+ * as its five fields, so the description never says more than the expression.
+ */
+export function describeCron(expression: string): string {
+  const parts = expression.trim().split(/\s+/);
+  if (parts.length !== 5) return 'A cron expression has five fields: minute, hour, day of month, month, day of week.';
+  const [minute, hour, day, month, weekday] = parts as [string, string, string, string, string];
+  const plain = (field: string) => /^\d+$/.test(field);
+  const everyDay = day === '*' && month === '*';
+  const step = /^\*\/(\d+)$/.exec(minute);
+  if (step && hour === '*' && everyDay && weekday === '*') return `Every ${step[1]} minutes`;
+  if (plain(minute) && hour === '*' && everyDay && weekday === '*') return minute === '0' ? 'Every hour, on the hour' : `Every hour at minute ${minute}`;
+  if (plain(minute) && plain(hour)) {
+    const at = `${two(hour)}:${two(minute)}`;
+    if (everyDay && weekday === '*') return `Every day at ${at}`;
+    if (everyDay && weekday === '1-5') return `Weekdays at ${at}`;
+    if (everyDay && plain(weekday)) return `Every ${DAYS[Number(weekday)] ?? `day ${weekday}`} at ${at}`;
+    if (plain(day) && month === '*' && weekday === '*') return `Day ${day} of every month at ${at}`;
+  }
+  return `minute ${minute}, hour ${hour}, day of month ${day}, month ${month}, day of week ${weekday}`;
+}
+
+export interface ScheduleForm {
+  id: string; agent: string; kind: 'cron' | 'interval' | 'once' | 'startup' | 'manual' | 'event';
+  expression: string; everyMinutes: number; at: string; eventType: string;
+  timezone: string; overlap: string; missed: string; prompt: string;
+}
+
+export const EMPTY_SCHEDULE: ScheduleForm = {
+  id: '', agent: '', kind: 'cron', expression: '*/30 * * * *', everyMinutes: 30, at: '', eventType: 'git.commit',
+  timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: '',
+};
+
+/** The definition the server stores, from the form. */
+export function scheduleBody(form: ScheduleForm): Record<string, unknown> {
+  const trigger: Record<string, unknown> =
+    form.kind === 'cron' ? { kind: 'cron', expression: form.expression.trim() }
+      : form.kind === 'interval' ? { kind: 'interval', everySecs: Math.round(form.everyMinutes * 60) }
+        : form.kind === 'once' ? { kind: 'once', at: form.at ? new Date(form.at).getTime() : 0 }
+          : form.kind === 'event' ? { kind: 'event', eventType: form.eventType.trim() }
+            : { kind: form.kind };
+  return { id: form.id.trim(), agent: form.agent, trigger, timezone: form.timezone, overlap: form.overlap, missed: form.missed, prompt: form.prompt };
+}
+
+/** What the form cannot send yet, in words; empty when it can be previewed. */
+export function scheduleProblems(form: ScheduleForm): string[] {
+  const problems: string[] = [];
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(form.id.trim())) problems.push('The id is 1 to 64 of a-z, 0-9 and -.');
+  if (!form.agent) problems.push('Choose an agent.');
+  if (form.kind === 'cron' && form.expression.trim().split(/\s+/).length !== 5) problems.push('A cron expression has five fields.');
+  if (form.kind === 'interval' && !(form.everyMinutes * 60 >= 10)) problems.push('An interval is at least 10 seconds.');
+  if (form.kind === 'once' && !form.at) problems.push('Choose a date and time.');
+  if (form.kind === 'event' && !form.eventType.trim()) problems.push('Name the event type.');
+  return problems;
+}
+
+/** Fire times grouped per local calendar day, in order: the calendar view. */
+export function calendar(times: readonly number[]): { day: string; times: string[] }[] {
+  const days = new Map<string, string[]>();
+  for (const time of times) {
+    const date = new Date(time);
+    const day = date.toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+    const list = days.get(day) ?? [];
+    list.push(date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+    days.set(day, list);
+  }
+  return [...days].map(([day, list]) => ({ day, times: list }));
+}
+
+export interface GraphNode { id: string; kind: string; label: string; needs: string[]; column: number; row: number }
+
+/**
+ * Lays a workflow out in columns: a node sits one column after the last node
+ * it needs. `error` names what stops the layout: a missing node or a cycle.
+ */
+export function workflowGraph(definition: Record<string, unknown> | null): { nodes: GraphNode[]; columns: number; rows: number; error: string | null } {
+  const empty = { nodes: [], columns: 0, rows: 0 };
+  if (!definition) return { ...empty, error: null };
+  const raw = list(definition.nodes);
+  if (raw.length === 0) return { ...empty, error: 'A workflow needs at least one node.' };
+  const ids = raw.map((n) => text(n.id));
+  if (new Set(ids).size !== ids.length || ids.some((id) => !id)) return { ...empty, error: 'Every node needs its own id.' };
+  const needs = new Map(raw.map((n) => [text(n.id), Array.isArray(n.needs) ? n.needs.filter((x): x is string => typeof x === 'string') : []]));
+  for (const [id, wanted] of needs) {
+    const missing = wanted.find((need) => !needs.has(need));
+    if (missing) return { ...empty, error: `Node ${id} needs ${missing}, which does not exist.` };
+  }
+  const column = new Map<string, number>();
+  let left = ids.filter((id) => !column.has(id));
+  while (left.length > 0) {
+    const ready = left.filter((id) => (needs.get(id) ?? []).every((need) => column.has(need)));
+    if (ready.length === 0) return { ...empty, error: `These nodes wait for each other: ${left.join(', ')}.` };
+    for (const id of ready) column.set(id, Math.max(-1, ...(needs.get(id) ?? []).map((need) => column.get(need) ?? 0)) + 1);
+    left = left.filter((id) => !column.has(id));
+  }
+  const perColumn = new Map<number, number>();
+  const nodes = raw.map((n) => {
+    const id = text(n.id);
+    const at = column.get(id) ?? 0;
+    const row = perColumn.get(at) ?? 0;
+    perColumn.set(at, row + 1);
+    const kind = text(n.kind);
+    return { id, kind, label: kind === 'agent' ? text(n.agent) : kind === 'wait' ? `wait ${num(n.secs) ?? 0}s` : kind, needs: needs.get(id) ?? [], column: at, row };
+  });
+  return { nodes, columns: Math.max(...nodes.map((n) => n.column)) + 1, rows: Math.max(...perColumn.values()), error: null };
+}
+
+/** The tabs of one agent, in the order the page shows them. */
+export const AGENT_TABS = ['Overview', 'Instructions', 'Context', 'Skills & Rules', 'Scheduling', 'Permissions', 'Budget', 'History', 'Logs', 'Versions'] as const;
+export type AgentTab = (typeof AGENT_TABS)[number];
+
+/** A value as short readable text for a detail row. */
+export function show(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '-';
+  if (Array.isArray(value)) return value.length === 0 ? 'none' : value.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join(', ');
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}

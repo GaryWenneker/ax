@@ -1,0 +1,1574 @@
+//! `ax agent` (definitions), `ax schedule`, `ax run`, `ax vendor`, `ax worker`.
+//! Every command calls `ax-orchestrator`; nothing is decided here.
+
+use crate::commands::resolve_project_root;
+use ax_orchestrator::events::{self, NewEvent};
+use ax_orchestrator::exec::{self, ContextProvider, ExecOptions};
+use ax_orchestrator::runs::{self, NewRun};
+use ax_orchestrator::schedule::{self, Schedule};
+use ax_orchestrator::sync::{self, SyncOptions};
+use ax_orchestrator::workflow::{self, Workflow};
+use ax_orchestrator::{templates, vendor, yaml, AgentDefinition, Patch, Registry, Scope};
+use clap::Subcommand;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Subcommand)]
+pub enum AgentCommand {
+    /// Agents this project sees: its own and the global ones
+    List {
+        #[arg(long, help = "Include archived agents")]
+        all: bool,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Create an agent from a JSON or YAML definition file (`-` reads stdin)
+    Create {
+        file: String,
+        #[arg(long, help = "Store in the machine store, shared by every project")]
+        global: bool,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Show one agent; `--resolved` merges its parents and overrides
+    Show {
+        id: String,
+        #[arg(long)]
+        resolved: bool,
+        #[arg(long, help = "Resolve for this vendor's override")]
+        vendor: Option<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Save a new revision from a definition file; refused when the agent changed meanwhile
+    Update {
+        id: String,
+        file: String,
+        #[arg(
+            long,
+            help = "The version the edit started from (default: the current one)"
+        )]
+        based_on: Option<i64>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Delete an archived agent that no other agent inherits from
+    Delete { id: String },
+    /// Copy an agent to a new, disabled agent
+    Clone {
+        id: String,
+        new_id: String,
+        #[arg(long)]
+        global: bool,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Check a definition file without storing it
+    Validate {
+        file: String,
+        #[arg(long)]
+        global: bool,
+    },
+    /// Import a YAML/JSON definition, or with --vendor a vendor's own agent file
+    Import {
+        file: String,
+        #[arg(
+            long,
+            help = "Read the file in this vendor's format (for example claude)"
+        )]
+        vendor: Option<String>,
+        #[arg(long)]
+        global: bool,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Print an agent as YAML, or with --vendor as that vendor's file
+    Export {
+        id: String,
+        #[arg(long)]
+        vendor: Option<String>,
+        #[arg(long, help = "Write to this file instead of stdout")]
+        out: Option<String>,
+    },
+    /// Every revision of one agent
+    History {
+        id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Write an earlier version as a new revision
+    Restore {
+        id: String,
+        version: i64,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Allow the agent to run
+    Enable { id: String },
+    /// Stop the agent from running
+    Disable { id: String },
+    /// Disable the agent and hide it from the default list
+    Archive { id: String },
+    /// Bring an archived agent back, disabled
+    Unarchive { id: String },
+    /// Set this project's override of a global agent from a JSON/YAML file
+    Override { id: String, file: String },
+    /// Generate vendor agent files; never overwrites a file ax does not own
+    Sync {
+        #[arg(long, default_value = "claude")]
+        vendor: String,
+        #[arg(
+            long = "agent",
+            help = "Only this agent (repeatable); default: every enabled agent"
+        )]
+        agents: Vec<String>,
+        #[arg(long, help = "Show what would change; write nothing")]
+        dry_run: bool,
+        #[arg(long, help = "Overwrite files ax does not own or that were edited")]
+        force: bool,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The built-in templates
+    Templates {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Install a built-in template as a new, disabled agent with no permissions
+    Install {
+        template: String,
+        #[arg(long, help = "The id of the new agent (default: the template's id)")]
+        id: Option<String>,
+        #[arg(long)]
+        global: bool,
+        #[arg(
+            long,
+            help = "Also store the reference schedule (every 30 minutes), paused"
+        )]
+        with_schedule: bool,
+    },
+    /// Run an agent now and wait for the result
+    Run {
+        id: String,
+        #[arg(long, default_value = "")]
+        prompt: String,
+        #[arg(long, help = "Use this runtime instead of the agent's vendor")]
+        vendor: Option<String>,
+        #[arg(
+            long,
+            help = "Accept, for this run, restrictions the runtime cannot enforce"
+        )]
+        accept_unenforced: bool,
+        #[arg(long, help = "Queue the run and return; a scheduler picks it up")]
+        no_wait: bool,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ScheduleCommand {
+    /// Every schedule of this project
+    List {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Create a schedule from a JSON or YAML file; it starts paused
+    Create {
+        file: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Show one schedule
+    Show {
+        id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Change a schedule from a file
+    Update {
+        file: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Delete a schedule; its runs stay
+    Delete { id: String },
+    /// Stop a schedule from firing
+    Pause { id: String },
+    /// Let a schedule fire again, from now
+    Resume { id: String },
+    /// Run a schedule's agent now
+    Trigger {
+        id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The next fire times of a schedule
+    Next {
+        id: String,
+        #[arg(long, default_value_t = 10)]
+        count: usize,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The runs a schedule created
+    History {
+        id: String,
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Run the scheduler and a local worker in the foreground
+    Serve {
+        #[arg(long, default_value_t = 5, help = "Seconds between ticks")]
+        every: u64,
+        #[arg(long, help = "Do one tick, run what is queued, and exit")]
+        once: bool,
+        #[arg(
+            long,
+            help = "Run the scheduler on a Replica too (the Primary must not run one)"
+        )]
+        allow_replica: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum RunCommand {
+    /// Runs, newest first
+    List {
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// One run with its state changes
+    Show {
+        id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The output of a run; --follow waits for more until it ends
+    Logs {
+        id: String,
+        #[arg(long)]
+        follow: bool,
+    },
+    /// Cancel a run
+    Cancel { id: String },
+    /// Queue a failed, timed-out or interrupted run again
+    Retry { id: String },
+    /// Approve a run that waits for approval
+    Approve { id: String },
+    /// Print the stored context snapshot of a run as JSON
+    Snapshot { id: String },
+    /// Run a finished run again without push or deployment permission
+    Replay {
+        id: String,
+        #[arg(
+            long,
+            default_value = "original",
+            help = "original: the agent as that run got it; latest: the agent as it is now"
+        )]
+        mode: String,
+        #[arg(long, help = "Use this runtime instead of the first run's")]
+        vendor: Option<String>,
+        #[arg(long, help = "Queue the replay and return")]
+        no_wait: bool,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Compare the output of two runs line by line
+    Diff { first: String, second: String },
+    /// Remove logs, snapshots and output of runs that ended more than --days ago
+    Prune {
+        #[arg(long)]
+        days: Option<i64>,
+        #[arg(
+            long,
+            help = "Let the scheduler prune by itself after this many days (0 turns it off)"
+        )]
+        auto_days: Option<i64>,
+    },
+    /// Stop everything: on, off or status
+    KillSwitch { state: String },
+    /// Show or set this project's period limits
+    Budget {
+        #[arg(long)]
+        max_runs_per_day: Option<i64>,
+        #[arg(long)]
+        max_cost_per_day: Option<f64>,
+        #[arg(long)]
+        max_cost_per_30_days: Option<f64>,
+        #[arg(long, help = "Remove every period limit")]
+        clear: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum EventCommand {
+    /// Record an event; schedules with a matching event trigger start on the next tick
+    Emit {
+        /// For example git.push, spec.updated, webhook.deploy
+        r#type: String,
+        #[arg(
+            long,
+            default_value = "{}",
+            help = "JSON payload; schedules can filter on its fields"
+        )]
+        payload: String,
+        #[arg(long, default_value = "cli")]
+        source: String,
+        #[arg(
+            long,
+            help = "A second event with this key is ignored (for repeated deliveries)"
+        )]
+        key: Option<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Recorded events, newest first
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum WorkflowCommand {
+    /// Every workflow of this project
+    List {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Store a workflow from a JSON or YAML file (a change is a new version)
+    Create { file: String },
+    /// Check a workflow file without storing it
+    Validate { file: String },
+    /// Start a run of a workflow
+    Run {
+        id: String,
+        #[arg(
+            long,
+            default_value = "",
+            help = "Text that replaces {{input}} in prompts"
+        )]
+        input: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The state of one workflow run and its nodes
+    Status {
+        run: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Approve an approval node of a workflow run
+    Approve { run: String, node: String },
+    /// Cancel a workflow run
+    Cancel { run: String },
+    /// Workflow runs, newest first
+    History {
+        id: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: i64,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum VendorCommand {
+    /// Every vendor in the capability matrix
+    List {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Vendors found on this machine and in this project
+    Detect {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The capability matrix, or one vendor's entry
+    Capabilities { vendor: Option<String> },
+    /// Check a vendor agent file
+    Validate { vendor: String, file: String },
+}
+
+#[derive(Subcommand)]
+pub enum WorkerCommand {
+    /// The workers of this installation (the local one)
+    List {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// What the local worker can run
+    Status {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+}
+
+fn err(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn actor() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "cli".into())
+}
+
+fn print_json(value: &impl Serialize) -> Result<(), String> {
+    println!("{}", serde_json::to_string_pretty(value).map_err(err)?);
+    Ok(())
+}
+
+fn read_input(file: &str) -> Result<String, String> {
+    if file == "-" {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(err)?;
+        Ok(text)
+    } else {
+        std::fs::read_to_string(file).map_err(|error| format!("{file}: {error}"))
+    }
+}
+
+/// JSON when the text starts with `{`, YAML otherwise.
+fn parse<T: serde::de::DeserializeOwned>(file: &str) -> Result<T, String> {
+    let text = read_input(file)?;
+    if text.trim_start().starts_with('{') {
+        serde_json::from_str(&text).map_err(|error| format!("{file}: {error}"))
+    } else {
+        serde_yaml::from_str(&text).map_err(|error| format!("{file}: {error}"))
+    }
+}
+
+fn scope(global: bool) -> Scope {
+    if global {
+        Scope::Global
+    } else {
+        Scope::Project
+    }
+}
+
+struct Session {
+    root: PathBuf,
+    registry: Registry,
+}
+
+async fn open() -> Result<Session, String> {
+    let root = resolve_project_root(None);
+    let global_path = ax_global_db::global_db_path().map_err(err)?;
+    let global = ax_global_db::open_and_init(&global_path)
+        .await
+        .map_err(err)?;
+    let database = root.join(".ax").join("ax.db");
+    let project = if database.is_file() {
+        let opened = ax_db::Database::open(&database).await.map_err(err)?;
+        Some(opened.pool().clone())
+    } else {
+        None
+    };
+    Ok(Session {
+        root,
+        registry: Registry::new(global, project),
+    })
+}
+
+fn project(session: &Session) -> Result<&sqlx::SqlitePool, String> {
+    session
+        .registry
+        .project()
+        .ok_or_else(|| "this folder is not an ax project (run `ax init`)".to_string())
+}
+
+fn enabled(root: &Path) -> bool {
+    let config = ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json"));
+    ax_orchestrator::orchestration_enabled(config.as_deref(), Some(root))
+}
+
+/// Project context from the ax graph, memory and policy, built for the task.
+struct AxContext {
+    root: PathBuf,
+}
+
+impl ContextProvider for AxContext {
+    fn context<'a>(
+        &'a self,
+        agent: &'a ax_orchestrator::ResolvedAgent,
+        prompt: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            let task = format!("{}\n{}", agent.description, prompt);
+            if task.trim().is_empty() {
+                return None;
+            }
+            let mut ax = ax_core::Ax::open(&self.root).await.ok()?;
+            let built = ax
+                .build_context(
+                    ax_types::TaskInput::Text(task),
+                    ax_types::BuildContextOptions::default(),
+                )
+                .await
+                .ok()?;
+            Some(ax_context::format_context_as_markdown(&built))
+        })
+    }
+}
+
+fn local_options(root: &Path) -> ExecOptions {
+    ExecOptions {
+        context: Some(std::sync::Arc::new(AxContext {
+            root: root.to_path_buf(),
+        })),
+        ..ExecOptions::local(root, true)
+    }
+}
+
+async fn run_to_end(session: &Session, run: runs::Run) -> Result<runs::Run, String> {
+    let pool = project(session)?;
+    let options = local_options(&session.root);
+    let lease = options.lease.as_millis() as i64;
+    let claimed = runs::claim(pool, &run.id, &options.worker, lease)
+        .await
+        .map_err(err)?;
+    let runtime = exec::runtime_for(claimed.vendor.as_deref().unwrap_or(""))
+        .map_err(|error| format!("{error}. Name a vendor in the agent or pass --vendor."))?;
+    exec::execute(&session.registry, claimed, runtime.as_ref(), &options)
+        .await
+        .map_err(err)
+}
+
+const OFF: &str = "orchestration is off. Set {\"orchestration\":{\"enabled\":true}} in ~/.ax/config.json to let ax start agents.";
+
+pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
+    let session = open().await?;
+    let registry = &session.registry;
+    let who = actor();
+    match command {
+        AgentCommand::List { all, json } => {
+            let agents = registry.list(all).await.map_err(err)?;
+            if json {
+                return print_json(&agents);
+            }
+            for agent in agents {
+                let definition = &agent.definition;
+                println!(
+                    "{:<28} {:<8} v{:<4} {:<9} {:<10} {}",
+                    definition.id,
+                    agent.scope,
+                    agent.version,
+                    if agent.archived {
+                        "archived"
+                    } else if agent.enabled {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    },
+                    definition.vendor.as_deref().unwrap_or("-"),
+                    definition.name
+                );
+            }
+            Ok(())
+        }
+        AgentCommand::Create { file, global, json } => {
+            let definition: AgentDefinition = parse(&file)?;
+            let created = registry
+                .create(scope(global), definition, &who)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&created);
+            }
+            println!(
+                "Created {} v{} ({}, disabled).",
+                created.definition.id, created.version, created.scope
+            );
+            Ok(())
+        }
+        AgentCommand::Show {
+            id,
+            resolved,
+            vendor,
+            json,
+        } => {
+            if resolved || vendor.is_some() {
+                let agent = registry
+                    .resolve(&id, vendor.as_deref())
+                    .await
+                    .map_err(err)?;
+                return if json {
+                    print_json(&agent)
+                } else {
+                    print!("{}", serde_yaml::to_string(&agent).map_err(err)?);
+                    Ok(())
+                };
+            }
+            let agent = registry.get(&id).await.map_err(err)?;
+            if json {
+                return print_json(&agent);
+            }
+            println!(
+                "# {} v{} ({}, {}) hash {}",
+                agent.definition.id,
+                agent.version,
+                agent.scope,
+                if agent.enabled { "enabled" } else { "disabled" },
+                &agent.content_hash[..12]
+            );
+            print!("{}", yaml::to_yaml(&agent.definition).map_err(err)?);
+            Ok(())
+        }
+        AgentCommand::Update {
+            id,
+            file,
+            based_on,
+            json,
+        } => {
+            let definition: AgentDefinition = parse(&file)?;
+            let based_on = match based_on {
+                Some(version) => version,
+                None => registry.get(&id).await.map_err(err)?.version,
+            };
+            let saved = registry
+                .save(&id, definition, based_on, &who)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&saved);
+            }
+            println!("{} is at v{}.", saved.definition.id, saved.version);
+            Ok(())
+        }
+        AgentCommand::Delete { id } => {
+            registry.delete(&id).await.map_err(err)?;
+            println!("Deleted {id}.");
+            Ok(())
+        }
+        AgentCommand::Clone {
+            id,
+            new_id,
+            global,
+            json,
+        } => {
+            let copy = registry
+                .clone_agent(&id, &new_id, scope(global), &who)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&copy);
+            }
+            println!(
+                "Created {} from {}.",
+                copy.definition.id,
+                copy.cloned_from.unwrap_or_default()
+            );
+            Ok(())
+        }
+        AgentCommand::Validate { file, global } => {
+            let definition: AgentDefinition = parse(&file)?;
+            ax_orchestrator::validate_definition(&definition, scope(global)).map_err(err)?;
+            println!(
+                "{} is a valid definition. References are checked when it is stored.",
+                definition.id
+            );
+            Ok(())
+        }
+        AgentCommand::Import {
+            file,
+            vendor,
+            global,
+            json,
+        } => {
+            let created = match vendor {
+                Some(vendor) => {
+                    sync::import_file(registry, &vendor, Path::new(&file), scope(global), &who)
+                        .await
+                        .map_err(err)?
+                }
+                None => {
+                    let definition: AgentDefinition = parse(&file)?;
+                    registry
+                        .create_with_source(scope(global), definition, &who, "import")
+                        .await
+                        .map_err(err)?
+                }
+            };
+            if json {
+                return print_json(&created);
+            }
+            println!(
+                "Imported {} v{} (disabled).",
+                created.definition.id, created.version
+            );
+            Ok(())
+        }
+        AgentCommand::Export { id, vendor, out } => {
+            let text = match vendor {
+                Some(vendor) => {
+                    let resolved = registry.resolve(&id, Some(&vendor)).await.map_err(err)?;
+                    let file = vendor::adapter(&vendor)
+                        .map_err(err)?
+                        .export(&resolved)
+                        .map_err(err)?;
+                    for dropped in &file.report.dropped {
+                        eprintln!(
+                            "not in the {vendor} file: {} ({})",
+                            dropped.field, dropped.reason
+                        );
+                    }
+                    file.content
+                }
+                None => {
+                    yaml::to_yaml(&registry.get(&id).await.map_err(err)?.definition).map_err(err)?
+                }
+            };
+            match out {
+                Some(path) => {
+                    std::fs::write(&path, text).map_err(|error| format!("{path}: {error}"))
+                }
+                None => {
+                    print!("{text}");
+                    Ok(())
+                }
+            }
+        }
+        AgentCommand::History { id, json } => {
+            let history = registry.history(&id).await.map_err(err)?;
+            if json {
+                return print_json(&history);
+            }
+            for revision in history {
+                println!(
+                    "v{:<4} {:<8} {:<16} {} {}",
+                    revision.version,
+                    revision.source,
+                    revision.actor,
+                    revision.created_at,
+                    &revision.content_hash[..12]
+                );
+            }
+            Ok(())
+        }
+        AgentCommand::Restore { id, version, json } => {
+            let restored = registry.restore(&id, version, &who).await.map_err(err)?;
+            if json {
+                return print_json(&restored);
+            }
+            println!(
+                "{id} is at v{} with the body of v{version}.",
+                restored.version
+            );
+            Ok(())
+        }
+        AgentCommand::Enable { id } => {
+            registry.set_enabled(&id, true).await.map_err(err)?;
+            println!("{id} is enabled.");
+            Ok(())
+        }
+        AgentCommand::Disable { id } => {
+            registry.set_enabled(&id, false).await.map_err(err)?;
+            println!("{id} is disabled.");
+            Ok(())
+        }
+        AgentCommand::Archive { id } => {
+            registry.archive(&id).await.map_err(err)?;
+            println!("{id} is archived.");
+            Ok(())
+        }
+        AgentCommand::Unarchive { id } => {
+            registry.unarchive(&id).await.map_err(err)?;
+            println!("{id} is back, disabled.");
+            Ok(())
+        }
+        AgentCommand::Override { id, file } => {
+            let patch: Patch = parse(&file)?;
+            let version = registry
+                .set_project_override(&id, patch, &who)
+                .await
+                .map_err(err)?;
+            println!("This project's override of {id} is at v{version}.");
+            Ok(())
+        }
+        AgentCommand::Sync {
+            vendor,
+            agents,
+            dry_run,
+            force,
+            json,
+        } => {
+            let options = SyncOptions {
+                dry_run,
+                force,
+                agents,
+            };
+            let items = sync::sync(registry, &session.root, &vendor, &options)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&items);
+            }
+            for item in &items {
+                println!(
+                    "{:<10} {} {}",
+                    format!("{:?}", item.status).to_lowercase(),
+                    item.path.display(),
+                    if item.written { "(written)" } else { "" }
+                );
+                for line in &item.diff {
+                    println!("    {line}");
+                }
+                for dropped in &item.report.dropped {
+                    println!(
+                        "    not in the file: {} ({})",
+                        dropped.field, dropped.reason
+                    );
+                }
+            }
+            if items
+                .iter()
+                .any(|item| item.status == sync::SyncStatus::Conflict && !item.written)
+            {
+                return Err("some files are not owned by ax or were edited; nothing was written to them. Use --force to overwrite, or `ax agent import --vendor` to take them in.".into());
+            }
+            Ok(())
+        }
+        AgentCommand::Templates { json } => {
+            let all = templates::templates();
+            if json {
+                return print_json(&all);
+            }
+            for template in all {
+                println!("{:<24} {}", template.id, template.description);
+            }
+            Ok(())
+        }
+        AgentCommand::Install {
+            template,
+            id,
+            global,
+            with_schedule,
+        } => {
+            let installed =
+                templates::install(registry, &template, id.as_deref(), scope(global), &who)
+                    .await
+                    .map_err(err)?;
+            let agent = installed.definition.id;
+            println!("Installed {agent}: disabled, no vendor, no permissions, no budget. Edit it with `ax agent update`.");
+            if with_schedule {
+                let reference = templates::website_maintainer_schedule(&agent);
+                let saved = schedule::save(registry, reference, &who)
+                    .await
+                    .map_err(err)?;
+                println!("Stored schedule {} (paused).", saved.schedule.id);
+            }
+            Ok(())
+        }
+        AgentCommand::Run {
+            id,
+            prompt,
+            vendor,
+            accept_unenforced,
+            no_wait,
+            json,
+        } => {
+            let pool = project(&session)?;
+            if !enabled(&session.root) {
+                return Err(OFF.into());
+            }
+            let run = runs::create_run(
+                registry,
+                NewRun {
+                    agent_id: id,
+                    prompt,
+                    trigger_kind: "manual".into(),
+                    trigger_ref: Some(who.clone()),
+                    vendor,
+                    accept_unenforced,
+                    ..NewRun::default()
+                },
+            )
+            .await
+            .map_err(err)?;
+            if accept_unenforced {
+                runs::audit(pool, &who, "run.accept_unenforced", &run.id, "")
+                    .await
+                    .map_err(err)?;
+            }
+            let run = if no_wait || run.state != runs::RunState::Queued {
+                run
+            } else {
+                run_to_end(&session, run).await?
+            };
+            if json {
+                return print_json(&run);
+            }
+            println!("run {} is {}", run.id, run.state.as_str());
+            if let Some(error) = &run.error {
+                println!("{error}");
+            }
+            if let Some(output) = &run.output {
+                print!("{output}");
+            }
+            Ok(())
+        }
+    }
+}
+
+pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
+    let session = open().await?;
+    let registry = &session.registry;
+    let pool = project(&session)?;
+    let who = actor();
+    let show = |record: &schedule::ScheduleRecord| {
+        println!(
+            "{:<24} {:<8} agent {:<24} next {}",
+            record.schedule.id,
+            if record.enabled { "active" } else { "paused" },
+            record.schedule.agent,
+            record
+                .next_run_at
+                .map(|at| at.to_string())
+                .unwrap_or_else(|| "-".into())
+        );
+    };
+    match command {
+        ScheduleCommand::List { json } => {
+            let schedules = schedule::list(pool).await.map_err(err)?;
+            if json {
+                return print_json(&schedules);
+            }
+            schedules.iter().for_each(show);
+            Ok(())
+        }
+        ScheduleCommand::Create { file, json } | ScheduleCommand::Update { file, json } => {
+            let schedule: Schedule = parse(&file)?;
+            let saved = schedule::save(registry, schedule, &who)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&saved);
+            }
+            show(&saved);
+            if !saved.enabled {
+                println!(
+                    "It is paused. Start it with `ax schedule resume {}`.",
+                    saved.schedule.id
+                );
+            }
+            Ok(())
+        }
+        ScheduleCommand::Show { id, json } => {
+            let record = schedule::get(pool, &id).await.map_err(err)?;
+            if json {
+                return print_json(&record);
+            }
+            show(&record);
+            print!("{}", serde_yaml::to_string(&record.schedule).map_err(err)?);
+            Ok(())
+        }
+        ScheduleCommand::Delete { id } => {
+            schedule::delete(pool, &id, &who).await.map_err(err)?;
+            println!("Deleted {id}.");
+            Ok(())
+        }
+        ScheduleCommand::Pause { id } => {
+            schedule::set_enabled(pool, &id, false, &who)
+                .await
+                .map_err(err)?;
+            println!("{id} is paused.");
+            Ok(())
+        }
+        ScheduleCommand::Resume { id } => {
+            let record = schedule::set_enabled(pool, &id, true, &who)
+                .await
+                .map_err(err)?;
+            show(&record);
+            if !enabled(&session.root) {
+                println!("{OFF}");
+            }
+            Ok(())
+        }
+        ScheduleCommand::Trigger { id, json } => {
+            let run = schedule::trigger_now(registry, &id, &who)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&run);
+            }
+            println!("run {} is {}", run.id, run.state.as_str());
+            Ok(())
+        }
+        ScheduleCommand::Next { id, count, json } => {
+            let record = schedule::get(pool, &id).await.map_err(err)?;
+            let times =
+                schedule::next_times(&record.schedule, runs::now_ms(), count).map_err(err)?;
+            if json {
+                return print_json(&times);
+            }
+            times.iter().for_each(|time| println!("{time}"));
+            Ok(())
+        }
+        ScheduleCommand::History { id, limit, json } => {
+            let found = runs::list_runs(pool, None, Some(&id), limit)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&found);
+            }
+            for run in found {
+                println!("{} {:<18} {}", run.id, run.state.as_str(), run.created_at);
+            }
+            Ok(())
+        }
+        ScheduleCommand::Serve {
+            every,
+            once,
+            allow_replica,
+        } => {
+            if !enabled(&session.root) {
+                return Err(OFF.into());
+            }
+            // One scheduler per project: in a replicated setup that is the Primary.
+            let node = ax_global_db::access::local_replication_status(registry.global())
+                .await
+                .ok()
+                .flatten();
+            if node.is_some_and(|node| node.role.eq_ignore_ascii_case("replica")) && !allow_replica
+            {
+                return Err("this node is a Replica. The scheduler runs on the Primary, so that a fire time starts one run. Pass --allow-replica only when the Primary runs none.".into());
+            }
+            let options = local_options(&session.root);
+            for run in schedule::fire_startup(registry).await.map_err(err)? {
+                println!("startup: run {} is {}", run.id, run.state.as_str());
+            }
+            loop {
+                for run in runs::recover_expired(pool).await.map_err(err)? {
+                    println!("recovered: run {} is {}", run.id, run.state.as_str());
+                }
+                for run in schedule::tick(registry, runs::now_ms())
+                    .await
+                    .map_err(err)?
+                {
+                    println!("scheduled: run {} is {}", run.id, run.state.as_str());
+                }
+                for event in ax_orchestrator::sources::poll(pool, &session.root)
+                    .await
+                    .map_err(err)?
+                {
+                    println!("source: event {} ({})", event.id, event.r#type);
+                }
+                if let Some(pruned) = runs::prune_if_due(pool).await.map_err(err)? {
+                    println!(
+                        "pruned: {} log lines, {} snapshots, {} events",
+                        pruned.log_lines, pruned.snapshots, pruned.events
+                    );
+                }
+                for run in events::process(registry).await.map_err(err)? {
+                    println!("event: run {} is {}", run.id, run.state.as_str());
+                }
+                workflow::advance_all(registry).await.map_err(err)?;
+                while let Some(run) = exec::work_once(registry, &options, None)
+                    .await
+                    .map_err(err)?
+                {
+                    println!("finished: run {} is {}", run.id, run.state.as_str());
+                    for flow in workflow::advance_all(registry).await.map_err(err)? {
+                        if flow.state != "running" {
+                            println!("workflow run {} is {}", flow.id, flow.state);
+                        }
+                    }
+                }
+                if once {
+                    return Ok(());
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(every.max(1))).await;
+            }
+        }
+    }
+}
+
+pub async fn run_run(command: RunCommand) -> Result<(), String> {
+    let session = open().await?;
+    let pool = project(&session)?;
+    let who = actor();
+    match command {
+        RunCommand::List { agent, limit, json } => {
+            let found = runs::list_runs(pool, agent.as_deref(), None, limit)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&found);
+            }
+            for run in found {
+                println!(
+                    "{} {:<20} {:<24} {:<8} {}",
+                    run.id,
+                    run.state.as_str(),
+                    run.agent_id,
+                    run.trigger_kind,
+                    match run.cost_usd {
+                        Some(cost) => format!("${cost:.4} ({})", run.cost_kind),
+                        None => "cost unknown".into(),
+                    }
+                );
+            }
+            Ok(())
+        }
+        RunCommand::Show { id, json } => {
+            let run = runs::get_run(pool, &id).await.map_err(err)?;
+            let events = runs::events(pool, &id).await.map_err(err)?;
+            if json {
+                return print_json(&serde_json::json!({ "run": run, "events": events }));
+            }
+            println!(
+                "run {} of {} is {}",
+                run.id,
+                run.agent_id,
+                run.state.as_str()
+            );
+            for event in events {
+                println!("  {} {:<20} {}", event.at, event.to, event.message);
+            }
+            Ok(())
+        }
+        RunCommand::Logs { id, follow } => {
+            let mut after = 0;
+            loop {
+                for line in runs::logs(pool, &id, after).await.map_err(err)? {
+                    after = line.seq;
+                    println!("{}", line.text);
+                }
+                if !follow
+                    || runs::get_run(pool, &id)
+                        .await
+                        .map_err(err)?
+                        .state
+                        .is_finished()
+                {
+                    return Ok(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        }
+        RunCommand::Cancel { id } => {
+            let run = runs::cancel(pool, &id, &who).await.map_err(err)?;
+            println!("run {} is {}", run.id, run.state.as_str());
+            Ok(())
+        }
+        RunCommand::Retry { id } => {
+            let run = runs::retry(pool, &id, &format!("retried by {who}"), 0)
+                .await
+                .map_err(err)?;
+            println!(
+                "run {} is {} (attempt {})",
+                run.id,
+                run.state.as_str(),
+                run.attempt
+            );
+            Ok(())
+        }
+        RunCommand::Approve { id } => {
+            let run = runs::approve(pool, &id, &who).await.map_err(err)?;
+            println!("run {} is {}", run.id, run.state.as_str());
+            Ok(())
+        }
+        RunCommand::Snapshot { id } => {
+            let snapshot: Option<String> =
+                sqlx::query_scalar("SELECT snapshot FROM orch_runs WHERE id = ?1")
+                    .bind(&id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(err)?
+                    .flatten();
+            println!(
+                "{}",
+                snapshot.ok_or_else(|| format!("run {id} has no snapshot"))?
+            );
+            Ok(())
+        }
+        RunCommand::Budget {
+            max_runs_per_day,
+            max_cost_per_day,
+            max_cost_per_30_days,
+            clear,
+        } => {
+            let mut limits = runs::period_limits(pool).await.map_err(err)?;
+            let change = clear
+                || max_runs_per_day.is_some()
+                || max_cost_per_day.is_some()
+                || max_cost_per_30_days.is_some();
+            if clear {
+                limits = runs::PeriodLimits::default();
+            }
+            limits.max_runs_per_day = max_runs_per_day.or(limits.max_runs_per_day);
+            limits.max_cost_per_day_usd = max_cost_per_day.or(limits.max_cost_per_day_usd);
+            limits.max_cost_per_30_days_usd =
+                max_cost_per_30_days.or(limits.max_cost_per_30_days_usd);
+            if change {
+                runs::set_period_limits(pool, limits, &who)
+                    .await
+                    .map_err(err)?;
+            }
+            print_json(&limits)
+        }
+        RunCommand::Replay {
+            id,
+            mode,
+            vendor,
+            no_wait,
+            json,
+        } => {
+            if !enabled(&session.root) {
+                return Err(OFF.into());
+            }
+            let replay = runs::replay(&session.registry, &id, &mode, vendor, &who)
+                .await
+                .map_err(err)?;
+            let replay = if no_wait || replay.state != runs::RunState::Queued {
+                replay
+            } else {
+                run_to_end(&session, replay).await?
+            };
+            if json {
+                return print_json(&replay);
+            }
+            println!("replay {} of {id} is {}", replay.id, replay.state.as_str());
+            if let Some(error) = &replay.error {
+                println!("{error}");
+            }
+            if let Some(output) = &replay.output {
+                print!("{output}");
+            }
+            println!("The context is the same; a model may still answer differently.");
+            Ok(())
+        }
+        RunCommand::Diff { first, second } => {
+            let a = runs::get_run(pool, &first).await.map_err(err)?;
+            let b = runs::get_run(pool, &second).await.map_err(err)?;
+            println!(
+                "{first}: {} ({})   {second}: {} ({})",
+                a.state.as_str(),
+                a.snapshot_hash
+                    .as_deref()
+                    .map(|h| &h[..12])
+                    .unwrap_or("no snapshot"),
+                b.state.as_str(),
+                b.snapshot_hash
+                    .as_deref()
+                    .map(|h| &h[..12])
+                    .unwrap_or("no snapshot"),
+            );
+            let lines = sync::line_diff(
+                a.output.as_deref().unwrap_or_default(),
+                b.output.as_deref().unwrap_or_default(),
+            );
+            if lines.is_empty() {
+                println!("The outputs have the same lines.");
+            }
+            lines.iter().for_each(|line| println!("{line}"));
+            Ok(())
+        }
+        RunCommand::Prune { days, auto_days } => {
+            if let Some(auto) = auto_days {
+                let setting = (auto > 0).then_some(auto);
+                runs::set_retention_days(pool, setting, &who)
+                    .await
+                    .map_err(err)?;
+            }
+            let mut report = serde_json::json!({
+                "automaticAfterDays": runs::retention_days(pool).await.map_err(err)?,
+            });
+            if let Some(days) = days {
+                if days < 1 {
+                    return Err("--days is at least 1".into());
+                }
+                let pruned = runs::prune(pool, runs::now_ms() - days * 86_400_000)
+                    .await
+                    .map_err(err)?;
+                report["pruned"] = serde_json::to_value(pruned).map_err(err)?;
+            }
+            print_json(&report)
+        }
+        RunCommand::KillSwitch { state } => {
+            match state.as_str() {
+                "on" => {
+                    let stopped = runs::set_kill_switch(pool, true, &who).await.map_err(err)?;
+                    println!(
+                        "The kill switch is on. {} running runs were asked to stop.",
+                        stopped.len()
+                    );
+                }
+                "off" => {
+                    runs::set_kill_switch(pool, false, &who)
+                        .await
+                        .map_err(err)?;
+                    println!("The kill switch is off.");
+                }
+                "status" => println!(
+                    "The kill switch is {}.",
+                    if runs::kill_switch(pool).await.map_err(err)? {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                ),
+                other => return Err(format!("{other}: use on, off or status")),
+            }
+            Ok(())
+        }
+    }
+}
+
+pub async fn run_vendor(command: VendorCommand) -> Result<(), String> {
+    let root = resolve_project_root(None);
+    match command {
+        VendorCommand::List { json } => {
+            let matrix = vendor::matrix().map_err(err)?;
+            if json {
+                return print_json(&matrix["vendors"]);
+            }
+            for entry in matrix["vendors"].as_array().into_iter().flatten() {
+                println!(
+                    "{:<12} {:<20} configuration {:<14} runtime {:<14} {}",
+                    entry["id"].as_str().unwrap_or_default(),
+                    entry["name"].as_str().unwrap_or_default(),
+                    entry["configuration"].as_str().unwrap_or_default(),
+                    entry["runtime"].as_str().unwrap_or_default(),
+                    if entry["adapter"] == true {
+                        "adapter"
+                    } else {
+                        "no adapter"
+                    }
+                );
+            }
+            Ok(())
+        }
+        VendorCommand::Detect { json } => {
+            let found: Vec<vendor::Detection> = vendor::adapters()
+                .iter()
+                .map(|adapter| adapter.detect(&root))
+                .collect();
+            if json {
+                return print_json(&found);
+            }
+            for detection in found {
+                println!(
+                    "{:<12} project folder: {:<4} executable: {} {}",
+                    detection.vendor,
+                    if detection.configured { "yes" } else { "no" },
+                    detection
+                        .executable
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "not found".into()),
+                    detection.version.unwrap_or_default()
+                );
+            }
+            println!("Only vendors with an adapter are probed. `ax vendor list` shows the rest.");
+            Ok(())
+        }
+        VendorCommand::Capabilities { vendor: None } => print_json(&vendor::matrix().map_err(err)?),
+        VendorCommand::Capabilities { vendor: Some(id) } => {
+            print_json(&vendor::matrix_entry(&id).map_err(err)?)
+        }
+        VendorCommand::Validate { vendor: id, file } => {
+            vendor::adapter(&id)
+                .map_err(err)?
+                .validate(&read_input(&file)?)
+                .map_err(err)?;
+            println!("{file} is a valid {id} agent file.");
+            Ok(())
+        }
+    }
+}
+
+pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
+    let root = resolve_project_root(None);
+    let (WorkerCommand::List { json } | WorkerCommand::Status { json }) = command;
+    let runtimes: Vec<vendor::Detection> = vendor::adapters()
+        .iter()
+        .map(|adapter| adapter.detect(&root))
+        .filter(|detection| detection.executable.is_some())
+        .collect();
+    let worker = serde_json::json!({
+        "id": format!("local-{}", std::process::id()),
+        "kind": "local",
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "orchestrationEnabled": enabled(&root),
+        "runtimes": runtimes,
+        "isolation": [],
+        "project": root,
+    });
+    if json {
+        return print_json(&worker);
+    }
+    println!(
+        "local worker on {} {}; orchestration {}; runtimes: {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        if enabled(&root) { "on" } else { "off" },
+        runtimes
+            .iter()
+            .map(|d| d.vendor.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    println!("Remote workers are not available yet.");
+    Ok(())
+}
+
+pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
+    let session = open().await?;
+    let registry = &session.registry;
+    let pool = project(&session)?;
+    let who = actor();
+    let show = |run: &workflow::WorkflowRun| {
+        println!(
+            "workflow run {} of {} v{} is {}",
+            run.id, run.workflow_id, run.workflow_version, run.state
+        );
+        for node in &run.nodes {
+            println!("  {:<24} {:<22} {}", node.node, node.state, node.message);
+        }
+    };
+    match command {
+        WorkflowCommand::List { json } => {
+            let all = workflow::list(pool).await.map_err(err)?;
+            if json {
+                let rows: Vec<_> = all
+                    .iter()
+                    .map(|(flow, version)| serde_json::json!({ "workflow": flow, "version": version }))
+                    .collect();
+                return print_json(&rows);
+            }
+            for (flow, version) in all {
+                println!(
+                    "{:<24} v{:<4} {} nodes  {}",
+                    flow.id,
+                    version,
+                    flow.nodes.len(),
+                    flow.name
+                );
+            }
+            Ok(())
+        }
+        WorkflowCommand::Create { file } => {
+            let flow: Workflow = parse(&file)?;
+            let id = flow.id.clone();
+            let version = workflow::save(registry, flow, &who).await.map_err(err)?;
+            println!("{id} is at v{version}.");
+            Ok(())
+        }
+        WorkflowCommand::Validate { file } => {
+            let flow: Workflow = parse(&file)?;
+            let order = workflow::validate(&flow).map_err(err)?;
+            println!("{} is valid. Order: {}", flow.id, order.join(", "));
+            Ok(())
+        }
+        WorkflowCommand::Run { id, input, json } => {
+            if !enabled(&session.root) {
+                return Err(OFF.into());
+            }
+            let run = workflow::start(registry, &id, &input, &who)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&run);
+            }
+            show(&run);
+            println!("`ax schedule serve` runs its agents and moves it on.");
+            Ok(())
+        }
+        WorkflowCommand::Status { run, json } => {
+            let run = workflow::advance(registry, &run).await.map_err(err)?;
+            if json {
+                return print_json(&run);
+            }
+            show(&run);
+            Ok(())
+        }
+        WorkflowCommand::Approve { run, node } => {
+            let run = workflow::approve_node(registry, &run, &node, &who)
+                .await
+                .map_err(err)?;
+            show(&run);
+            Ok(())
+        }
+        WorkflowCommand::Cancel { run } => {
+            let run = workflow::cancel(registry, &run, &who).await.map_err(err)?;
+            show(&run);
+            Ok(())
+        }
+        WorkflowCommand::History { id, limit, json } => {
+            let runs = workflow::history(pool, id.as_deref(), limit)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&runs);
+            }
+            runs.iter().for_each(show);
+            Ok(())
+        }
+    }
+}
+
+pub async fn run_event(command: EventCommand) -> Result<(), String> {
+    let session = open().await?;
+    let pool = project(&session)?;
+    match command {
+        EventCommand::Emit {
+            r#type,
+            payload,
+            source,
+            key,
+            json,
+        } => {
+            let payload: serde_json::Value =
+                serde_json::from_str(&payload).map_err(|error| format!("--payload: {error}"))?;
+            let event = events::emit(
+                pool,
+                NewEvent {
+                    r#type,
+                    source,
+                    payload,
+                    dedupe_key: key,
+                    causation_run: std::env::var("AX_RUN_ID").ok(),
+                },
+            )
+            .await
+            .map_err(err)?;
+            if json {
+                return print_json(&event);
+            }
+            println!("event {} ({}) recorded", event.id, event.r#type);
+            Ok(())
+        }
+        EventCommand::List { limit, json } => {
+            let found = events::list(pool, limit).await.map_err(err)?;
+            if json {
+                return print_json(&found);
+            }
+            for event in found {
+                println!(
+                    "{} {:<20} {:<10} depth {} {}",
+                    event.id,
+                    event.r#type,
+                    event.source,
+                    event.depth,
+                    if event.processed {
+                        "handled"
+                    } else {
+                        "waiting"
+                    }
+                );
+            }
+            Ok(())
+        }
+    }
+}

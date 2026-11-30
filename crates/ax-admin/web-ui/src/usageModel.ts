@@ -28,6 +28,8 @@ export interface BudgetSettings {
   currency: BudgetCurrency;
   usdPerEur: number | null;
   workingDays: number;
+  /** When the budget was last reset, in Unix milliseconds; null or absent when it was not. */
+  resetAt?: number | null;
 }
 
 export interface BudgetMonth {
@@ -39,6 +41,9 @@ export interface BudgetMonth {
   workingDays: number;
   elapsedWorkingDays: number;
   fxKnown: boolean;
+  /** The reset that applies to this month; spend before it is not in `spentUsd`. */
+  resetAt: number | null;
+  spentBeforeResetUsd: number;
 }
 
 function settingsFrom(v: unknown): BudgetSettings | null {
@@ -50,6 +55,7 @@ function settingsFrom(v: unknown): BudgetSettings | null {
     currency: s.currency === 'EUR' ? 'EUR' : 'USD',
     usdPerEur: num(s.usdPerEur),
     workingDays: num(s.workingDays) ?? 22,
+    resetAt: num(s.resetAt),
   };
 }
 
@@ -66,6 +72,8 @@ function monthFrom(v: unknown): BudgetMonth | null {
     workingDays: num(m.workingDays) ?? 0,
     elapsedWorkingDays: num(m.elapsedWorkingDays) ?? 0,
     fxKnown: m.fxKnown !== false,
+    resetAt: num(m.resetAt),
+    spentBeforeResetUsd: num(m.spentBeforeResetUsd) ?? 0,
   };
 }
 
@@ -181,11 +189,21 @@ export function economicsFrom(structured: unknown): Economics | null {
 }
 
 export interface Advice {
+  /** The tool that was called. */
   label: string;
+  /** What to use or do instead. */
   alternative: string;
   calls: number;
   tokens: number;
   reductionPercent: number;
+  /** `read-guard` or `call-log`; empty from an older server. */
+  source: string;
+  rule: string;
+  /** One sentence that says what to do. */
+  advice: string;
+  avoidableTokens: number;
+  /** False when no size was recorded, so the token figures say nothing. */
+  measured: boolean;
 }
 
 /** `ax_optimization_advice`: `{ report: { items, total_estimated_avoidable_tokens } }`. */
@@ -197,16 +215,22 @@ export function adviceFrom(structured: unknown): { items: Advice[]; avoidableTok
       const f = fields(i);
       const label = str(f.label);
       if (!label) return null;
+      const tokens = num(f.tokens) ?? 0;
       return {
         label,
         alternative: str(f.alternative),
         calls: num(f.calls) ?? 0,
-        tokens: num(f.tokens) ?? 0,
+        tokens,
         reductionPercent: num(f.estimated_reduction_percent) ?? 0,
+        source: str(f.source),
+        rule: str(f.rule),
+        advice: str(f.advice),
+        avoidableTokens: num(f.avoidable_tokens) ?? 0,
+        measured: typeof f.measured === 'boolean' ? f.measured : tokens > 0,
       };
     })
     .filter((i): i is Advice => i !== null)
-    .sort((a, b) => b.calls - a.calls);
+    .sort((a, b) => b.avoidableTokens - a.avoidableTokens || b.calls - a.calls || a.label.localeCompare(b.label));
   return { items, avoidableTokens: num(r.total_estimated_avoidable_tokens) ?? 0 };
 }
 
@@ -218,4 +242,98 @@ export function money(value: number | null, currency: string): string {
   } catch {
     return `${value.toFixed(2)} ${currency}`;
   }
+}
+
+/** Arguments for `ax_budget` action=reset, or its undo. */
+export function budgetResetArgs(undo: boolean): Record<string, unknown> {
+  return undo ? { action: 'reset', undo: true } : { action: 'reset' };
+}
+
+export type MeterTone = 'ok' | 'warn' | 'danger';
+
+/** What the budget ring shows for a share of the budget. */
+export interface MeterReading {
+  /** Filled share of the ring, 0 to 100. */
+  ring: number;
+  value: string;
+  label: string;
+  tone: MeterTone;
+  /** The accessible name. */
+  spoken: string;
+}
+
+/**
+ * The ring fills up to the budget and turns red there. Far above it a
+ * percentage says little, so from twice the budget the centre shows the
+ * multiple, rounded down: 1204% reads "12x".
+ */
+export function meterReading(percent: number): MeterReading {
+  const ring = Math.min(100, Math.max(0, percent));
+  const tone: MeterTone = percent >= 100 ? 'danger' : percent >= 80 ? 'warn' : 'ok';
+  const whole = Math.round(percent);
+  if (percent < 200) return { ring, value: `${whole}%`, label: 'used', tone, spoken: `${whole} percent used` };
+  // Rounded down: tenths under ten times the budget, whole numbers from there.
+  const multiple = percent >= 1000 ? Math.floor(percent / 100) : Math.floor(percent / 10) / 10;
+  return { ring, value: `${multiple}x`, label: 'the budget', tone, spoken: `${whole} percent used, ${multiple} times the budget` };
+}
+
+/** The amount past the budget when `remainingUsd` is negative. */
+export function overBudgetUsd(remainingUsd: number | null): number | null {
+  return remainingUsd !== null && remainingUsd < 0 ? -remainingUsd : null;
+}
+
+export interface MonthUsage {
+  from: string;
+  to: string;
+  events: number;
+  pricedEvents: number;
+  unpricedEvents: number;
+  sessionsMerged: number;
+  currency: string;
+  cost: number;
+  /** A count is null when no event carried it. */
+  tokens: { input: number | null; output: number | null; cacheRead: number | null; cacheWrite: number | null };
+  totalTokens: number;
+  models: { model: string; cost: number; unpricedEvents: number }[];
+  agents: { agent: string; cost: number }[];
+}
+
+/** `ax_cost` / `ax_tool_economics`: `{ usage: {...} }`, month to date. */
+export function monthUsageFrom(structured: unknown): MonthUsage | null {
+  const raw = fields(structured).usage;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const u = fields(raw);
+  const t = fields(u.tokens);
+  const tokens = { input: num(t.input), output: num(t.output), cacheRead: num(t.cacheRead), cacheWrite: num(t.cacheWrite) };
+  const rows = (v: unknown): Fields[] => (Array.isArray(v) ? v.map(fields) : []);
+  return {
+    from: str(u.from),
+    to: str(u.to),
+    events: num(u.events) ?? 0,
+    pricedEvents: num(u.pricedEvents) ?? 0,
+    unpricedEvents: num(u.unpricedEvents) ?? 0,
+    sessionsMerged: num(u.sessionsMerged) ?? 0,
+    currency: str(u.currency) || 'USD',
+    cost: num(u.cost) ?? 0,
+    tokens,
+    totalTokens: (tokens.input ?? 0) + (tokens.output ?? 0) + (tokens.cacheRead ?? 0) + (tokens.cacheWrite ?? 0),
+    models: rows(u.models)
+      .filter((m) => str(m.model))
+      .map((m) => ({ model: str(m.model), cost: num(m.cost) ?? 0, unpricedEvents: num(m.unpricedEvents) ?? 0 }))
+      .sort((a, b) => b.cost - a.cost || a.model.localeCompare(b.model)),
+    agents: rows(u.agents)
+      .filter((a) => str(a.agent))
+      .map((a) => ({ agent: str(a.agent), cost: num(a.cost) ?? 0 }))
+      .sort((a, b) => b.cost - a.cost || a.agent.localeCompare(b.agent)),
+  };
+}
+
+/** Whether the month has any recorded model use: events, imported sessions or cost. */
+export function hasMonthUsage(u: MonthUsage | null): boolean {
+  return u !== null && (u.events > 0 || u.sessionsMerged > 0 || u.cost > 0);
+}
+
+/** Whether a Pi session report has anything to show. */
+export function hasSessionUse(e: Economics | null): boolean {
+  return e !== null && (e.turns > 0 || e.inputTokens + e.outputTokens > 0);
 }

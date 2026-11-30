@@ -6,5 +6,6 @@ pub mod credentials;
 pub mod server_config;
 pub mod server_discovery;
 pub mod server_network;
+pub mod server_node_credential;
 pub mod setup;
 pub mod tool;

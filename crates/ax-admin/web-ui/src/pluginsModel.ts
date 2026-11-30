@@ -1,5 +1,5 @@
 // What the Plugins section of Settings knows without React: how an
-// `ax_plugins` answer reads, and what trusting a plugin asks first.
+// `ax_plugins` answer reads, and what is asked before trust changes.
 
 export interface PluginRow {
   name: string;
@@ -7,6 +7,8 @@ export interface PluginRow {
   extensions: string[];
   /** "Program" or "WebAssembly". */
   kind: string;
+  /** What it runs: the command with its arguments, or the module file. */
+  runs: string;
   /** The machine allows this plugin to run. */
   trusted: boolean;
 }
@@ -25,6 +27,7 @@ export function parsePlugins(raw: unknown): PluginRow[] | null {
       name: text(p.name),
       extensions: Array.isArray(p.extensions) ? p.extensions.filter((e): e is string => typeof e === 'string') : [],
       kind: KINDS[text(p.mode)] ?? 'Unknown kind',
+      runs: text(p.runs),
       trusted: p.trusted === true,
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -37,19 +40,29 @@ export function pluginsSummary(rows: readonly PluginRow[]): string {
   return `${rows.length} plugins, ${trusted === 0 ? 'none' : trusted} trusted to run.`;
 }
 
-/** What trusting or untrusting a plugin asks before it is done. */
-export function trustAsk(row: PluginRow, environment: string): { title: string; message: string; label: string } {
-  if (row.trusted) {
-    return {
-      title: `Stop trusting ${row.name}?`,
-      message: `${row.name} no longer runs on ${environment}. Its file types get no symbols from the next index on.`,
-      label: 'Stop trusting',
-    };
-  }
-  const what = row.kind === 'Program' ? 'a program' : row.kind === 'WebAssembly' ? 'a WebAssembly module' : 'code';
+export interface Question {
+  title: string;
+  message: string;
+  confirm: string;
+}
+
+/** The question before a plugin is trusted: it shows what will run. */
+export function trustAsk(environment: string, row: PluginRow): Question {
+  const what = row.kind === 'WebAssembly'
+    ? 'The server will run this WebAssembly module for every matching file'
+    : 'The server will start this program with its own rights for every matching file';
   return {
-    title: `Trust ${row.name} to run?`,
-    message: `${row.name} is ${what} in the project folder on the machine behind ${environment}. Trusting it lets Ax run it there during every index, with the files it has right now. This page cannot show what it runs: check the plugin folder in the project first. If its files change later, it has to be trusted again.`,
-    label: 'Trust plugin',
+    title: `Let ${row.name} run on ${environment}?`,
+    message: `${what}: ${row.runs || '(its manifest names no command)'}`,
+    confirm: 'Trust',
   };
 }
+
+export function untrustAsk(environment: string, row: PluginRow): Question {
+  return {
+    title: `Stop trusting ${row.name}?`,
+    message: `It no longer runs on ${environment}. Files it handled are not read by it at the next index run.`,
+    confirm: 'Stop trusting',
+  };
+}
+

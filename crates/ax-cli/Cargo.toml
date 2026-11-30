@@ -1,6 +1,6 @@
 [package]
 name = "ax-cli"
-version = "10.1.4"
+version = "10.2.0"
 edition = "2021"
 
 [[bin]]
@@ -53,6 +53,8 @@ ax-ship = { workspace = true }
 ax-installer = { workspace = true }
 ax-agent = { workspace = true }
 ax-pi = { workspace = true }
+ax-orchestrator = { workspace = true }
+serde_yaml = { workspace = true }
 ax-lsp = { workspace = true }
 ax-docs-catalog = { workspace = true }
 ax-global-db = { workspace = true }

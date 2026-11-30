@@ -1,6 +1,6 @@
 import type { Tool } from '../api';
 import type { PageId } from '../pages';
-import { AgentsPage } from './agents';
+import { AgentsPage as PolicyAgentsPage } from './agents';
 import { CapturePage } from './capture';
 import { ArchitecturePage } from './architecture';
 import { ExplorePage } from './explore';
@@ -17,6 +17,7 @@ import { PolicyPage } from './policy';
 import { SettingsPage } from './settings';
 import { SpecsPage } from './specs';
 import { ToolsPage } from './tools';
+import { AgentsPage, RunsPage, SchedulesPage, VendorsPage, WorkersPage, WorkflowsPage } from './orchestration';
 
 export function PageView({ page, tools, pages }: { page: PageId; tools: readonly Tool[]; pages: readonly PageId[] }) {
   switch (page) {
@@ -30,7 +31,7 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'code-architecture': return <ArchitecturePage tools={tools} />;
     case 'shared-rules': return <PolicyPage kind="rule" tools={tools} />;
     case 'shared-skills': return <PolicyPage kind="skill" tools={tools} />;
-    case 'shared-agents': return <AgentsPage tools={tools} />;
+    case 'shared-agents': return <PolicyAgentsPage tools={tools} />;
     case 'policy-specs': return <SpecsPage tools={tools} />;
     case 'shared-capture': return <CapturePage tools={tools} />;
     case 'system-operations': return <OperationsPage tools={tools} />;
@@ -39,6 +40,12 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'activity-usage': return <UsagePage tools={tools} />;
     case 'activity-logs': return <LogsPage pages={pages} />;
     case 'tools': return <ToolsPage tools={tools} />;
+    case 'agents': return <AgentsPage />;
+    case 'agent-schedules': return <SchedulesPage />;
+    case 'agent-workflows': return <WorkflowsPage />;
+    case 'agent-runs': return <RunsPage />;
+    case 'agent-workers': return <WorkersPage />;
+    case 'agent-vendors': return <VendorsPage />;
     default: {
       // A page added to `PageId` must be given a view here.
       const unknown: never = page;

@@ -1,95 +1,52 @@
 //! `ax_plugins` on the remote server: the extractor plugins of the project of
-//! the connection, whether each may run, and trusting or untrusting one by
-//! name (docs/specs/remote-admin-settings-rest/SPEC-F.md for the list).
+//! the connection, whether each may run, and (slice L) trusting them
+//! (docs/specs/remote-admin-settings-rest/SPEC-F.md and SPEC-L.md).
 //!
-//! An answer names no command line, module file or path: those describe the
-//! server machine. Trust is bound to the plugin's files as they are on the
-//! server at that moment; a plugin that changes afterwards is not trusted.
+//! A trusted process plugin is a program the server starts with its own
+//! rights, so the list says what each plugin runs and every change of trust
+//! is audited.
 
 use std::path::Path;
 
 use serde_json::{json, Value};
 
+/// One row for the audit table.
+pub struct Audit {
+    pub event: &'static str,
+    /// The plugin's name.
+    pub plugin: String,
+    pub details: Value,
+}
+
 pub fn definition() -> Value {
     json!({
         "name": "ax_plugins",
-        "description": "Remote MCP only. Lists the extractor plugins of this project: name, file extensions, kind (process or wasm) and whether each is trusted to run. action=trust lets the named plugin run on the server machine, with its files as they are now; action=untrust takes that away.",
+        "description": "Remote MCP only. The extractor plugins of this project. list (default) shows name, file extensions, kind (process or wasm), what each runs and whether it is trusted to run. trust lets a plugin run from now on: a process plugin is a program the server starts with its own rights for every matching file. untrust stops that. Trust is bound to the plugin's files; a changed plugin must be trusted again.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["list", "trust", "untrust"], "description": "Default list."},
-                "name": {"type": "string", "description": "The plugin, for trust and untrust."}
+                "action": { "type": "string", "enum": ["list", "trust", "untrust"], "description": "Default list" },
+                "name": { "type": "string", "description": "For trust and untrust: the plugin's name" }
             },
             "additionalProperties": false
         }
     })
 }
 
-/// Whether these arguments change the trust store.
-pub fn writes(args: &Value) -> bool {
-    matches!(
-        args.get("action").and_then(Value::as_str),
-        Some("trust" | "untrust")
-    )
+/// What a plugin runs, for the person who decides whether to trust it.
+fn runs(manifest: &ax_plugins::PluginManifest) -> String {
+    match (&manifest.wasm, &manifest.command) {
+        (Some(module), _) => module.clone(),
+        (None, Some(command)) => std::iter::once(command.as_str())
+            .chain(manifest.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" "),
+        (None, None) => String::new(),
+    }
 }
 
-/// Runs `ax_plugins` for the project at `root` against the trust store of
-/// this machine.
-pub fn tool(root: &Path, args: &Value) -> Result<Value, String> {
-    tool_with(root, args, ax_plugins::trust_store_path().as_deref())
-}
-
-fn tool_with(root: &Path, args: &Value, store: Option<&Path>) -> Result<Value, String> {
-    let arguments = args.as_object().ok_or("Tool arguments must be an object")?;
-    // The server adds a chat id to every tool; it means nothing here.
-    if arguments
-        .keys()
-        .any(|key| !matches!(key.as_str(), "session" | "action" | "name"))
-    {
-        return Err("ax_plugins takes action and name only".into());
-    }
-    let action = match arguments.get("action") {
-        None => "list",
-        Some(Value::String(action)) if matches!(action.as_str(), "list" | "trust" | "untrust") => {
-            action.as_str()
-        }
-        Some(_) => return Err("action must be list, trust or untrust".into()),
-    };
-    let discovered = ax_plugins::discover_plugins(root);
-    let mut changed = None;
-    if action == "list" {
-        if arguments.contains_key("name") {
-            return Err("name is only for trust and untrust".into());
-        }
-    } else {
-        let name = arguments
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|name| !name.is_empty())
-            .ok_or("name is required")?;
-        let mut named = discovered.iter().filter(|p| p.manifest.name == name);
-        let plugin = named
-            .next()
-            .ok_or_else(|| "No plugin with that name in this project".to_string())?;
-        if named.next().is_some() {
-            // Trusting by name must not pick one of two folders for the caller.
-            return Err(
-                "Two plugins in this project share that name; rename one on the machine first"
-                    .into(),
-            );
-        }
-        let store = store.ok_or("This machine has no home folder to keep plugin trust in")?;
-        let result = if action == "trust" {
-            ax_plugins::trust::trust_in(store, plugin)
-        } else {
-            ax_plugins::trust::untrust_in(store, plugin)
-        };
-        // The error of the store can name its path on the server machine.
-        result
-            .map_err(|_| "The plugin trust store on the server could not be changed".to_string())?;
-        changed = Some(name.to_owned());
-    }
-    let plugins: Vec<Value> = discovered
+fn listing(root: &Path, store: Option<&Path>, text: Option<String>) -> Value {
+    let plugins: Vec<Value> = ax_plugins::discover_plugins(root)
         .iter()
         .map(|plugin| {
             let trusted =
@@ -98,6 +55,7 @@ fn tool_with(root: &Path, args: &Value, store: Option<&Path>) -> Result<Value, S
                 "name": plugin.manifest.name,
                 "extensions": plugin.manifest.extensions,
                 "mode": if plugin.manifest.wasm.is_some() { "wasm" } else { "process" },
+                "runs": runs(&plugin.manifest),
                 "trusted": trusted,
             })
         })
@@ -106,42 +64,95 @@ fn tool_with(root: &Path, args: &Value, store: Option<&Path>) -> Result<Value, S
         .iter()
         .filter(|p| p["trusted"] == json!(true))
         .count();
-    let text = match (&changed, plugins.len()) {
-        (Some(name), _) if action == "trust" => format!("Trusted {name}"),
-        (Some(name), _) => format!("Untrusted {name}"),
-        (None, 0) => "No plugins in this project".to_string(),
-        (None, count) => format!("{count} plugins, {trusted} trusted to run"),
-    };
-    let mut answer = json!({
+    let text = text.unwrap_or_else(|| match plugins.len() {
+        0 => "No plugins in this project".to_string(),
+        count => format!("{count} plugins, {trusted} trusted to run"),
+    });
+    json!({
         "text": text,
         "count": plugins.len(),
         "trustedCount": trusted,
         "plugins": plugins,
-    });
-    if let Some(name) = changed {
-        answer["changed"] = json!(name);
+    })
+}
+
+/// Runs `ax_plugins` for the project at `root` against the trust store at
+/// `store` (the machine's own, unless a test names another).
+pub fn tool(
+    root: &Path,
+    args: &Value,
+    store: Option<&Path>,
+    audit: &mut Vec<Audit>,
+) -> Result<Value, String> {
+    let arguments = args.as_object().ok_or("Tool arguments must be an object")?;
+    // The server adds a chat id to every tool; it means nothing here.
+    if let Some(extra) = arguments
+        .keys()
+        .find(|key| !matches!(key.as_str(), "action" | "name" | "session"))
+    {
+        return Err(format!("unknown argument {extra:?}"));
     }
-    Ok(answer)
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+    let trust = match action {
+        "list" => return Ok(listing(root, store, None)),
+        "trust" => true,
+        "untrust" => false,
+        other => {
+            return Err(format!(
+                "unknown action {other:?}: use list, trust or untrust"
+            ))
+        }
+    };
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("name is required")?;
+    let plugin = ax_plugins::discover_plugins(root)
+        .into_iter()
+        .find(|plugin| plugin.manifest.name == name)
+        .ok_or("no such plugin")?;
+    let store = store.ok_or("This machine has no place to record trust")?;
+    if trust {
+        ax_plugins::trust::trust_in(store, &plugin)
+    } else {
+        ax_plugins::trust::untrust_in(store, &plugin)
+    }
+    .map_err(|_| "The trust store of this machine could not be written".to_string())?;
+    audit.push(Audit {
+        event: if trust {
+            "plugin.trusted"
+        } else {
+            "plugin.untrusted"
+        },
+        plugin: plugin.manifest.name.clone(),
+        details: json!({ "runs": runs(&plugin.manifest) }),
+    });
+    let text = if trust {
+        format!("{name} is trusted to run")
+    } else {
+        format!("{name} is no longer trusted")
+    };
+    Ok(listing(root, Some(store), Some(text)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn plugin(root: &Path, folder: &str, manifest: &str) -> ax_plugins::LoadedPlugin {
+    fn plugin(root: &Path, folder: &str, manifest: &str) {
         let dir = root.join(".ax/plugins").join(folder);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
-        ax_plugins::discover_plugins(root)
-            .into_iter()
-            .find(|p| p.dir.ends_with(folder))
-            .unwrap()
+    }
+
+    fn run(root: &Path, args: Value, store: Option<&Path>) -> Result<Value, String> {
+        tool(root, &args, store, &mut Vec::new())
     }
 
     #[test]
     fn a_project_without_plugins_has_an_empty_list() {
         let dir = tempfile::tempdir().unwrap();
-        let out = tool_with(dir.path(), &json!({}), None).unwrap();
+        let out = run(dir.path(), json!({}), None).unwrap();
         assert_eq!(out["count"], json!(0));
         assert_eq!(out["trustedCount"], json!(0));
         assert_eq!(out["plugins"], json!([]));
@@ -149,168 +160,113 @@ mod tests {
     }
 
     #[test]
-    fn each_plugin_says_whether_it_may_run_and_nothing_about_the_machine() {
+    fn the_list_says_what_each_plugin_runs_and_whether_it_may() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("trust.json");
-        let proto = plugin(
-            dir.path(),
-            "proto",
-            "name = \"proto\"\nextensions = [\".proto\"]\ncommand = \"/opt/tools/extract\"\nargs = [\"--key\", \"abc\"]\n",
-        );
-        plugin(
-            dir.path(),
-            "shader",
-            "name = \"shader\"\nextensions = [\".glsl\", \".wgsl\"]\nwasm = \"build/shader.wasm\"\n",
-        );
-        ax_plugins::trust::trust_in(&store, &proto).unwrap();
-
-        let out = tool_with(dir.path(), &json!({}), Some(&store)).unwrap();
+        plugin(dir.path(), "proto", "name = \"proto\"\nextensions = [\".proto\"]\ncommand = \"/opt/tools/extract\"\nargs = [\"--key\", \"abc\"]\n");
+        plugin(dir.path(), "shader", "name = \"shader\"\nextensions = [\".glsl\", \".wgsl\"]\nwasm = \"build/shader.wasm\"\n");
+        plugin(dir.path(), "bare", "name = \"bare\"\n");
+        let out = run(dir.path(), json!({}), Some(&store)).unwrap();
         assert_eq!(
             out["plugins"],
             json!([
-                {"name": "proto", "extensions": [".proto"], "mode": "process", "trusted": true},
-                {"name": "shader", "extensions": [".glsl", ".wgsl"], "mode": "wasm", "trusted": false},
+                {"name": "bare", "extensions": [], "mode": "process", "runs": "", "trusted": false},
+                {"name": "proto", "extensions": [".proto"], "mode": "process", "runs": "/opt/tools/extract --key abc", "trusted": false},
+                {"name": "shader", "extensions": [".glsl", ".wgsl"], "mode": "wasm", "runs": "build/shader.wasm", "trusted": false},
             ])
         );
-        assert_eq!(out["count"], json!(2));
-        assert_eq!(out["trustedCount"], json!(1));
-        assert_eq!(out["text"], "2 plugins, 1 trusted to run");
-        let whole = out.to_string();
-        for hidden in [
-            "/opt/tools",
-            "--key",
-            "abc",
-            "shader.wasm",
-            dir.path().to_str().unwrap(),
-        ] {
-            assert!(!whole.contains(hidden), "{hidden} in {whole}");
-        }
-
-        // Trust is bound to the files: a changed plugin is not trusted any more.
-        std::fs::write(dir.path().join(".ax/plugins/proto/extra.sh"), "echo hi").unwrap();
-        let out = tool_with(dir.path(), &json!({}), Some(&store)).unwrap();
-        assert_eq!(out["plugins"][0]["trusted"], json!(false));
-        // Without a trust store nothing is trusted.
-        let out = tool_with(dir.path(), &json!({}), None).unwrap();
-        assert_eq!(out["trustedCount"], json!(0));
+        assert_eq!(out["text"], "3 plugins, 0 trusted to run");
+        assert!(!store.exists(), "listing writes nothing");
     }
 
     #[test]
-    fn listing_changes_nothing_and_refuses_what_it_does_not_know() {
+    fn trust_is_recorded_per_plugin_and_ends_when_its_files_change() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("trust.json");
         plugin(dir.path(), "proto", "name = \"proto\"\ncommand = \"x\"\n");
-        for args in [
-            json!({"trust":"proto"}),
-            json!({"name":"proto"}),
-            json!({"action":"list","name":"proto"}),
-            json!({"action":"run","name":"proto"}),
-            json!({"action":7}),
-            json!({"action":"trust"}),
-            json!({"action":"trust","name":""}),
-            json!({"action":"trust","name":7}),
-            json!({"action":"trust","name":"absent"}),
-            json!({"action":"untrust","name":"absent"}),
-            json!({"action":"trust","name":"proto","path":"/tmp"}),
-            json!([]),
-            json!("proto"),
-        ] {
-            assert!(
-                tool_with(dir.path(), &args, Some(&store)).is_err(),
-                "{args}"
-            );
-        }
-        assert!(!store.exists(), "the trust store was not written");
-        // The chat id every remote tool may carry is not an argument of this tool.
-        for args in [json!({"session":"axs_1"}), json!({"action":"list"})] {
-            let out = tool_with(dir.path(), &args, Some(&store)).unwrap();
-            assert_eq!(out["count"], json!(1));
-            assert!(out.get("changed").is_none());
-        }
-        assert!(!writes(&json!({})) && !writes(&json!({"action":"list"})));
-        assert!(writes(&json!({"action":"trust"})) && writes(&json!({"action":"untrust"})));
-    }
-
-    #[test]
-    fn a_plugin_is_trusted_and_untrusted_by_name_without_naming_the_machine() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("trust.json");
-        plugin(
-            dir.path(),
-            "proto",
-            "name = \"proto\"\nextensions = [\".proto\"]\ncommand = \"/opt/tools/extract\"\n",
-        );
-        plugin(
-            dir.path(),
-            "shader",
-            "name = \"shader\"\nwasm = \"s.wasm\"\n",
-        );
-
-        let out = tool_with(
-            dir.path(),
-            &json!({"action":"trust","name":"proto","session":"axs_1"}),
-            Some(&store),
-        )
-        .unwrap();
-        assert_eq!(out["text"], "Trusted proto");
-        assert_eq!(out["changed"], "proto");
-        assert_eq!(out["trustedCount"], json!(1));
-        assert_eq!(out["plugins"][0]["trusted"], json!(true));
-        assert_eq!(
-            out["plugins"][1]["trusted"],
-            json!(false),
-            "only the named one"
-        );
-        let whole = out.to_string();
-        for hidden in ["/opt/tools", "s.wasm", dir.path().to_str().unwrap()] {
-            assert!(!whole.contains(hidden), "{hidden} in {whole}");
-        }
-
-        // Trust holds for the files as they were: a change ends it.
-        std::fs::write(dir.path().join(".ax/plugins/proto/extra.sh"), "echo hi").unwrap();
-        let out = tool_with(dir.path(), &json!({}), Some(&store)).unwrap();
-        assert_eq!(out["trustedCount"], json!(0));
-        tool_with(
+        plugin(dir.path(), "other", "name = \"other\"\ncommand = \"y\"\n");
+        let mut audit = Vec::new();
+        let out = tool(
             dir.path(),
             &json!({"action":"trust","name":"proto"}),
             Some(&store),
+            &mut audit,
         )
         .unwrap();
+        assert_eq!(out["text"], "proto is trusted to run");
+        assert_eq!(out["trustedCount"], json!(1));
+        assert_eq!(out["plugins"][1]["trusted"], json!(true));
+        assert_eq!(
+            out["plugins"][0]["trusted"],
+            json!(false),
+            "only the named plugin"
+        );
+        assert_eq!(audit.len(), 1);
+        assert_eq!(
+            (audit[0].event, audit[0].plugin.as_str()),
+            ("plugin.trusted", "proto")
+        );
+        assert_eq!(audit[0].details, json!({"runs": "x"}));
 
-        let out = tool_with(
+        std::fs::write(dir.path().join(".ax/plugins/proto/extra.sh"), "echo hi").unwrap();
+        assert_eq!(
+            run(dir.path(), json!({}), Some(&store)).unwrap()["trustedCount"],
+            json!(0)
+        );
+
+        run(
+            dir.path(),
+            json!({"action":"trust","name":"proto"}),
+            Some(&store),
+        )
+        .unwrap();
+        let out = tool(
             dir.path(),
             &json!({"action":"untrust","name":"proto"}),
             Some(&store),
+            &mut audit,
         )
         .unwrap();
-        assert_eq!(out["text"], "Untrusted proto");
+        assert_eq!(out["text"], "proto is no longer trusted");
         assert_eq!(out["trustedCount"], json!(0));
-        // Untrusting what is not trusted is not an error.
-        tool_with(
-            dir.path(),
-            &json!({"action":"untrust","name":"shader"}),
-            Some(&store),
-        )
-        .unwrap();
+        assert_eq!(audit.last().unwrap().event, "plugin.untrusted");
     }
 
     #[test]
-    fn trust_needs_a_store_and_one_plugin_of_that_name() {
+    fn a_refused_call_records_and_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("trust.json");
-        plugin(dir.path(), "a", "name = \"twin\"\ncommand = \"x\"\n");
+        plugin(dir.path(), "proto", "name = \"proto\"\ncommand = \"x\"\n");
+        let mut audit = Vec::new();
+        for args in [
+            json!({"action":"trust"}),
+            json!({"action":"trust","name":"nobody"}),
+            json!({"action":"trust","name":7}),
+            json!({"action":"run","name":"proto"}),
+            json!({"action":"trust","name":"proto","store":"/tmp/x"}),
+            json!([]),
+        ] {
+            assert!(
+                tool(dir.path(), &args, Some(&store), &mut audit).is_err(),
+                "{args}"
+            );
+        }
         assert_eq!(
-            tool_with(dir.path(), &json!({"action":"trust","name":"twin"}), None).unwrap_err(),
-            "This machine has no home folder to keep plugin trust in"
+            tool(
+                dir.path(),
+                &json!({"action":"trust","name":"proto"}),
+                None,
+                &mut audit
+            )
+            .unwrap_err(),
+            "This machine has no place to record trust"
         );
-        plugin(dir.path(), "b", "name = \"twin\"\ncommand = \"y\"\n");
-        let err = tool_with(
-            dir.path(),
-            &json!({"action":"trust","name":"twin"}),
-            Some(&store),
-        )
-        .unwrap_err();
-        assert!(err.starts_with("Two plugins"), "{err}");
+        assert!(audit.is_empty());
         assert!(!store.exists());
+        // The chat id every remote tool may carry is not an argument of this tool.
+        assert_eq!(
+            run(dir.path(), json!({"session":"axs_1"}), Some(&store)).unwrap()["count"],
+            json!(1)
+        );
     }
 }

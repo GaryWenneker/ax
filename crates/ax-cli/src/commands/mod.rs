@@ -39,6 +39,7 @@ pub mod memory_manage;
 pub mod neural;
 pub mod node;
 pub mod offload;
+pub mod orch;
 pub mod path;
 pub mod plugins_cmd;
 pub mod policy;
@@ -86,6 +87,24 @@ pub fn unavailable_in_headless_build(command: &str) -> String {
 /// `ship` and `bootstrap` use it, so they never reach up into a parent project.
 pub fn resolve_target_dir(path: Option<String>) -> PathBuf {
     path.map(PathBuf::from).unwrap_or_else(current_dir)
+}
+
+/// Process exit status requested by [`exit_with_status`].
+static EXIT_STATUS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Make the process exit with `code` once the command has finished.
+///
+/// For gates (`ax policy guard`, `ax mcp audit`) that print their result,
+/// in text or JSON alike, and must still fail for CI. `main` applies the
+/// status after telemetry and usage records are flushed, which a
+/// `std::process::exit` in the middle of a command would skip.
+pub fn exit_with_status(code: i32) {
+    EXIT_STATUS.store(code, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The status set by [`exit_with_status`], 0 when none was set.
+pub fn pending_exit_status() -> i32 {
+    EXIT_STATUS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// The project a command works on: `path` as given; otherwise the nearest ancestor of the

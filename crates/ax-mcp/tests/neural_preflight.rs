@@ -1,3 +1,4 @@
+mod common;
 use ax_core::Ax;
 use ax_mcp::ToolHandler;
 use serde_json::{json, Value};
@@ -38,6 +39,7 @@ async fn write_policy(root: &Path) {
 
 #[tokio::test]
 async fn absent_and_disabled_preflights_match() {
+    common::isolate_process();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write_policy(root).await;
@@ -54,6 +56,7 @@ async fn absent_and_disabled_preflights_match() {
 
 #[tokio::test]
 async fn each_preflight_adds_to_the_rank_totals() {
+    common::isolate_process();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write_policy(root).await;
@@ -85,6 +88,7 @@ async fn each_preflight_adds_to_the_rank_totals() {
 /// A CLI process ends its runtime as soon as preflight returns.
 #[test]
 fn rank_totals_are_written_before_preflight_returns() {
+    common::isolate_process();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let runtime = || {
@@ -138,6 +142,7 @@ async fn record_parser_feedback(root: &Path) {
 
 #[tokio::test]
 async fn neural_tools_are_answered_through_the_mcp_tool_handler() {
+    common::isolate_process();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::write(
@@ -170,6 +175,7 @@ async fn neural_tools_are_answered_through_the_mcp_tool_handler() {
 
 #[tokio::test]
 async fn the_budget_can_drop_the_predicted_block() {
+    common::isolate_process();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::write(
@@ -187,6 +193,7 @@ async fn the_budget_can_drop_the_predicted_block() {
 
 #[tokio::test]
 async fn predicted_block_appears_only_when_prediction_is_enabled() {
+    common::isolate_process();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::write(
@@ -227,6 +234,7 @@ async fn predicted_block_appears_only_when_prediction_is_enabled() {
 
 #[tokio::test]
 async fn no_predicted_block_when_feedback_predicts_nothing_for_the_prompt() {
+    common::isolate_process();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::write(

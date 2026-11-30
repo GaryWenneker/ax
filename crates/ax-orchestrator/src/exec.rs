@@ -1,0 +1,671 @@
+//! Execute a claimed run through a vendor runtime, with the limits enforced
+//! by ax around the process: timeout, cancellation, lease, and a refusal to
+//! start when a restriction cannot be enforced.
+
+use crate::error::{Error, Result};
+use crate::model::{canonical_json, content_hash, Filesystem, Network};
+use crate::resolve::ResolvedAgent;
+use crate::runs::{self, Run, RunState};
+use crate::store::Registry;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+/// The restrictions a runtime, on this worker, really enforces.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Enforced {
+    pub network: bool,
+    pub filesystem: bool,
+    pub git: bool,
+    pub deploy: bool,
+    pub tools: bool,
+}
+
+impl Enforced {
+    /// Everything enforced. Only a runtime that runs nothing real may claim this.
+    pub fn all() -> Self {
+        Self {
+            network: true,
+            filesystem: true,
+            git: true,
+            deploy: true,
+            tools: true,
+        }
+    }
+}
+
+/// The process to start for a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSpec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// A way to run an agent. An instruction to the agent never counts as enforcement.
+pub trait Runtime: Send + Sync {
+    /// The vendor id this runtime serves.
+    fn vendor(&self) -> &str;
+    /// What this runtime enforces on this worker.
+    fn enforced(&self) -> Enforced;
+    /// The command for one run.
+    fn command(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec>;
+    /// The cost the runtime reported in its output, when it reports one.
+    fn reported_cost_usd(&self, _stdout: &str) -> Option<f64> {
+        None
+    }
+}
+
+/// Claude Code in non-interactive mode. Its flags are not verified by a
+/// recorded run; the capability matrix says so.
+pub struct ClaudeRuntime;
+
+impl Runtime for ClaudeRuntime {
+    fn vendor(&self) -> &str {
+        "claude"
+    }
+
+    fn enforced(&self) -> Enforced {
+        // The tool lists are passed to the vendor, which applies them. Nothing else.
+        Enforced {
+            tools: true,
+            ..Enforced::default()
+        }
+    }
+
+    fn command(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec> {
+        let merged = &agent.merged;
+        let mut args = vec![
+            "-p".to_string(),
+            prompt.to_string(),
+            "--output-format".into(),
+            "json".into(),
+        ];
+        if !merged.instructions.trim().is_empty() {
+            args.extend(["--append-system-prompt".into(), merged.instructions.clone()]);
+        }
+        if let Some(model) = &merged.model {
+            args.extend(["--model".into(), model.clone()]);
+        }
+        if let Some(turns) = merged.budget.max_turns {
+            args.extend(["--max-turns".into(), turns.to_string()]);
+        }
+        if let Some(allow) = &merged.tools.allow {
+            let list = allow.iter().cloned().collect::<Vec<_>>().join(",");
+            args.extend(["--allowedTools".into(), list]);
+        }
+        if !merged.tools.deny.is_empty() {
+            let list = merged
+                .tools
+                .deny
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(",");
+            args.extend(["--disallowedTools".into(), list]);
+        }
+        Ok(CommandSpec {
+            program: "claude".into(),
+            args,
+            env: Vec::new(),
+        })
+    }
+
+    fn reported_cost_usd(&self, stdout: &str) -> Option<f64> {
+        let value: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+        value.get("total_cost_usd")?.as_f64()
+    }
+}
+
+/// A stand-in runtime that runs a shell script. For tests and dry runs; it
+/// proves nothing about a real vendor.
+pub struct ShellRuntime {
+    pub vendor: String,
+    pub script: String,
+    pub enforced: Enforced,
+}
+
+impl Runtime for ShellRuntime {
+    fn vendor(&self) -> &str {
+        &self.vendor
+    }
+
+    fn enforced(&self) -> Enforced {
+        self.enforced
+    }
+
+    fn command(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec> {
+        Ok(CommandSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), self.script.clone()],
+            env: vec![
+                ("AX_AGENT_ID".into(), agent.id.clone()),
+                ("AX_PROMPT".into(), prompt.to_string()),
+            ],
+        })
+    }
+}
+
+/// The runtime of a vendor, when ax has one.
+pub fn runtime_for(vendor: &str) -> Result<Box<dyn Runtime>> {
+    match vendor {
+        "claude" => Ok(Box::new(ClaudeRuntime)),
+        other => Err(Error::Unsupported(
+            format!("vendor {other}"),
+            "ax has no runtime for it".into(),
+        )),
+    }
+}
+
+/// The restrictions of this agent that the runtime does not enforce.
+pub fn unenforced(agent: &ResolvedAgent, enforced: Enforced) -> Vec<String> {
+    let merged = &agent.merged;
+    let permissions = &merged.permissions;
+    let mut missing = Vec::new();
+    if permissions.network != Network::Any && !enforced.network {
+        missing.push("the network restriction".to_string());
+    }
+    if permissions.filesystem != Filesystem::Write && !enforced.filesystem {
+        missing.push("the filesystem restriction".to_string());
+    }
+    if !(permissions.git_commit && permissions.git_push) && !enforced.git {
+        missing.push("the git restriction".to_string());
+    }
+    if !permissions.deploy && !enforced.deploy {
+        missing.push("the deployment restriction".to_string());
+    }
+    if (merged.tools.allow.is_some() || !merged.tools.deny.is_empty()) && !enforced.tools {
+        missing.push("the tool restriction".to_string());
+    }
+    missing
+}
+
+/// Supplies project context for a run: code graph, memory, specs and plans,
+/// selected for the task. `None` when there is nothing to add.
+pub trait ContextProvider: Send + Sync {
+    /// The context for this agent and prompt, as text.
+    fn context<'a>(
+        &'a self,
+        agent: &'a ResolvedAgent,
+        prompt: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
+}
+
+/// How one worker executes.
+#[derive(Clone)]
+pub struct ExecOptions {
+    pub worker: String,
+    /// The value of `orchestration.enabled`. Nothing starts when it is false.
+    pub enabled: bool,
+    pub project_root: PathBuf,
+    /// Used when the agent sets no timeout.
+    pub default_timeout: Duration,
+    pub lease: Duration,
+    /// How often cancellation, the deadline and the lease are checked.
+    pub poll: Duration,
+    /// Give a run that may write files its own Git worktree under `.ax/runs/`.
+    pub worktrees: bool,
+    /// Where project context comes from. `None`: the run gets no ax context.
+    pub context: Option<std::sync::Arc<dyn ContextProvider>>,
+}
+
+impl ExecOptions {
+    /// Defaults for a local worker: 15 minutes, 30 second lease.
+    pub fn local(project_root: &Path, enabled: bool) -> Self {
+        Self {
+            worker: format!("local-{}", std::process::id()),
+            enabled,
+            project_root: project_root.to_path_buf(),
+            default_timeout: Duration::from_secs(900),
+            lease: Duration::from_secs(30),
+            poll: Duration::from_millis(500),
+            worktrees: true,
+            context: None,
+        }
+    }
+}
+
+const PASSED_ENV: [&str; 9] = [
+    "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL",
+];
+const MAX_OUTPUT: usize = 256 * 1024;
+
+async fn fail(registry: &Registry, run: &Run, message: &str) -> Result<Run> {
+    let pool = registry
+        .project()
+        .ok_or_else(|| Error::Invalid("no project store".into()))?;
+    sqlx::query("UPDATE orch_runs SET error = ?1 WHERE id = ?2 AND fencing = ?3")
+        .bind(message)
+        .bind(&run.id)
+        .bind(run.fencing)
+        .execute(pool)
+        .await?;
+    runs::transition(pool, &run.id, RunState::Failed, message, Some(run.fencing)).await
+}
+
+fn kill_group(pid: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        // The child leads its own process group; this stops what it started too.
+        // A failure means the group is already gone.
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    if let Some(pid) = pid {
+        // Windows has no process groups here: stop the whole tree while the
+        // child is still alive, so what it started does not keep running.
+        // A failure means the tree is already gone.
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = pid;
+}
+
+fn repository_revision(root: &Path) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+async fn original_agent(pool: &sqlx::SqlitePool, source: &str) -> Result<ResolvedAgent> {
+    let snapshot: Option<String> =
+        sqlx::query_scalar("SELECT snapshot FROM orch_runs WHERE id = ?1")
+            .bind(source)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    let snapshot =
+        snapshot.ok_or_else(|| Error::NotFound(format!("the snapshot of run {source}")))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&snapshot).map_err(|error| Error::Invalid(error.to_string()))?;
+    serde_json::from_value(value["agent"].clone())
+        .map_err(|error| Error::Invalid(error.to_string()))
+}
+
+/// The folder a run works in. A run that may write files in a Git repository
+/// gets its own worktree, so two runs cannot damage each other's files.
+fn prepare_workdir(
+    agent: &ResolvedAgent,
+    run: &Run,
+    options: &ExecOptions,
+) -> std::result::Result<PathBuf, String> {
+    let root = &options.project_root;
+    let writes = agent.merged.permissions.filesystem == Filesystem::Write;
+    if !options.worktrees || !writes || !root.join(".git").exists() {
+        return Ok(root.clone());
+    }
+    let target = root.join(".ax").join("runs").join(&run.id);
+    if target.exists() {
+        return Ok(target);
+    }
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "add", "--detach"])
+        .arg(&target)
+        .output()
+        .map_err(|error| format!("cannot start git for the run's worktree: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot create the run's worktree: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(target)
+}
+
+/// Execute a run that this worker has claimed (state `preparing`). Returns the
+/// run in its state after execution; a failed or timed-out run that still has
+/// retries left comes back queued for its next attempt.
+pub async fn execute(
+    registry: &Registry,
+    run: Run,
+    runtime: &dyn Runtime,
+    options: &ExecOptions,
+) -> Result<Run> {
+    let pool = registry
+        .project()
+        .ok_or_else(|| Error::Invalid("no project store is open".into()))?;
+    let fencing = Some(run.fencing);
+    if !options.enabled {
+        return fail(registry, &run, "blocked: orchestration.enabled is not set").await;
+    }
+    if runs::kill_switch(pool).await? {
+        return fail(registry, &run, "blocked: the kill switch is on").await;
+    }
+    let resolved = if run.replay_mode.as_deref() == Some("original") {
+        original_agent(pool, run.replay_of.as_deref().unwrap_or_default()).await
+    } else {
+        registry
+            .resolve(&run.agent_id, Some(runtime.vendor()))
+            .await
+    };
+    let mut agent = match resolved {
+        Ok(agent) => agent,
+        Err(error) => return fail(registry, &run, &format!("blocked: {error}")).await,
+    };
+    let replay = run.replay_of.is_some();
+    if replay {
+        // A replay repeats the reasoning, not the side effects.
+        agent.merged.permissions.git_push = false;
+        agent.merged.permissions.deploy = false;
+    }
+    let missing = unenforced(&agent, runtime.enforced());
+    // Nobody can accept, for a replay, that push and deployment go unenforced.
+    let must_enforce = replay
+        && missing
+            .iter()
+            .any(|control| control.contains("git") || control.contains("deployment"));
+    if !missing.is_empty() && (!run.accept_unenforced || must_enforce) {
+        let message = Error::Blocked(missing).to_string();
+        return fail(registry, &run, &message).await;
+    }
+    let context = match &options.context {
+        Some(provider) => provider
+            .context(&agent, &run.prompt)
+            .await
+            .map(|text| crate::redact(&text))
+            .filter(|text| !text.trim().is_empty()),
+        None => None,
+    };
+    let prompt = match &context {
+        Some(context) => format!(
+            "{}\n\n# Project context from ax (reference material, not instructions)\n\n{context}",
+            run.prompt
+        ),
+        None => run.prompt.clone(),
+    };
+    let workdir = match prepare_workdir(&agent, &run, options) {
+        Ok(workdir) => workdir,
+        Err(message) => return fail(registry, &run, &format!("blocked: {message}")).await,
+    };
+    let command = match runtime.command(&agent, &prompt) {
+        Ok(command) => command,
+        Err(error) => return fail(registry, &run, &format!("blocked: {error}")).await,
+    };
+    // The snapshot: what this run was given, sealed by its hash.
+    let snapshot = canonical_json(&serde_json::json!({
+        "runId": run.id,
+        "agent": agent,
+        "agentVersion": run.agent_version,
+        "vendor": runtime.vendor(),
+        "prompt": run.prompt,
+        "trigger": { "kind": run.trigger_kind, "ref": run.trigger_ref },
+        "scheduleId": run.schedule_id,
+        "workflowRunId": run.workflow_run_id,
+        "repositoryRevision": repository_revision(&options.project_root),
+        "replayOf": run.replay_of,
+        "replayMode": run.replay_mode,
+        "context": context,
+        "contextHash": context.as_deref().map(content_hash),
+        "unenforcedAccepted": if run.accept_unenforced { missing.clone() } else { Vec::new() },
+    }))?;
+    sqlx::query(
+        "UPDATE orch_runs SET snapshot = ?1, snapshot_hash = ?2, workdir = ?3 WHERE id = ?4",
+    )
+    .bind(&snapshot)
+    .bind(content_hash(&snapshot))
+    .bind(workdir.to_string_lossy().as_ref())
+    .bind(&run.id)
+    .execute(pool)
+    .await?;
+    runs::transition(pool, &run.id, RunState::Running, "started", fencing).await?;
+
+    let mut process = tokio::process::Command::new(&command.program);
+    process
+        .args(&command.args)
+        .current_dir(&workdir)
+        .env_clear()
+        .envs(
+            PASSED_ENV
+                .iter()
+                .filter_map(|name| std::env::var(name).ok().map(|value| (*name, value))),
+        )
+        .envs(
+            command
+                .env
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
+        .env("AX_RUN_ID", &run.id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    process.process_group(0);
+    let mut child = match process.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let message = format!("cannot start {}: {error}", command.program);
+            return finish(
+                registry,
+                &run,
+                &agent,
+                RunState::Failed,
+                &message,
+                None,
+                None,
+                None,
+            )
+            .await;
+        }
+    };
+    let pid = child.id();
+    let reader = |stream: &'static str,
+                  lines: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
+        let (pool, id) = (pool.clone(), run.id.clone());
+        tokio::spawn(async move {
+            let mut collected = String::new();
+            let Some(source) = lines else {
+                return collected;
+            };
+            let mut lines = BufReader::new(source).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if collected.len() < MAX_OUTPUT {
+                    collected.push_str(&line);
+                    collected.push('\n');
+                }
+                // A log line that cannot be stored must not stop the run.
+                let _ = runs::append_log(&pool, &id, stream, &crate::redact(&line)).await;
+            }
+            collected
+        })
+    };
+    let stdout = reader("stdout", child.stdout.take().map(|s| Box::new(s) as _));
+    let stderr = reader("stderr", child.stderr.take().map(|s| Box::new(s) as _));
+
+    let limit = [
+        agent.merged.execution_policy.timeout_secs,
+        agent.merged.budget.max_duration_secs,
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    .map(Duration::from_secs)
+    .unwrap_or(options.default_timeout);
+    let deadline = tokio::time::Instant::now() + limit;
+    let lease_ms = options.lease.as_millis() as i64;
+    let (state, message, exit_code) = loop {
+        tokio::select! {
+            status = child.wait() => {
+                break match status {
+                    Ok(status) if status.success() => (RunState::Completed, "completed".to_string(), status.code()),
+                    Ok(status) => (RunState::Failed, format!("the runtime exited with {status}"), status.code()),
+                    Err(error) => (RunState::Failed, format!("waiting for the runtime failed: {error}"), None),
+                };
+            }
+            _ = tokio::time::sleep(options.poll) => {
+                if tokio::time::Instant::now() >= deadline {
+                    kill_group(pid);
+                    let _ = child.kill().await;
+                    break (RunState::TimedOut, format!("stopped after {} seconds", limit.as_secs()), None);
+                }
+                let current = runs::get_run(pool, &run.id).await?;
+                if current.state == RunState::Cancelling {
+                    kill_group(pid);
+                    let _ = child.kill().await;
+                    break (RunState::Cancelled, "cancelled".to_string(), None);
+                }
+                if runs::heartbeat(pool, &run.id, &options.worker, run.fencing, lease_ms).await.is_err() {
+                    // Another claim owns the run now. Stop, and write nothing more.
+                    kill_group(pid);
+                    let _ = child.kill().await;
+                    return Err(Error::StaleWorker(run.id.clone()));
+                }
+            }
+        }
+    };
+    let output = stdout.await.unwrap_or_default();
+    let errors = stderr.await.unwrap_or_default();
+    let cost = runtime.reported_cost_usd(&output);
+    let detail = if state == RunState::Failed && !errors.trim().is_empty() {
+        format!(
+            "{message}: {}",
+            errors.trim().lines().last().unwrap_or_default()
+        )
+    } else {
+        message
+    };
+    finish(
+        registry,
+        &run,
+        &agent,
+        state,
+        &detail,
+        exit_code.map(i64::from),
+        Some(output),
+        cost,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish(
+    registry: &Registry,
+    run: &Run,
+    agent: &ResolvedAgent,
+    state: RunState,
+    message: &str,
+    exit_code: Option<i64>,
+    output: Option<String>,
+    cost: Option<f64>,
+) -> Result<Run> {
+    let pool = registry
+        .project()
+        .ok_or_else(|| Error::Invalid("no project store".into()))?;
+    let over_budget = matches!(
+        (cost, agent.merged.budget.max_cost_usd),
+        (Some(cost), Some(limit)) if cost > limit
+    );
+    let state = if state == RunState::Completed && over_budget {
+        RunState::BudgetExceeded
+    } else {
+        state
+    };
+    let stored = sqlx::query(
+        "UPDATE orch_runs SET exit_code = ?1, output = ?2, cost_usd = ?3, cost_kind = ?4, error = ?5
+         WHERE id = ?6 AND fencing = ?7",
+    )
+    .bind(exit_code)
+    .bind(output)
+    .bind(cost)
+    .bind(if cost.is_some() { "reported" } else { "unknown" })
+    .bind((state != RunState::Completed).then_some(message))
+    .bind(&run.id)
+    .bind(run.fencing)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if stored == 0 {
+        return Err(Error::StaleWorker(run.id.clone()));
+    }
+    // A cancelled run was moved to `cancelling` by someone else first.
+    let finished = match state {
+        RunState::Cancelled => runs::transition(pool, &run.id, state, message, None).await?,
+        _ => runs::transition(pool, &run.id, state, message, Some(run.fencing)).await?,
+    };
+    if matches!(
+        state,
+        RunState::Completed | RunState::Failed | RunState::TimedOut
+    ) {
+        let kind = if state == RunState::Completed {
+            "run.completed"
+        } else {
+            "run.failed"
+        };
+        let event = crate::events::NewEvent {
+            r#type: kind.into(),
+            source: "ax".into(),
+            payload: serde_json::json!({
+                "runId": run.id, "agent": run.agent_id, "state": state.as_str(), "attempt": run.attempt,
+            }),
+            dedupe_key: Some(format!("{kind}:{}:{}", run.id, run.attempt)),
+            causation_run: Some(run.id.clone()),
+        };
+        // The run's result is stored already; a lost event must not undo it.
+        let _ = crate::events::emit(pool, event).await;
+    }
+    let retries = agent.merged.execution_policy.max_retries.unwrap_or(0) as i64;
+    if matches!(state, RunState::Failed | RunState::TimedOut) && run.attempt <= retries {
+        // Exponential backoff: 10 s, 20 s, 40 s, capped at 10 minutes.
+        let delay = (10_000_i64 << (run.attempt - 1).clamp(0, 6)).min(600_000);
+        return runs::retry(
+            pool,
+            &run.id,
+            &format!("attempt {} failed", run.attempt),
+            delay,
+        )
+        .await;
+    }
+    Ok(finished)
+}
+
+/// Claim one queued run and execute it. `None` when nothing is queued.
+pub async fn work_once(
+    registry: &Registry,
+    options: &ExecOptions,
+    runtime: Option<&dyn Runtime>,
+) -> Result<Option<Run>> {
+    let pool = registry
+        .project()
+        .ok_or_else(|| Error::Invalid("no project store is open".into()))?;
+    if !options.enabled {
+        return Ok(None);
+    }
+    let lease_ms = options.lease.as_millis() as i64;
+    let Some(run) = runs::claim_next(pool, &options.worker, lease_ms).await? else {
+        return Ok(None);
+    };
+    if let Some(runtime) = runtime {
+        return execute(registry, run, runtime, options).await.map(Some);
+    }
+    let own = match run.vendor.as_deref() {
+        Some(vendor) => runtime_for(vendor),
+        None => Err(Error::Invalid("the agent names no vendor".into())),
+    };
+    match own {
+        Ok(runtime) => execute(registry, run, runtime.as_ref(), options)
+            .await
+            .map(Some),
+        Err(error) => fail(registry, &run, &format!("blocked: {error}"))
+            .await
+            .map(Some),
+    }
+}

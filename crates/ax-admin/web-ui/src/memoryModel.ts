@@ -392,3 +392,129 @@ export function contextShares(parts: readonly { tokens: number }[]): ContextShar
   }
   return parts.map((part, i) => ({ percent: tenths[i]! / 10, grow: part.tokens, minPx: part.tokens > 0 ? CONTEXT_SEGMENT_MIN_PX : 0 }));
 }
+
+// ---------- Vault: scope, kinds and row text ----------
+
+export type KindTone = 'accent' | 'info' | 'warn' | 'ok' | 'dim';
+export interface KindInfo { label: string; icon: string; tone: KindTone }
+export interface KindCount { kind: string; count: number }
+export type MemoryScope = 'kept' | 'automatic' | 'all';
+export interface MemoryFilter {
+  text: string;
+  kind: string;
+  state: 'all' | 'enabled' | 'disabled';
+  scope: MemoryScope;
+  /** Only the memories stored in this session; absent or empty for all. */
+  session?: string;
+}
+export const DEFAULT_FILTER: MemoryFilter = { text: '', kind: 'all', state: 'all', scope: 'kept' };
+
+const KIND_TABLE: ReadonlyMap<string, KindInfo> = new Map<string, KindInfo>([
+  ['decision', { label: 'Decision', icon: 'milestone', tone: 'accent' }],
+  ['fix', { label: 'Fix', icon: 'bug', tone: 'info' }],
+  ['bug_fix', { label: 'Fix', icon: 'bug', tone: 'info' }],
+  ['bug', { label: 'Fix', icon: 'bug', tone: 'info' }],
+  ['convention', { label: 'Convention', icon: 'law', tone: 'warn' }],
+  ['architecture', { label: 'Architecture', icon: 'symbol-structure', tone: 'accent' }],
+  ['lesson', { label: 'Lesson', icon: 'mortar-board', tone: 'ok' }],
+  ['policy', { label: 'Policy', icon: 'shield', tone: 'warn' }],
+  ['note', { label: 'Note', icon: 'note', tone: 'dim' }],
+  ['git', { label: 'Git', icon: 'git-commit', tone: 'dim' }],
+  ['turn', { label: 'Turn', icon: 'comment-discussion', tone: 'dim' }],
+  ['doc', { label: 'Document', icon: 'book', tone: 'dim' }],
+  ['graph_diff', { label: 'Graph change', icon: 'diff', tone: 'dim' }],
+  ['activity', { label: 'Activity', icon: 'pulse', tone: 'dim' }],
+  ['file_change', { label: 'File change', icon: 'edit', tone: 'dim' }],
+]);
+
+/** Records ax writes by itself; the server calls these the recall-only kinds. */
+const AUTOMATIC_KINDS: ReadonlySet<string> = new Set(['turn', 'doc', 'graph_diff', 'activity', 'file_change']);
+/** Offered in the kind menu when the server sends no counts. */
+const FALLBACK_KINDS = ['convention', 'decision', 'fix', 'note'] as const;
+const SCOPES: readonly MemoryScope[] = ['kept', 'automatic', 'all'];
+const STATES: readonly MemoryFilter['state'][] = ['all', 'enabled', 'disabled'];
+
+/** Label, codicon and tone of a memory kind; an unknown kind gets a readable label. */
+export function kindInfo(kind: string): KindInfo {
+  const known = KIND_TABLE.get(kind);
+  if (known) return { ...known };
+  const words = kind.replace(/_+/g, ' ').trim();
+  const label = words ? words.charAt(0).toUpperCase() + words.slice(1) : 'Unknown';
+  return { label, icon: 'symbol-misc', tone: 'dim' };
+}
+
+export function isAutomaticKind(kind: string): boolean {
+  return AUTOMATIC_KINDS.has(kind);
+}
+
+/** `ax_memory_manage` list: `kinds: [{ kind, count }]`; `null` when the server sends none. */
+export function kindCountsFrom(structured: unknown): KindCount[] | null {
+  const list = fields(structured).kinds;
+  if (!Array.isArray(list)) return null;
+  const counts: KindCount[] = [];
+  for (const item of list) {
+    const f = fields(item);
+    const kind = str(f.kind);
+    const count = num(f.count);
+    if (kind && count !== null && Number.isInteger(count) && count >= 0) counts.push({ kind, count });
+  }
+  return counts;
+}
+
+/** The filter as stored in the browser; a missing or unknown field takes its default. */
+export function filterFrom(stored: unknown): MemoryFilter {
+  const f = fields(stored);
+  return {
+    text: typeof f.text === 'string' ? f.text : DEFAULT_FILTER.text,
+    kind: str(f.kind) || DEFAULT_FILTER.kind,
+    state: STATES.find((s) => s === f.state) ?? DEFAULT_FILTER.state,
+    scope: SCOPES.find((s) => s === f.scope) ?? DEFAULT_FILTER.scope,
+    ...(typeof f.session === 'string' && f.session ? { session: f.session } : {}),
+  };
+}
+
+/** 374649 → "374,649", the same in every browser language. */
+export function formatCount(n: number): string {
+  return n.toLocaleString('en-US');
+}
+
+/** Text with every run of whitespace, line breaks included, as one space. */
+export function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** The kind to keep after a scope change: a kind that cannot have rows in `scope` becomes `all`. */
+export function kindAfterScopeChange(kind: string, scope: MemoryScope): string {
+  if (kind === 'all' || scope === 'all') return kind;
+  return isAutomaticKind(kind) === (scope === 'automatic') ? kind : 'all';
+}
+
+/** Label under the count: `kept` on the untouched default view, else `matching`. */
+export function statLabel(filter: MemoryFilter): string {
+  const untouched = !filter.text.trim() && filter.kind === DEFAULT_FILTER.kind && filter.state === DEFAULT_FILTER.state && filter.scope === DEFAULT_FILTER.scope;
+  return untouched ? 'kept' : 'matching';
+}
+
+/** Title of the empty list. `text` is the trimmed filter text. */
+export function emptyTitle(scope: MemoryScope, text: string): string {
+  if (text) return `No memory mentions “${text}”.`;
+  if (scope === 'kept') return 'No kept memories yet.';
+  if (scope === 'automatic') return 'No automatic records yet.';
+  return 'No memories yet.';
+}
+
+/**
+ * Options of the kind menu, sorted by kind id. `seen` are the kinds on the first
+ * page; `selected` stays in the menu when no row has it any more.
+ */
+export function kindOptions(counts: KindCount[] | null, seen: readonly string[], selected = 'all'): { kind: string; label: string }[] {
+  const all = { kind: 'all', label: 'All kinds' };
+  const chosen = selected === 'all' ? [] : [selected];
+  if (counts) {
+    const listed = counts.some((c) => c.kind === selected) ? counts : [...counts, ...chosen.map((kind) => ({ kind, count: 0 }))];
+    const sorted = [...listed].sort((a, b) => a.kind.localeCompare(b.kind));
+    return [all, ...sorted.map((c) => ({ kind: c.kind, label: `${kindInfo(c.kind).label} (${formatCount(c.count)})` }))];
+  }
+  const kinds = [...new Set<string>([...FALLBACK_KINDS, ...seen, ...chosen])].sort((a, b) => a.localeCompare(b));
+  return [all, ...kinds.map((kind) => ({ kind, label: kindInfo(kind).label }))];
+}

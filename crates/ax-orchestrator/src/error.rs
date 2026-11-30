@@ -1,0 +1,125 @@
+//! One error type for every registry operation.
+
+use crate::model::Scope;
+
+/// Why a registry operation was refused.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("agent {id} already exists in the {scope} scope")]
+    AlreadyExists { id: String, scope: Scope },
+    #[error("agent {0} was not found")]
+    NotFound(String),
+    #[error("agent is at version {current}; the save was based on version {based_on}")]
+    Conflict { current: i64, based_on: i64 },
+    #[error("invalid definition: {0}")]
+    Invalid(String),
+    #[error("{field} of agent {agent} would grant more than a lower layer allows")]
+    Widens { field: String, agent: String },
+    #[error("parent cycle: {}", .0.join(" -> "))]
+    Cycle(Vec<String>),
+    #[error("parent chain of agent {0} is longer than {max}", max = crate::resolve::MAX_CHAIN)]
+    ChainTooLong(String),
+    #[error("{kind} {id} does not exist")]
+    MissingReference { kind: String, id: String },
+    #[error("agent {0} is not archived")]
+    NotArchived(String),
+    #[error("agent {0} is archived")]
+    Archived(String),
+    #[error("agent {id} is still referenced by {}", .dependents.join(", "))]
+    Referenced { id: String, dependents: Vec<String> },
+    #[error("storage: {0}")]
+    Storage(String),
+    #[error("a run cannot go from {from} to {to}")]
+    InvalidTransition { from: String, to: String },
+    #[error("run {0} is owned by another worker or a newer claim")]
+    StaleWorker(String),
+    #[error("orchestration is off: {0}")]
+    Disabled(String),
+    #[error("blocked: this runtime cannot enforce {}", .0.join(", "))]
+    Blocked(Vec<String>),
+    #[error("{0} is not supported: {1}")]
+    Unsupported(String, String),
+}
+
+impl From<sqlx::Error> for Error {
+    fn from(error: sqlx::Error) -> Self {
+        Error::Storage(error.to_string())
+    }
+}
+
+/// The result of a registry operation.
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_says_what_and_which() {
+        let cases = [
+            (
+                Error::AlreadyExists {
+                    id: "a".into(),
+                    scope: Scope::Global,
+                },
+                "agent a already exists in the global scope",
+            ),
+            (
+                Error::AlreadyExists {
+                    id: "a".into(),
+                    scope: Scope::Project,
+                },
+                "agent a already exists in the project scope",
+            ),
+            (Error::NotFound("a".into()), "agent a was not found"),
+            (
+                Error::Conflict {
+                    current: 3,
+                    based_on: 2,
+                },
+                "agent is at version 3; the save was based on version 2",
+            ),
+            (Error::Invalid("x".into()), "invalid definition: x"),
+            (
+                Error::Widens {
+                    field: "budget.maxTurns".into(),
+                    agent: "kid".into(),
+                },
+                "budget.maxTurns of agent kid would grant more than a lower layer allows",
+            ),
+            (
+                Error::Cycle(vec!["b".into(), "a".into(), "b".into()]),
+                "parent cycle: b -> a -> b",
+            ),
+            (
+                Error::ChainTooLong("a9".into()),
+                "parent chain of agent a9 is longer than 8",
+            ),
+            (
+                Error::MissingReference {
+                    kind: "skill".into(),
+                    id: "x".into(),
+                },
+                "skill x does not exist",
+            ),
+            (Error::NotArchived("a".into()), "agent a is not archived"),
+            (Error::Archived("a".into()), "agent a is archived"),
+            (
+                Error::Referenced {
+                    id: "a".into(),
+                    dependents: vec!["b".into(), "c".into()],
+                },
+                "agent a is still referenced by b, c",
+            ),
+            (Error::Storage("disk".into()), "storage: disk"),
+        ];
+        for (error, text) in cases {
+            assert_eq!(error.to_string(), text);
+        }
+        assert_eq!(
+            Error::from(sqlx::Error::RowNotFound),
+            Error::Storage(sqlx::Error::RowNotFound.to_string())
+        );
+    }
+}

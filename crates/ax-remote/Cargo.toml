@@ -1,6 +1,6 @@
 [package]
 name = "ax-remote"
-version = "10.1.4"
+version = "10.2.0"
 edition = "2021"
 
 [dependencies]
@@ -13,6 +13,7 @@ reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
+toml_edit = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 base64 = "0.22"

@@ -13,6 +13,18 @@ export interface KnowledgeStatus {
   bundle: boolean;
   /** When the bundle was written, in milliseconds since 1970; `null` when unknown. */
   written: number | null;
+  /** The project switched wiki publishing on and named a remote. */
+  canPublish: boolean;
+}
+
+export interface PublishResult {
+  /** The folder inside the wiki. */
+  subdir: string;
+  filesCopied: number;
+  committed: boolean;
+  pushed: boolean;
+  /** A preview: nothing was changed. */
+  dryRun: boolean;
 }
 
 export interface ExportResult {
@@ -46,6 +58,7 @@ export function parseKnowledge(raw: unknown): KnowledgeStatus | null {
     problem: text(raw.problem) || null,
     bundle: raw.bundle === true,
     written: typeof raw.written === 'number' && Number.isFinite(raw.written) ? raw.written : null,
+    canPublish: isRecord(raw.wiki) && raw.wiki.enabled === true && raw.wiki.remote === true,
   };
 }
 
@@ -117,3 +130,30 @@ export function exportAsk(environment: string, outDir: string, bundle: boolean):
     confirm: 'Export',
   };
 }
+
+/** Reads a `publish` answer. `null` when it is not one. */
+export function parsePublish(raw: unknown): PublishResult | null {
+  if (!isRecord(raw)) return null;
+  const filesCopied = count(raw.filesCopied);
+  if (filesCopied === null) return null;
+  return { subdir: text(raw.subdir), filesCopied, committed: raw.committed === true, pushed: raw.pushed === true, dryRun: raw.dryRun === true };
+}
+
+export function publishSummary(result: PublishResult): string {
+  const pages = plural(result.filesCopied, 'page', 'pages');
+  const where = result.subdir ? `, under ${result.subdir}` : '';
+  if (result.dryRun) return `A publish would copy ${pages} to the wiki${where}. Nothing was changed.`;
+  if (result.pushed) return `Published ${pages} to the wiki${where}.`;
+  if (result.committed) return `Committed ${pages} in the server's wiki clone. They were not pushed.`;
+  return 'The wiki already holds this bundle. Nothing was published.';
+}
+
+/** The question before a publish: it says whose credentials push. */
+export function publishAsk(environment: string): { title: string; message: string; confirm: string } {
+  return {
+    title: `Publish the knowledge of ${environment} to its wiki?`,
+    message: 'The server copies the bundle into the wiki remote of the project, commits and pushes, with the git credentials of the server machine.',
+    confirm: 'Publish',
+  };
+}
+

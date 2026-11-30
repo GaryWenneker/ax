@@ -19,6 +19,8 @@ pub struct ListArgs {
     /// Memories stored by this session (MCP: `fromSession`).
     pub from_session: Option<String>,
     pub enabled: Option<bool>,
+    /// `kept`, `automatic` or `all` (MCP: `scope`).
+    pub scope: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
 }
@@ -48,6 +50,9 @@ pub fn list_params(args: &ListArgs) -> Value {
     }
     if let Some(v) = args.enabled {
         p.insert("enabled".into(), json!(v));
+    }
+    if let Some(v) = args.scope.as_deref().filter(|s| !s.is_empty()) {
+        p.insert("scope".into(), json!(v));
     }
     if let Some(v) = args.limit {
         p.insert("limit".into(), json!(v));
@@ -195,6 +200,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn list_params_sends_scope() {
+        for scope in ["kept", "automatic", "all"] {
+            let args = ListArgs {
+                scope: Some(scope.into()),
+                ..ListArgs::default()
+            };
+            assert_eq!(
+                list_params(&args),
+                json!({"action": "list", "scope": scope})
+            );
+        }
+        let blank = ListArgs {
+            scope: Some(String::new()),
+            ..ListArgs::default()
+        };
+        assert_eq!(list_params(&blank), json!({"action": "list"}));
+    }
+
+    #[test]
     fn list_arguments_use_the_mcp_names_and_leave_out_empty_filters() {
         assert_eq!(list_params(&ListArgs::default()), json!({"action": "list"}));
         let full = ListArgs {
@@ -202,6 +226,7 @@ mod tests {
             text: Some("payments".into()),
             from_session: Some("axs_1".into()),
             enabled: Some(false),
+            scope: None,
             limit: Some(20),
             offset: Some(40),
         };
