@@ -208,7 +208,7 @@ Every release archive carries a GitHub artifact attestation: signed build proven
 gh attestation verify ax-slim-linux-x64.tar.gz --repo GaryWenneker/ax
 ```
 
-The command fails for an archive that was not built by that workflow, or that was changed afterwards. An attestation is not a code signature: Windows and macOS do not read it, so it does not change whether they let the program start.
+The command fails for an archive that was not built by that workflow, or that was changed afterwards. Every archive also has a Sigstore signature (`<archive>.sigstore.json`) that `cosign` checks, and releases sign the Windows programs with Authenticode once code signing is set up; see [Code signing and privacy](/reference/code-signing/).
 
 ## Uninstall
 

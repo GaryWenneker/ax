@@ -53,7 +53,12 @@ Every release publishes, for `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-a
 bash scripts/verify-release-assets.sh dist/
 ```
 
-The Release workflow also attests build provenance for every archive (`actions/attest-build-provenance`, permission `attestations: write`); `gh attestation verify <archive> --repo GaryWenneker/ax` checks one. Attestations do not replace Windows or macOS code signing.
+The Release workflow also signs every release, for free:
+
+- **Build provenance** for every archive (`actions/attest-build-provenance`, permission `attestations: write`); `gh attestation verify <archive> --repo GaryWenneker/ax` checks one.
+- **Sigstore signature** for every archive (`cosign sign-blob`, keyless through the workflow's OIDC identity): `<archive>.sigstore.json` is published next to it, and the publish step fails when one is missing.
+- **Authenticode** for `ax.exe` and `ax-admin.exe` through SignPath Foundation (`.github/actions/sign-windows`). It runs when the repository variable `SIGNPATH_ORGANIZATION_ID` and the secret `SIGNPATH_API_TOKEN` are set; otherwise each Windows job warns and the programs stay unsigned. One-time setup: apply at https://signpath.org/apply (open-source license, public repository, builds on GitHub Actions); create the project `ax` with signing policy `release-signing` and the artifact configuration from `.signpath/artifact-configuration.xml`; connect the GitHub repository as a trusted build system; create a CI user and store its API token as `SIGNPATH_API_TOKEN`. Each release signing request then waits for an approver in SignPath.
+- macOS programs carry an ad-hoc signature only: a Gatekeeper-trusted signature needs a paid Apple Developer ID.
 
 The verifier fails when an asset is missing, or when a migration bundle holds anything other than the headless binary of the matching `ax-slim-*` archive. Partial uploads break installs: **never** bump `site/public/releases/latest.txt` until every asset passes verification.
 

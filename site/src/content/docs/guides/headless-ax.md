@@ -91,7 +91,7 @@ With options, download the script first: `.\install-slim.ps1 -Version vX.Y.Z` pi
 
 An older full ax under `%LOCALAPPDATA%\ax` is replaced: the installer stops it, removes its program folders and `PATH` entries, replaces a full ax in `%USERPROFILE%\.cargo\bin`, and runs `ax init --all` (skip with `AX_SKIP_PROJECT_INIT=1`). When another `ax` still comes first on `PATH`, the installer names it.
 
-`ax diff`, `ax affected` and `ax ship` call `git`, so they need Git for Windows on `PATH`. The program is not code-signed.
+`ax diff`, `ax affected` and `ax ship` call `git`, so they need Git for Windows on `PATH`. Releases sign the program with a certificate Windows trusts once code signing is set up; `Get-AuthenticodeSignature` shows whether yours is signed. See [Code signing and privacy](/reference/code-signing/).
 
 ### WSL2 on Windows
 

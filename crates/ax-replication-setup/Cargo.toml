@@ -1,6 +1,7 @@
 [package]
 name = "ax-replication-setup"
 version = "2026.1.0"
+license = "MIT"
 edition = "2021"
 description = "Set up this Ax as a replication Primary or Replica: settings, credentials and the managed service. Shared by the Command Center and the remote MCP server."
 
