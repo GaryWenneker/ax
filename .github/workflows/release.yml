@@ -330,6 +330,8 @@ jobs:
           path: dist
           pattern: ax-*
           merge-multiple: true
+      - name: Test the release scripts
+        run: bash scripts/test-release-scripts.sh
       - name: Migration bundles, so ax upgrade on a full ax installs the headless ax
         run: bash scripts/package-migration-bundles.sh dist
       - name: Verify every headless ax, ax-admin and migration asset, and write checksums
