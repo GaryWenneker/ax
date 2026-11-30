@@ -49,6 +49,8 @@ run -Version "$TAG" >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log" >&2; 
 [[ -f "$EXE" ]] || fail "ax.exe was not installed"
 cmp -s "$EXE" "$BIN" || fail "installed binary differs"
 grep -q "installing headless ax $TAG (win32-" "$WORK/install.log" || { cat "$WORK/install.log" >&2; fail "no install line"; }
+# The new program is tried in the install folder (not %TEMP%), and that staging folder goes.
+[[ -z "$(cd "$WORK/inst" && ls -d staging-* 2>/dev/null)" ]] || fail "a staging folder was left in the install folder"
 echo "ok install"
 
 printf 'stale' > "$EXE"

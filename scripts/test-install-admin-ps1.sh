@@ -36,6 +36,8 @@ EXE="$WORK/inst/bin/ax-admin.exe"
 run -Version "$TAG" >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log" >&2; fail "install"; }
 [[ -f "$EXE" ]] || fail "ax-admin.exe was not installed"
 cmp -s "$EXE" "$BIN" || fail "installed binary differs"
+# The new program is tried in the install folder (not %TEMP%), and that staging folder goes.
+[[ -z "$(cd "$WORK/inst" && ls -d staging-* 2>/dev/null)" ]] || fail "a staging folder was left in the install folder"
 echo "ok install"
 
 printf 'stale' > "$EXE"

@@ -158,6 +158,7 @@ function Resolve-Tag {
 $tag = Resolve-Tag
 Say "installing headless ax $tag (win32-$arch) to $exe"
 
+$stagingDir = $null
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("ax-slim-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp -Force | Out-Null
 try {
@@ -179,15 +180,25 @@ try {
   $source = Join-Path (Join-Path $temp $name) 'ax.exe'
   if (-not (Test-Path -LiteralPath $source)) { throw "archive $asset does not contain $name\ax.exe" }
 
-  # The working program is replaced only by one that runs on this computer.
-  $installed = $null
-  try { $installed = & $source version } catch { $global:LASTEXITCODE = 1 }
-  if ($LASTEXITCODE -ne 0) { throw "the downloaded ax does not run on this computer; $exe was left as it was" }
-
+  # The new program is tried in the install folder, not in %TEMP%: device policy
+  # (AppLocker, App Control, attack surface reduction, antivirus) often blocks
+  # programs in the temp folder while it allows them under %LOCALAPPDATA%.
   New-Item -ItemType Directory -Path $binDir -Force | Out-Null
   Remove-StaleBinaries
-  $staged = "$exe.new"
+  $stagingDir = Join-Path $installDir ('staging-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+  $staged = Join-Path $stagingDir 'ax.exe'
   Copy-Item -LiteralPath $source -Destination $staged -Force
+
+  # The working program is replaced only by one that runs on this computer.
+  $installed = $null
+  $blocked = $null
+  try { $installed = & $staged version } catch { $blocked = $_.Exception.Message; $global:LASTEXITCODE = 1 }
+  if ($blocked) {
+    throw "Windows did not allow ax to run from $stagingDir ($blocked). A device policy (AppLocker, App Control, attack surface reduction or antivirus) probably blocks programs there; ask your IT department to allow ax, or set AX_SLIM_INSTALL_DIR to a folder where programs may run. $exe was left as it was."
+  }
+  if ($LASTEXITCODE -ne 0) { throw "the downloaded ax does not run on this computer; $exe was left as it was" }
+
   try {
     Move-Item -LiteralPath $staged -Destination $exe -Force
   } catch {
@@ -205,6 +216,7 @@ try {
   }
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+  if ($stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Say "installed $(($installed | Select-Object -First 1) -replace '\x1b\[[0-9;]*m', '')"
 

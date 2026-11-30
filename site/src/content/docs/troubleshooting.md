@@ -88,6 +88,21 @@ irm https://getax.wenneker.io/install-slim.ps1 | iex
 
 An `ax` that does have `ax upgrade` is an older full ax. The full ax is no longer released; `ax upgrade` there installs headless ax. See [Existing installations](#existing-installations).
 
+## Windows: "Access is denied" during install
+
+`install-slim.ps1` and `install-admin.ps1` run the downloaded program once (`version`) before they replace the installed one. They do that inside their install folder (`%LOCALAPPDATA%\ax-slim` or `%LOCALAPPDATA%\ax-admin`), not in `%TEMP%`, because device policy on managed computers (AppLocker, App Control for Business, attack surface reduction rules or the antivirus) often blocks programs in the temp folder.
+
+When Windows still answers "Access is denied", that policy also covers the install folder. Ask your IT department to allow the program, or install it to a folder where programs may run:
+
+```powershell
+$env:AX_ADMIN_INSTALL_DIR = 'C:\Tools\ax-admin'; irm https://getax.wenneker.io/install-admin.ps1 | iex
+$env:AX_SLIM_INSTALL_DIR = 'C:\Tools\ax'; irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+The installed program is left as it was when the check fails.
+
+The full ax's own `ax upgrade` on Windows can stop with "park current install: Access is denied" while an agent or `ax web` still runs it from `%LOCALAPPDATA%\ax\current`. Run `install-slim.ps1` instead: it stops those programs, removes that folder and installs headless ax.
+
 ## Wrong or old version
 
 ```bash
