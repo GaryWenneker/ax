@@ -50,7 +50,7 @@ jobs:
           az bicep install
           curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | sudo tar -xz -C /usr/local/bin kubeconform
           curl -fsSL https://releases.hashicorp.com/nomad/1.9.7/nomad_1.9.7_linux_amd64.zip -o /tmp/nomad.zip && sudo unzip -o -q /tmp/nomad.zip -d /usr/local/bin
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_wrapper: false
       - uses: opentofu/setup-opentofu@v1
