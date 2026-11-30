@@ -10,7 +10,7 @@
 set -eu
 
 engine="${AX_ENGINE:-docker}"
-image="ghcr.io/garywenneker/ax-slim:10.1.4-server"
+image="ghcr.io/garywenneker/ax-slim:10.2.0-server"
 name="${AX_CONTAINER_NAME:-ax-mcp}"
 bind="${AX_BIND:-127.0.0.1:8080}"
 dir="$(cd "$(dirname "$0")" && pwd)"

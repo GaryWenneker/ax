@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "17462943117070820306"
+      "templateHash": "3613902632523129449"
     },
     "description": "ax remote MCP server on Azure App Service for Containers (Linux), HTTPS only, one instance, no persistent storage. Generated from main.bicep; https://getax.wenneker.io/deploy/"
   },
@@ -45,7 +45,7 @@
     },
     "axVersion": {
       "type": "string",
-      "defaultValue": "10.1.4",
+      "defaultValue": "10.2.0",
       "metadata": {
         "description": "Published ax release; the image is ghcr.io/garywenneker/ax-slim:<axVersion>-server."
       }
