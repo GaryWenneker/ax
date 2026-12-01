@@ -778,7 +778,7 @@ ax session get --session "$SESSION"
 
 ### `ax sessions list|get`
 
-Every agent session of this project, newest first, with its objective, agent, model and counts (`list`), or one session with its working context, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
+Every agent session of this project, newest first, with its objective, agent, model and counts (`list`), also a session that only ran CLI turns (`ax turn begin`) and has no objective, or one session with its working context, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
 
 ```bash
 ax sessions list --limit 20

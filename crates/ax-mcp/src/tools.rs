@@ -3740,6 +3740,64 @@ struct MergedSession<'a> {
     events: i64,
 }
 
+/// `merged` plus the sessions that only ran CLI turns, most recently active first.
+fn with_cli_sessions<'a>(
+    mut merged: Vec<MergedSession<'a>>,
+    cli: &[ax_usage::CliSession],
+) -> Vec<MergedSession<'a>> {
+    for c in cli {
+        match merged.iter_mut().find(|m| m.id == c.session_id) {
+            Some(found) => found.last_ms = found.last_ms.max(c.last_at_ms),
+            None => merged.push(MergedSession {
+                id: c.session_id.clone(),
+                stored: None,
+                last_ms: c.last_at_ms,
+                events: 0,
+            }),
+        }
+    }
+    merged.sort_by(|a, b| b.last_ms.cmp(&a.last_ms).then_with(|| a.id.cmp(&b.id)));
+    merged
+}
+
+/// CLI turns in the shape of `session_turns_json`, newest first.
+fn cli_turns_json(turns: &[ax_usage::CliTurn]) -> Vec<Value> {
+    let total = turns.len();
+    turns
+        .iter()
+        .take(SESSION_TURNS_MAX)
+        .enumerate()
+        .map(|(index, turn)| {
+            let number = total - index;
+            let status = if turn.ended_at_ms.is_some() {
+                "finished"
+            } else {
+                "active"
+            };
+            let mut item = json!({
+                "id": format!("turn-{number}"),
+                "number": number,
+                "startedAt": turn.started_at_ms,
+                "status": status,
+                "calls": 0,
+                "tools": [],
+                "memories": [],
+                "source": "cli",
+            });
+            if let Some(ended) = turn.ended_at_ms {
+                item["endedAt"] = json!(ended);
+            }
+            if turn.failed {
+                item["failed"] = json!(true);
+            }
+            if !turn.summary.is_empty() {
+                item["summary"] = json!(turn.summary);
+            }
+            item
+        })
+        .collect()
+}
+
 /// Sessions with notes and sessions with activity, once each, most recently active first.
 fn merge_sessions<'a>(
     stored: &'a [ax_usage::StoredWorkingContext],
@@ -3786,13 +3844,21 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let (stored, _) =
                 ax_usage::list_project_working_contexts(&root, SESSIONS_SCAN_MAX, 0).await?;
             let active = ax_usage::project_session_activity(&root, SESSIONS_SCAN_MAX).await?;
+            // Agents that use ax through the CLI (`ax turn begin`) leave turn events
+            // in the activity log instead of MCP events.
+            let cli = ax_usage::project_cli_sessions(&root, SESSIONS_SCAN_MAX).await?;
+            let cli_turns: std::collections::HashMap<&str, usize> = cli
+                .iter()
+                .map(|c| (c.session_id.as_str(), c.turns))
+                .collect();
             // The asking connection itself (ax-admin, say) is not an agent session,
             // unless it wrote notes; it would always be the most recent one.
             let own = params.get(CHAT_ARG).and_then(Value::as_str);
-            let merged: Vec<MergedSession> = merge_sessions(&stored, &active)
-                .into_iter()
-                .filter(|m| m.stored.is_some() || Some(m.id.as_str()) != own)
-                .collect();
+            let merged: Vec<MergedSession> =
+                with_cli_sessions(merge_sessions(&stored, &active), &cli)
+                    .into_iter()
+                    .filter(|m| m.stored.is_some() || Some(m.id.as_str()) != own)
+                    .collect();
             let total = merged.len();
             let day_ago = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -3858,7 +3924,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     item["lastActivityAt"] = json!(last);
                 }
                 let index_rows = call_lists.get(&entry.id).map_or(&[][..], Vec::as_slice);
-                let turn_count = ax_usage::group_session_calls(index_rows).len();
+                let turn_count = ax_usage::group_session_calls(index_rows)
+                    .len()
+                    .max(cli_turns.get(entry.id.as_str()).copied().unwrap_or(0));
                 if turn_count > 0 {
                     item["turns"] = json!(turn_count);
                 }
@@ -3906,8 +3974,15 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             )
             .await
             .map_err(|e| e.to_string())?;
-            // A session that only left memories still belongs here: the Vault links to it.
-            if row.is_none() && last_active.is_none() && rows.is_empty() {
+            // A session that only ran CLI turns, or only left memories, still belongs
+            // here: the Vault links to it.
+            let cli_turns = ax_usage::session_cli_turns(&root, &id).await?;
+            let last_active = last_active.max(
+                cli_turns
+                    .first()
+                    .map(|t| t.ended_at_ms.unwrap_or(t.started_at_ms)),
+            );
+            if row.is_none() && last_active.is_none() && rows.is_empty() && cli_turns.is_empty() {
                 return Err(format!("session not found in this project: {id}"));
             }
             let empty = ax_usage::WorkingContext::default();
@@ -3986,15 +4061,20 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
-            let turns = session_turns_json(&all_turns, &rows, now_ms);
-            if !all_turns.is_empty() {
-                session["turnCount"] = json!(all_turns.len());
+            // MCP turns come from the call log; a CLI session has turn events instead.
+            let turns = if all_turns.is_empty() {
+                cli_turns_json(&cli_turns)
+            } else {
+                session_turns_json(&all_turns, &rows, now_ms)
+            };
+            let turn_count = all_turns.len().max(cli_turns.len());
+            if turn_count > 0 {
+                session["turnCount"] = json!(turn_count);
             }
             text.push_str(&format!(
-                "{} memories, {} recent activity events, {} turns.\n",
+                "{} memories, {} recent activity events, {turn_count} turns.\n",
                 rows.len(),
                 calls.len(),
-                all_turns.len()
             ));
             text.push_str(&session_context_line(&context));
             Ok(json!({
@@ -5784,6 +5864,62 @@ mod tests {
             list_context_tokens(&[index_call("ax_guard", 1, 0)]),
             Some(0)
         );
+    }
+
+    #[test]
+    fn sessions_that_only_ran_cli_turns_are_listed_once_and_by_activity() {
+        let mcp = vec![MergedSession {
+            id: "axs_mcp".into(),
+            stored: None,
+            last_ms: 2_000,
+            events: 3,
+        }];
+        let cli = [
+            ax_usage::CliSession {
+                session_id: "axs_cli".into(),
+                last_at_ms: 3_000,
+                turns: 2,
+            },
+            ax_usage::CliSession {
+                session_id: "axs_mcp".into(),
+                last_at_ms: 5_000,
+                turns: 1,
+            },
+        ];
+        let merged = with_cli_sessions(mcp, &cli);
+        let ids: Vec<(&str, i64)> = merged.iter().map(|m| (m.id.as_str(), m.last_ms)).collect();
+        // Once each, the newest activity first; a CLI turn makes a session newer.
+        assert_eq!(ids, [("axs_mcp", 5_000), ("axs_cli", 3_000)]);
+    }
+
+    #[test]
+    fn cli_turns_have_the_shape_of_session_turns_newest_first() {
+        let turns = [
+            ax_usage::CliTurn {
+                turn_id: "t2".into(),
+                started_at_ms: 300,
+                ended_at_ms: None,
+                failed: false,
+                summary: "add a test".into(),
+            },
+            ax_usage::CliTurn {
+                turn_id: "t1".into(),
+                started_at_ms: 100,
+                ended_at_ms: Some(200),
+                failed: true,
+                summary: "fix the login".into(),
+            },
+        ];
+        let json = cli_turns_json(&turns);
+        assert_eq!(json[0]["number"], 2);
+        assert_eq!(json[0]["status"], "active");
+        assert!(json[0].get("endedAt").is_none());
+        assert_eq!(json[1]["number"], 1);
+        assert_eq!(json[1]["status"], "finished");
+        assert_eq!(json[1]["endedAt"], 200);
+        assert_eq!(json[1]["failed"], true);
+        assert_eq!(json[1]["summary"], "fix the login");
+        assert_eq!(json[1]["source"], "cli");
     }
 
     #[test]
