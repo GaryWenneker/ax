@@ -802,3 +802,53 @@ async fn r5_a_group_whose_stop_was_cut_off_is_stopped_by_a_later_pass() {
     );
     supervisor.stop().await;
 }
+
+#[tokio::test]
+async fn r6_a_retried_run_s_live_group_is_never_signalled_as_an_orphan() {
+    let f = Fixture::new(on(2)).await;
+    // The run was recovered, then retried and claimed again: its new attempt
+    // runs and has recorded its own group.
+    let id = held_run(&f).await;
+    let pid = leaked_group("40.104", &id);
+    ax_orchestrator::exec::record_process_group(&f.pool, &id, pid)
+        .await
+        .unwrap();
+    until("tree up", || async { alive("sleep 40.104") }).await;
+    assert_eq!(f.state(&id).await, RunState::Running);
+    let stopped = ax_orchestrator::exec::stop_orphan(&f.pool, &id)
+        .await
+        .unwrap();
+    assert!(!stopped, "a running run's group is not an orphan");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(alive("sleep 40.104"), "the live attempt keeps running");
+    assert_eq!(
+        f.count("SELECT COUNT(*) FROM orch_flags WHERE key LIKE 'pgroup:%'")
+            .await,
+        1,
+        "its record stays"
+    );
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .status();
+}
+
+#[tokio::test]
+async fn r7_a_retry_forgets_the_previous_attempt_s_group() {
+    let f = Fixture::new(on(2)).await;
+    let id = held_run(&f).await;
+    ax_orchestrator::exec::record_process_group(&f.pool, &id, 999_999)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE orch_runs SET state = 'interrupted', lease_owner = NULL WHERE id = ?1")
+        .bind(&id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    runs::retry_run(&f.registry(), &id, "tester").await.unwrap();
+    assert_eq!(f.state(&id).await, RunState::Queued);
+    assert_eq!(
+        f.count("SELECT COUNT(*) FROM orch_flags WHERE key LIKE 'pgroup:%'")
+            .await,
+        0
+    );
+}

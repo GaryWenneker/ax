@@ -935,6 +935,12 @@ pub async fn retry(pool: &SqlitePool, id: &str, reason: &str, delay_ms: i64) -> 
         "queued for another attempt",
     )
     .await?;
+    // The process group recorded for the previous attempt is that attempt's
+    // only; the next attempt records its own.
+    sqlx::query("DELETE FROM orch_flags WHERE key = ?1")
+        .bind(format!("pgroup:{id}"))
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     get_run(pool, id).await
 }

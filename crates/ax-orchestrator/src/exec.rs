@@ -314,10 +314,20 @@ pub async fn recorded_orphans(pool: &sqlx::SqlitePool) -> Result<Vec<String>> {
 /// system shows it (Linux), still belongs to that run. Returns whether a
 /// group was stopped.
 pub async fn stop_orphan(pool: &sqlx::SqlitePool, run_id: &str) -> Result<bool> {
-    let Some(recorded) = runs::flag(pool, &group_key(run_id)).await? else {
+    // Take the record in one statement, and only while the run is still
+    // recovered: a run retried meanwhile belongs to its new attempt, whose
+    // group must never be signalled from here.
+    let recorded: Option<(String,)> = sqlx::query_as(
+        "DELETE FROM orch_flags WHERE key = ?1 AND EXISTS (SELECT 1 FROM orch_runs \
+         WHERE id = ?2 AND state IN ('interrupted', 'unknown_outcome')) RETURNING value",
+    )
+    .bind(group_key(run_id))
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((recorded,)) = recorded else {
         return Ok(false);
     };
-    let _ = forget_group(pool, run_id).await;
     let Some((marker, pid)) = recorded.rsplit_once('#') else {
         return Ok(false);
     };

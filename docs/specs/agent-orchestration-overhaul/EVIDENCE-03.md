@@ -8,8 +8,8 @@ Base: `a4302e29` (end of phase 02). Builds in this cloud container under the own
 
 | Suite | Result |
 |---|---|
-| `cargo test -p ax-orchestrator` | **155 passed**, 0 failed, 1 ignored (pre-existing), after the review-round fixes. |
-| `tests/service.rs` | **18 of 18**: l1–l13 (see PLAN-03 for which requirement each proves), r1–r4 from review round 1, r5 from round 2. Two consecutive full runs green. |
+| `cargo test -p ax-orchestrator` | **157 passed**, 0 failed, 1 ignored (pre-existing), after the review-round fixes. |
+| `tests/service.rs` | **20 of 20**: l1–l13 (see PLAN-03 for which requirement each proves), r1–r4 from review round 1, r5 from round 2, r6–r7 from round 3. Two consecutive full runs green. |
 | `cargo test -p ax-mcp --no-fail-fast` | **547 passed**, 0 failed (rerun after the review-round fixes) |
 | `cargo clippy --no-deps -D warnings` (ax-orchestrator all targets, ax-mcp, headless ax-cli) | clean |
 
@@ -31,7 +31,7 @@ Assertions changed (none weakened):
 | P2 `ax settings set orchestration.enabled=true` while the server runs | Lease held by `remote-mcp-…` within seconds. `ax worker status` shows "running in …, heartbeat 99 ms ago". A queued run completes, with no other command. |
 | P3 `ax schedule serve` next to it | `Standby { the service runs in remote-mcp-… }`. `--once` is refused. |
 | P4 a 34 s agent, then a quick one | The quick one completes while the slow one is still running. |
-| P5 SIGTERM to the server | Exit 0 after 32.4 s (30 s grace). The slow run is `cancelled`, the lease is released, no agent process is left. |
+| P5 SIGTERM to the server | Exit 0 after 31.8 s (30 s grace). The slow run is `cancelled`, the lease is released, no agent process is left. |
 | P6 SIGKILL to the server during a run | The agent keeps running until recovery. The restarted server (its own publication lease, a check of `remote serve`, delayed the restart by 48 s) records `unknown_outcome`, stops the left-over tree, and creates no new run. |
 | P7 `ax settings set orchestration.enabled=false` while the server runs | Lease not live; `service: not running`. The server exits 0 on SIGTERM. |
 
@@ -51,7 +51,8 @@ Assertions changed (none weakened):
 |---|---|---|---|
 | 1 | independent read-only subagent, the phase 03 diff | 16 | 16 |
 | 2 | independent read-only subagent, the round-1 fixes | 4 (minor), 0 critical or important | 4 |
-| 3 | independent read-only subagent, the round-2 fixes | ROUND3 | |
+| 3 | independent read-only subagent, the round-2 fixes | 3 (1 medium-low, 2 low) | 3 |
+| 4 | independent read-only subagent, the round-3 fixes | ROUND4 | |
 
 Round 1 fixes, each with a test where one can prove it:
 - **Service lease.** The leader tracks when it last renewed. If renewal fails, it keeps leading only while the lease is still fresh: renewed less than the lease minus two ticks ago. After that it stops claiming. A replica releases the lease and stands by. If the replication role cannot be read, the leader renews and stands by (fail closed). `l9`, `r3`.
@@ -70,6 +71,13 @@ Round 2 fixes:
 - **Startup schedules fire at most once per process**, also when the lease goes to another process and comes back.
 - **The `--once` renewer retries a transient error.** It stops only when the lease is no longer this process's.
 - **A cut-off orphan stop is finished later.** Every maintenance pass stops the still-recorded group of a run that is already `interrupted` or `unknown_outcome`. `r5` was RED before the fix (the group lived on) and is GREEN after it.
+
+Round 3 fixes:
+- **A retried run's live group is never stopped as an orphan.** The orphan stop takes the record in one statement, and only while the run is still `interrupted` or `unknown_outcome`. A retry deletes the previous attempt's record in its own transaction. `r6` was RED before the fix (the live attempt was killed) and is GREEN after it. `r7` covers the retry.
+- **`--once` passes sweep recorded orphans too**, like the service's maintenance step.
+- **The shutdown wait for the pool has a 30 s margin** over the grace period (was 15 s). That covers a claim in progress and the cancel writes.
+
+The smoke run was repeated on the round-2 build. Every step gave the same result, and the log was replaced.
 
 ## Limitations and unresolved issues
 

@@ -502,7 +502,10 @@ async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receive
     shared.set_state(ServiceState::Stopping);
     if lease.fencing.is_some() {
         let deadline =
-            tokio::time::Instant::now() + shared.options.shutdown_grace + Duration::from_secs(15);
+            // The pool's own drain: grace, cancel, 15 s for the executors to
+            // stop their groups. The extra margin covers reaching the drain
+            // (a claim in progress) and the cancel writes.
+            tokio::time::Instant::now() + shared.options.shutdown_grace + Duration::from_secs(30);
         while !shared.pool_done.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
             lease.renew(&shared).await;
             tokio::time::sleep(shared.options.tick.min(Duration::from_millis(500))).await;
@@ -1071,6 +1074,9 @@ async fn pass(
     for run in runs::recover_expired(pool).await? {
         let _ = exec::stop_orphan(pool, &run.id).await;
         report.recovered.push(run.id);
+    }
+    for run_id in exec::recorded_orphans(pool).await? {
+        let _ = exec::stop_orphan(pool, &run_id).await;
     }
     report.requeued = runs::recover_stranded(pool).await?;
     runs::cancel_stale_queued(pool, module.enabled_at).await?;
