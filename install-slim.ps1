@@ -9,12 +9,19 @@
 #   .\install-slim.ps1 -Uninstall
 #
 # Environment: AX_VERSION, AX_SLIM_INSTALL_DIR (default %LOCALAPPDATA%\ax-slim),
+# AX_INSTALL_DIR (the full ax's folder, default %LOCALAPPDATA%\ax),
+# AX_SKIP_PROJECT_INIT=1 (skip `ax init --all` after replacing a full ax),
 # AX_GITHUB_REPO, AX_SLIM_DOWNLOAD_BASE, AX_GITHUB_API.
 #
 # Installs %LOCALAPPDATA%\ax-slim\bin\ax.exe and adds that folder to the user
-# PATH. An older full ax lives in another folder and is not touched.
-# No agent configuration, no ~/.ax install tree and no self-update: run this
-# script again to upgrade.
+# PATH. No self-update: run this script again to upgrade.
+#
+# A computer that still runs the full ax is moved to the headless ax: the full ax's
+# programs stop, its program folders (%LOCALAPPDATA%\ax\current, versions and upgrade
+# leftovers) and PATH entries are removed, a full ax in %USERPROFILE%\.cargo\bin is
+# replaced, and `ax init --all` points agent hooks and MCP configurations at the
+# headless ax. Projects, memories and settings stay; the headless ax upgrades their
+# database schema when it opens them.
 param(
   [string]$Version = $env:AX_VERSION,
   [switch]$Uninstall
@@ -29,6 +36,7 @@ $apiBase = if ($env:AX_GITHUB_API) { $env:AX_GITHUB_API } else { 'https://api.gi
 $installDir = if ($env:AX_SLIM_INSTALL_DIR) { $env:AX_SLIM_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'ax-slim' }
 $binDir = Join-Path $installDir 'bin'
 $exe = Join-Path $binDir 'ax.exe'
+$legacyRoot = if ($env:AX_INSTALL_DIR) { $env:AX_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'ax' }
 
 function Say([string]$message) { Write-Host "ax: $message" }
 
@@ -209,6 +217,72 @@ if (-not ($entries | Where-Object { $_.TrimEnd('\') -eq $binDir.TrimEnd('\') }))
   Set-UserPathEntries ($entries + $binDir)
   Say "added $binDir to the user PATH; open a new terminal, then run: ax"
 }
+# Move a computer that runs the full ax to the headless ax.
+function Test-FullAx([string]$path) {
+  if (-not (Test-Path -LiteralPath $path)) { return $false }
+  $out = $null
+  try { $out = & $path version 2>$null } catch { return $false }
+  return -not (($out | Out-String) -match '\(headless\)')
+}
+
+$legacyCurrent = Join-Path $legacyRoot 'current'
+$cargoAx = Join-Path $env:USERPROFILE '.cargo\bin\ax.exe'
+$fullCargo = Test-FullAx $cargoAx
+if ((Test-Path -LiteralPath $legacyCurrent) -or $fullCargo) {
+  Say 'found the full ax; it is replaced by the headless ax (projects, memories and settings stay)'
+  # Its programs (Command Center, desktop, MCP servers) hold the files open.
+  Get-Process -Name ax, ax-desktop -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and ($_.Path -like "$legacyRoot\*" -or $_.Path -eq $cargoAx) } |
+    Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 500
+  foreach ($dir in @('current', 'current.old', 'versions')) {
+    $target = Join-Path $legacyRoot $dir
+    if (Test-Path -LiteralPath $target) {
+      try {
+        Remove-Item -LiteralPath $target -Recurse -Force
+        Say "removed $target"
+      } catch {
+        Say "note: $target could not be removed yet; remove it after the programs that use it stop"
+      }
+    }
+  }
+  if (Test-Path -LiteralPath $legacyRoot) {
+    Get-ChildItem -LiteralPath $legacyRoot -Directory -Filter 'upgrade-staging-*' -ErrorAction SilentlyContinue |
+      ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath (Join-Path $legacyRoot 'upgrade-status.txt') -Force -ErrorAction SilentlyContinue
+  }
+  # The full ax's PATH entries point into its install folder.
+  $prefix = $legacyRoot.TrimEnd('\') + '\'
+  $entries = Get-UserPathEntries
+  $kept = @($entries | Where-Object {
+      $expanded = [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') + '\'
+      -not $expanded.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+    })
+  if ($kept.Count -ne $entries.Count) {
+    Set-UserPathEntries $kept
+    Say "removed the full ax's folders from the user PATH"
+  }
+  if ($fullCargo) {
+    try {
+      Copy-Item -LiteralPath $exe -Destination $cargoAx -Force
+      Say "replaced the full ax at $cargoAx"
+    } catch {
+      Say "note: $cargoAx is still the full ax; remove it by hand"
+    }
+  }
+  # This session finds the headless ax first, so the configurations name it.
+  $env:Path = $binDir + ';' + (@($env:Path -split ';' | Where-Object {
+        $_ -and -not ([Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') + '\').StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+      }) -join ';')
+  if ($env:AX_SKIP_PROJECT_INIT -eq '1') {
+    Say "skipped project discovery (AX_SKIP_PROJECT_INIT=1); run 'ax init --all' to point agents at the headless ax"
+  } else {
+    Say 'pointing agent hooks and MCP configurations at the headless ax (ax init --all)'
+    & $exe init --all
+    if ($LASTEXITCODE -ne 0) { Say 'project discovery reported errors; re-run: ax init --all' }
+  }
+}
+
 # Another ax earlier on PATH (an older full ax) would still win.
 $first = Get-Command ax -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($first -and $first.Source -and ($first.Source -ne $exe)) {

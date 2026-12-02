@@ -35,6 +35,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_optimization_advice",
     "ax_logs",
     "ax_policy_manage",
+    "ax_seeding",
     "ax_sessions",
     "ax_specs",
     "ax_settings",
@@ -63,6 +64,8 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_durable",
     "ax_expand",
     "ax_explore",
+    // docs/specs/architecture-restore: the graph the Architecture map draws.
+    "ax_graph",
     "ax_guard",
     "ax_history",
     "ax_impact",
@@ -2066,7 +2069,10 @@ async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
         .unwrap()
         .contains("\"commentLanguage\": \"nl\""));
     assert!(!beta.join(".ax/ship.toml").exists());
-    assert!(!beta.join("ax.json").exists());
+    // beta's ax.json holds only its skills-and-rules selection, never alpha's settings.
+    assert!(!std::fs::read_to_string(beta.join("ax.json"))
+        .unwrap_or_default()
+        .contains("commentLanguage"));
 
     // A wrong value is a tool error that names the key, and nothing is written.
     let (status, body) = call(

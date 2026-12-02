@@ -1,6 +1,6 @@
 [package]
 name = "ax-mcp"
-version = "10.1.4"
+version = "2026.1.0"
 edition = "2021"
 
 [dependencies]
@@ -37,6 +37,7 @@ ax-ship = { workspace = true }
 dirs = { workspace = true }
 async-trait = { workspace = true }
 sysinfo = "0.40"
+anyhow = { workspace = true }
 sha2 = "0.11"
 hex = "0.4"
 axum = "0.8"

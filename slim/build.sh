@@ -29,6 +29,8 @@ if [ "$platform" = native ]; then
     out="$root/slim/dist/ax-$system-$(uname -m)"
     mkdir -p "$root/slim/dist"
     cp "$target_dir/release-slim/ax" "$out"
+    # A fixed local signing identity, when this Mac has one, so the keychain keeps trusting rebuilds.
+    "$root/slim/sign-local.sh" "$out"
     "$out" version
     ls -l "$out"
     exit 0

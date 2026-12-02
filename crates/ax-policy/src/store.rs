@@ -597,6 +597,12 @@ impl PolicyStore {
             return delete_rule_by_id(&self.pool, id).await;
         }
         self.remove_rule_files(&doc)?;
+        crate::seeding::note_user_choice(
+            &self.project_root,
+            crate::seeding::ComponentKind::Rule,
+            id,
+            false,
+        );
         delete_rule_by_id(&self.pool, id).await
     }
 
@@ -646,6 +652,12 @@ impl PolicyStore {
             return delete_skill_by_name(&self.pool, name).await;
         }
         self.remove_skill_files(&doc)?;
+        crate::seeding::note_user_choice(
+            &self.project_root,
+            crate::seeding::ComponentKind::Skill,
+            name,
+            false,
+        );
         delete_skill_by_name(&self.pool, name).await
     }
 
@@ -884,17 +896,32 @@ impl PolicyStore {
             Some(FoundItem::Rule(doc)) => {
                 let mut doc = *doc;
                 doc.frontmatter.enabled = enabled;
+                let id = doc.frontmatter.id.clone();
                 self.save_rule_locked(doc.frontmatter, doc.body)
                     .await
                     .map_err(|e| AxError::Other(e.error))?;
+                // A bundled rule: the seeding selection follows the user's choice.
+                crate::seeding::note_user_choice(
+                    &self.project_root,
+                    crate::seeding::ComponentKind::Rule,
+                    &id,
+                    enabled,
+                );
                 Ok(true)
             }
             Some(FoundItem::Skill(doc)) => {
                 let mut doc = *doc;
                 doc.frontmatter.enabled = enabled;
+                let name = doc.frontmatter.name.clone();
                 self.save_skill_locked(doc.frontmatter, doc.body)
                     .await
                     .map_err(|e| AxError::Other(e.error))?;
+                crate::seeding::note_user_choice(
+                    &self.project_root,
+                    crate::seeding::ComponentKind::Skill,
+                    &name,
+                    enabled,
+                );
                 Ok(true)
             }
             None => Ok(false),

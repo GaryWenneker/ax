@@ -60,6 +60,7 @@ impl ToolHandler {
             "ax_skill" => skill(ax, params).await,
             "ax_policy_capture" => policy_capture(ax, params).await,
             "ax_policy_manage" => policy_manage(ax, params).await,
+            "ax_seeding" => seeding_tool(ax, params).await,
             "ax_agents" => agents(ax, params).await,
             "ax_memory_manage" => memory_manage(ax, params).await,
             "ax_sessions" => sessions_tool(ax, params).await,
@@ -401,6 +402,7 @@ impl ToolHandler {
             "ax_stash" => stash_tool(ax, params).await,
             "ax_cache_status" => cache_status_tool(params).await,
             "ax_insights" => insights(ax, params).await,
+            "ax_graph" => crate::graph_view::tool(ax, params).await,
             "ax_report" => report(ax, params).await,
             name if name.starts_with("ax_neural_") => {
                 ax_neural::dispatch::handle(ax.project_root(), name, &params, Some(ax.db_pool()))
@@ -2485,11 +2487,17 @@ async fn skill(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or("name required")?;
-    let row = ax
+    let Some(row) = ax
         .get_policy_skill(name)
         .await
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("skill not found: {name}"))?;
+    else {
+        // A core answer for the startup fallback when the optional skill is off.
+        if let Some(body) = ax_policy::seeding::core_skill_notice(name) {
+            return Ok(json!({ "name": name, "core": true, "enabled": false, "body": body }));
+        }
+        return Err(format!("skill not found: {name}"));
+    };
     let key = format!("skill_full:{name}");
     let hash = ax_policy::format::delivered_body_hash(&row.body, &row.properties);
     let session = params.get(crate::server::SESSION_ARG);
@@ -2866,6 +2874,67 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
 /// way the Command Center does through `PolicyStore`. Each store write updates
 /// the policy index row itself, so the next `ax_rules`, `ax_skill` and
 /// `ax_preflight` see the change.
+/// `ax_seeding`: the optional skills and rules of this project (or this
+/// machine) through the same service as `ax configure` and ax-admin.
+async fn seeding_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    use ax_policy::seeding::{self, ComponentKind, Request, Target};
+    let action = params.get("action").and_then(Value::as_str).unwrap_or("list");
+    let target = match params.get("scope").and_then(Value::as_str) {
+        None | Some("project") => Target::project(ax.project_root()),
+        Some("machine") => Target::machine().ok_or("no home directory")?,
+        Some(other) => return Err(format!("scope must be project or machine, not '{other}'")),
+    };
+    let kind = match params.get("kind").and_then(Value::as_str) {
+        None => None,
+        Some(k) => Some(ComponentKind::parse(k).ok_or("kind must be rule or skill")?),
+    };
+    match action {
+        "list" => {
+            let mut status = seeding::status(&target)?;
+            if let Some(kind) = kind {
+                status.components.retain(|c| c.component.kind == kind);
+            }
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        }
+        "export" => serde_json::to_value(seeding::export(&target)?).map_err(|e| e.to_string()),
+        "plan" | "apply" | "import" => {
+            let (request, unknown) = if action == "import" {
+                let selection = params
+                    .get("selection")
+                    .cloned()
+                    .ok_or("selection is required: the object export returned")?;
+                let export: seeding::SelectionExport =
+                    serde_json::from_value(selection).map_err(|e| format!("selection: {e}"))?;
+                let (desired, unknown) = seeding::desired_from_export(target.scope(), &export)?;
+                let request = Request {
+                    select: Some(desired.into_iter().collect()),
+                    with_deps: true,
+                    ..Default::default()
+                };
+                (request, unknown)
+            } else {
+                let request: Request =
+                    serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+                (request, Vec::new())
+            };
+            let plan = seeding::plan_request(&target, &request, kind)?;
+            let dry = action == "plan"
+                || (action == "import" && params.get("dryRun").and_then(Value::as_bool) == Some(true));
+            if dry || plan.is_blocked() {
+                return Ok(json!({ "plan": plan, "applied": false, "unknown": unknown }));
+            }
+            let report = match &target {
+                Target::Project(root) => seeding::apply_and_index(ax.db_pool(), root, &plan).await?,
+                Target::Machine { .. } => seeding::apply(&target, &plan)?,
+            };
+            Ok(json!({ "plan": plan, "applied": true, "report": report, "unknown": unknown }))
+        }
+        other => Err(format!(
+            "unknown action '{other}': use list, plan, apply, export or import"
+        )),
+    }
+}
+
 async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let action = params
         .get("action")
@@ -4535,6 +4604,28 @@ fn extra_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ax_seeding",
+            "description": "Which optional bundled skills and rules this project uses. ax works without any of them. list (default): every bundled item with its state (enabled, disabled, available), modified/missing/conflict flags, dependencies and the profile. plan: what a request would change, without changing anything. apply: carry the request out (writes or removes files, re-indexes; a file the user changed is moved to .ax/policy-inactive/, never deleted). export: the selection as JSON. import: plan (dryRun) or apply an exported selection. A request is a profile (clean, recommended, full, custom, existing) or select (exact ids), then enable/disable ids, enableAll/disableAll (rule, skill or all), withDeps, cascade.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "plan", "apply", "export", "import"] },
+                    "scope": { "type": "string", "enum": ["project", "machine"], "description": "project (default) or this machine's ~/.ax" },
+                    "kind": { "type": "string", "enum": ["rule", "skill"], "description": "list: only this kind; plan/apply: how bare ids resolve" },
+                    "profile": { "type": "string", "enum": ["clean", "recommended", "full", "custom", "existing"] },
+                    "select": { "type": "array", "items": { "type": "string" }, "description": "Exactly these ids enabled (rule:<id>, skill:<name> or a bare id)" },
+                    "enable": { "type": "array", "items": { "type": "string" } },
+                    "disable": { "type": "array", "items": { "type": "string" } },
+                    "enableAll": { "type": "string", "enum": ["rule", "skill", "all"] },
+                    "disableAll": { "type": "string", "enum": ["rule", "skill", "all"] },
+                    "withDeps": { "type": "boolean", "description": "Enable what newly enabled items need" },
+                    "cascade": { "type": "boolean", "description": "Switch off what needs an item that is switched off" },
+                    "selection": { "type": "object", "description": "import: an object written by export" },
+                    "dryRun": { "type": "boolean", "description": "import: plan only" }
+                }
+            }
+        }),
+        json!({
             "name": "ax_agents",
             "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) and the files in .claude/agents that Ax does not manage. With name: that agent with its body. Read-only; change agents with ax_policy_manage kind=agent.",
             "inputSchema": {
@@ -4728,6 +4819,23 @@ fn extra_tools() -> Vec<Value> {
                     "godLimit": { "type": "number", "description": "Max god nodes to return (default 20)" },
                     "surprisingLimit": { "type": "number", "description": "Max surprising connections to return (default 20)" },
                     "communityLimit": { "type": "number", "description": "Return only this many of the largest communities (default all); numCommunities still counts all" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_graph",
+            "description": "The force-directed graph behind the Architecture map: the top nodes by degree with their Leiden community and the edges between them. action=slice (default; limit, origin, recompute), as_of (at: unix ms, from graph history), recent (since: unix ms, nodes created since), domain (the .ax/domain-graph.json overlay), export (format: json|dot|graphml|gexf|cypher|mermaid|plantuml), node (id: one node with callers, callees and source).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["slice", "as_of", "recent", "domain", "export", "node"], "description": "Default slice" },
+                    "limit": { "type": "number", "description": "Nodes, top by degree (default 600, maximum 3000; recent: maximum 200)" },
+                    "origin": { "type": "string", "description": "Replicated system id; empty is this system" },
+                    "recompute": { "type": "boolean", "description": "slice: recompute communities first" },
+                    "at": { "type": "number", "description": "as_of: unix time in milliseconds" },
+                    "since": { "type": "number", "description": "recent: unix time in milliseconds" },
+                    "format": { "type": "string", "description": "export: json|dot|graphml|gexf|cypher|mermaid|plantuml" },
+                    "id": { "type": "string", "description": "node: the node id" }
                 }
             }
         }),
@@ -6966,5 +7074,83 @@ mod tests {
             preflight["inputSchema"]["properties"]["known_context"]["type"],
             "string"
         );
+    }
+
+    fn rule_ids(rules: &Value) -> Vec<String> {
+        rules["rules"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect())
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn seeding_switches_bundled_items_in_and_out_of_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let list = ToolHandler::call_tool(&mut ax, "ax_seeding", json!({})).await.unwrap();
+        assert_eq!(list["counts"]["rulesEnabled"], 0, "a new project is clean");
+        assert_eq!(list["counts"]["skillsEnabled"], 0);
+        let startup = ToolHandler::call_tool(&mut ax, "ax_skill", json!({"name": "startup"}))
+            .await
+            .unwrap();
+        assert_eq!(startup["core"], true, "{startup}");
+
+        let plan = ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "plan", "enable": ["skill:startup", "rule:utf8-no-bom"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan["applied"], false);
+        assert!(!dir.path().join(".agents/skills/startup").exists(), "plan writes nothing");
+
+        let applied = ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "apply", "enable": ["skill:startup", "rule:utf8-no-bom"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(applied["applied"], true, "{applied}");
+        let startup = ToolHandler::call_tool(&mut ax, "ax_skill", json!({"name": "startup"}))
+            .await
+            .unwrap();
+        assert!(startup.get("core").is_none(), "the real skill is served: {startup}");
+        let rules = ToolHandler::call_tool(&mut ax, "ax_rules", json!({})).await.unwrap();
+        assert!(rule_ids(&rules).iter().any(|id| id == "utf8-no-bom"), "{rules}");
+
+        ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "apply", "disable": ["skill:startup", "rule:utf8-no-bom"]}),
+        )
+        .await
+        .unwrap();
+        let rules = ToolHandler::call_tool(&mut ax, "ax_rules", json!({})).await.unwrap();
+        assert!(
+            !rule_ids(&rules).iter().any(|id| id == "utf8-no-bom"),
+            "a disabled rule leaks: {:?}",
+            rule_ids(&rules)
+        );
+        let startup = ToolHandler::call_tool(&mut ax, "ax_skill", json!({"name": "startup"}))
+            .await
+            .unwrap();
+        assert_eq!(startup["core"], true);
+
+        let exported = ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "export"}))
+            .await
+            .unwrap();
+        assert_eq!(exported["format"], "ax-seeding");
+        assert!(ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "nope"}))
+            .await
+            .is_err());
+        assert!(ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "apply", "enable": ["rule:not-bundled"]})
+        )
+        .await
+        .is_err());
     }
 }

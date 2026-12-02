@@ -1,28 +1,32 @@
 #!/bin/sh
 #
-# The full ax is no longer distributed, and this script installs nothing.
-# Ax is two programs, each with its own installer:
+# The full ax is no longer distributed. This address installs the headless ax instead,
+# so the old install command moves a machine to it:
 #
-#   ax (headless: CLI and MCP server), on Linux, WSL2 and macOS:
-#     curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
-#   ax-admin (the visual interface), on Linux and macOS:
-#     curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
+#   curl -fsSL https://getax.wenneker.io/install.sh | sh
 #
+# It runs install-slim.sh with the same options. On a machine that still runs the full
+# ax, that installer replaces it, removes its install tree (~/.ax/current, ~/.ax/versions)
+# and points agent hooks and MCP configurations at the headless ax. Projects, memories and
+# settings stay.
+#
+# ax-admin, the visual interface, has its own installer:
+#   curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
 # Windows uses install-slim.ps1 and install-admin.ps1.
 set -eu
 
-cat >&2 <<'NOTICE'
-ax: the full ax, with the built-in Command Center, is no longer distributed.
-ax: nothing was installed or changed.
+URL="${AX_INSTALL_SLIM_URL:-https://getax.wenneker.io/install-slim.sh}"
+say() { printf 'ax: %s\n' "$*" >&2; }
 
-Ax is two programs now, each with its own installer:
-
-  ax, headless (CLI and MCP server):
-    curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
-
-  ax-admin, the visual interface:
-    curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
-
-Guide: https://getax.wenneker.io/getting-started/installation/
-NOTICE
-exit 1
+say "the full ax is no longer distributed; installing the headless ax (CLI and MCP server)"
+TMP="$(mktemp -d 2>/dev/null || mktemp -d -t ax-install)"
+trap 'rm -rf "$TMP"' EXIT INT TERM
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL --retry 3 -H "User-Agent: ax-install" -o "$TMP/install-slim.sh" "$URL"
+elif command -v wget >/dev/null 2>&1; then
+  wget -qO "$TMP/install-slim.sh" --header="User-Agent: ax-install" "$URL"
+else
+  say "curl or wget is required"; exit 1
+fi || { say "download failed: $URL"; exit 1; }
+sh "$TMP/install-slim.sh" "$@"
+say "the visual interface is ax-admin: curl -fsSL https://getax.wenneker.io/install-admin.sh | sh"

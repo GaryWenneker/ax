@@ -960,6 +960,122 @@ test('focus lap: a light laps the border of every text box on every page, once p
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
+// docs/specs/architecture-restore: the Map view is the Command Center Graph page,
+// restored. These steps are the original graph e2e specs (graph-obsidian,
+// graph-selection-idle) on the real index of the alpha project, no mock data.
+const graphWrap = (page: Page) => visible(page).locator('.graph-canvas-wrap');
+async function settledGraphNodes(page: Page) {
+  const wrap = graphWrap(page);
+  await expect(wrap).toHaveAttribute('data-settled', 'true', { timeout: 30_000 });
+  return wrap.evaluate((el) => {
+    const probe = el as HTMLElement & { axGraphNodes?: () => { key: string; x: number; y: number }[] };
+    const canvas = el.querySelector('canvas');
+    return (probe.axGraphNodes?.() ?? []).filter((n) => document.elementFromPoint(n.x, n.y) === canvas);
+  });
+}
+
+test('architecture map R1-R9: the restored graph streams, lays out, hovers, selects, filters and exports', async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as Window & { axClears?: number };
+    w.axClears = 0;
+    const clear = CanvasRenderingContext2D.prototype.clearRect;
+    CanvasRenderingContext2D.prototype.clearRect = function (...args: Parameters<typeof clear>) {
+      // Only the map's canvas: the admin's animated grid backdrop clears its own.
+      if (this.canvas.classList.contains('graph-canvas')) w.axClears = (w.axClears ?? 0) + 1;
+      return clear.apply(this, args);
+    };
+  });
+  await page.goto('/#/code/architecture');
+  const view = visible(page);
+  // R1: Map is the first view, and Insights and Report stay available.
+  await expect(view.getByRole('radio', { name: 'Map' })).toBeChecked();
+  await expect(view.getByRole('radio', { name: 'Insights' })).toBeVisible();
+  await expect(view.getByRole('radio', { name: 'Report' })).toBeVisible();
+  // R2: the original toolbar, legend and canvas tools.
+  await expect(view.getByRole('tab', { name: 'Structure' })).toHaveAttribute('aria-selected', 'true');
+  await expect(view.getByRole('tab', { name: 'Domain' })).toBeVisible();
+  await expect(view.locator('.graph-meta').first()).toHaveText(/\d+ of \d+ nodes · \d+ edges/, { timeout: 30_000 });
+  await expect(view.locator('.graph-density-value').first()).toHaveText('100 nodes');
+  await expect(view.locator('.graph-legend-title').first()).toHaveText('Communities');
+  for (const kind of ['extracted', 'inferred', 'ambiguous']) await expect(view.locator('.graph-legend')).toContainText(kind);
+  // R3: the force layout comes to rest with nodes on the canvas.
+  const found = await settledGraphNodes(page);
+  expect(found.length).toBeGreaterThan(0);
+  await shot(page, 'architecture-map');
+
+  // R4: hover marks the node and lights up its neighbourhood.
+  const node = found[0]!;
+  await page.mouse.move(node.x, node.y);
+  await expect(graphWrap(page)).toHaveAttribute('data-hover', node.key);
+  // R5: a click opens the detail blade with callers and callees; Show selection appears.
+  await page.mouse.down();
+  await page.mouse.up();
+  const blade = page.getByRole('complementary', { name: node.key });
+  await expect(blade).toBeVisible();
+  await expect(blade).toContainText('Callers');
+  await expect(blade).toContainText('Callees');
+  await expect(view.getByRole('button', { name: /Show selection/ })).toBeVisible();
+  await shot(page, 'architecture-map-selected');
+  // R6: the selection ring pulses a few times and then the canvas stops redrawing.
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(6000);
+  const before = await page.evaluate(() => (window as Window & { axClears?: number }).axClears ?? 0);
+  await page.waitForTimeout(1000);
+  const after = await page.evaluate(() => (window as Window & { axClears?: number }).axClears ?? 0);
+  expect(after - before).toBeLessThan(5);
+  await blade.getByRole('button', { name: 'Close' }).click();
+
+  // R7: the Obsidian-style settings panel with its defaults; an outside click closes it.
+  await view.getByRole('button', { name: 'Graph settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Graph settings' });
+  await expect(settings).toBeVisible();
+  for (const title of ['Filters', 'Groups', 'Display', 'Forces']) await expect(settings.getByRole('button', { name: title, exact: false }).first()).toBeVisible();
+  await expect(settings.getByLabel('Repel force')).toHaveValue('10');
+  await expect(settings.getByLabel('Link distance')).toHaveValue('250');
+  const box = (await view.locator('canvas.graph-canvas').boundingBox())!;
+  await page.mouse.click(box.x + 20, box.y + box.height - 20);
+  await expect(settings).toHaveCount(0);
+
+  // R8: Insights opens the tour panel; a community in the legend filters the canvas.
+  await view.getByRole('button', { name: 'Insights' }).click();
+  await expect(view.locator('.graph-onboard')).toBeVisible();
+  // The legend lets the pointer through to the canvas (pointer-events: none, as in
+  // the original); its rows are buttons for the keyboard.
+  const legendRow = view.locator('.graph-legend-row[role="button"]').first();
+  await legendRow.focus();
+  await page.keyboard.press('Enter');
+  await expect(legendRow).toHaveAttribute('aria-pressed', 'true');
+  await expect(view.locator('.graph-meta').filter({ hasText: /match/ })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(legendRow).toHaveAttribute('aria-pressed', 'false');
+  await view.getByRole('button', { name: 'Insights' }).click();
+
+  // R9: export downloads the density slice from the environment.
+  const download = page.waitForEvent('download');
+  await view.getByRole('button', { name: 'Download' }).click();
+  expect((await download).suggestedFilename()).toBe('graph.json');
+  await expect(view.locator('.graph-export-summary')).toHaveText(/\d+ nodes · \d+ edges · density limit 100/);
+
+  // R10: the domain view reads .ax/domain-graph.json through the original validator.
+  // `ax init` seeds the architecture model, whose `symbol references symbol` edge
+  // that validator rejects as a self-loop; the Command Center said the same.
+  await view.getByRole('tab', { name: 'Domain' }).click();
+  await expect(view.locator('.graph-legend-title').first()).toHaveText('Domain kinds');
+  await expect(view.locator('.graph-overlay').first()).toContainText(/No domain overlay|domain edge symbol → symbol is a self-loop/);
+  await view.getByRole('tab', { name: 'Structure' }).click();
+  await settledGraphNodes(page);
+
+  // R11: visual regression of the settled map, against the recorded baseline.
+  await expect(view.locator('.arch-graph')).toHaveScreenshot('architecture-map.png', { maxDiffPixelRatio: 0.02, animations: 'disabled' });
+
+  // R12: Insights keeps the newer lists, without a second graph canvas.
+  await view.getByRole('radio', { name: 'Insights' }).click();
+  await expect(view.getByRole('heading', { name: 'Most connected' })).toBeVisible();
+  await expect(view.getByRole('heading', { name: 'Surprising links' })).toBeVisible();
+  await expect(view.locator('canvas')).toHaveCount(0);
+  await view.getByRole('radio', { name: 'Map' }).click();
+});
+
 test('access: an admin adds a member and a client, sees a new token once, and takes it all back', async ({ page }) => {
   // docs/specs/remote-admin-access/SPEC.md, slice A.
   await page.goto('/#/system/settings');
