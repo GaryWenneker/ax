@@ -290,16 +290,28 @@ export function renameAsk(environment: string, server: Values, draft: Values): {
 }
 
 const ORCHESTRATION = 'orchestration.enabled';
+const PROJECT_ORCHESTRATION = 'orchestration.project.enabled';
 
 /**
  * The question before a save that switches Agent orchestration off on the
  * machine: running runs are stopped. `null` when the save does not do that.
  */
 export function moduleOffAsk(environment: string, server: Values, draft: Values): { title: string; message: string; confirm: string } | null {
-  if (server[ORCHESTRATION] !== true || draft[ORCHESTRATION] !== false) return null;
-  return {
-    title: `Switch Agent orchestration off on ${environment}?`,
-    message: 'No agent run, schedule, event or workflow starts any more, on every project of that machine. Runs that are running are stopped and runs that wait are cancelled. Agents, schedules, runs and logs are kept, and switching it on again does not start old queued runs.',
-    confirm: 'Switch off',
-  };
+  const kept = 'Agents, schedules, runs and logs are kept, and switching it on again does not start old queued runs.';
+  if (server[ORCHESTRATION] === true && draft[ORCHESTRATION] === false) {
+    return {
+      title: `Switch Agent orchestration off on ${environment}?`,
+      message: `No agent run, schedule, event or workflow starts any more, on every project of that machine. Runs that are running are stopped and runs that wait are cancelled. ${kept}`,
+      confirm: 'Switch off',
+    };
+  }
+  // The project switching itself off stops this project's runs.
+  if (server[PROJECT_ORCHESTRATION] === true && draft[PROJECT_ORCHESTRATION] === false && draft[ORCHESTRATION] !== false) {
+    return {
+      title: `Switch Agent orchestration off for this project on ${environment}?`,
+      message: `No agent run, schedule, event or workflow of this project starts any more. Its running runs are stopped and its waiting runs are cancelled. ${kept}`,
+      confirm: 'Switch off for this project',
+    };
+  }
+  return null;
 }

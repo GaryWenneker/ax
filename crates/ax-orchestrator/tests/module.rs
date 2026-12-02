@@ -465,6 +465,7 @@ async fn s13_a_run_queued_before_the_module_was_last_turned_on_is_not_started() 
     tokio::time::sleep(Duration::from_millis(5)).await;
     let mut on = ModuleStatus::on();
     on.machine.enabled_at = Some(runs::now_ms());
+    on.enabled_at = on.machine.enabled_at;
     f.switch.set(on);
     assert!(exec::work_once(&f.registry, &options(&f), Some(&shell("echo ran")))
         .await
@@ -615,6 +616,135 @@ async fn add_agent(f: &Fixture, policy: serde_json::Value) {
         .await
         .unwrap();
     f.registry.set_enabled("extra", true).await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Review round 1 (EVIDENCE-02): r1, r3-r6 fail on 02b1e899 (r3 and r4 by
+// needing new APIs); r2 adds the missing test of an existing guard
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn r1_a_run_already_cancelling_when_the_module_poll_sees_off_ends_cancelled() {
+    let f = fixture().await;
+    let run = runs::create_run(&f.registry, manual()).await.unwrap();
+    // A poll of 2 s makes every poll a module poll, ahead of the state check.
+    let opts = ExecOptions { poll: Duration::from_millis(2000), ..options(&f) };
+    let registry = f.registry.clone();
+    let worker = tokio::spawn(async move {
+        exec::work_once(&registry, &opts, Some(&shell("sleep 30"))).await
+    });
+    wait_for(&f.pool, &run.id, RunState::Running).await;
+    f.switch.set(ModuleStatus::off("turned off by the test"));
+    // A host saw the switch first.
+    runs::stop_for_disable(&f.pool, "turned off").await.unwrap();
+    let done = worker.await.unwrap().expect("no error").unwrap();
+    assert_eq!(done.state, RunState::Cancelled);
+}
+
+#[tokio::test]
+async fn r2_a_run_that_fails_while_the_module_is_off_is_not_retried() {
+    let f = fixture().await;
+    add_agent(&f, json!({ "maxRetries": 3 })).await;
+    let run = runs::create_run(&f.registry, NewRun { agent_id: "extra".into(), ..manual() })
+        .await
+        .unwrap();
+    let (registry, opts) = (f.registry.clone(), options(&f));
+    let worker = tokio::spawn(async move {
+        exec::work_once(&registry, &opts, Some(&shell("sleep 0.6; exit 1"))).await
+    });
+    wait_for(&f.pool, &run.id, RunState::Running).await;
+    f.switch.set(ModuleStatus::off("turned off by the test"));
+    let done = worker.await.unwrap().unwrap().unwrap();
+    assert_eq!(done.state, RunState::Failed, "it ended on its own before the module poll");
+    assert_eq!(runs::get_run(&f.pool, &run.id).await.unwrap().state, RunState::Failed);
+}
+
+#[tokio::test]
+async fn r3_a_run_a_person_retries_after_switching_on_is_started() {
+    let f = fixture().await;
+    runs::create_run(&f.registry, manual()).await.unwrap();
+    let failed = exec::work_once(&f.registry, &options(&f), Some(&shell("exit 1")))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.state, RunState::Failed);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let mut on = ModuleStatus::on();
+    on.enabled_at = Some(runs::now_ms());
+    f.switch.set(on);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    runs::retry_run(&f.registry, &failed.id, "gary").await.unwrap();
+    let done = exec::work_once(&f.registry, &options(&f), Some(&shell("echo ran")))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.id, failed.id);
+    assert_eq!(done.state, RunState::Completed);
+}
+
+#[tokio::test]
+async fn r4_two_claims_at_once_never_pass_the_project_maximum() {
+    let f = fixture().await;
+    for _ in 0..4 {
+        runs::create_run(&f.registry, manual()).await.unwrap();
+    }
+    let claims = (0..4).map(|n| {
+        let pool = f.pool.clone();
+        tokio::spawn(async move {
+            runs::claim_next_within(&pool, &format!("w{n}"), 60_000, Some(1)).await.unwrap()
+        })
+    });
+    let mut won = 0;
+    for claim in claims {
+        if claim.await.unwrap().is_some() {
+            won += 1;
+        }
+    }
+    assert_eq!(won, 1);
+    assert_eq!(runs::active_count(&f.pool).await.unwrap(), 1);
+    // A specific claim at the limit says so and leaves the run queued.
+    let queued: String = sqlx::query_scalar("SELECT id FROM orch_runs WHERE state = 'queued' LIMIT 1")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    let refused = runs::claim_within(&f.pool, &queued, "w", 60_000, Some(1)).await;
+    assert!(matches!(refused, Err(Error::AtCapacity(_))), "{refused:?}");
+}
+
+#[tokio::test]
+async fn r5_cleared_project_limits_fall_back_to_the_machine_default() {
+    let f = fixture().await;
+    let mut limit = ModuleStatus::on();
+    limit.machine.monthly_limit_usd = Some(10.0);
+    f.switch.set(limit);
+    runs::set_period_limits(&f.pool, PeriodLimits::default(), "gary").await.unwrap();
+    let run = runs::create_run(&f.registry, manual()).await.unwrap();
+    assert_eq!(run.state, RunState::WaitingForApproval, "the machine limit binds");
+}
+
+#[tokio::test]
+async fn r6_a_workflow_waits_instead_of_failing_when_the_module_goes_off() {
+    let f = fixture().await;
+    let flow: Workflow = serde_json::from_value(json!({ "id": "two", "name": "Two", "nodes": [
+        { "id": "a", "kind": "agent", "agent": "worker" },
+        { "id": "b", "kind": "agent", "agent": "worker", "needs": ["a"] }
+    ]}))
+    .unwrap();
+    workflow::save(&f.registry, flow, "gary").await.unwrap();
+    let started = workflow::start(&f.registry, "two", "", "gary").await.unwrap();
+    exec::work_once(&f.registry, &options(&f), Some(&shell("echo ran")))
+        .await
+        .unwrap()
+        .unwrap();
+    f.switch.set(ModuleStatus::off("turned off by the test"));
+    let now = workflow::advance(&f.registry, &started.id).await.unwrap();
+    assert_eq!(now.state, "running", "{now:?}");
+    let b = now.nodes.iter().find(|n| n.node == "b").unwrap();
+    assert_eq!(b.state, "pending");
+    // Back on, it moves on.
+    f.switch.set(ModuleStatus::on());
+    let next = workflow::advance(&f.registry, &started.id).await.unwrap();
+    assert_eq!(next.nodes.iter().find(|n| n.node == "b").unwrap().state, "running");
 }
 
 async fn wait_for(pool: &SqlitePool, id: &str, state: RunState) {

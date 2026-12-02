@@ -648,19 +648,18 @@ async fn run_to_end(session: &Session, run: runs::Run) -> Result<runs::Run, Stri
     let runtime = exec::runtime_for(run.vendor.as_deref().unwrap_or("")).map_err(|error| {
         format!("{error}. Name a vendor in the agent, pass --vendor, or set a default runtime under Settings > Optional modules.")
     })?;
-    let active = runs::active_count(pool).await.map_err(err)?;
-    if active >= i64::from(module.max_concurrency) {
-        println!(
-            "{active} runs are active and the maximum is {}: this run stays queued for the scheduler.",
-            module.max_concurrency
-        );
-        return Ok(run);
-    }
     let options = local_options(&session.root, &module);
     let lease = options.lease.as_millis() as i64;
-    let claimed = runs::claim(pool, &run.id, &options.worker, lease)
-        .await
-        .map_err(err)?;
+    let max = Some(i64::from(module.max_concurrency));
+    // The limit is counted inside the claim, so another process cannot take the same slot.
+    let claimed = match runs::claim_within(pool, &run.id, &options.worker, lease, max).await {
+        Ok(claimed) => claimed,
+        Err(ax_orchestrator::Error::AtCapacity(why)) => {
+            println!("{why}: this run stays queued for the orchestration service.");
+            return Ok(run);
+        }
+        Err(error) => return Err(err(error)),
+    };
     exec::execute(&session.registry, claimed, runtime.as_ref(), &options)
         .await
         .map_err(err)
@@ -1297,7 +1296,7 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             Ok(())
         }
         RunCommand::Retry { id } => {
-            let run = runs::retry(pool, &id, &format!("retried by {who}"), 0)
+            let run = runs::retry_run(&session.registry, &id, &who)
                 .await
                 .map_err(err)?;
             println!(
@@ -1309,7 +1308,7 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             Ok(())
         }
         RunCommand::Approve { id } => {
-            let run = runs::approve(pool, &id, &who).await.map_err(err)?;
+            let run = runs::approve_run(&session.registry, &id, &who).await.map_err(err)?;
             println!("run {} is {}", run.id, run.state.as_str());
             Ok(())
         }

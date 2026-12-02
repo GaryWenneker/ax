@@ -245,6 +245,15 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
         .filter(|key| before.get(*key) != after.get(*key))
         .collect();
     let ax_text = serde_json::to_string_pretty(&ax_json).map_err(|e| e.to_string())? + "\n";
+    // ax.json is written last, under its lock and only when unchanged. Check it
+    // before any other file is written, so a concurrent edit refuses the whole
+    // set instead of leaving the machine config saved and ax.json not.
+    if changed.iter().any(|key| in_ax_json(key)) {
+        let now = serde_json::to_string(&read_ax_json(root)?).map_err(|e| e.to_string())?;
+        if now != read_ax_json_text {
+            return Err("ax.json changed while the settings were saved; load them again and retry".into());
+        }
+    }
     // Renaming the rules folder moves it on disk. That can still fail (a
     // folder with the new name exists), so it goes first: when it fails,
     // nothing else is saved.
@@ -272,7 +281,22 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
         } else {
             read_ax_json_text
         };
-        save_ax_json(root, &baseline, ax_text)?;
+        if let Err(problem) = save_ax_json(root, &baseline, ax_text) {
+            // Another process wrote ax.json after the check: put the machine
+            // keys back exactly as they were stored. (A rules-folder rename and
+            // ship.toml, written above, are not rolled back.)
+            if !machine_changed.is_empty() {
+                if let Some(path) = machine.path.as_deref() {
+                    let prior = machine_root(global_before.as_deref())
+                        .ok()
+                        .and_then(|root| root.get("orchestration").cloned());
+                    if let Err(undo) = restore_machine(path, &machine_changed, prior.as_ref()) {
+                        return Err(format!("{problem}; the machine settings could not be restored: {undo}"));
+                    }
+                }
+            }
+            return Err(problem);
+        }
     }
     let text = if changed.is_empty() {
         "No changes".to_string()
@@ -331,6 +355,48 @@ fn save_machine(path: &Path, changed: &[(&str, &str)], after: &Map<String, Value
     if let Some(problem) = refusal {
         return Err(problem);
     }
+    result.map(|_| ()).map_err(|e| format!("~/.ax/config.json: {e}"))
+}
+
+/// Puts the changed machine fields, and `enabledAt`, back to their raw
+/// stored values in `prior` (the `orchestration` object before the set); a
+/// field that was absent is removed again.
+fn restore_machine(path: &Path, changed: &[(&str, &str)], prior: Option<&Value>) -> Result<(), String> {
+    let result = ax_utils::update_locked(path, |current| {
+        let text = current.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let mut root = machine_root(text.as_deref()).map_err(std::io::Error::other)?;
+        let Some(section) = root
+            .as_object_mut()
+            .map(|root| root.entry("orchestration").or_insert_with(|| json!({})))
+            .and_then(Value::as_object_mut)
+        else {
+            return Err(std::io::Error::other("orchestration is not a JSON object"));
+        };
+        // `enabledAt` is only stamped by a set that switches the module on.
+        let stamped = changed.iter().any(|(key, _)| *key == ORCH_ENABLED);
+        let fields = changed
+            .iter()
+            .map(|(_, field)| *field)
+            .chain(stamped.then_some("enabledAt"));
+        for field in fields {
+            match prior.and_then(|p| p.get(field)) {
+                Some(value) => {
+                    section.insert(field.to_string(), value.clone());
+                }
+                None => {
+                    section.remove(field);
+                }
+            }
+        }
+        // The set made the section: without a prior one it goes again.
+        if prior.is_none() && section.is_empty() {
+            if let Some(root) = root.as_object_mut() {
+                root.remove("orchestration");
+            }
+        }
+        let body = serde_json::to_string_pretty(&root).map_err(std::io::Error::other)? + "\n";
+        Ok(Some(body.into_bytes()))
+    });
     result.map(|_| ()).map_err(|e| format!("~/.ax/config.json: {e}"))
 }
 
@@ -586,7 +652,12 @@ fn apply(
         }
         ORCH_PROJECT => {
             let on = boolean(key, value)?;
-            object_at(ax_json, "orchestration")?.insert("enabled".into(), json!(on));
+            let section = object_at(ax_json, "orchestration")?;
+            // Back on after an off period: runs queued before it do not start.
+            if on && section.get("enabled") == Some(&json!(false)) {
+                section.insert("enabledAt".into(), json!(ax_orchestrator::runs::now_ms()));
+            }
+            section.insert("enabled".into(), json!(on));
         }
         ORCH_PROJECT_MAX => {
             let limit = if value.is_null() {
@@ -773,6 +844,7 @@ const SCHEMA: &[Def] = &[
     Def { key: POLICY_SYNC, group: "policy", label: "Policy sync", description: "Keep rules and skills in step between this project and its policy roots. Hooks pick a change up at the next sync.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: POLICY_REVIEW, group: "policy", label: "Review required", description: "A new or changed rule or skill waits for approval before agents receive it.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: POLICY_STORAGE, group: "policy", label: "Default storage", description: "Where a new rule or skill is kept. Existing ones stay where they are.", kind: "enum", default: || json!("files"), options: STORAGES },
+    Def { key: POLICY_DIR, group: "policy", label: "Rules folder", description: "Name of the folder with rules and skills in the project. Saving another name moves that folder on the server machine.", kind: "string", default: || json!(".agents"), options: NO_OPTIONS },
     Def { key: ORCH_ENABLED, group: "modules", label: "Agent orchestration", description: "The master switch of the optional Agent orchestration module on this machine. Off (the default): no agent run, schedule, event, workflow, retry or replay starts, running runs are stopped, and its pages are hidden. Stored data stays. A project can switch it off for itself, never on.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: ORCH_AUTO_START, group: "modules", label: "Start the service automatically", description: "Start the orchestration service whenever the ax server starts on this machine. Until the service supervisor is installed, start it with `ax schedule serve`.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: ORCH_MAX, group: "modules", label: "Maximum concurrent runs", description: "Most agent runs that may be active at once in a project on this machine. A project can lower it.", kind: "integer", default: || json!(1), options: NO_OPTIONS },
@@ -783,7 +855,6 @@ const SCHEMA: &[Def] = &[
     Def { key: ORCH_MONTHLY, group: "modules", label: "Default 30-day cost limit", description: "The cost limit over 30 days for a project that has set no period limits of its own.", kind: "number", default: || Value::Null, options: NO_OPTIONS },
     Def { key: ORCH_PROJECT, group: "modules", label: "Allow in this project", description: "Switch Agent orchestration off for this project only. It cannot switch it on where the machine has it off.", kind: "boolean", default: || json!(true), options: NO_OPTIONS },
     Def { key: ORCH_PROJECT_MAX, group: "modules", label: "Project concurrency limit", description: "Lower the machine's maximum of concurrent runs for this project. It never raises it.", kind: "integer", default: || Value::Null, options: NO_OPTIONS },
-    Def { key: POLICY_DIR, group: "policy", label: "Rules folder", description: "Name of the folder with rules and skills in the project. Saving another name moves that folder on the server machine.", kind: "string", default: || json!(".agents"), options: NO_OPTIONS },
 ];
 
 fn schema_json() -> Value {
@@ -1884,5 +1955,57 @@ mod tests {
         save_ax_json(root.path(), r#"{"someone":"else"}"#, "{\"mine\":1}\n".into()).unwrap();
         assert_eq!(std::fs::read_to_string(root.path().join("ax.json")).unwrap(), "{\"mine\":1}\n");
         assert!(root.path().join(".ax").join("ax.json.lock").exists(), "the shared lock was used");
+    }
+
+    #[test]
+    fn m9_a_restore_puts_back_the_raw_machine_values_and_keeps_enabled_at() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ax")).unwrap();
+        let path = home.path().join(".ax").join("config.json");
+        let prior = json!({"enabled": true, "enabledAt": 111, "keep": 1});
+        std::fs::write(&path, json!({"agents": {}, "orchestration": prior}).to_string()).unwrap();
+        // A set switched it off and set a concurrency the file never had.
+        let mut after = Map::new();
+        after.insert(ORCH_ENABLED.into(), json!(false));
+        after.insert(ORCH_MAX.into(), json!(3));
+        let changed = [(ORCH_ENABLED, "enabled"), (ORCH_MAX, "maxConcurrency")];
+        save_machine(&path, &changed, &after).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["orchestration"]["enabledAt"], json!(111), "switching off stamps nothing");
+        restore_machine(&path, &changed, Some(&prior)).unwrap();
+        let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back["orchestration"], prior, "exactly as stored");
+
+        // A set that did not touch the switch leaves enabledAt alone, even a newer one.
+        let only_max = [(ORCH_MAX, "maxConcurrency")];
+        save_machine(&path, &only_max, &after).unwrap();
+        let mut newer: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        newer["orchestration"]["enabledAt"] = json!(222);
+        std::fs::write(&path, newer.to_string()).unwrap();
+        restore_machine(&path, &only_max, Some(&prior)).unwrap();
+        let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back["orchestration"]["enabledAt"], json!(222));
+        assert!(back["orchestration"].get("maxConcurrency").is_none());
+        assert_eq!(back["agents"], json!({}));
+
+        // Switched on by the set: the stamp it wrote goes again.
+        let off = json!({"enabled": false});
+        std::fs::write(&path, json!({"orchestration": off}).to_string()).unwrap();
+        let mut on = Map::new();
+        on.insert(ORCH_ENABLED.into(), json!(true));
+        let changed = [(ORCH_ENABLED, "enabled")];
+        save_machine(&path, &changed, &on).unwrap();
+        let stamped: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(stamped["orchestration"]["enabledAt"].is_i64(), "the set stamped it");
+        restore_machine(&path, &changed, Some(&off)).unwrap();
+        let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back["orchestration"], off);
+
+        // No orchestration section before: none after.
+        std::fs::write(&path, json!({"agents": {"x": 1}}).to_string()).unwrap();
+        save_machine(&path, &changed, &on).unwrap();
+        restore_machine(&path, &changed, None).unwrap();
+        let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back, json!({"agents": {"x": 1}}));
     }
 }

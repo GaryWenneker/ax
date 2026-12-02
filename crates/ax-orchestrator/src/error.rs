@@ -40,6 +40,9 @@ pub enum Error {
     Blocked(Vec<String>),
     #[error("{0} is not supported: {1}")]
     Unsupported(String, String),
+    /// Every worker slot is taken: the run stays queued.
+    #[error("at capacity: {0}")]
+    AtCapacity(String),
 }
 
 impl From<sqlx::Error> for Error {

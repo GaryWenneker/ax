@@ -377,7 +377,7 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             )
         }
         "runApprove" => {
-            let run = runs::approve(&pool, text(args, "id")?, actor)
+            let run = runs::approve_run(&registry, text(args, "id")?, actor)
                 .await
                 .map_err(err)?;
             (
@@ -386,7 +386,7 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             )
         }
         "runRetry" => {
-            let run = runs::retry(&pool, text(args, "id")?, &format!("retried by {actor}"), 0)
+            let run = runs::retry_run(&registry, text(args, "id")?, actor)
                 .await
                 .map_err(err)?;
             (

@@ -42,3 +42,4 @@ Phases 06, 07 and 08 can run in parallel after phase 04. Phase 05 must land befo
 | Date | State |
 |---|---|
 | 2026-12-02 | Phase 01 done in a cloud session, in DEGRADED mode (no ax MCP). Audit, spec and 12 plans were written and stored as drafts in that session's ax. Not done: the test-suite baseline, because the owner's yes is needed for builds. Not done either: the owner's approval of SPEC.md and PLAN-02. Phase 02 not started. |
+| 2026-12-02 | Phase 02 done: optional module, settings, gates and admin navigation, after 5 review rounds (the last one had no defects). Evidence: [EVIDENCE-02](EVIDENCE-02.md). The owner's phase numbering from here on: 03 service lifecycle and scheduler, 04 unified agent registry, 05 execution, context and security, 06 vendor runtime integration. The plans are renumbered with phase 03 ([SPEC-03](SPEC-03.md)). |

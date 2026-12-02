@@ -521,6 +521,8 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
                                         .execute(pool)
                                         .await?;
                                     }
+                                    // Switched off meanwhile: the node waits, the workflow does not fail.
+                                    Err(Error::Disabled(_)) => return status(pool, id).await,
                                     Err(error) => {
                                         set_node(pool, id, &node.id, "failed", &error.to_string())
                                             .await?;

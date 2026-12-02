@@ -534,8 +534,13 @@ pub async fn execute(
                         kill_group(pid);
                         let _ = child.kill().await;
                         let message = format!("stopped: {error}");
-                        // Running -> cancelling -> cancelled, like a person's cancel.
-                        runs::transition(pool, &run.id, RunState::Cancelling, &message, Some(run.fencing)).await?;
+                        // Running -> cancelling -> cancelled, like a person's cancel. A host
+                        // that saw the switch first may have moved it to cancelling already.
+                        if let Err(error) = runs::transition(pool, &run.id, RunState::Cancelling, &message, Some(run.fencing)).await {
+                            if runs::get_run(pool, &run.id).await?.state != RunState::Cancelling {
+                                return Err(error);
+                            }
+                        }
                         break (RunState::Cancelled, message, None);
                     }
                 }
@@ -674,13 +679,12 @@ pub async fn work_once(
         return Ok(None);
     }
     let module = registry.require(crate::settings::Access::Execute)?;
-    runs::cancel_stale_queued(pool, module.machine.enabled_at).await?;
-    // The machine's maximum, lowered by the project, counts every active run.
-    if runs::active_count(pool).await? >= i64::from(module.max_concurrency) {
-        return Ok(None);
-    }
+    runs::cancel_stale_queued(pool, module.enabled_at).await?;
+    // The machine's maximum, lowered by the project, counts every active run,
+    // inside the claim itself.
     let lease_ms = options.lease.as_millis() as i64;
-    let Some(run) = runs::claim_next(pool, &options.worker, lease_ms).await? else {
+    let max = Some(i64::from(module.max_concurrency));
+    let Some(run) = runs::claim_next_within(pool, &options.worker, lease_ms, max).await? else {
         return Ok(None);
     };
     if let Some(runtime) = runtime {

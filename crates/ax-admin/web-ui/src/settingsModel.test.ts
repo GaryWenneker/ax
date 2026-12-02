@@ -306,6 +306,9 @@ test('switching the module off asks first; other saves do not', () => {
   assert.equal(moduleOffAsk('prod', { 'orchestration.enabled': false }, { 'orchestration.enabled': true }), null);
   assert.equal(moduleOffAsk('prod', { 'orchestration.enabled': true }, { 'orchestration.enabled': true }), null);
   assert.equal(moduleOffAsk('prod', {}, {}), null);
+  const project = moduleOffAsk('prod', { 'orchestration.enabled': true, 'orchestration.project.enabled': true }, { 'orchestration.enabled': true, 'orchestration.project.enabled': false });
+  assert.match(project?.title ?? '', /for this project on prod/);
+  assert.equal(moduleOffAsk('prod', { 'orchestration.project.enabled': false }, { 'orchestration.project.enabled': true }), null);
 });
 
 test('a save that changed a module setting tells the navigation', () => {

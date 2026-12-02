@@ -70,6 +70,8 @@ pub struct ProjectRestrictions {
     pub enabled: Option<bool>,
     /// Lowers the machine's maximum; never raises it.
     pub max_concurrency: Option<u32>,
+    /// When the project last switched the module back on (ms).
+    pub enabled_at: Option<i64>,
 }
 
 /// The module state one operation sees.
@@ -83,6 +85,9 @@ pub struct ModuleStatus {
     pub project: ProjectRestrictions,
     /// The concurrency that applies: the machine's, lowered by the project.
     pub max_concurrency: u32,
+    /// The later of the machine's and the project's last switch-on: a run
+    /// that entered the queue before it does not start.
+    pub enabled_at: Option<i64>,
     /// Values that were ignored, each with the reason.
     pub notes: Vec<String>,
 }
@@ -140,12 +145,14 @@ impl ModuleStatus {
             .max_concurrency
             .map_or(machine.max_concurrency, |p| p.min(machine.max_concurrency))
             .max(1);
+        let enabled_at = machine.enabled_at.max(project.enabled_at);
         Self {
             enabled: reason.is_none(),
             reason,
             machine,
             project,
             max_concurrency,
+            enabled_at,
             notes,
         }
     }
@@ -226,7 +233,7 @@ pub fn status_from(machine_json: Option<&str>, project_json: Option<&str>) -> Mo
         // A project file that does not parse cannot be read as "allowed".
         Err(true) => ProjectRestrictions {
             enabled: Some(false),
-            max_concurrency: None,
+            ..ProjectRestrictions::default()
         },
         Err(false) => ProjectRestrictions::default(),
     };
@@ -335,7 +342,10 @@ fn project_restrictions(
     map: &serde_json::Map<String, Value>,
     notes: &mut Vec<String>,
 ) -> ProjectRestrictions {
-    let mut out = ProjectRestrictions::default();
+    let mut out = ProjectRestrictions {
+        enabled_at: map.get("enabledAt").and_then(Value::as_i64),
+        ..ProjectRestrictions::default()
+    };
     match map.get("enabled") {
         None | Some(Value::Null) => {}
         Some(Value::Bool(on)) => out.enabled = Some(*on),

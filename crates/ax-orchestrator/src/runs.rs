@@ -474,11 +474,14 @@ async fn budget_verdict(
         sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = 'period_limits'")
             .fetch_optional(&mut **tx)
             .await?;
-    // The project's own limits win; the machine's default applies only without them.
-    let Some(limits) = (match value {
-        Some(text) => serde_json::from_str::<PeriodLimits>(&text).ok(),
-        None => machine_default,
-    }) else {
+    // The project's own limits win; the machine's default applies when the
+    // project has none (never set, cleared to `{}`, or a value that does not
+    // parse). Without a machine default an unreadable value still binds
+    // nothing: OD-32 (fail-open), handled with the budget phase.
+    let own = value
+        .and_then(|text| serde_json::from_str::<PeriodLimits>(&text).ok())
+        .filter(|limits| *limits != PeriodLimits::default());
+    let Some(limits) = own.or(machine_default) else {
         return Ok(BudgetVerdict::Fits);
     };
     let now = now_ms();
@@ -805,8 +808,12 @@ pub async fn cancel_stale_queued(pool: &SqlitePool, enabled_at: Option<i64>) -> 
     let Some(enabled_at) = enabled_at else {
         return Ok(Vec::new());
     };
+    // The time a run last entered the queue, not when it was made: a run a
+    // person retries or approves after the switch is a new request.
     let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM orch_runs WHERE state = 'queued' AND created_at < ?1",
+        "SELECT r.id FROM orch_runs r WHERE r.state = 'queued'
+           AND COALESCE((SELECT MAX(e.at) FROM orch_run_events e
+                         WHERE e.run_id = r.id AND e.to_state = 'queued'), r.created_at) < ?1",
     )
     .bind(enabled_at)
     .fetch_all(pool)
@@ -828,6 +835,19 @@ pub async fn active_count(pool: &SqlitePool) -> Result<i64> {
     )
     .fetch_one(pool)
     .await?)
+}
+
+/// A person approves a waiting run, through the module gate. Interfaces call
+/// this; [`approve`] is the store operation without the gate.
+pub async fn approve_run(registry: &Registry, id: &str, actor: &str) -> Result<Run> {
+    registry.require(crate::settings::Access::Execute)?;
+    approve(project(registry)?, id, actor).await
+}
+
+/// A person queues a failed run again, through the module gate.
+pub async fn retry_run(registry: &Registry, id: &str, actor: &str) -> Result<Run> {
+    registry.require(crate::settings::Access::Execute)?;
+    retry(project(registry)?, id, &format!("retried by {actor}"), 0).await
 }
 
 /// A person approves a waiting run.
@@ -866,6 +886,18 @@ pub async fn retry(pool: &SqlitePool, id: &str, reason: &str, delay_ms: i64) -> 
 /// Claim the next queued run for a worker, atomically. The claim carries a
 /// lease and a fencing token that is higher than every earlier one.
 pub async fn claim_next(pool: &SqlitePool, worker: &str, lease_ms: i64) -> Result<Option<Run>> {
+    claim_next_within(pool, worker, lease_ms, None).await
+}
+
+/// [`claim_next`] that also respects a project-wide maximum of active runs.
+/// The count is part of the claiming statement, so two processes cannot
+/// both take the last slot.
+pub async fn claim_next_within(
+    pool: &SqlitePool,
+    worker: &str,
+    lease_ms: i64,
+    max_active: Option<i64>,
+) -> Result<Option<Run>> {
     if kill_switch(pool).await? {
         return Ok(None);
     }
@@ -882,12 +914,15 @@ pub async fn claim_next(pool: &SqlitePool, worker: &str, lease_ms: i64) -> Resul
                     WHERE a.schedule_id = q.schedule_id
                       AND a.state IN ('preparing', 'running', 'paused', 'cancelling')
                    ) < q.concurrency_limit)
+               AND (?4 IS NULL OR (SELECT COUNT(*) FROM orch_runs b
+                    WHERE b.state IN ('preparing', 'running', 'paused', 'cancelling')) < ?4)
              ORDER BY q.priority DESC, q.created_at, q.id LIMIT 1)
          RETURNING id",
     )
     .bind(worker)
     .bind(now + lease_ms)
     .bind(now)
+    .bind(max_active)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(id) = id else { return Ok(None) };
@@ -905,6 +940,18 @@ pub async fn claim_next(pool: &SqlitePool, worker: &str, lease_ms: i64) -> Resul
 
 /// Claim one specific queued run, for a caller that starts it and waits.
 pub async fn claim(pool: &SqlitePool, id: &str, worker: &str, lease_ms: i64) -> Result<Run> {
+    claim_within(pool, id, worker, lease_ms, None).await
+}
+
+/// [`claim`] within a project-wide maximum of active runs, counted in the
+/// claiming statement. At the limit: `Error::AtCapacity`.
+pub async fn claim_within(
+    pool: &SqlitePool,
+    id: &str,
+    worker: &str,
+    lease_ms: i64,
+    max_active: Option<i64>,
+) -> Result<Run> {
     if kill_switch(pool).await? {
         return Err(Error::Disabled("the kill switch is on".into()));
     }
@@ -912,17 +959,26 @@ pub async fn claim(pool: &SqlitePool, id: &str, worker: &str, lease_ms: i64) -> 
     let claimed = sqlx::query(
         "UPDATE orch_runs
          SET state = 'preparing', lease_owner = ?1, lease_expires_at = ?2, fencing = fencing + 1
-         WHERE id = ?3 AND state = 'queued'",
+         WHERE id = ?3 AND state = 'queued'
+           AND (?4 IS NULL OR (SELECT COUNT(*) FROM orch_runs b
+                WHERE b.state IN ('preparing', 'running', 'paused', 'cancelling')) < ?4)",
     )
     .bind(worker)
     .bind(now_ms() + lease_ms)
     .bind(id)
+    .bind(max_active)
     .execute(&mut *tx)
     .await?
     .rows_affected();
     if claimed == 0 {
         drop(tx);
         let run = get_run(pool, id).await?;
+        if let (Queued, Some(max)) = (run.state, max_active) {
+            return Err(Error::AtCapacity(format!(
+                "{} runs are active, the maximum is {max}",
+                active_count(pool).await?
+            )));
+        }
         return Err(Error::InvalidTransition {
             from: run.state.as_str().into(),
             to: Preparing.as_str().into(),
