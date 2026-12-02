@@ -7,9 +7,10 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import { setLeaveGuard } from '../leaveGuard';
 import { MODES, modeAllows, type Mode } from '../pages';
 import {
-  changedKeys, errorDetail, errorKey, isVisible, matches, parseSettings, payload, problems, renameAsk, sectionsOf, unsavedLabel,
-  type SettingDef, type SettingValue, type SettingsData, type Values,
+  changedKeys, errorDetail, errorKey, isVisible, matches, moduleOffAsk, parseSettings, payload, problems, renameAsk, sectionsOf, touchesModules, unsavedLabel,
+  type ModuleFacts, type SettingDef, type SettingValue, type SettingsData, type Values,
 } from '../settingsModel';
+import { announceModulesChanged } from '../modulesModel';
 import AccentPicker from '../components/AccentPicker';
 import ThemePicker from '../components/ThemePicker';
 import { CLIENTS, entryFor, projectAddress, type ClientId } from '../connectModel';
@@ -91,29 +92,33 @@ function Control({ def, value, onChange, id, describedBy, invalid }: {
           {def.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
       );
-    case 'integer': {
+    case 'integer':
+    case 'number': {
       const limited = value !== null;
       const start = def.min ?? 0;
+      // A switched-off number starts at the server's suggestion; an older server sends none.
+      const initial = def.initial ?? (typeof def.default === 'number' ? def.default : Math.max(start, 8000));
+      const unit = def.unit ?? (def.key === 'context.budgetTokens' ? 'tokens' : undefined);
+      const step = def.type === 'number' ? 0.01 : def.min && def.min >= 1000 ? 1000 : 1;
       return (
         <div className="stg-number">
           {def.nullable && (
-            <Switch id={`${id}-on`} checked={limited} onChange={(on) => onChange(on ? (typeof def.default === 'number' ? def.default : Math.max(start, 8000)) : null)} describedBy={describedBy} />
+            <Switch id={`${id}-on`} checked={limited} onChange={(on) => onChange(on ? initial : null)} describedBy={describedBy} />
           )}
           {limited && (
             <input
               {...common}
               className="stg-input stg-input--num"
               type="number"
-              inputMode="numeric"
+              inputMode={def.type === 'number' ? 'decimal' : 'numeric'}
               min={def.min}
               max={def.max}
-              step={def.min && def.min >= 1000 ? 1000 : 1}
+              step={step}
               value={typeof value === 'number' && Number.isFinite(value) ? value : ''}
               onChange={(e) => onChange(e.target.value === '' ? Number.NaN : Number(e.target.value))}
             />
           )}
-          {/* Only the context budget, the one number that can be switched off, counts tokens. */}
-          {limited && def.nullable && <span className="stg-unit">tokens</span>}
+          {limited && unit && <span className="stg-unit">{unit}</span>}
         </div>
       );
     }
@@ -146,6 +151,7 @@ function Row({ def, value, saved, problem, onChange }: {
         <p className="stg-row-about" id={`${id}-about`}>{def.description}</p>
         <div className="stg-row-meta">
           <code className="stg-key">{def.key}</code>
+          {def.scope === 'machine' && <Badge icon="server" label="whole machine" tone="info" />}
           {def.readOnly && <Badge icon="lock" label="read-only" />}
           {!def.readOnly && changed && <Badge icon="edit" label="modified" tone="warn" />}
           {!def.readOnly && !changed && isDefault && <Badge icon="circle-outline" label="default" />}
@@ -309,7 +315,24 @@ function ConnectPanel({ url }: { url: string }) {
   );
 }
 
-const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, remote: null, warnings: [] };
+const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, remote: null, warnings: [], modules: { orchestration: null } };
+
+/** The state the server enforces for Agent orchestration, above its rows. */
+function ModuleState({ facts }: { facts: ModuleFacts | null }) {
+  if (!facts) return null;
+  return (
+    <div className={`stg-banner ${facts.enabled ? 'stg-banner--ok' : 'stg-banner--info'}`} role="status" data-testid="module-orchestration">
+      <Icon name={facts.enabled ? 'pass' : 'circle-slash'} />
+      <span>
+        <strong>Agent orchestration is {facts.enabled ? 'on' : 'off'}</strong>
+        {facts.enabled
+          ? ` for this project: its pages are in the navigation, at most ${facts.maxConcurrency} run${facts.maxConcurrency === 1 ? '' : 's'} at once.`
+          : `: ${facts.reason || 'it is switched off'}. Its pages are hidden and nothing starts. Stored data is kept.`}
+        {facts.notes.map((note) => <span key={note} className="stg-banner-note">Ignored: {note}</span>)}
+      </span>
+    </div>
+  );
+}
 
 export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   // A credential may have the project settings, the access tools, or both.
@@ -332,6 +355,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const [stopping, setStopping] = useState<'ask' | 'busy' | 'done' | null>(null);
   const [stopProblem, setStopProblem] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
+  const [switchingOff, setSwitchingOff] = useState(false);
   const connection = useActiveConnection();
   const { id: connectionId, changed: connectionChanged } = connection;
   const [load, setLoad] = useState<Load>({ state: 'loading' });
@@ -487,7 +511,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
     });
   }, [schema, sections]);
 
-  const save = useCallback(async (moveConfirmed = false) => {
+  const save = useCallback(async (moveConfirmed = false, offConfirmed = false) => {
     if (!data || saving || !dirty) return;
     setShowProblems(true);
     const first = Object.keys(localProblems)[0];
@@ -498,6 +522,11 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
     // Renaming the rules folder moves it on the server: ask first.
     if (!moveConfirmed && renameAsk(connection.name, server, draft)) {
       setRenaming(true);
+      return;
+    }
+    // Switching the module off stops running agents: ask first.
+    if (!offConfirmed && moduleOffAsk(connection.name, server, draft)) {
+      setSwitchingOff(true);
       return;
     }
     setSaving(true);
@@ -524,6 +553,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
       setServerProblems({});
       setShowProblems(false);
       toast('ok', `Saved ${changed.length} setting${changed.length === 1 ? '' : 's'} on ${connection.name}.`);
+      // The navigation shows a module's pages only while it is on: let it look again.
+      if (touchesModules(changed)) announceModulesChanged();
     } catch (e) {
       setFailure(`Nothing was saved. ${e instanceof Error ? e.message : 'The call failed.'}`);
     } finally {
@@ -682,6 +713,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <section aria-label={current.section.label}>
               <h2 className="stg-panel-title"><Icon name={current.section.icon} /> {current.section.label}</h2>
               <p className="stg-panel-about">{current.section.about}</p>
+              {current.section.id === 'modules' && <ModuleState facts={data.modules.orchestration} />}
               <div className="stg-rows">{rows(current.defs)}</div>
             </section>
           )}
@@ -711,6 +743,18 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             confirmLabel={question.confirm}
             onCancel={() => setRenaming(false)}
             onConfirm={() => { setRenaming(false); void save(true); }}
+          />
+        );
+      })()}
+      {switchingOff && (() => {
+        const question = moduleOffAsk(connection.name, server, draft);
+        return question && (
+          <ConfirmDialog
+            title={question.title}
+            message={question.message}
+            confirmLabel={question.confirm}
+            onCancel={() => setSwitchingOff(false)}
+            onConfirm={() => { setSwitchingOff(false); void save(true, true); }}
           />
         );
       })()}

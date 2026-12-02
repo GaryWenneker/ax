@@ -182,6 +182,7 @@ fn matches(
 /// folds a burst of events into one run. Every ignored event is written to
 /// the audit trail with the reason.
 pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store is open".into()))?;

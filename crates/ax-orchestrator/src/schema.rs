@@ -236,3 +236,15 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
     }
     Ok(())
 }
+
+/// Whether this store holds orchestration data (the run table), without
+/// creating anything. An off module uses it to answer reads with "nothing
+/// stored" instead of creating tables.
+pub async fn has_tables(pool: &SqlitePool) -> Result<bool> {
+    let found: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'orch_runs'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
+}

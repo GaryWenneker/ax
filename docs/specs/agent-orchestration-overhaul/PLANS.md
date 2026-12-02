@@ -7,8 +7,8 @@ Spec: [SPEC.md](SPEC.md) (`agent-orchestration-overhaul`, draft). Audit: [AUDIT.
 | Phase | Plan (ax id) | Subject | Depends on | State |
 |---|---|---|---|---|
 | 01 | [PLAN-01](PLAN-01.md) (`aoo-plan-01`) | Audit and specification | none | delivered for review; AOO-01-08, -11 and -12 open |
-| 02 | [PLAN-02](PLAN-02.md) (`aoo-plan-02`) | Single definition store, real migrations | 01, Q1–Q3 | not started |
-| 03 | [PLAN-03](PLAN-03.md) (`aoo-plan-03`) | Optional module activation and gates | 02 | not started |
+| 02 | [PLAN-02](PLAN-02.md) (`aoo-plan-02`) | Optional module, settings and gates | 01 | implemented; see [EVIDENCE-02](EVIDENCE-02.md); AOO-02-15 moved to phase 10 |
+| 03 | [PLAN-03](PLAN-03.md) (`aoo-plan-03`) | Single definition store, real migrations, service supervision hand-over | 02, Q1–Q3 | not started |
 | 04 | [PLAN-04](PLAN-04.md) (`aoo-plan-04`) | Execution engine correctness | 03 | not started |
 | 05 | [PLAN-05](PLAN-05.md) (`aoo-plan-05`) | Scheduler host and workers | 04 | not started |
 | 06 | [PLAN-06](PLAN-06.md) (`aoo-plan-06`) | Security | 03, 04 | not started |

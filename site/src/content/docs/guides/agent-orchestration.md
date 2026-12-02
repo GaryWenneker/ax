@@ -7,15 +7,45 @@ ax can hold the definition of a custom agent, write that definition as a vendor'
 
 Everything on this page works from the CLI. MCP is not needed.
 
-## Off until you turn it on
+## An optional module, off until you turn it on
 
-ax starts no agent until the machine config says so:
+Agent orchestration is an optional module and is off after an install or an upgrade. It is switched on per machine. Use ax-admin (**Settings > Optional modules > Agent orchestration**) or the CLI:
 
-```json
-{ "orchestration": { "enabled": true } }
+```bash
+ax settings set orchestration.enabled=true
+ax settings get          # every setting; machine settings are marked "(whole machine)"
 ```
 
-Put that in `~/.ax/config.json`. A project can turn it off for itself with `"orchestration": { "enabled": false }` in its `ax.json`. A project cannot turn it on. Defining agents, schedules and workflows works either way; only starting a run is refused.
+Both store the switch in `~/.ax/config.json` (`{ "orchestration": { "enabled": true } }`). The machine decides. A project can only take something away: it can switch the module off for itself (`orchestration.project.enabled=false`, stored as `"orchestration": { "enabled": false }` in its `ax.json`) or lower the concurrency. A project cannot switch the module on where the machine has it off.
+
+| Setting | Scope | Default | What it does |
+|---|---|---|---|
+| `orchestration.enabled` | machine | off | The master switch |
+| `orchestration.autoStart` | machine | off | Start the orchestration service with the ax server. Until the service supervisor ships, start it with `ax schedule serve` |
+| `orchestration.maxConcurrency` | machine | 1 | Most runs active at once in a project (1 to 32) |
+| `orchestration.defaultRuntime` | machine | none | The runtime for an agent that names none (`claude`) |
+| `orchestration.defaultTimeoutSecs` | machine | 900 | The timeout of an agent without its own (30 to 86,400 seconds) |
+| `orchestration.defaultMaxTurns` | machine | none | The turn limit of an agent without its own |
+| `orchestration.defaultMaxCostUsd` | machine | none | Reserved for a run of an agent without a cost limit, so a cost limit can bind it |
+| `orchestration.monthlyLimitUsd` | machine | none | The 30-day cost limit of a project that has set no period limits |
+| `orchestration.project.enabled` | project | on | Switch the module off for this project only |
+| `orchestration.project.maxConcurrency` | project | none | Lower the machine's maximum for this project |
+
+While the module is off:
+
+- Nothing starts: no run, schedule, event, workflow, retry, approval or replay. The command says so and how to switch it on.
+- Reading and stopping still work on what is stored: list, show, logs, cancel, pause, the kill switch. A project that has never used orchestration stays without its tables.
+- ax-admin hides the Agents, Schedules, Workflows, Runs, Workers and Vendors pages and their addresses. The Policy page **Agents** (definitions for the IDE) stays.
+
+Switching it off stops what runs:
+
+- A running agent's process is stopped within a few seconds and the run is recorded as `cancelled`.
+- Runs that wait are cancelled, and `ax schedule serve` exits.
+- Agents, schedules, runs, logs and snapshots are kept.
+
+When it is switched on again, a run that was queued before is cancelled instead of started by surprise.
+
+A process that an agent run started (it has `AX_RUN_ID` set) can read these settings but cannot change them.
 
 ## Define an agent
 

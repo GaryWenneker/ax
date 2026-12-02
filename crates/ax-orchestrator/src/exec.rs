@@ -346,6 +346,10 @@ pub async fn execute(
     if !options.enabled {
         return fail(registry, &run, "blocked: orchestration.enabled is not set").await;
     }
+    let module = match registry.require(crate::settings::Access::Execute) {
+        Ok(module) => module,
+        Err(error) => return fail(registry, &run, &format!("blocked: {error}")).await,
+    };
     if runs::kill_switch(pool).await? {
         return fail(registry, &run, "blocked: the kill switch is on").await;
     }
@@ -360,6 +364,10 @@ pub async fn execute(
         Ok(agent) => agent,
         Err(error) => return fail(registry, &run, &format!("blocked: {error}")).await,
     };
+    if agent.merged.budget.max_turns.is_none() {
+        // The machine's default applies to an agent that sets no turn limit.
+        agent.merged.budget.max_turns = module.machine.default_max_turns.map(u64::from);
+    }
     let replay = run.replay_of.is_some();
     if replay {
         // A replay repeats the reasoning, not the side effects.
@@ -502,6 +510,9 @@ pub async fn execute(
     .unwrap_or(options.default_timeout);
     let deadline = tokio::time::Instant::now() + limit;
     let lease_ms = options.lease.as_millis() as i64;
+    // The module is read again every few seconds: turning it off stops the run.
+    let module_every = (Duration::from_secs(2).as_millis() / options.poll.as_millis().max(1)).max(1);
+    let mut polls: u128 = 0;
     let (state, message, exit_code) = loop {
         tokio::select! {
             status = child.wait() => {
@@ -516,6 +527,17 @@ pub async fn execute(
                     kill_group(pid);
                     let _ = child.kill().await;
                     break (RunState::TimedOut, format!("stopped after {} seconds", limit.as_secs()), None);
+                }
+                polls += 1;
+                if polls.is_multiple_of(module_every) {
+                    if let Err(error) = registry.require(crate::settings::Access::Execute) {
+                        kill_group(pid);
+                        let _ = child.kill().await;
+                        let message = format!("stopped: {error}");
+                        // Running -> cancelling -> cancelled, like a person's cancel.
+                        runs::transition(pool, &run.id, RunState::Cancelling, &message, Some(run.fencing)).await?;
+                        break (RunState::Cancelled, message, None);
+                    }
                 }
                 let current = runs::get_run(pool, &run.id).await?;
                 if current.state == RunState::Cancelling {
@@ -623,7 +645,9 @@ async fn finish(
         let _ = crate::events::emit(pool, event).await;
     }
     let retries = agent.merged.execution_policy.max_retries.unwrap_or(0) as i64;
-    if matches!(state, RunState::Failed | RunState::TimedOut) && run.attempt <= retries {
+    // No retry is queued while the module is off.
+    let may_retry = registry.require(crate::settings::Access::Execute).is_ok();
+    if matches!(state, RunState::Failed | RunState::TimedOut) && run.attempt <= retries && may_retry {
         // Exponential backoff: 10 s, 20 s, 40 s, capped at 10 minutes.
         let delay = (10_000_i64 << (run.attempt - 1).clamp(0, 6)).min(600_000);
         return runs::retry(
@@ -647,6 +671,12 @@ pub async fn work_once(
         .project()
         .ok_or_else(|| Error::Invalid("no project store is open".into()))?;
     if !options.enabled {
+        return Ok(None);
+    }
+    let module = registry.require(crate::settings::Access::Execute)?;
+    runs::cancel_stale_queued(pool, module.machine.enabled_at).await?;
+    // The machine's maximum, lowered by the project, counts every active run.
+    if runs::active_count(pool).await? >= i64::from(module.max_concurrency) {
         return Ok(None);
     }
     let lease_ms = options.lease.as_millis() as i64;

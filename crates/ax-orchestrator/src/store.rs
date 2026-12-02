@@ -66,6 +66,8 @@ pub struct Dependent {
 pub struct Registry {
     global: SqlitePool,
     project: Option<SqlitePool>,
+    /// Whether the orchestration module allows work; read on every check.
+    module: std::sync::Arc<dyn crate::settings::ModuleSource>,
 }
 
 /// Everything one registry can see: the current revision of every agent and
@@ -232,8 +234,35 @@ fn check(view: &View, changed: &str) -> Result<()> {
 
 impl Registry {
     /// A registry over the machine store and, when given, one project store.
+    ///
+    /// Without [`Registry::with_module`] the module counts as off: nothing that
+    /// starts a run is allowed until a caller says where the setting is read.
     pub fn new(global: SqlitePool, project: Option<SqlitePool>) -> Self {
-        Self { global, project }
+        Self {
+            global,
+            project,
+            module: std::sync::Arc::new(crate::settings::ModuleStatus::off(
+                "no module setting was given to this registry",
+            )),
+        }
+    }
+
+    /// Read the module state from `source` for every check.
+    pub fn with_module(mut self, source: std::sync::Arc<dyn crate::settings::ModuleSource>) -> Self {
+        self.module = source;
+        self
+    }
+
+    /// The module state now.
+    pub fn module(&self) -> crate::settings::ModuleStatus {
+        self.module.status()
+    }
+
+    /// The module state now, or `Error::Disabled` when it does not allow `access`.
+    pub fn require(&self, access: crate::settings::Access) -> Result<crate::settings::ModuleStatus> {
+        let status = self.module();
+        status.require(access)?;
+        Ok(status)
     }
 
     /// The project store, when one is open.

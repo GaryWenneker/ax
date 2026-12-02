@@ -468,13 +468,17 @@ async fn budget_verdict(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: &str,
     reserve: Option<f64>,
+    machine_default: Option<PeriodLimits>,
 ) -> Result<BudgetVerdict> {
     let value: Option<String> =
         sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = 'period_limits'")
             .fetch_optional(&mut **tx)
             .await?;
-    let Some(limits) = value.and_then(|text| serde_json::from_str::<PeriodLimits>(&text).ok())
-    else {
+    // The project's own limits win; the machine's default applies only without them.
+    let Some(limits) = (match value {
+        Some(text) => serde_json::from_str::<PeriodLimits>(&text).ok(),
+        None => machine_default,
+    }) else {
         return Ok(BudgetVerdict::Fits);
     };
     let now = now_ms();
@@ -511,7 +515,7 @@ async fn budget_verdict(
         // A finished run counts its reported cost, or its reservation when the
         // runtime reported none: unknown is never counted as zero.
         let used: f64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(COALESCE(cost_usd, reserved_usd, 0)), 0.0) FROM orch_runs
+            "SELECT TOTAL(COALESCE(cost_usd, reserved_usd, 0.0)) FROM orch_runs
              WHERE created_at >= ?1 AND id != ?2 AND state NOT IN ('skipped', 'budget_exceeded')",
         )
         .bind(since)
@@ -592,6 +596,8 @@ pub async fn transition(
 /// Create a run. It is queued, or waits for approval when the agent requires
 /// it. With an idempotency key that already exists, the existing run is returned.
 pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
+    // Before any table is touched: an off module queues nothing and writes nothing.
+    let module = registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     if let Some(key) = &new.idempotency_key {
@@ -623,7 +629,8 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
     let vendor = new
         .vendor
         .clone()
-        .or_else(|| resolved.merged.vendor.clone());
+        .or_else(|| resolved.merged.vendor.clone())
+        .or_else(|| module.machine.default_runtime.clone());
     let id = uuid::Uuid::new_v4().simple().to_string();
     let mut tx = pool.begin().await?;
     let inserted = sqlx::query(
@@ -683,11 +690,20 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
         &format!("trigger: {}", new.trigger_kind),
     )
     .await?;
-    let reserve = resolved.merged.budget.max_cost_usd;
+    // The machine's default per-run limit stands in for an agent that sets none.
+    let reserve = resolved
+        .merged
+        .budget
+        .max_cost_usd
+        .or(module.machine.default_max_cost_usd);
+    let fallback = module.machine.monthly_limit_usd.map(|limit| PeriodLimits {
+        max_cost_per_30_days_usd: Some(limit),
+        ..PeriodLimits::default()
+    });
     let verdict = if new.skip_reason.is_some() {
         BudgetVerdict::Fits
     } else {
-        budget_verdict(&mut tx, &id, reserve).await?
+        budget_verdict(&mut tx, &id, reserve, fallback).await?
     };
     if matches!(verdict, BudgetVerdict::Fits) && new.skip_reason.is_none() {
         sqlx::query("UPDATE orch_runs SET reserved_usd = ?1 WHERE id = ?2")
@@ -721,6 +737,97 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
     } else {
         transition(pool, &id, Queued, "queued", None).await
     }
+}
+
+/// What [`stop_for_disable`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopReport {
+    /// Runs that had not started and are now cancelled.
+    pub cancelled: Vec<String>,
+    /// Runs whose process is asked to stop; their worker records the end.
+    pub stopping: Vec<String>,
+}
+
+/// The module was turned off: nothing new may start and what runs stops.
+/// Runs that wait (pending, queued, waiting for approval) and runs that are
+/// preparing are cancelled; running and paused runs move to `cancelling`, so
+/// their worker kills the process group and records `cancelled`. Every row,
+/// log and snapshot stays. Writes nothing when the tables do not exist.
+pub async fn stop_for_disable(pool: &SqlitePool, reason: &str) -> Result<StopReport> {
+    let mut report = StopReport::default();
+    if !crate::schema::has_tables(pool).await? {
+        return Ok(report);
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, state FROM orch_runs WHERE state IN
+            ('pending', 'queued', 'waiting_for_approval', 'preparing', 'running', 'paused')
+         ORDER BY created_at",
+    )
+    .fetch_all(pool)
+    .await?;
+    let message = format!("orchestration was turned off: {reason}");
+    for (id, state) in rows {
+        let to = if matches!(state.as_str(), "running" | "paused") {
+            Cancelling
+        } else {
+            Cancelled
+        };
+        // A run that moved on meanwhile is left to its worker.
+        if transition(pool, &id, to, &message, None).await.is_ok() {
+            if to == Cancelling {
+                report.stopping.push(id);
+            } else {
+                report.cancelled.push(id);
+            }
+        }
+    }
+    if !report.cancelled.is_empty() || !report.stopping.is_empty() {
+        audit(
+            pool,
+            "ax",
+            "module.disabled",
+            "project",
+            &format!(
+                "{} cancelled, {} stopping",
+                report.cancelled.len(),
+                report.stopping.len()
+            ),
+        )
+        .await?;
+    }
+    Ok(report)
+}
+
+/// Cancel queued runs created before the module was last switched on: they
+/// waited through an off period and are not started by surprise.
+pub async fn cancel_stale_queued(pool: &SqlitePool, enabled_at: Option<i64>) -> Result<Vec<String>> {
+    let Some(enabled_at) = enabled_at else {
+        return Ok(Vec::new());
+    };
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM orch_runs WHERE state = 'queued' AND created_at < ?1",
+    )
+    .bind(enabled_at)
+    .fetch_all(pool)
+    .await?;
+    let mut cancelled = Vec::new();
+    for id in ids {
+        let message = "queued before orchestration was last turned on; not started";
+        if transition(pool, &id, Cancelled, message, None).await.is_ok() {
+            cancelled.push(id);
+        }
+    }
+    Ok(cancelled)
+}
+
+/// Runs that hold a worker now: preparing, running, paused or cancelling.
+pub async fn active_count(pool: &SqlitePool) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM orch_runs WHERE state IN ('preparing', 'running', 'paused', 'cancelling')",
+    )
+    .fetch_one(pool)
+    .await?)
 }
 
 /// A person approves a waiting run.
@@ -1004,6 +1111,7 @@ pub async fn replay(
     vendor: Option<String>,
     actor: &str,
 ) -> Result<Run> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     if !matches!(mode, "original" | "latest") {
         return Err(Error::Invalid(

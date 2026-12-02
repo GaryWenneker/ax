@@ -8,7 +8,9 @@
 use std::path::Path;
 
 use ax_orchestrator::runs::{self, NewRun};
-use ax_orchestrator::{events, schedule, vendor, workflow, Registry};
+use ax_orchestrator::{
+    events, schedule, vendor, workflow, Access, ConfigFiles, ModuleSource, ModuleStatus, Registry,
+};
 use serde_json::{json, Value};
 
 const ACTIONS: &[&str] = &[
@@ -48,12 +50,13 @@ const ACTIONS: &[&str] = &[
     "limitsSet",
     "templates",
     "templateInstall",
+    "module",
 ];
 
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: overview, agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run, workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowStart, workflowApprove, workflowCancel. The server records runs; a scheduler on the machine executes them.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run, workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowStart, workflowApprove, workflowCancel. The server records runs; a scheduler on the machine executes them. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -97,12 +100,35 @@ async fn open(root: &Path) -> Result<(Registry, sqlx::SqlitePool), String> {
         .await
         .map_err(err)?;
     let pool = database.pool().clone();
-    Ok((Registry::new(global, Some(pool.clone())), pool))
+    let registry = Registry::new(global, Some(pool.clone())).with_module(module_source(root));
+    Ok((registry, pool))
 }
 
-fn enabled(root: &Path) -> bool {
-    let config = ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json"));
-    ax_orchestrator::orchestration_enabled(config.as_deref(), Some(root))
+/// The machine config and the project's `ax.json`, read again for every check.
+fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
+    ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root)).shared()
+}
+
+/// What an action does, for the module gate.
+fn access(action: &str, args: &Value) -> Access {
+    match action {
+        "runCancel" | "schedulePause" | "agentDisable" | "workflowCancel" => Access::Shutdown,
+        "killSwitch" if args.get("state").and_then(Value::as_str) == Some("on") => {
+            Access::Shutdown
+        }
+        "runStart" | "runApprove" | "runRetry" | "scheduleTrigger" | "workflowStart"
+        | "workflowApprove" => Access::Execute,
+        "agentSave" | "agentEnable" | "scheduleSave" | "scheduleResume" | "limitsSet"
+        | "templateInstall" | "workflowSave" | "killSwitch" => Access::Author,
+        _ => Access::Read,
+    }
+}
+
+fn module_text(status: &ModuleStatus) -> String {
+    match &status.reason {
+        None => "Agent orchestration is on".to_string(),
+        Some(reason) => format!("{reason}; turn it on under Settings > Optional modules"),
+    }
 }
 
 /// Runs one `ax_orchestration` action for the project at `root`. `actor` is
@@ -119,7 +145,21 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
     if !ACTIONS.contains(&action) {
         return Err(format!("unknown action {action}"));
     }
+    // The gate comes first: an action the module refuses opens no database.
+    let module = module_source(root).status();
+    if action == "module" {
+        return Ok(json!({ "text": module_text(&module), "module": value(&module)? }));
+    }
+    module.require(access(action, args)).map_err(err)?;
     let (registry, pool) = open(root).await?;
+    if !module.enabled && !ax_orchestrator::has_tables(&pool).await.map_err(err)? {
+        // Off, with nothing stored: answer without creating a table.
+        return Ok(json!({
+            "text": format!("{}. Nothing is stored for it in this project.", module_text(&module)),
+            "module": value(&module)?,
+            "empty": true,
+        }));
+    }
     let limit = args
         .get("limit")
         .and_then(Value::as_i64)
@@ -143,7 +183,8 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             };
             let finished = count("completed") + count("failed") + count("timed_out");
             let data = json!({
-                "orchestrationEnabled": enabled(root),
+                "orchestrationEnabled": module.enabled,
+                "module": value(&module)?,
                 "killSwitch": runs::kill_switch(&pool).await.map_err(err)?,
                 "agents": agents.len(),
                 "enabledAgents": agents.iter().filter(|agent| agent.enabled).count(),
@@ -305,9 +346,6 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             (format!("run {id} is {}", run.state.as_str()), data)
         }
         "runStart" => {
-            if !enabled(root) {
-                return Err("orchestration is off on this machine".into());
-            }
             let run = runs::create_run(
                 &registry,
                 NewRun {
@@ -461,9 +499,6 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             )
         }
         "workflowStart" => {
-            if !enabled(root) {
-                return Err("orchestration is off on this machine".into());
-            }
             let input = args
                 .get("prompt")
                 .and_then(Value::as_str)
@@ -527,7 +562,7 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
                 .collect();
             let data = json!({ "workers": [{
                 "id": "local", "kind": "local", "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
-                "orchestrationEnabled": enabled(root), "runtimes": value(&runtimes)?,
+                "orchestrationEnabled": module.enabled, "module": value(&module)?, "runtimes": value(&runtimes)?,
                 "activeClaims": holders, "isolation": ["git worktree per writing run"],
             }] });
             ("1 worker (local)".to_string(), data)

@@ -25,7 +25,8 @@ pub mod runs;
 /// Schedules and the scheduler tick.
 pub mod schedule;
 mod schema;
-mod settings;
+/// The optional module: on or off, its settings, and its transitions.
+pub mod settings;
 /// Event sources ax watches itself: specs, plans, memory, Git.
 pub mod sources;
 mod store;
@@ -45,8 +46,11 @@ pub use error::{Error, Result};
 pub use model::*;
 pub use redact::redact;
 pub use resolve::{LayerKind, LayerRef, ResolvedAgent};
-pub use schema::ensure_schema;
-pub use settings::{orchestration_enabled, orchestration_enabled_from};
+pub use schema::{ensure_schema, has_tables};
+pub use settings::{
+    orchestration_enabled, orchestration_enabled_from, Access, ConfigFiles, ModuleSource,
+    ModuleStatus, ModuleWatch, Transition,
+};
 pub use store::{AgentRecord, Dependent, RefKind, Registry};
 pub use validate::definition as validate_definition;
 pub use validate::{MAX_DESCRIPTION, MAX_INSTRUCTIONS, MAX_NAME, MAX_RETRIES};

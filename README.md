@@ -216,6 +216,7 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax spec-plan` | Adds another plan under an existing specification. |
 | `ax spec-import` | Stores a specification that has no plan yet. |
 | `ax spec-classify` | Records an owner decision that documents are specifications or plans; older decisions stay as history. |
+| `ax settings get`, `ax settings set KEY=VALUE` | Project settings and the optional modules; `ax settings set orchestration.enabled=true` switches agent orchestration on (it is off by default). |
 | `ax agent create/list/show/update/…` | Agent definitions: revisions, parents and overrides, YAML import and export. |
 | `ax agent sync` | Writes vendor agent files (Claude Code today); never overwrites a file ax does not own. |
 | `ax agent run`, `ax run …` | Starts an agent under enforced limits; lists runs, logs, cancel, retry, budget, kill switch. |

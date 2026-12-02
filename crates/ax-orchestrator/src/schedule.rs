@@ -399,6 +399,7 @@ async fn fire(
 
 /// Run a schedule now, whatever its trigger. A paused schedule can be triggered.
 pub async fn trigger_now(registry: &Registry, id: &str, actor: &str) -> Result<Run> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     let record = get(pool, id).await?;
     let run = fire(registry, &record, now_ms(), "manual").await?;
@@ -408,6 +409,7 @@ pub async fn trigger_now(registry: &Registry, id: &str, actor: &str) -> Result<R
 
 /// Fire every `startup` schedule once. Called when the scheduler starts.
 pub async fn fire_startup(registry: &Registry) -> Result<Vec<Run>> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     let mut started = Vec::new();
     for record in list(pool).await? {
@@ -421,6 +423,7 @@ pub async fn fire_startup(registry: &Registry) -> Result<Vec<Run>> {
 /// Create the runs that are due at `now`. Safe to call from one scheduler
 /// only; a second call for the same fire time creates no second run.
 pub async fn tick(registry: &Registry, now: i64) -> Result<Vec<Run>> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     if runs::kill_switch(pool).await? {

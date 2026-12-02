@@ -87,8 +87,9 @@ test('hashFor and routeFromHash round-trip', () => {
 test('modes show more as they go up, and every page is reachable in hardcore', () => {
   const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_orchestration'];
   const novice = visiblePages(all, 'novice').map((p) => p.id);
-  const pro = visiblePages(all, 'pro').map((p) => p.id);
-  const hardcore = visiblePages(all, 'hardcore').map((p) => p.id);
+  // Every page, the optional modules' pages included, is reachable with the modules on.
+  const pro = visiblePages(all, 'pro', { orchestration: true }).map((p) => p.id);
+  const hardcore = visiblePages(all, 'hardcore', { orchestration: true }).map((p) => p.id);
   assert.ok(novice.length < pro.length && pro.length < hardcore.length);
   for (const id of novice) assert.ok(pro.includes(id), id);
   for (const id of pro) assert.ok(hardcore.includes(id), id);
@@ -136,10 +137,35 @@ test('the navigation has Agents after Skills, in the Policy group', () => {
   assert.deepEqual(routeFromHash('#/shared/agents/spec-validator', visiblePages(['ax_agents'])), { page: 'shared-agents', item: 'spec-validator' });
 });
 
-test('the agent pages need ax_orchestration and at least Pro mode', () => {
+test('the agent pages need ax_orchestration, the module on, and at least Pro mode', () => {
   const ids = ['agents', 'agent-schedules', 'agent-workflows', 'agent-runs', 'agent-workers', 'agent-vendors'];
-  const shown = visiblePages(['ax_status', 'ax_orchestration'], 'pro').map((p) => p.id);
+  const on = { orchestration: true } as const;
+  const shown = visiblePages(['ax_status', 'ax_orchestration'], 'pro', on).map((p) => p.id);
   for (const id of ids) assert.ok(shown.includes(id as never), id);
-  assert.ok(!visiblePages(['ax_status'], 'hardcore').some((p) => ids.includes(p.id)));
-  assert.ok(!visiblePages(['ax_status', 'ax_orchestration'], 'novice').some((p) => ids.includes(p.id)));
+  assert.ok(!visiblePages(['ax_status'], 'hardcore', on).some((p) => ids.includes(p.id)));
+  assert.ok(!visiblePages(['ax_status', 'ax_orchestration'], 'novice', on).some((p) => ids.includes(p.id)));
+});
+
+test('while the orchestration module is off or unknown its whole navigation and its routes are gone', () => {
+  const ids = ['agents', 'agent-schedules', 'agent-workflows', 'agent-runs', 'agent-workers', 'agent-vendors'];
+  const tools = ['ax_status', 'ax_orchestration', 'ax_agents', 'ax_settings'];
+  for (const modules of [{}, { orchestration: false }]) {
+    const pages = visiblePages(tools, 'hardcore', modules);
+    assert.ok(!pages.some((p) => ids.includes(p.id)), JSON.stringify(modules));
+    // The sidebar group goes with them.
+    assert.ok(!visibleGroups(pages).some((g) => g.id === 'agents'));
+    // A direct address of a hidden page opens the first page instead.
+    for (const hash of ['#/agents/runs', '#/agents/runs/abc123', '#/agents/list', '#/agents/vendors']) {
+      assert.equal(routeFromHash(hash, pages).page, 'overview', hash);
+    }
+    // The policy Agents page (definitions) is no part of the module and stays.
+    assert.ok(pages.some((p) => p.id === 'shared-agents'));
+    // Settings, where the module is switched on, stays.
+    assert.ok(pages.some((p) => p.id === 'system-settings'));
+  }
+  const on = visiblePages(tools, 'hardcore', { orchestration: true });
+  assert.deepEqual(routeFromHash('#/agents/runs/abc123', on), { page: 'agent-runs', item: 'abc123' });
+  assert.ok(visibleGroups(on).some((g) => g.id === 'agents'));
+  // Every module page names its module; no other page does.
+  for (const page of PAGES) assert.equal(page.module === 'orchestration', ids.includes(page.id), page.id);
 });

@@ -8,7 +8,10 @@ use ax_orchestrator::runs::{self, NewRun};
 use ax_orchestrator::schedule::{self, Schedule};
 use ax_orchestrator::sync::{self, SyncOptions};
 use ax_orchestrator::workflow::{self, Workflow};
-use ax_orchestrator::{templates, vendor, yaml, AgentDefinition, Patch, Registry, Scope};
+use ax_orchestrator::{
+    templates, vendor, yaml, Access, AgentDefinition, ConfigFiles, ModuleSource, ModuleStatus,
+    ModuleWatch, Patch, Registry, Scope, Transition,
+};
 use clap::Subcommand;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -474,10 +477,120 @@ async fn open() -> Result<Session, String> {
     } else {
         None
     };
+    let module = module_source(&root);
     Ok(Session {
         root,
-        registry: Registry::new(global, project),
+        registry: Registry::new(global, project).with_module(module),
     })
+}
+
+/// The machine config and this project's `ax.json`, read again for every check.
+fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
+    ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root)).shared()
+}
+
+/// In the scheduler loop, a step the module refuses is a step with nothing to
+/// do: the next tick sees the change and stops the scheduler properly.
+fn off_is_nothing<T: Default>(result: ax_orchestrator::Result<T>) -> Result<T, String> {
+    match result {
+        Err(ax_orchestrator::Error::Disabled(_)) => Ok(T::default()),
+        other => other.map_err(err),
+    }
+}
+
+/// What a command may do once the gate has looked at the module.
+enum Gate {
+    Go,
+    /// The module is off and this project stores no orchestration data.
+    Nothing,
+}
+
+/// One gate for every orchestration command. On, everything proceeds. Off,
+/// only reading and stopping proceed, and only on data that is stored
+/// already: no table is created for a look.
+async fn gate(session: &Session, access: Option<Access>) -> Result<Gate, String> {
+    let Some(access) = access else {
+        return Ok(Gate::Go);
+    };
+    let status = session.registry.module();
+    if status.enabled {
+        return Ok(Gate::Go);
+    }
+    status.require(access).map_err(err)?;
+    let stored = match session.registry.project() {
+        Some(pool) => ax_orchestrator::has_tables(pool).await.map_err(err)?,
+        None => false,
+    };
+    if stored {
+        return Ok(Gate::Go);
+    }
+    eprintln!(
+        "{}. Nothing is stored for it in this project.",
+        status.reason.as_deref().unwrap_or("agent orchestration is off")
+    );
+    Ok(Gate::Nothing)
+}
+
+fn agent_access(command: &AgentCommand) -> Option<Access> {
+    use AgentCommand as C;
+    Some(match command {
+        // These read no store.
+        C::Templates { .. } | C::Validate { .. } => return None,
+        C::List { .. } | C::Show { .. } | C::Export { .. } | C::History { .. } => Access::Read,
+        // Disabling an agent stops it from running.
+        C::Disable { .. } | C::Archive { .. } => Access::Shutdown,
+        C::Run { .. } => Access::Execute,
+        _ => Access::Author,
+    })
+}
+
+fn schedule_access(command: &ScheduleCommand) -> Access {
+    use ScheduleCommand as C;
+    match command {
+        C::List { .. } | C::Show { .. } | C::Next { .. } | C::History { .. } => Access::Read,
+        C::Pause { .. } => Access::Shutdown,
+        C::Trigger { .. } | C::Serve { .. } => Access::Execute,
+        _ => Access::Author,
+    }
+}
+
+fn run_access(command: &RunCommand) -> Access {
+    use RunCommand as C;
+    match command {
+        C::List { .. } | C::Show { .. } | C::Logs { .. } | C::Snapshot { .. } | C::Diff { .. } => {
+            Access::Read
+        }
+        C::Cancel { .. } => Access::Shutdown,
+        C::KillSwitch { state } if state == "on" => Access::Shutdown,
+        C::KillSwitch { state } if state == "status" => Access::Read,
+        C::Budget {
+            max_runs_per_day: None,
+            max_cost_per_day: None,
+            max_cost_per_30_days: None,
+            clear: false,
+        } => Access::Read,
+        C::Retry { .. } | C::Approve { .. } | C::Replay { .. } => Access::Execute,
+        // Turning the kill switch off, changing limits and pruning data.
+        _ => Access::Author,
+    }
+}
+
+fn workflow_access(command: &WorkflowCommand) -> Option<Access> {
+    use WorkflowCommand as C;
+    Some(match command {
+        C::Validate { .. } => return None,
+        C::List { .. } | C::Status { .. } | C::History { .. } => Access::Read,
+        C::Cancel { .. } => Access::Shutdown,
+        C::Run { .. } | C::Approve { .. } => Access::Execute,
+        C::Create { .. } => Access::Author,
+    })
+}
+
+fn event_access(command: &EventCommand) -> Access {
+    match command {
+        EventCommand::List { .. } => Access::Read,
+        EventCommand::Emit { .. } => Access::Execute,
+    }
 }
 
 fn project(session: &Session) -> Result<&sqlx::SqlitePool, String> {
@@ -485,11 +598,6 @@ fn project(session: &Session) -> Result<&sqlx::SqlitePool, String> {
         .registry
         .project()
         .ok_or_else(|| "this folder is not an ax project (run `ax init`)".to_string())
-}
-
-fn enabled(root: &Path) -> bool {
-    let config = ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json"));
-    ax_orchestrator::orchestration_enabled(config.as_deref(), Some(root))
 }
 
 /// Project context from the ax graph, memory and policy, built for the task.
@@ -521,33 +629,48 @@ impl ContextProvider for AxContext {
     }
 }
 
-fn local_options(root: &Path) -> ExecOptions {
+/// A local worker with the machine's defaults. `enabled` stays true here: the
+/// registry's module gate decides, and it is read again for every run.
+fn local_options(root: &Path, module: &ModuleStatus) -> ExecOptions {
     ExecOptions {
         context: Some(std::sync::Arc::new(AxContext {
             root: root.to_path_buf(),
         })),
+        default_timeout: std::time::Duration::from_secs(module.machine.default_timeout_secs),
         ..ExecOptions::local(root, true)
     }
 }
 
 async fn run_to_end(session: &Session, run: runs::Run) -> Result<runs::Run, String> {
     let pool = project(session)?;
-    let options = local_options(&session.root);
+    let module = session.registry.require(Access::Execute).map_err(err)?;
+    // Refuse before the claim, so a run without a runtime is not left preparing.
+    let runtime = exec::runtime_for(run.vendor.as_deref().unwrap_or("")).map_err(|error| {
+        format!("{error}. Name a vendor in the agent, pass --vendor, or set a default runtime under Settings > Optional modules.")
+    })?;
+    let active = runs::active_count(pool).await.map_err(err)?;
+    if active >= i64::from(module.max_concurrency) {
+        println!(
+            "{active} runs are active and the maximum is {}: this run stays queued for the scheduler.",
+            module.max_concurrency
+        );
+        return Ok(run);
+    }
+    let options = local_options(&session.root, &module);
     let lease = options.lease.as_millis() as i64;
     let claimed = runs::claim(pool, &run.id, &options.worker, lease)
         .await
         .map_err(err)?;
-    let runtime = exec::runtime_for(claimed.vendor.as_deref().unwrap_or(""))
-        .map_err(|error| format!("{error}. Name a vendor in the agent or pass --vendor."))?;
     exec::execute(&session.registry, claimed, runtime.as_ref(), &options)
         .await
         .map_err(err)
 }
 
-const OFF: &str = "orchestration is off. Set {\"orchestration\":{\"enabled\":true}} in ~/.ax/config.json to let ax start agents.";
-
 pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
     let session = open().await?;
+    if let Gate::Nothing = gate(&session, agent_access(&command)).await? {
+        return Ok(());
+    }
     let registry = &session.registry;
     let who = actor();
     match command {
@@ -878,9 +1001,6 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             json,
         } => {
             let pool = project(&session)?;
-            if !enabled(&session.root) {
-                return Err(OFF.into());
-            }
             let run = runs::create_run(
                 registry,
                 NewRun {
@@ -922,6 +1042,9 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
 
 pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
     let session = open().await?;
+    if let Gate::Nothing = gate(&session, Some(schedule_access(&command))).await? {
+        return Ok(());
+    }
     let registry = &session.registry;
     let pool = project(&session)?;
     let who = actor();
@@ -989,9 +1112,6 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                 .await
                 .map_err(err)?;
             show(&record);
-            if !enabled(&session.root) {
-                println!("{OFF}");
-            }
             Ok(())
         }
         ScheduleCommand::Trigger { id, json } => {
@@ -1031,9 +1151,7 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             once,
             allow_replica,
         } => {
-            if !enabled(&session.root) {
-                return Err(OFF.into());
-            }
+            // The gate above refused an off module already.
             // One scheduler per project: in a replicated setup that is the Primary.
             let node = ax_global_db::access::local_replication_status(registry.global())
                 .await
@@ -1043,17 +1161,33 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             {
                 return Err("this node is a Replica. The scheduler runs on the Primary, so that a fire time starts one run. Pass --allow-replica only when the Primary runs none.".into());
             }
-            let options = local_options(&session.root);
+            let mut watch = ModuleWatch::new(module_source(&session.root));
+            let mut options = local_options(&session.root, watch.current());
             for run in schedule::fire_startup(registry).await.map_err(err)? {
                 println!("startup: run {} is {}", run.id, run.state.as_str());
             }
             loop {
+                // The service lifecycle: read the module each tick and act on a change.
+                match watch.observe() {
+                    Transition::Disabled(reason) => {
+                        let report = runs::stop_for_disable(pool, &reason).await.map_err(err)?;
+                        println!(
+                            "{reason}: the scheduler stops. {} waiting runs cancelled, {} running runs asked to stop. Nothing was deleted.",
+                            report.cancelled.len(),
+                            report.stopping.len()
+                        );
+                        return Ok(());
+                    }
+                    Transition::Reconfigured => {
+                        options = local_options(&session.root, watch.current());
+                        println!("orchestration settings changed: new runs use them");
+                    }
+                    Transition::Enabled | Transition::None => {}
+                }
                 for run in runs::recover_expired(pool).await.map_err(err)? {
                     println!("recovered: run {} is {}", run.id, run.state.as_str());
                 }
-                for run in schedule::tick(registry, runs::now_ms())
-                    .await
-                    .map_err(err)?
+                for run in off_is_nothing(schedule::tick(registry, runs::now_ms()).await)?
                 {
                     println!("scheduled: run {} is {}", run.id, run.state.as_str());
                 }
@@ -1069,16 +1203,14 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                         pruned.log_lines, pruned.snapshots, pruned.events
                     );
                 }
-                for run in events::process(registry).await.map_err(err)? {
+                for run in off_is_nothing(events::process(registry).await)? {
                     println!("event: run {} is {}", run.id, run.state.as_str());
                 }
-                workflow::advance_all(registry).await.map_err(err)?;
-                while let Some(run) = exec::work_once(registry, &options, None)
-                    .await
-                    .map_err(err)?
+                off_is_nothing(workflow::advance_all(registry).await)?;
+                while let Some(run) = off_is_nothing(exec::work_once(registry, &options, None).await)?
                 {
                     println!("finished: run {} is {}", run.id, run.state.as_str());
-                    for flow in workflow::advance_all(registry).await.map_err(err)? {
+                    for flow in off_is_nothing(workflow::advance_all(registry).await)? {
                         if flow.state != "running" {
                             println!("workflow run {} is {}", flow.id, flow.state);
                         }
@@ -1095,6 +1227,9 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
 
 pub async fn run_run(command: RunCommand) -> Result<(), String> {
     let session = open().await?;
+    if let Gate::Nothing = gate(&session, Some(run_access(&command))).await? {
+        return Ok(());
+    }
     let pool = project(&session)?;
     let who = actor();
     match command {
@@ -1224,9 +1359,6 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             no_wait,
             json,
         } => {
-            if !enabled(&session.root) {
-                return Err(OFF.into());
-            }
             let replay = runs::replay(&session.registry, &id, &mode, vendor, &who)
                 .await
                 .map_err(err)?;
@@ -1390,6 +1522,8 @@ pub async fn run_vendor(command: VendorCommand) -> Result<(), String> {
 pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
     let root = resolve_project_root(None);
     let (WorkerCommand::List { json } | WorkerCommand::Status { json }) = command;
+    // A status read: no database is opened.
+    let module = module_source(&root).status();
     let runtimes: Vec<vendor::Detection> = vendor::adapters()
         .iter()
         .map(|adapter| adapter.detect(&root))
@@ -1400,7 +1534,8 @@ pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
         "kind": "local",
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "orchestrationEnabled": enabled(&root),
+        "orchestrationEnabled": module.enabled,
+        "module": module,
         "runtimes": runtimes,
         "isolation": [],
         "project": root,
@@ -1412,7 +1547,7 @@ pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
         "local worker on {} {}; orchestration {}; runtimes: {}",
         std::env::consts::OS,
         std::env::consts::ARCH,
-        if enabled(&root) { "on" } else { "off" },
+        if module.enabled { "on" } else { "off" },
         runtimes
             .iter()
             .map(|d| d.vendor.clone())
@@ -1425,6 +1560,9 @@ pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
 
 pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
     let session = open().await?;
+    if let Gate::Nothing = gate(&session, workflow_access(&command)).await? {
+        return Ok(());
+    }
     let registry = &session.registry;
     let pool = project(&session)?;
     let who = actor();
@@ -1472,9 +1610,6 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             Ok(())
         }
         WorkflowCommand::Run { id, input, json } => {
-            if !enabled(&session.root) {
-                return Err(OFF.into());
-            }
             let run = workflow::start(registry, &id, &input, &who)
                 .await
                 .map_err(err)?;
@@ -1486,7 +1621,13 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             Ok(())
         }
         WorkflowCommand::Status { run, json } => {
-            let run = workflow::advance(registry, &run).await.map_err(err)?;
+            // Off, the status is only read: moving it on could start a run.
+            let run = if registry.module().enabled {
+                workflow::advance(registry, &run).await
+            } else {
+                workflow::status(pool, &run).await
+            }
+            .map_err(err)?;
             if json {
                 return print_json(&run);
             }
@@ -1520,6 +1661,9 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
 
 pub async fn run_event(command: EventCommand) -> Result<(), String> {
     let session = open().await?;
+    if let Gate::Nothing = gate(&session, Some(event_access(&command))).await? {
+        return Ok(());
+    }
     let pool = project(&session)?;
     match command {
         EventCommand::Emit {

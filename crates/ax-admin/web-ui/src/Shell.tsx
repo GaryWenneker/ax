@@ -12,6 +12,7 @@ import {
   type Mode, type PageId,
 } from './pages';
 import { PageView } from './pages/index';
+import { MODULES_CHANGED, orchestrationOn, type Modules } from './modulesModel';
 import { rulesFrom, skillsFrom } from './policyModel';
 import {
   ModeContext, NavigationContext, StoreContext, ToastContext, UiNamespaceContext, useStoreBusy,
@@ -116,7 +117,33 @@ export default function Shell(props: Props) {
   // ---------- Pages and route ----------
   const tools = ready?.info.tools ?? NO_TOOLS;
   const names = useMemo(() => tools.map((t) => t.name), [tools]);
-  const pages = useMemo(() => visiblePages(names, mode), [names, mode]);
+  // Optional modules: read once per environment and again after a settings
+  // save that changed one. No polling: an off module costs nothing here.
+  const [modules, setModules] = useState<{ env: string | null; state: Modules }>({ env: null, state: {} });
+  const offersOrchestration = names.includes('ax_orchestration');
+  useEffect(() => {
+    if (!connectionId || !offersOrchestration) {
+      setModules({ env: connectionId, state: {} });
+      return undefined;
+    }
+    let current = true;
+    const read = () => {
+      callTool(connectionId, 'ax_orchestration', { action: 'module' })
+        .then((result) => {
+          const on = result.isError ? null : orchestrationOn(result.structuredContent);
+          if (current) setModules({ env: connectionId, state: { orchestration: on === true } });
+        })
+        .catch(() => { if (current) setModules({ env: connectionId, state: {} }); });
+    };
+    read();
+    window.addEventListener(MODULES_CHANGED, read);
+    return () => {
+      current = false;
+      window.removeEventListener(MODULES_CHANGED, read);
+    };
+  }, [connectionId, offersOrchestration]);
+  const moduleState = modules.env === connectionId ? modules.state : {};
+  const pages = useMemo(() => visiblePages(names, mode, moduleState), [names, mode, moduleState]);
   const pageIds = useMemo(() => pages.map((p) => p.id), [pages]);
   const groups = useMemo(() => visibleGroups(pages), [pages]);
   const routeKey = connectionId ? `ax-admin:${connectionId}:route` : '';

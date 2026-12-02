@@ -2188,7 +2188,20 @@ The Command Center of the full ax serves the same operations over HTTP. Headless
 
 ## Agents, schedules, workflows and runs
 
-Full guide: [Agents, schedules and workflows](/guides/agent-orchestration/). Starting a run needs `orchestration.enabled` in `~/.ax/config.json`.
+Full guide: [Agents, schedules and workflows](/guides/agent-orchestration/). Agent orchestration is an optional module and is off until `ax settings set orchestration.enabled=true` (or ax-admin, Settings > Optional modules). While it is off, every command that starts or changes work is refused; reading and stopping work on what is stored, and nothing is created.
+
+### `ax settings`
+
+The project settings and the machine settings of the optional modules, with the same engine and the same keys as the `ax_settings` MCP tool.
+
+```bash
+ax settings get [--json]                                  # every value; machine settings are marked
+ax settings set orchestration.enabled=true                # one or more KEY=VALUE
+ax settings set orchestration.maxConcurrency=2 orchestration.defaultRuntime=claude
+ax settings set orchestration.project.enabled=false       # this project only
+```
+
+A value that parses as JSON (`true`, `3`, `null`) is that value; anything else is text. One refused value saves nothing, and the error names the key. Machine keys are written to `~/.ax/config.json`, project keys to `ax.json` and `.ax/ship.toml`. Each file is replaced atomically and keeps its other keys. A process started by an agent run cannot change `orchestration.*`.
 
 ### `ax agent`
 

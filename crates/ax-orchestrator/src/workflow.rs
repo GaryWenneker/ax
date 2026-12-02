@@ -320,6 +320,7 @@ pub async fn start(
     input: &str,
     actor: &str,
 ) -> Result<WorkflowRun> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     if runs::kill_switch(pool).await? {
         return Err(Error::Disabled("the kill switch is on".into()));
@@ -555,6 +556,7 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
 
 /// Advance every workflow run that is going. The scheduler calls this each tick.
 pub async fn advance_all(registry: &Registry) -> Result<Vec<WorkflowRun>> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     let ids: Vec<String> =
@@ -575,6 +577,7 @@ pub async fn approve_node(
     node: &str,
     actor: &str,
 ) -> Result<WorkflowRun> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     let updated = sqlx::query(
         "UPDATE orch_workflow_nodes SET state = 'completed', message = ?1
