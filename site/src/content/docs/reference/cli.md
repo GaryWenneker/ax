@@ -167,7 +167,7 @@ ax sync --all
 
 ### `ax watch [path]`
 
-Alias for `ax sync --watch`.
+Alias for `ax sync --watch`. A writable `ax web` (and `ax desktop`) already runs this, so you do not start it again for the project that server has open.
 
 | Argument / flag | Type | Description |
 |---|---|---|
@@ -1048,7 +1048,7 @@ Local web UI — graph browser, policy editor, token usage dashboard, Command Ce
 | `--port` | number | `7070` | Listen port |
 | `--open` | flag | — | Open browser after start |
 
-Set `AX_WEB_READONLY=1` for browse-only mode.
+Set `AX_WEB_READONLY=1` for browse-only mode. A writable server also runs `ax watch`: files you save are indexed while the server is up. Read-only and share sessions do not. Switching the Command Center to another project watches that project instead.
 
 On start, `ax web` checks GitHub for a newer release (skips the 24-hour `~/.ax/update-check.json` cache) and prints the boxed notice to stderr **before** the server blocks. Disable with `AX_NO_UPDATE_CHECK=1`. Short commands still check after they exit.
 

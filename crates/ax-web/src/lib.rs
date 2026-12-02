@@ -807,6 +807,9 @@ pub async fn serve_with(opts: ServeOptions) -> Result<(), String> {
         eprintln!("  Mode: read-only (share session)");
     }
     eprintln!("  Graph + policy: {}", opts.root.display());
+    if !readonly {
+        eprintln!("  Index watch: on (same as ax watch)");
+    }
     eprintln!("  Press Ctrl+C to stop.");
 
     if opts.open {

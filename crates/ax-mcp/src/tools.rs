@@ -687,12 +687,14 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
     }
 
+    let conversation = chat_of(&params);
+    let mut working_for_report = String::new();
+    let mut cache_entries = 0usize;
     if ax_usage::cache_enabled() {
         if !inject.is_empty() {
             inject.push('\n');
         }
         inject.push_str(CONTEXT_CACHE_LINE);
-        let conversation = chat_of(&params);
         let index = indexed_hashes(ax.db_pool()).await;
         let graph = index.as_ref().ok().map(ax_usage::index_fingerprint);
         inject.push('\n');
@@ -703,8 +705,9 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
             inject.push_str(&ledger);
         }
         if let Ok(index) = index.as_ref() {
-            let unseen: Vec<_> = ax_usage::reuse_session_entries(ax.project_root(), &conversation, index)
-                .await
+            let reuse = ax_usage::reuse_session_entries(ax.project_root(), &conversation, index).await;
+            cache_entries = reuse.len();
+            let unseen: Vec<_> = reuse
                 .into_iter()
                 .filter(|e| !session_delivered.as_ref().is_some_and(|m| m.contains_key(&format!("reuse:{}", e.id))))
                 .collect();
@@ -719,6 +722,7 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let fingerprint = ax_usage::index_fingerprint(index);
             let known = params.get("known_context").and_then(Value::as_str);
             let working = ax_usage::working_context_block(ax.project_root(), &conversation, &fingerprint, known).await;
+            working_for_report = working.clone();
             if !working.is_empty() {
                 inject.push('\n');
                 inject.push_str(&ax_section("session", &working));
@@ -756,6 +760,19 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 push_once(&mut inject, "block:memory_titles", &titles, session_delivered.as_ref(), &mut delivered);
             }
         }
+    }
+
+    let report = ax_usage::context_report(&conversation, &working_for_report, cache_entries);
+    if !inject.is_empty() {
+        inject.push('\n');
+    }
+    inject.push_str(&report);
+    inject.push_str(
+        "\nDo not repeat the ax_context_report tag in the user-visible reply. It is internal telemetry.",
+    );
+    crate::verbose::push_line(format!("enrich {report}"));
+    if let Err(err) = ax_memory::record_context_report(ax.db_pool(), &conversation, &report).await {
+        crate::verbose::push_line(format!("enrich context report not stored: {err}"));
     }
 
     let has_directive = detect_directive(&prompt);

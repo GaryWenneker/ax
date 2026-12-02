@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 
 import Codicon from './Codicon';
 import { ItemList, ItemRow } from './ui/PageLayout';
+import { contextMarks } from '../lib/contextMarks';
 import { liveClass, useFreshMarks } from '../lib/useLive';
 import { formatTraceTime, traceDirection, traceDirectionLabel, traceRowSubtitle } from '../lib/calmRows';
 import {
@@ -1381,6 +1382,7 @@ export default function McpTraceLive({ variant = 'embedded' }: Props) {
                     }`
                   : headline || '—';
               const dir = traceDirection(e.kind);
+              const marks = contextMarks(`${e.raw}\n${e.tool ?? ''}`);
               return (
                 <ItemRow
                   key={e.id}
@@ -1417,6 +1419,18 @@ export default function McpTraceLive({ variant = 'embedded' }: Props) {
                         <Codicon name={KIND_ICONS[e.kind]} className="badge-icon" />
                         {e.badge}
                       </button>
+                      {marks.cache && (
+                        <span className="page-item-badge" title="This line is the conversation cache">
+                          <Codicon name="archive" className="badge-icon" />
+                          cache
+                        </span>
+                      )}
+                      {marks.working && (
+                        <span className="page-item-badge" title="This line is the working context">
+                          <Codicon name="notebook" className="badge-icon" />
+                          context
+                        </span>
+                      )}
                       {e.tool && (
                         <button
                           type="button"

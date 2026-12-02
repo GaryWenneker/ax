@@ -26,7 +26,7 @@ pub use history::{
 };
 pub use store::{
     delete, effective_confidence, find_similar, fts_query_from_text, get, list, recall, remember,
-    set_enabled, turn_rows, update,
+    record_context_report, set_enabled, turn_rows, update,
 };
 pub use sync::{
     default_shared_path, export_shared, import_shared, memory_sync_enabled, MemoryExportResult,

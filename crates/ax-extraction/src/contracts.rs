@@ -185,6 +185,19 @@ struct ScannedContract {
     kind: ContractKind,
 }
 
+/// First `max_bytes` of `text`, cut back to a char boundary so a multibyte
+/// character that straddles the limit is not split.
+fn peek_prefix(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 fn scan_contract_files(project_root: &Path, exclude: &[String]) -> Vec<ScannedContract> {
     let walker = WalkBuilder::new(project_root)
         .hidden(true)
@@ -236,7 +249,7 @@ fn scan_contract_files(project_root: &Path, exclude: &[String]) -> Vec<ScannedCo
         } else if matches!(ext.as_str(), "yaml" | "yml" | "json") {
             // Content sniff for openapi key — cheap peek.
             if let Ok(head) = std::fs::read_to_string(path) {
-                let head = &head[..head.len().min(400)];
+                let head = peek_prefix(&head, 400);
                 if head.contains("openapi:")
                     || head.contains("\"openapi\"")
                     || head.contains("swagger:")
@@ -519,5 +532,29 @@ type Mutation {
         let ops = parse_graphql("schema.graphql", gql);
         assert!(ops.iter().any(|o| o.name == "Query.user"));
         assert!(ops.iter().any(|o| o.name == "Mutation.createUser"));
+    }
+
+    #[test]
+    fn contract_scan_survives_a_multibyte_character_on_the_peek_boundary() {
+        let dir = std::env::temp_dir().join(format!(
+            "ax-contract-boundary-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut body = "openapi: \"3.0.0\"\n".to_string();
+        while body.len() < 399 {
+            body.push('a');
+        }
+        body.push('ï');
+        body.push('\n');
+        std::fs::write(dir.join("spec.yaml"), &body).unwrap();
+        let found = scan_contract_files(&dir, &[]);
+        assert_eq!(found.len(), 1);
+        assert!(matches!(found[0].kind, ContractKind::OpenApi));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

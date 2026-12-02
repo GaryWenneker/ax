@@ -137,3 +137,25 @@ async fn delete_removes_memory_from_recall() {
     let hits = recall(db.pool(), "caching decision policy", 5).await.unwrap();
     assert!(hits.is_empty(), "deleted memory must not be recalled");
 }
+
+#[tokio::test]
+async fn context_report_is_one_memory_and_the_next_turn_replaces_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(dir.path()).await;
+    let first = "<ax_context_report session=\"axs_abc\" working=\"ab12\" stale=\"false\" cache=\"2\"/>";
+    ax_memory::record_context_report(db.pool(), "axs_abc", first)
+        .await
+        .unwrap();
+    let second = "<ax_context_report session=\"axs_abc\" working=\"cd34\" stale=\"true\" cache=\"4\"/>";
+    ax_memory::record_context_report(db.pool(), "axs_abc", second)
+        .await
+        .unwrap();
+
+    let (rows, _) = ax_memory::list(db.pool(), 50, 0).await.unwrap();
+    let mine: Vec<_> = rows.iter().filter(|r| r.title.starts_with("Context ")).collect();
+    assert_eq!(mine.len(), 1, "a second turn must replace the report, not add another");
+    assert!(mine[0].body.contains("working=\"cd34\""));
+    assert!(mine[0].body.contains("cache=\"4\""));
+    assert!(mine[0].tags.iter().any(|t| t == "conversation cache"));
+    assert!(mine[0].tags.iter().any(|t| t == "working context"));
+}

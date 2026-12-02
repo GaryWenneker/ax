@@ -73,8 +73,8 @@ pub use reuse_cache::{
 };
 pub use durable::{durable_apply, note_tool_if_open};
 pub use working_context::{
-    fork_working_context, handoff_working_context, session_nudge, working_context_apply, working_context_block,
-    NUDGE_AFTER_TURNS, WORKING_CONTEXT_TOKENS,
+    context_report, fork_working_context, handoff_working_context, session_nudge, working_context_apply,
+    working_context_block, NUDGE_AFTER_TURNS, WORKING_CONTEXT_TOKENS,
 };
 pub use tokenizer::{
     count_file_tokens, count_tokens, tokenize_text, tokenizer_available, truncate_utf8,

@@ -1701,6 +1701,10 @@ mod reuse_integration {
         let hash = hash_of(&noted);
         assert!(noted.contains("stale=false"));
         let second = text(&call(engine, "ax_preflight", json!({ "prompt": "what did we find?" })).await);
+        assert!(
+            second.contains("<ax_context_report "),
+            "every turn names the context: {second}"
+        );
         let block = working_block(&second);
         assert_eq!(hash_of(&block), hash);
         assert!(block.contains("alpha returns u64"));

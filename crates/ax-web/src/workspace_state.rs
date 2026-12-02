@@ -35,6 +35,7 @@ pub struct WorkspaceBundle {
     pub policy: PolicyApiState,
     pub ship: ShipApiState,
     _watch_task: Option<JoinHandle<()>>,
+    _index_watch: Option<JoinHandle<()>>,
     _cleanup_task: Option<JoinHandle<()>>,
     _dedup_task: Option<JoinHandle<()>>,
 }
@@ -238,6 +239,12 @@ impl WorkspaceBundle {
         let watch_task = tokio::spawn(async move {
             let _ = watch_daemon.run_watch().await;
         });
+        // Same loop as `ax watch`: index files that change while the server is up.
+        let index_watch = if readonly {
+            None
+        } else {
+            Some(ax_core::Ax::spawn_background_watch(root.clone()))
+        };
 
         let cleanup_pool = graph_pool.clone();
         let cleanup_task = if readonly {
@@ -263,6 +270,7 @@ impl WorkspaceBundle {
             policy,
             ship,
             _watch_task: Some(watch_task),
+            _index_watch: index_watch,
             _cleanup_task: cleanup_task,
             _dedup_task: dedup_task,
         })
@@ -270,6 +278,9 @@ impl WorkspaceBundle {
 
     pub async fn close(self) {
         if let Some(h) = self._watch_task {
+            h.abort();
+        }
+        if let Some(h) = self._index_watch {
             h.abort();
         }
         if let Some(h) = self._cleanup_task {

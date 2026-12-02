@@ -192,6 +192,43 @@ pub async fn remember(pool: &SqlitePool, input: RememberInput) -> Result<MemoryR
     remember_with_id(pool, uuid::Uuid::new_v4().to_string(), input).await
 }
 
+fn context_report_id(session: &str) -> String {
+    let clean: String = session
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        .take(80)
+        .collect();
+    format!("ctxrpt-{clean}")
+}
+
+fn context_report_input(session: &str, report: &str) -> RememberInput {
+    RememberInput {
+        title: format!("Context {session}"),
+        body: report.to_string(),
+        kind: Some("note".into()),
+        tags: vec!["conversation cache".into(), "working context".into()],
+        files: vec![],
+        source: Some("context".into()),
+    }
+}
+
+/// One row per chat. Later turns replace it, so Memory keeps a single context report.
+pub async fn record_context_report(
+    pool: &SqlitePool,
+    session: &str,
+    report: &str,
+) -> Result<(), AxError> {
+    let id = context_report_id(session);
+    if id == "ctxrpt-" {
+        return Ok(());
+    }
+    if update(pool, &id, context_report_input(session, report)).await? {
+        return Ok(());
+    }
+    remember_with_id(pool, id, context_report_input(session, report)).await?;
+    Ok(())
+}
+
 pub(crate) async fn remember_with_id(
     pool: &SqlitePool,
     id: String,

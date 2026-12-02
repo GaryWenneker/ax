@@ -88,6 +88,30 @@ fn is_stale(ctx: &WorkingContext, current_fingerprint: &str) -> bool {
     !ctx.index_fingerprint.is_empty() && ctx.index_fingerprint != current_fingerprint
 }
 
+/// One line, every turn: which chat, which working-context snapshot, how many cache entries.
+pub fn context_report(session: &str, working_block: &str, cache_entries: usize) -> String {
+    let session = session
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        .take(128)
+        .collect::<String>();
+    let session = if session.is_empty() { "none".to_string() } else { session };
+    let hash = working_block
+        .split("hash=")
+        .nth(1)
+        .and_then(|rest| {
+            rest.split(|c: char| c.is_whitespace() || c == '>' || c == '"')
+                .next()
+        })
+        .filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .unwrap_or("none");
+    let stale = working_block.contains("stale=true");
+    format!(
+        "<ax_context_report session=\"{session}\" working=\"{hash}\" stale=\"{}\" cache=\"{cache_entries}\"/>",
+        if stale { "true" } else { "false" }
+    )
+}
+
 pub fn render(ctx: &WorkingContext, current_fingerprint: &str) -> String {
     if ctx.is_empty() {
         return "<ax_working_context>\nNo working context for this conversation. Call ax_session with action add \
@@ -606,6 +630,24 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn context_report_names_the_session_and_the_working_hash() {
+        let empty = context_report("axs_abc", "", 0);
+        assert_eq!(
+            empty,
+            "<ax_context_report session=\"axs_abc\" working=\"none\" stale=\"false\" cache=\"0\"/>"
+        );
+        let notes = "<ax_working_context hash=ab12 stale=true>\nObjective: ship\n</ax_working_context>";
+        let full = context_report("axs_abc", notes, 4);
+        assert_eq!(
+            full,
+            "<ax_context_report session=\"axs_abc\" working=\"ab12\" stale=\"true\" cache=\"4\"/>"
+        );
+        let same = context_report("axs_abc", "<ax_working_context hash=ab12 unchanged/>", 4);
+        assert!(same.contains("working=\"ab12\""));
+        assert!(same.contains("stale=\"false\""));
+    }
 
     fn hash_of(block: &str) -> String {
         let rest = block.split("hash=").nth(1).unwrap_or_else(|| panic!("no hash: {block}"));

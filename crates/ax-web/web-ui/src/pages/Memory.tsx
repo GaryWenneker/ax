@@ -47,6 +47,7 @@ import {
   type FileChange,
 } from '../memoryDetail';
 import { memoryRowAge, memoryRowCounts, memoryRowHeadline } from '../memoryHeadline';
+import { contextMarks } from '../lib/contextMarks';
 import { wikiLinksToMarkdown, type ItemLinks } from '../wikilinks';
 import { MEMORY_CATEGORIES, memoryCategory } from '../memoryCategory';
 import { usePageContext } from '../context/UiContext';
@@ -473,6 +474,7 @@ export default function MemoryPage() {
               Pills are tags saved on that memory — a product, environment, or topic. They have no
               separate definition; the memory text is what they refer to. A row shows the first three.
               Open it to see every tag. <strong>git</strong> means the memory was captured from a commit.
+              <strong> cache</strong> marks the conversation cache. <strong> context</strong> marks the working context.
             </p>
             {loading ? (
               <PageLoading />
@@ -497,6 +499,7 @@ export default function MemoryPage() {
                       const age = memoryRowAge(m.updated_at, Date.now());
                       const conv = convLinks[i];
                       const images = memoryImageCount(m.body);
+                      const marks = contextMarks(`${m.title}\n${m.body}\n${m.tags.join(' ')}`);
                       return (
                       <ItemRow
                         key={m.id}
@@ -540,6 +543,18 @@ export default function MemoryPage() {
                                 aria-label={`Has ${images} image${images === 1 ? '' : 's'}`}
                               >
                                 <Codicon name="file-media" className="badge-icon" />
+                              </span>
+                            )}
+                            {marks.cache && (
+                              <span className="page-item-badge" title="This memory mentions the conversation cache">
+                                <Codicon name="archive" className="badge-icon" />
+                                cache
+                              </span>
+                            )}
+                            {marks.working && (
+                              <span className="page-item-badge" title="This memory mentions the working context">
+                                <Codicon name="notebook" className="badge-icon" />
+                                context
                               </span>
                             )}
                             {conv && (
