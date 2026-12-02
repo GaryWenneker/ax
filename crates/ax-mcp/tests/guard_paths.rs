@@ -1,4 +1,5 @@
 //! ax_guard and ax_diagnostics read file content only inside the project.
+mod common;
 
 use ax_mcp::tools::ToolHandler;
 use serde_json::{json, Value};
@@ -39,6 +40,7 @@ fn rule_ids(result: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn guard_reads_project_files_but_not_files_outside_the_project() {
+    common::isolate_process();
     let (dir, mut ax) = project_with_marker_rule().await;
     let root = ax.project_root().to_path_buf();
     std::fs::write(root.join("src/inside.rs"), "GUARD_MARKER_42\n").unwrap();
@@ -81,6 +83,7 @@ async fn guard_reads_project_files_but_not_files_outside_the_project() {
 #[cfg(unix)]
 #[tokio::test]
 async fn guard_does_not_follow_a_symlink_out_of_the_project() {
+    common::isolate_process();
     let (dir, mut ax) = project_with_marker_rule().await;
     let root = ax.project_root().to_path_buf();
     let outside = dir.path().join("outside.txt");
@@ -94,6 +97,7 @@ async fn guard_does_not_follow_a_symlink_out_of_the_project() {
 
 #[tokio::test]
 async fn guard_does_not_read_oversized_files() {
+    common::isolate_process();
     let (_dir, mut ax) = project_with_marker_rule().await;
     let root = ax.project_root().to_path_buf();
     let mut big = "GUARD_MARKER_42\n".to_string();
@@ -108,6 +112,7 @@ async fn guard_does_not_read_oversized_files() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guard_does_not_block_on_a_fifo() {
+    common::isolate_process();
     let (_dir, mut ax) = project_with_marker_rule().await;
     let root = ax.project_root().to_path_buf();
     let fifo = root.join("src/pipe.rs");
@@ -131,6 +136,7 @@ async fn guard_does_not_block_on_a_fifo() {
 
 #[tokio::test]
 async fn diagnostics_does_not_read_files_outside_the_project() {
+    common::isolate_process();
     let (dir, mut ax) = project_with_marker_rule().await;
     let root = ax.project_root().to_path_buf();
     std::fs::write(root.join("src/inside.rs"), "GUARD_MARKER_42\n").unwrap();

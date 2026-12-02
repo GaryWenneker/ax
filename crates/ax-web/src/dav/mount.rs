@@ -37,10 +37,7 @@ impl Os {
 }
 
 pub fn valid_name(name: &str) -> bool {
-    (1..=32).contains(&name.len())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-'))
+    ax_memory::vault_folders::valid_name(name)
 }
 
 /// First unused drive letter, searching Z down to D.

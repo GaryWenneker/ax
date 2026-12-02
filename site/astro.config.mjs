@@ -160,6 +160,7 @@ export default defineConfig({
 					label: 'ax: CLI and MCP',
 					items: [
 						{ label: 'Indexing a Project', slug: 'guides/indexing' },
+						{ label: 'Agents, schedules and workflows', slug: 'guides/agent-orchestration' },
 						{ label: 'Workspaces (monorepo)', slug: 'guides/workspaces' },
 						{ label: 'Extractor plugins', slug: 'guides/plugins' },
 						{ label: 'LSP enrichment', slug: 'guides/lsp' },

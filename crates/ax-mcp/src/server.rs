@@ -495,7 +495,10 @@ async fn call_tool_and_wrap_as(
     engine.wait_for_catch_up(name).await;
     // Calls on one engine run one at a time: they share its single Ax handle.
     let result = {
+        // Time spent queued behind another call on this engine, per tool.
+        let queued = std::time::Instant::now();
         let mut guard = engine.lock_ax().await;
+        crate::perf::record_since(&format!("tool.{name}.engine_wait"), queued);
         if let Some(ax) = guard.as_mut() {
             ToolHandler::call_tool(ax, name, args).await
         } else {
@@ -885,6 +888,8 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
             "contextBudget": value.get("contextBudget"),
             "policySources": value.get("policySources"),
             "policyError": value.get("policyError"),
+            "policyFreshness": value.get("policyFreshness"),
+            "timings": value.get("timings"),
         })),
         // Summary text is in content.text; keep structured stats for scripts.
         "ax_status" => Some(json!({
@@ -894,6 +899,7 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
             "pendingFilesTotal": value.get("pendingFilesTotal"),
             "integrity": value.get("integrity"),
             "policy": value.get("policy"),
+            "performance": value.get("performance"),
         })),
         // The markdown context is in content.text; drop the heavy graph payload.
         "ax_context" => Some(json!({
@@ -1057,7 +1063,7 @@ mod wrap_tests {
             "ax_callees",
         ];
         let mut defs = crate::tools::ToolHandler::tool_definitions(&tools);
-        defs.push(crate::tools::explore_tool());
+        defs.push(crate::tool_schemas::explore_tool());
         for name in tools {
             let hint = token_budget_hint(name, 9_000).expect(name);
             let def = defs.iter().find(|d| d["name"] == name).expect(name);

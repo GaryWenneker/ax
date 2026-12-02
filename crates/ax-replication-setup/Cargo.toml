@@ -6,6 +6,8 @@ description = "Set up this Ax as a replication Primary or Replica: settings, cre
 
 [dependencies]
 ax-db = { workspace = true }
+ax-utils = { workspace = true }
+blake3 = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -32,6 +34,7 @@ required-features = ["test-fake-node"]
 test = false
 
 [dev-dependencies]
+axum = "0.8"
 tempfile = "3"
 ax-global-db = { workspace = true }
 fs2 = { workspace = true }

@@ -7,7 +7,10 @@ use sqlx::SqlitePool;
 use ax_utils::errors::AxError;
 
 use crate::index::index_policy;
-use crate::parse::{format_validation, parse_rule_file, parse_skill_file, validation_error_at};
+use crate::parse::{
+    format_validation, parse_rule_file, parse_skill_file, serialize_rule, serialize_skill,
+    validation_error_at,
+};
 use crate::paths::{
     ax_dir_from_project, pending_dir, pending_rules_dir, pending_skills_dir, rule_file,
     SKILL_FILENAME,
@@ -384,6 +387,127 @@ pub fn ensure_pending_dirs(project_root: &Path) -> Result<PathBuf, AxError> {
     std::fs::create_dir_all(pending_skills_dir(&ax_dir))
         .map_err(|e| AxError::Other(e.to_string()))?;
     Ok(pending_dir(&ax_dir))
+}
+
+/// One waiting item with everything a reviewer needs: the received text, the
+/// active text when there is one, the effect of approving, where it came
+/// from, and the fields that differ.
+pub async fn pending_details(
+    store: &PolicyStore,
+    item: &PendingItem,
+) -> Result<serde_json::Value, AxError> {
+    let incoming = tokio::fs::read_to_string(&item.path)
+        .await
+        .map_err(|e| AxError::Other(e.to_string()))?;
+    let path = std::path::Path::new(&item.path);
+    let (normalized, current, scope) = if item.kind == "rule" {
+        let mut doc = parse_rule_file(path, &incoming).map_err(|e| AxError::Other(e.error))?;
+        doc.frontmatter.status = "approved".into();
+        let scope = doc.frontmatter.scope.clone();
+        let current = store.get_rule_doc(&item.id).await?.map(|mut local| {
+            local.frontmatter.status = "approved".into();
+            serialize_rule(&local.frontmatter, &local.body)
+        });
+        (serialize_rule(&doc.frontmatter, &doc.body), current, scope)
+    } else {
+        let mut doc = parse_skill_file(path, &incoming).map_err(|e| AxError::Other(e.error))?;
+        doc.frontmatter.status = "approved".into();
+        let scope = doc.frontmatter.scope.clone();
+        let current = store.get_skill_doc(&item.id).await?.map(|mut local| {
+            local.frontmatter.status = "approved".into();
+            serialize_skill(&local.frontmatter, &local.body)
+        });
+        (serialize_skill(&doc.frontmatter, &doc.body), current, scope)
+    };
+    let effect = match &current {
+        None => "new",
+        Some(local) if local == &normalized => "duplicate",
+        Some(_) => "replacement",
+    };
+    let mut value = serde_json::to_value(item).map_err(|e| AxError::Other(e.to_string()))?;
+    value["effect"] = effect.into();
+    let origin = crate::provenance::pending_origin(path, &incoming)
+        .await
+        .unwrap_or_else(|| "Origin was not recorded for this content".into());
+    value["incomingContent"] = incoming.into();
+    value["currentContent"] = current.into();
+    value["scope"] = scope.into();
+    value["origin"] = origin.into();
+    let comparison = value["currentContent"]
+        .as_str()
+        .map(|local| -> Result<Vec<String>, AxError> {
+            let path = std::path::Path::new(&item.path);
+            let (pending, active) = if item.kind == "rule" {
+                let pending =
+                    parse_rule_file(path, &normalized).map_err(|e| AxError::Other(e.error))?;
+                let active = parse_rule_file(path, local).map_err(|e| AxError::Other(e.error))?;
+                (
+                    serde_json::json!({"settings":pending.frontmatter,"body":pending.body}),
+                    serde_json::json!({"settings":active.frontmatter,"body":active.body}),
+                )
+            } else {
+                let pending =
+                    parse_skill_file(path, &normalized).map_err(|e| AxError::Other(e.error))?;
+                let active = parse_skill_file(path, local).map_err(|e| AxError::Other(e.error))?;
+                (
+                    serde_json::json!({"settings":pending.frontmatter,"body":pending.body}),
+                    serde_json::json!({"settings":active.frontmatter,"body":active.body}),
+                )
+            };
+            let mut fields = Vec::new();
+            if pending["body"] != active["body"] {
+                fields.push("body".to_string());
+            }
+            for name in pending["settings"]
+                .as_object()
+                .into_iter()
+                .flat_map(|object| object.keys())
+                .chain(
+                    active["settings"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|object| object.keys()),
+                )
+            {
+                if pending["settings"][name] != active["settings"][name] && !fields.contains(name) {
+                    fields.push(name.clone());
+                }
+            }
+            Ok(fields)
+        })
+        .transpose()?
+        .unwrap_or_default();
+    value["changedFields"] = serde_json::json!(comparison);
+    Ok(value)
+}
+
+/// Refuses a decision when the item, or the active version it would replace,
+/// is no longer what the reviewer was shown. Without `expected_incoming`
+/// nothing is compared.
+pub async fn verify_pending_snapshot(
+    store: &PolicyStore,
+    id: &str,
+    kind: Option<&str>,
+    expected_incoming: Option<&str>,
+    expected_current: Option<&str>,
+) -> Result<(), String> {
+    let Some(incoming) = expected_incoming else {
+        return Ok(());
+    };
+    let items = list_pending(store.project_root()).map_err(|e| e.to_string())?;
+    let item = items
+        .iter()
+        .find(|item| item.id == id && kind.is_none_or(|kind| item.kind == kind))
+        .ok_or_else(|| "Review item is no longer pending. Refresh the queue.".to_string())?;
+    let value = pending_details(store, item)
+        .await
+        .map_err(|e| e.to_string())?;
+    if value["incomingContent"].as_str() != Some(incoming)
+        || value["currentContent"].as_str() != expected_current
+    {
+        return Err("Policy changed since inspection. Refresh and review it again.".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -39,7 +39,56 @@ pub struct LoginStart {
 struct Attempt {
     status: LoginStatus,
     started: std::time::Instant,
+    /// When the sign-in connected or failed; `None` while it is pending.
+    finished: Option<std::time::Instant>,
     cancel: CallbackSender,
+}
+
+/// At most this many sign-ins may be pending at once.
+const MAX_PENDING_ATTEMPTS: usize = 16;
+/// How long the outcome of a finished sign-in stays readable.
+const FINISHED_RETENTION: Duration = Duration::from_secs(120);
+
+impl Attempt {
+    fn pending(id: &str, cancel: CallbackSender) -> Self {
+        Attempt {
+            status: LoginStatus {
+                id: id.to_string(),
+                state: "pending".into(),
+                message: None,
+            },
+            started: std::time::Instant::now(),
+            finished: None,
+            cancel,
+        }
+    }
+
+    /// Records the outcome of the sign-in.
+    fn finish(&mut self, result: Result<(), String>) {
+        self.status.state = if result.is_ok() {
+            "connected"
+        } else {
+            "failed"
+        }
+        .into();
+        self.status.message = result.err();
+        self.finished = Some(std::time::Instant::now());
+    }
+}
+
+/// Adds `attempt` under `id` after dropping old entries, unless too many
+/// sign-ins are pending.
+fn admit(all: &mut HashMap<String, Attempt>, id: String, attempt: Attempt) -> Result<(), String> {
+    all.retain(|_, a| match a.finished {
+        Some(finished) => finished.elapsed() < FINISHED_RETENTION,
+        None => a.started.elapsed() < Duration::from_secs(900),
+    });
+    let pending = all.values().filter(|a| a.finished.is_none()).count();
+    if pending >= MAX_PENDING_ATTEMPTS {
+        return Err("Too many pending sign-ins; wait for a previous attempt to finish".into());
+    }
+    all.insert(id, attempt);
+    Ok(())
 }
 fn attempts() -> &'static Mutex<HashMap<String, Attempt>> {
     static ATTEMPTS: OnceLock<Mutex<HashMap<String, Attempt>>> = OnceLock::new();
@@ -73,31 +122,210 @@ struct OAuthMetadata {
 async fn bounded_json<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
 ) -> Result<T, String> {
-    bounded_json_limit(response, 128 * 1024).await
+    bounded_json_limit(response, 128 * 1024, "OAuth").await
 }
 
+/// The JSON body of a 2xx `response`, read up to `limit` bytes. `what` names
+/// the service in the error messages ("OAuth", "Remote MCP").
 async fn bounded_json_limit<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
     limit: usize,
+    what: &str,
 ) -> Result<T, String> {
+    let bytes = bounded_body(response, limit, what).await?;
+    serde_json::from_slice(&bytes).map_err(|_| format!("Invalid {what} response"))
+}
+
+/// The body of a 2xx `response`, read up to `limit` bytes.
+async fn bounded_body(
+    response: reqwest::Response,
+    limit: usize,
+    what: &str,
+) -> Result<Vec<u8>, String> {
     let mut response = response
         .error_for_status()
-        .map_err(|_| "OAuth service returned an error")?;
+        .map_err(|_| format!("{what} service returned an error"))?;
     if response.content_length().is_some_and(|n| n > limit as u64) {
-        return Err("OAuth response is too large".into());
+        return Err(format!("{what} response is too large"));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| "Cannot read OAuth response")?
+        .map_err(|_| format!("Cannot read {what} response"))?
     {
         if chunk.len() > limit.saturating_sub(bytes.len()) {
-            return Err("OAuth response is too large".into());
+            return Err(format!("{what} response is too large"));
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| "Invalid OAuth response".into())
+    Ok(bytes)
+}
+
+/// The JSON-RPC message of an MCP reply. The server may answer with one JSON
+/// document or, as the Streamable HTTP transport allows, with a
+/// `text/event-stream` whose `data:` lines carry the message. `id` is the id
+/// of the request this replies to.
+///
+/// An event stream is read one chunk at a time and the reply is returned as
+/// soon as the event that holds it is complete: a server may keep the stream
+/// open after the response (keep-alives, later notifications), so waiting for
+/// the end would run into the request timeout. `limit` counts every byte
+/// read from the stream so far.
+async fn mcp_reply(
+    response: reqwest::Response,
+    limit: usize,
+    id: Option<&Value>,
+) -> Result<Value, String> {
+    let invalid = || "Invalid Remote MCP response".to_string();
+    let event_stream = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|t| t.trim_start().starts_with("text/event-stream"));
+    if !event_stream {
+        let bytes = bounded_body(response, limit, "Remote MCP").await?;
+        return serde_json::from_slice(&bytes).map_err(|_| invalid());
+    }
+    let mut response = response
+        .error_for_status()
+        .map_err(|_| "Remote MCP service returned an error".to_string())?;
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err("Remote MCP response is too large".into());
+    }
+    let mut stream = EventStream::default();
+    let mut read = 0usize;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Cannot read Remote MCP response".to_string())?
+    {
+        if chunk.len() > limit.saturating_sub(read) {
+            return Err("Remote MCP response is too large".into());
+        }
+        read += chunk.len();
+        if let Some(reply) = stream
+            .push(&chunk)
+            .iter()
+            .find_map(|data| reply_in_event(data, id))
+        {
+            return Ok(reply);
+        }
+    }
+    stream
+        .finish()
+        .iter()
+        .find_map(|data| reply_in_event(data, id))
+        .ok_or_else(invalid)
+}
+
+/// An incremental `text/event-stream` parser. Lines end with `\r\n`, `\n` or
+/// a bare `\r`, as the SSE format allows; a blank line ends an event. Only
+/// the `data` field matters here.
+#[derive(Default)]
+struct EventStream {
+    /// Bytes after the last complete line.
+    pending: Vec<u8>,
+    /// The data of the event being read; `None` until its first `data` line.
+    data: Option<String>,
+}
+
+impl EventStream {
+    /// Adds `bytes` and returns the data of every event they complete.
+    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.pending.extend_from_slice(bytes);
+        let mut events = Vec::new();
+        let mut start = 0;
+        let mut i = 0;
+        while i < self.pending.len() {
+            let byte = self.pending[i];
+            if byte != b'\n' && byte != b'\r' {
+                i += 1;
+                continue;
+            }
+            // A `\r` at the end may be the first half of a `\r\n` that the
+            // next chunk completes.
+            if byte == b'\r' && i + 1 == self.pending.len() {
+                break;
+            }
+            let line = String::from_utf8_lossy(&self.pending[start..i]).into_owned();
+            self.line(&line, &mut events);
+            i += if byte == b'\r' && self.pending[i + 1] == b'\n' {
+                2
+            } else {
+                1
+            };
+            start = i;
+        }
+        self.pending.drain(..start);
+        events
+    }
+
+    /// Ends the stream and returns the data of the events still open.
+    fn finish(&mut self) -> Vec<String> {
+        let mut events = Vec::new();
+        let rest = std::mem::take(&mut self.pending);
+        let rest = rest.strip_suffix(b"\r").unwrap_or(&rest);
+        if !rest.is_empty() {
+            self.line(&String::from_utf8_lossy(rest), &mut events);
+        }
+        events.extend(self.data.take());
+        events
+    }
+
+    fn line(&mut self, line: &str, events: &mut Vec<String>) {
+        if line.is_empty() {
+            events.extend(self.data.take());
+            return;
+        }
+        let (field, value) = match line.split_once(':') {
+            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+            None => (line, ""),
+        };
+        if field != "data" {
+            return;
+        }
+        match &mut self.data {
+            Some(data) => {
+                data.push('\n');
+                data.push_str(value);
+            }
+            None => self.data = Some(value.to_owned()),
+        }
+    }
+}
+
+/// The reply in one event's `data` to the request with `id` (to any request
+/// when `id` is `None`): a response (has `result` or `error`) with that id,
+/// or an error with id `null`, which a server sends when it cannot tell the
+/// request id (a parse error, an invalid request). That error is given the
+/// request's id so the IDE can match it. Notifications, server-to-client
+/// requests and responses to other requests give `None`.
+fn reply_in_event(data: &str, id: Option<&Value>) -> Option<Value> {
+    let mut value: Value = serde_json::from_str(data).ok()?;
+    if value.get("result").is_none() && value.get("error").is_none() {
+        return None;
+    }
+    let Some(id) = id else {
+        return Some(value);
+    };
+    if value.get("id") == Some(id) {
+        return Some(value);
+    }
+    if value.get("error").is_some() && value.get("id") == Some(&Value::Null) {
+        value["id"] = id.clone();
+        return Some(value);
+    }
+    None
+}
+
+/// The reply to the request with `id` in a complete event stream `text`.
+#[cfg(test)]
+fn event_stream_message(text: &str, id: Option<&Value>) -> Option<Value> {
+    let mut stream = EventStream::default();
+    let mut events = stream.push(text.as_bytes());
+    events.extend(stream.finish());
+    events.iter().find_map(|data| reply_in_event(data, id))
 }
 
 async fn discover(url: &str) -> Result<(ResourceMetadata, OAuthMetadata), String> {
@@ -213,9 +441,14 @@ async fn callback(
             "Invalid OAuth state; return to Ax and try again",
         );
     }
+    let denied = query.contains_key("error");
+    // A wrong `iss` is always refused. A missing one is refused only on a
+    // reply that carries a code: a denial accepts no code, so completing it
+    // does not weaken the mix-up defense, and it ends the attempt at once
+    // instead of leaving it pending until the timeout.
     let issuer_ok = match query.get("iss") {
         Some(issuer) => issuer == &state.issuer,
-        None => !state.require_issuer,
+        None => denied || !state.require_issuer,
     };
     if !issuer_ok {
         return (
@@ -223,7 +456,7 @@ async fn callback(
             "Invalid OAuth issuer; return to Ax",
         );
     }
-    let result = if query.contains_key("error") {
+    let result = if denied {
         Err("Sign-in cancelled or denied by the OAuth provider".into())
     } else {
         query
@@ -323,25 +556,11 @@ pub async fn start_login_as(
         ("scope", scope.as_str()),
     ]);
     let id = uuid::Uuid::new_v4().to_string();
-    {
-        let mut all = attempts().lock().await;
-        all.retain(|_, a| a.started.elapsed() < Duration::from_secs(900));
-        if all.len() >= 16 {
-            return Err("Too many pending sign-ins; wait for a previous attempt to finish".into());
-        }
-        all.insert(
-            id.clone(),
-            Attempt {
-                status: LoginStatus {
-                    id: id.clone(),
-                    state: "pending".into(),
-                    message: None,
-                },
-                started: std::time::Instant::now(),
-                cancel: state.sender.clone(),
-            },
-        );
-    }
+    admit(
+        &mut *attempts().lock().await,
+        id.clone(),
+        Attempt::pending(&id, state.sender.clone()),
+    )?;
     let callback_task = tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -381,13 +600,7 @@ pub async fn start_login_as(
         .await;
         callback_task.abort();
         if let Some(attempt) = attempts().lock().await.get_mut(&task_id) {
-            attempt.status.state = if result.is_ok() {
-                "connected"
-            } else {
-                "failed"
-            }
-            .into();
-            attempt.status.message = result.err();
+            attempt.finish(result);
         }
     });
     Ok(LoginStart {
@@ -535,7 +748,9 @@ async fn verify_connection(client: &reqwest::Client, url: &str, token: &str) -> 
         .get("mcp-session-id")
         .and_then(|h| h.to_str().ok())
         .map(str::to_owned);
-    let value: Value = bounded_json(response).await.map_err(Verify::Unavailable)?;
+    let value = mcp_reply(response, 128 * 1024, Some(&json!(1)))
+        .await
+        .map_err(Verify::Unavailable)?;
     if value.get("result").is_none() {
         return Err(Verify::Unavailable(
             "Remote MCP initialization failed".into(),
@@ -613,16 +828,30 @@ pub fn open_browser(url: &str) {
 }
 
 pub async fn access_token(url: &str) -> Result<String, String> {
-    token_for(url, false).await
+    token_for(url, false).await.map(|t| t.value)
 }
 
 /// A new access token from the refresh token, even when the stored one has not
 /// expired yet. Use after the server rejected the stored token.
 pub async fn refresh_access_token(url: &str) -> Result<String, String> {
-    token_for(url, true).await
+    token_for(url, true).await.map(|t| t.value)
 }
 
-async fn token_for(url: &str, force_refresh: bool) -> Result<String, String> {
+/// An access token and the time (Unix seconds) it expires.
+#[derive(Clone, Debug, PartialEq)]
+struct AccessToken {
+    value: String,
+    expires_at: u64,
+}
+
+impl AccessToken {
+    /// Whether it is valid for more than `EXPIRY_MARGIN` seconds.
+    fn usable(&self) -> bool {
+        self.expires_at > credentials::now() + EXPIRY_MARGIN
+    }
+}
+
+async fn token_for(url: &str, force_refresh: bool) -> Result<AccessToken, String> {
     let url = url.to_owned();
     let lock_url = url.clone();
     let _refresh_lock = tokio::task::spawn_blocking(move || credentials::lock_refresh(&lock_url))
@@ -657,12 +886,16 @@ async fn current_or_renewed<F>(
     tokens: Tokens,
     force_refresh: bool,
     save: F,
-) -> Result<String, String>
+) -> Result<AccessToken, String>
 where
     F: FnOnce(Connection, &Tokens) -> Result<(), String> + Send + 'static,
 {
-    if !force_refresh && connection.expires_at > credentials::now() + EXPIRY_MARGIN {
-        return Ok(tokens.access_token);
+    let stored = AccessToken {
+        value: tokens.access_token,
+        expires_at: connection.expires_at,
+    };
+    if !force_refresh && stored.usable() {
+        return Ok(stored);
     }
     let refresh = tokens
         .refresh_token
@@ -681,18 +914,21 @@ async fn renew<F>(
     connection: Connection,
     refresh: String,
     save: F,
-) -> Result<String, String>
+) -> Result<AccessToken, String>
 where
     F: FnOnce(Connection, &Tokens) -> Result<(), String> + Send + 'static,
 {
     let url = connection.url.clone();
     let (updated, tokens) = exchange_refresh(client, connection, refresh).await?;
-    let token = tokens.access_token.clone();
+    let token = AccessToken {
+        value: tokens.access_token.clone(),
+        expires_at: updated.expires_at,
+    };
     tokio::task::spawn_blocking(move || save(updated, &tokens))
         .await
         .map_err(|_| "Credential update failed")??;
     // A refresh may revoke a project's grant; report that instead of a renewal.
-    match verify_connection(client, &url, &token).await {
+    match verify_connection(client, &url, &token.value).await {
         Err(Verify::Denied) => Err(Verify::Denied.into_message()),
         Ok(()) | Err(Verify::Unavailable(_)) => Ok(token),
     }
@@ -731,10 +967,23 @@ pub async fn release(url: &str, user: &'static str) -> Result<(), String> {
 
 /// The body of `logout`; the caller holds the refresh lock of `url`.
 async fn revoke_locked(url: String) -> Result<(), String> {
-    let connection = credentials::connection(&url)?;
-    let tokens = credentials::load_tokens(&url).ok();
-    // Always remove local access even if remote revocation is unavailable.
-    credentials::remove(&url)?;
+    // File locks, file I/O and the OS credential store block, so they run off
+    // the async executor.
+    let (connection, tokens) = tokio::task::spawn_blocking(move || {
+        let connection = credentials::find_connection(&url)?;
+        let tokens = credentials::load_tokens(&url).ok();
+        // Always remove local access even if remote revocation is unavailable,
+        // and even when the metadata entry is missing: the secret alone must
+        // not outlive a logout.
+        credentials::remove(&url)?;
+        Ok::<_, String>((connection, tokens))
+    })
+    .await
+    .map_err(|_| "Credential storage task failed")??;
+    // Without a metadata entry there is no provider to revoke the tokens at.
+    let Some(connection) = connection else {
+        return Ok(());
+    };
     if let (Some(endpoint), Some(tokens)) = (connection.revocation_endpoint, tokens) {
         if !revoke_at_provider(&http_client()?, &endpoint, &connection.client_id, tokens).await {
             eprintln!(
@@ -776,22 +1025,39 @@ pub async fn proxy(url: String) -> Result<(), String> {
     .await
 }
 
-/// Where the proxy gets its bearer token.
+/// Where the proxy gets its bearer token. The proxy keeps the token it got
+/// and asks again only when it is about to expire or the server rejected it.
 trait TokenSource {
-    async fn access(&self) -> Result<String, String>;
-    async fn refresh(&self) -> Result<String, String>;
+    async fn access(&self) -> Result<AccessToken, String>;
+    async fn refresh(&self) -> Result<AccessToken, String>;
 }
 
 /// The tokens stored for one remote address.
 struct StoredTokens<'a>(&'a str);
 
 impl TokenSource for StoredTokens<'_> {
-    async fn access(&self) -> Result<String, String> {
-        access_token(self.0).await
+    async fn access(&self) -> Result<AccessToken, String> {
+        token_for(self.0, false).await
     }
-    async fn refresh(&self) -> Result<String, String> {
-        refresh_access_token(self.0).await
+    async fn refresh(&self) -> Result<AccessToken, String> {
+        token_for(self.0, true).await
     }
+}
+
+/// The cached token while it is usable, else a new one from `tokens`. Each
+/// lookup of the stored token takes two file locks and reads the OS
+/// credential store, so the proxy does it once per token, not per request.
+async fn cached_token<T: TokenSource>(
+    tokens: &T,
+    cache: &mut Option<AccessToken>,
+) -> Result<String, String> {
+    if let Some(token) = cache.as_ref().filter(|t| t.usable()) {
+        return Ok(token.value.clone());
+    }
+    let token = tokens.access().await?;
+    let value = token.value.clone();
+    *cache = Some(token);
+    Ok(value)
 }
 
 /// The largest request line the proxy forwards.
@@ -869,6 +1135,7 @@ where
         version: "2025-11-25".to_string(),
         initialize: None,
     };
+    let mut cache: Option<AccessToken> = None;
     while let Some(line) = input.next_line().await.map_err(|e| e.to_string())? {
         if line.trim().is_empty() {
             continue;
@@ -883,7 +1150,7 @@ where
             write_line(&mut output, &reply).await?;
             continue;
         };
-        match forward(client, url, tokens, &mut session, &request).await {
+        match forward(client, url, tokens, &mut cache, &mut session, &request).await {
             Ok(Some(value)) => write_line(&mut output, &value).await?,
             Ok(None) => {}
             Err(error) => {
@@ -896,7 +1163,7 @@ where
         }
     }
     if let Some(id) = session.id {
-        if let Ok(token) = tokens.access().await {
+        if let Ok(token) = cached_token(tokens, &mut cache).await {
             let _ = client
                 .delete(url)
                 .bearer_auth(token)
@@ -936,11 +1203,12 @@ async fn forward<T: TokenSource>(
     client: &reqwest::Client,
     url: &str,
     tokens: &T,
+    cache: &mut Option<AccessToken>,
     session: &mut ProxySession,
     request: &Value,
 ) -> Result<Option<Value>, ProxyError> {
     let is_initialize = request["method"] == "initialize";
-    let mut token = tokens.access().await?;
+    let mut token = cached_token(tokens, cache).await?;
     let mut refreshed = false;
     let mut reinitialized = false;
     loop {
@@ -948,7 +1216,9 @@ async fn forward<T: TokenSource>(
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED && !refreshed {
             refreshed = true;
-            token = tokens.refresh().await?;
+            let fresh = tokens.refresh().await?;
+            token = fresh.value.clone();
+            *cache = Some(fresh);
             continue;
         }
         if status == reqwest::StatusCode::NOT_FOUND
@@ -976,7 +1246,7 @@ async fn forward<T: TokenSource>(
         if status == reqwest::StatusCode::ACCEPTED {
             return Ok(None);
         }
-        let value: Value = bounded_json_limit(response, MAX_REPLY)
+        let value = mcp_reply(response, MAX_REPLY, request.get("id"))
             .await
             .map_err(|_| ProxyError::from("Invalid reply from remote MCP server".to_string()))?;
         if is_initialize {
@@ -1009,7 +1279,7 @@ async fn reinitialize(
         .get("mcp-session-id")
         .and_then(|h| h.to_str().ok())
         .map(str::to_owned);
-    let value: Value = bounded_json_limit(response, MAX_REPLY)
+    let value = mcp_reply(response, MAX_REPLY, initialize.get("id"))
         .await
         .map_err(|_| ProxyError::from("Invalid reply from remote MCP server".to_string()))?;
     if let Some(v) = value
@@ -1149,21 +1419,108 @@ mod tests {
         let (sender, receiver) = oneshot::channel();
         attempts().lock().await.insert(
             id.clone(),
-            Attempt {
-                status: LoginStatus {
-                    id: id.clone(),
-                    state: "pending".into(),
-                    message: None,
-                },
-                started: std::time::Instant::now(),
-                cancel: Arc::new(Mutex::new(Some(sender))),
-            },
+            Attempt::pending(&id, Arc::new(Mutex::new(Some(sender)))),
         );
         cancel_login(&id).await.unwrap();
         assert!(receiver.await.unwrap().unwrap_err().contains("cancelled"));
         assert!(cancel_login(&id).await.is_err());
         attempts().lock().await.remove(&id);
         assert!(cancel_login(&id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_provider_error_without_iss_completes_the_sign_in_with_the_denial() {
+        let (sender, receiver) = oneshot::channel();
+        let app = Router::new()
+            .route("/callback", get(callback))
+            .with_state(CallbackState {
+                expected_state: "state".into(),
+                issuer: "https://issuer.example/".into(),
+                require_issuer: true,
+                port: 1234,
+                sender: Arc::new(Mutex::new(Some(sender))),
+            });
+        let request = |query: &str| {
+            Request::builder()
+                .uri(format!("/callback?{query}"))
+                .header("host", "127.0.0.1:1234")
+                .body(Body::empty())
+                .unwrap()
+        };
+        // A wrong issuer is still refused, error or not.
+        let wrong = app
+            .clone()
+            .oneshot(request(
+                "state=state&error=access_denied&iss=https%3A%2F%2Fwrong.example%2F",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+        let response = app
+            .oneshot(request("state=state&error=access_denied"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let result = tokio::time::timeout(Duration::from_secs(1), receiver)
+            .await
+            .expect("the attempt completes at once")
+            .unwrap();
+        assert!(result.unwrap_err().contains("denied"));
+    }
+
+    #[test]
+    fn finished_attempts_do_not_count_against_the_pending_limit() {
+        let mut all = HashMap::new();
+        for n in 0..MAX_PENDING_ATTEMPTS {
+            let id = format!("done-{n}");
+            let mut attempt = Attempt::pending(&id, Arc::default());
+            attempt.finish(if n % 2 == 0 {
+                Ok(())
+            } else {
+                Err("failed".into())
+            });
+            all.insert(id, attempt);
+        }
+        admit(
+            &mut all,
+            "new".into(),
+            Attempt::pending("new", Arc::default()),
+        )
+        .expect("only pending sign-ins count");
+        // Pending ones still do.
+        let mut all = HashMap::new();
+        for n in 0..MAX_PENDING_ATTEMPTS {
+            let id = format!("pending-{n}");
+            all.insert(id.clone(), Attempt::pending(&id, Arc::default()));
+        }
+        assert!(admit(
+            &mut all,
+            "new".into(),
+            Attempt::pending("new", Arc::default())
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_finished_attempt_is_dropped_after_its_short_retention() {
+        let mut all = HashMap::new();
+        let mut done = Attempt::pending("done", Arc::default());
+        done.finish(Ok(()));
+        done.finished =
+            Some(std::time::Instant::now() - FINISHED_RETENTION - Duration::from_secs(1));
+        all.insert("done".to_string(), done);
+        let mut recent = Attempt::pending("recent", Arc::default());
+        recent.finish(Err("failed".into()));
+        all.insert("recent".to_string(), recent);
+        admit(
+            &mut all,
+            "new".into(),
+            Attempt::pending("new", Arc::default()),
+        )
+        .unwrap();
+        assert!(!all.contains_key("done"));
+        assert_eq!(all["recent"].status.state, "failed");
+        assert!(all.contains_key("new"));
     }
 
     #[test]
@@ -1367,7 +1724,11 @@ mod exchange_tests {
                 save,
             )
             .await;
-            assert_eq!(token.as_deref(), Ok("access-two"), "{status}");
+            assert_eq!(
+                token.map(|t| t.value).as_deref(),
+                Ok("access-two"),
+                "{status}"
+            );
             let saved = saved.lock().unwrap();
             assert_eq!(saved.len(), 1, "{status}");
             assert_eq!(saved[0].1.as_deref(), Some("refresh-two"));
@@ -1465,25 +1826,39 @@ mod proxy_tests {
     struct FakeTokens {
         current: std::sync::Mutex<String>,
         refreshes: AtomicUsize,
+        accesses: AtomicUsize,
+        expires_at: u64,
     }
 
     impl FakeTokens {
         fn new(token: &str) -> Self {
+            Self::expiring(token, credentials::now() + 3600)
+        }
+        fn expiring(token: &str, expires_at: u64) -> Self {
             FakeTokens {
                 current: std::sync::Mutex::new(token.into()),
                 refreshes: AtomicUsize::new(0),
+                accesses: AtomicUsize::new(0),
+                expires_at,
             }
         }
     }
 
     impl TokenSource for FakeTokens {
-        async fn access(&self) -> Result<String, String> {
-            Ok(self.current.lock().unwrap().clone())
+        async fn access(&self) -> Result<AccessToken, String> {
+            self.accesses.fetch_add(1, Ordering::SeqCst);
+            Ok(AccessToken {
+                value: self.current.lock().unwrap().clone(),
+                expires_at: self.expires_at,
+            })
         }
-        async fn refresh(&self) -> Result<String, String> {
+        async fn refresh(&self) -> Result<AccessToken, String> {
             self.refreshes.fetch_add(1, Ordering::SeqCst);
             *self.current.lock().unwrap() = "fresh".into();
-            Ok("fresh".into())
+            Ok(AccessToken {
+                value: "fresh".into(),
+                expires_at: self.expires_at,
+            })
         }
     }
 
@@ -1582,6 +1957,241 @@ mod proxy_tests {
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(replies[1]["result"]["ok"], true);
         assert_eq!(tokens.refreshes.load(Ordering::SeqCst), 1);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_valid_token_is_looked_up_once_for_many_requests() {
+        let (url, _server, task) = serve().await;
+        let tokens = FakeTokens::new("fresh");
+        let replies = run(
+            &url,
+            &tokens,
+            &[initialize(1), call(2, "ok"), call(3, "ok"), call(4, "ok")],
+        )
+        .await;
+        assert_eq!(replies.len(), 4, "{replies:?}");
+        assert_eq!(tokens.accesses.load(Ordering::SeqCst), 1);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_token_about_to_expire_is_looked_up_again() {
+        let (url, _server, task) = serve().await;
+        let tokens = FakeTokens::expiring("fresh", credentials::now() + EXPIRY_MARGIN - 1);
+        let replies = run(
+            &url,
+            &tokens,
+            &[initialize(1), call(2, "ok"), call(3, "ok")],
+        )
+        .await;
+        assert_eq!(replies.len(), 3, "{replies:?}");
+        // One lookup per request, plus one for closing the session.
+        assert_eq!(tokens.accesses.load(Ordering::SeqCst), 4);
+        task.abort();
+    }
+
+    /// Answers every POST as a one-event `text/event-stream`, as the
+    /// Streamable HTTP transport allows.
+    async fn serve_event_stream() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!(
+            "http://{}/projects/demo/mcp",
+            listener.local_addr().unwrap()
+        );
+        let app = Router::new().route(
+            "/projects/demo/mcp",
+            post(|Json(request): Json<Value>| async move {
+                let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"protocolVersion":"2025-06-18","ok":true}});
+                let body = format!(
+                    ": keep-alive\n\nevent: message\nid: 1\ndata: {}\n\n",
+                    reply
+                );
+                (
+                    [
+                        ("content-type", "text/event-stream"),
+                        ("mcp-session-id", "sse-session"),
+                    ],
+                    body,
+                )
+            })
+            .delete(|| async { StatusCode::OK }),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, task)
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_reply_is_read_as_its_json_message() {
+        let (url, task) = serve_event_stream().await;
+        let tokens = FakeTokens::new("fresh");
+        let replies = run(&url, &tokens, &[initialize(1), call(2, "ok")]).await;
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(replies[1]["id"], 2);
+        assert_eq!(replies[1]["result"]["ok"], true, "{replies:?}");
+        task.abort();
+    }
+
+    /// Answers every POST with a `text/event-stream` that carries only a
+    /// progress notification and a server-to-client request, then ends
+    /// before the response arrives.
+    async fn serve_event_stream_without_response() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!(
+            "http://{}/projects/demo/mcp",
+            listener.local_addr().unwrap()
+        );
+        let app = Router::new().route(
+            "/projects/demo/mcp",
+            post(|| async {
+                let progress = json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":1}});
+                let ask = json!({"jsonrpc":"2.0","id":"s1","method":"sampling/createMessage","params":{}});
+                let body = format!("data: {progress}\n\ndata: {ask}\n\n");
+                ([("content-type", "text/event-stream")], body)
+            })
+            .delete(|| async { StatusCode::OK }),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, task)
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_without_a_response_becomes_a_json_rpc_error() {
+        let (url, task) = serve_event_stream_without_response().await;
+        let tokens = FakeTokens::new("fresh");
+        let replies = run(&url, &tokens, &[call(2, "ok")]).await;
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0]["id"], 2, "{replies:?}");
+        assert!(replies[0]["error"].is_object(), "{replies:?}");
+        assert!(replies[0].get("method").is_none(), "{replies:?}");
+        task.abort();
+    }
+
+    #[test]
+    fn an_event_stream_response_for_another_request_is_not_taken_as_the_reply() {
+        let other = json!({"jsonrpc":"2.0","id":7,"result":{}});
+        let mine = json!({"jsonrpc":"2.0","id":2,"result":{"ok":true}});
+        let text = format!("data: {other}\n\ndata: {mine}\n\n");
+        assert_eq!(event_stream_message(&text, Some(&json!(2))), Some(mine));
+        let only_other = format!("data: {other}\n\n");
+        assert_eq!(event_stream_message(&only_other, Some(&json!(2))), None);
+    }
+
+    #[test]
+    fn an_event_stream_error_with_id_null_is_the_reply_to_the_request() {
+        let error =
+            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}});
+        let text = format!("data: {error}\n\n");
+        let reply = event_stream_message(&text, Some(&json!(2))).expect("the error is passed on");
+        assert_eq!(reply["id"], 2, "{reply}");
+        assert_eq!(reply["error"]["code"], -32700, "{reply}");
+        assert_eq!(reply["error"]["message"], "Parse error", "{reply}");
+    }
+
+    #[test]
+    fn an_event_stream_with_bare_carriage_returns_is_parsed() {
+        let mine = json!({"jsonrpc":"2.0","id":2,"result":{"ok":true}});
+        let text = format!(": ping\r\revent: message\rdata: {mine}\r\r");
+        assert_eq!(event_stream_message(&text, Some(&json!(2))), Some(mine));
+    }
+
+    #[test]
+    fn an_event_split_across_chunks_is_parsed_once_it_is_complete() {
+        let mine = json!({"jsonrpc":"2.0","id":2,"result":{"ok":true}});
+        let text = format!("data: {mine}\r\n\r\n");
+        let (head, tail) = text.split_at(text.len() - 3);
+        let mut stream = EventStream::default();
+        assert!(stream.push(head.as_bytes()).is_empty());
+        let events = stream.push(tail.as_bytes());
+        assert_eq!(events, vec![mine.to_string()]);
+        assert!(stream.finish().is_empty());
+    }
+
+    /// Answers one POST with a `text/event-stream` that carries the
+    /// response to request id 1 and then stays open without closing.
+    async fn serve_event_stream_held_open() -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!(
+            "http://{}/projects/demo/mcp",
+            listener.local_addr().unwrap()
+        );
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 16 * 1024];
+            let _ = socket.read(&mut request).await;
+            let reply = json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}});
+            let event = format!("data: {reply}\n\n");
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+            let chunk = format!("{:x}\r\n{event}\r\n", event.len());
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(chunk.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            // Keep the stream open, as a server that sends keep-alives would.
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if socket.write_all(b"d\r\n: keepalive\n\n\r\n").await.is_err() {
+                    break;
+                }
+            }
+        });
+        (url, task)
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_held_open_after_the_response_returns_the_response() {
+        let (url, task) = serve_event_stream_held_open().await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            verify_connection(&http_client().unwrap(), &url, "fresh"),
+        )
+        .await
+        .expect("the reply is returned without waiting for the stream to end");
+        assert!(
+            result.is_ok(),
+            "{:?}",
+            result.err().map(Verify::into_message)
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn the_access_check_accepts_an_event_stream_reply() {
+        let (url, task) = serve_event_stream().await;
+        let result = verify_connection(&http_client().unwrap(), &url, "fresh").await;
+        assert!(
+            result.is_ok(),
+            "{:?}",
+            result.err().map(Verify::into_message)
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_mcp_reply_is_not_reported_as_an_oauth_error() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!(
+            "http://{}/projects/demo/mcp",
+            listener.local_addr().unwrap()
+        );
+        let app = Router::new().route("/projects/demo/mcp", post(|| async { "not json" }));
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let message = verify_connection(&http_client().unwrap(), &url, "fresh")
+            .await
+            .err()
+            .map(Verify::into_message)
+            .unwrap();
+        assert!(!message.contains("OAuth"), "{message}");
+        assert!(message.contains("MCP"), "{message}");
         task.abort();
     }
 
@@ -1795,7 +2405,7 @@ mod discovery_tests {
             never_saved,
         )
         .await;
-        assert_eq!(token.as_deref(), Ok("stored-access"));
+        assert_eq!(token.map(|t| t.value).as_deref(), Ok("stored-access"));
         for (expires_at, force) in [
             (credentials::now() + EXPIRY_MARGIN - 1, false),
             (fresh, true),

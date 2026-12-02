@@ -526,7 +526,10 @@ pub async fn run_guard(
         for v in &result.violations {
             eprintln!("{}: {}", v.rule_id, v.message);
         }
-        std::process::exit(1);
+    }
+    // The exit status does not depend on the output format.
+    if !result.allowed {
+        super::exit_with_status(1);
     }
     Ok(())
 }
@@ -579,7 +582,8 @@ pub async fn run_sync(path: Option<String>, fix: bool, force: bool) -> Result<()
         }
     }
     if fail_count > 0 {
-        std::process::exit(1);
+        super::exit_with_status(1);
+        return Ok(());
     }
     let dupes = ax_policy::check_cursor_rule_duplicates(&root);
     for w in &dupes {
@@ -671,7 +675,11 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
     let selected = ax_policy::seeding::enabled_keys(&root);
     let rule_selected = selected.iter().any(|k| k.starts_with("rule:"));
     let startup_selected = selected.contains("skill:startup");
-    let none_selected = if rule_selected { "" } else { " (no bundled rule selected)" };
+    let none_selected = if rule_selected {
+        ""
+    } else {
+        " (no bundled rule selected)"
+    };
     check(
         "ensure_policy_ready",
         ready.rules_indexed > 0 || !rule_selected,
@@ -702,7 +710,11 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
     if startup_selected || startup_skill {
         check("startup_skill", startup_skill, "startup skill indexed");
     } else {
-        check("startup_skill", true, "skipped — startup skill not selected");
+        check(
+            "startup_skill",
+            true,
+            "skipped — startup skill not selected",
+        );
     }
 
     let baseline = MatchInput {
@@ -822,7 +834,11 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
     if startup_selected || startup_ok {
         check("bootstrap_startup", startup_ok, "startup skill file OK");
     } else {
-        check("bootstrap_startup", true, "skipped — startup skill not selected");
+        check(
+            "bootstrap_startup",
+            true,
+            "skipped — startup skill not selected",
+        );
     }
 
     if root.join(".cursor").is_dir() {

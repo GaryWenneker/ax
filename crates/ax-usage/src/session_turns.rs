@@ -104,11 +104,16 @@ pub fn context_part_of(tool: &str) -> (&'static str, &'static str) {
 }
 
 /// What the calls (any order) put into the context, per part and tool.
+/// Tokens and calls per tool, for one part of the context.
+type ToolTotals<'a> = BTreeMap<&'a str, (i64, u32)>;
+
+/// One row of `session_calls`: tool, summary, created at, tokens, shortened.
+type CallRow = (String, Option<String>, i64, Option<i64>, bool);
+
 pub fn session_context(calls: &[SessionCall]) -> SessionContext {
     let mut context = SessionContext::default();
     // Part id -> (label, tool -> (tokens, calls)).
-    let mut grouped: BTreeMap<&'static str, (&'static str, BTreeMap<&str, (i64, u32)>)> =
-        BTreeMap::new();
+    let mut grouped: BTreeMap<&'static str, (&'static str, ToolTotals)> = BTreeMap::new();
     for call in calls.iter().filter(|call| call.tool != PROMPT_ROW) {
         let tokens = call.tokens.max(0);
         context.total_tokens += tokens;
@@ -138,7 +143,7 @@ pub fn session_context(calls: &[SessionCall]) -> SessionContext {
                     calls,
                 })
                 .collect();
-            tools.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+            tools.sort_by_key(|tool| std::cmp::Reverse(tool.tokens));
             ContextPart {
                 id,
                 label,
@@ -148,7 +153,7 @@ pub fn session_context(calls: &[SessionCall]) -> SessionContext {
             }
         })
         .collect();
-    context.parts.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    context.parts.sort_by_key(|part| std::cmp::Reverse(part.tokens));
     context
 }
 
@@ -282,7 +287,7 @@ async fn session_calls_with(
     pool: &sqlx::SqlitePool,
     session: &str,
 ) -> Result<Vec<SessionCall>, String> {
-    let rows: Vec<(String, Option<String>, i64, Option<i64>, bool)> = sqlx::query_as(
+    let rows: Vec<CallRow> = sqlx::query_as(
         "SELECT tool, summary, created_at, tokens, shortened FROM (
              SELECT id, tool,
                     CASE WHEN tool = 'user_prompt' THEN summary END AS summary,

@@ -174,14 +174,20 @@ fn write_saved(root: &Path, saved: &SavedNode) -> Result<(), String> {
         .map_err(|_| "Cannot save node settings")?;
     Ok(())
 }
+/// The checks of a request that need nothing from this machine. They run before the
+/// credential store is consulted, so bad input gets the same answer on every machine.
+pub fn check_request(request: &SetupRequest) -> Result<(), String> {
+    if request.port != 0 && request.port < 1024 {
+        return Err("Choose a service port between 1024 and 65535".into());
+    }
+    Ok(())
+}
 fn validate_request(
     request: &SetupRequest,
     root: &Path,
     node_id: String,
 ) -> Result<SavedNode, String> {
-    if request.port != 0 && request.port < 1024 {
-        return Err("Choose a service port between 1024 and 65535".into());
-    }
+    check_request(request)?;
     let config = ServerConfig {
         schema_version: 1,
         cluster_id: setup_id(&request.cluster_id, request.role, "cluster"),
@@ -353,39 +359,76 @@ fn bind_address(saved: &SavedNode) -> std::net::SocketAddr {
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     std::net::SocketAddr::new(ip, saved.port)
 }
-async fn enroll(request: &mut SetupRequest, node: &str, token: &str) -> Result<(), String> {
-    let origin = request
-        .primary_url
-        .as_deref()
-        .ok_or("Enter the Primary URL")?;
-    crate::server_config::validate_primary_url(origin)?;
-    let url = reqwest::Url::parse(origin)
-        .map_err(|e| e.to_string())?
-        .join("/v1/enrollment")
-        .map_err(|e| e.to_string())?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut response = client
-        .post(url)
-        .bearer_auth(token)
-        .header("x-ax-node-id", node)
-        .send()
-        .await
-        .map_err(|e| format!("Cannot reach Primary: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("Primary enrollment failed: {}", response.status()));
+/// Pair this node with the Primary. The first pairing stores the node's own
+/// credential under `~/.ax/server/node-credentials/` (mode 0600); the managed
+/// node sends only that credential on replication requests.
+///
+/// A setup that fails after this returns drops the returned [`Pairing`].
+/// For a new node id (`fresh_node`: no saved settings name it) that removes
+/// the credential this pairing created, since nothing would ever use it; the
+/// Primary still lists the node and an administrator can block it there.
+/// For a node id saved settings already name, the credential is kept: the
+/// Primary holds it as live for that id, and the next attempt presents it.
+/// A credential the node already held is always kept.
+async fn enroll(
+    request: &mut SetupRequest,
+    node: &str,
+    token: &str,
+    fresh_node: bool,
+) -> Result<Pairing, String> {
+    let home = ax_utils::paths::home_dir().ok_or("cannot locate the home directory")?;
+    enroll_in(&home, request, node, token, fresh_node).await
+}
+
+/// A node credential stored by a setup attempt that has not completed yet.
+#[must_use]
+#[derive(Debug)]
+struct Pairing {
+    /// Home, Primary and node of a credential this attempt created; `None`
+    /// once the setup completed or when the node already had a credential.
+    created: Option<(PathBuf, String, String)>,
+}
+
+impl Pairing {
+    /// The setup completed: keep the credential.
+    fn keep(mut self) {
+        self.created = None;
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-        if bytes.len() + chunk.len() > 16384 {
-            return Err("Enrollment response too large".into());
+}
+
+impl Drop for Pairing {
+    fn drop(&mut self) {
+        if let Some((home, primary, node)) = self.created.take() {
+            if let Err(error) = crate::server_node_credential::remove_in(&home, &primary, &node) {
+                tracing::warn!("cannot remove the credential of a failed node setup: {error}");
+            }
         }
-        bytes.extend_from_slice(&chunk);
     }
-    let body: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+}
+
+/// [`enroll`] with the credential stored under an explicit home directory.
+async fn enroll_in(
+    home: &Path,
+    request: &mut SetupRequest,
+    node: &str,
+    token: &str,
+    fresh_node: bool,
+) -> Result<Pairing, String> {
+    let origin = request.primary_url.clone().ok_or("Enter the Primary URL")?;
+    let had_credential = matches!(
+        crate::server_node_credential::load_in(home, &origin, node),
+        Ok(Some(_))
+    );
+    // Armed before pairing, so every failure below also removes what it
+    // stored. Only for a node id no saved settings name: for a reused id the
+    // Primary holds the issued credential as live, so it must stay to let the
+    // next attempt present it instead of failing with "already paired".
+    let pairing = Pairing {
+        created: (fresh_node && !had_credential)
+            .then(|| (home.to_owned(), origin.clone(), node.to_owned())),
+    };
+    let origin = origin.as_str();
+    let body = crate::server_node_credential::enroll_in(home, origin, node, token).await?;
     if body["protocol_version"] != 3 {
         let version = body["ax_version"]
             .as_str()
@@ -421,7 +464,7 @@ async fn enroll(request: &mut SetupRequest, node: &str, token: &str) -> Result<(
     if !ids.contains(&request.project_id.as_str()) {
         return Err("Project is not authorized by this shared key".into());
     }
-    Ok(())
+    Ok(pairing)
 }
 pub async fn interfaces() -> Result<serde_json::Value, Failure> {
     match crate::server_network::addresses() {
@@ -712,11 +755,16 @@ pub async fn start(
     if !valid_token(&token) {
         return Err(fail(StatusCode::BAD_REQUEST, "Enter the project's replication credential (32–4096 ASCII characters). Saved settings never store this credential."));
     }
-    if request.role == NodeRole::Replica {
-        if let Err(error) = enroll(&mut request, &node_id, &token).await {
-            return Err(fail(StatusCode::BAD_REQUEST, &error));
+    // Every early return below drops `pairing`, which removes a credential
+    // this attempt created; it is kept only once the settings are saved.
+    let pairing = if request.role == NodeRole::Replica {
+        match enroll(&mut request, &node_id, &token, previous.is_none()).await {
+            Ok(pairing) => Some(pairing),
+            Err(error) => return Err(fail(StatusCode::BAD_REQUEST, &error)),
         }
-    }
+    } else {
+        None
+    };
     let mut saved = match validate_request(&request, &root, node_id) {
         Ok(saved) => saved,
         Err(error) => return Err(fail(StatusCode::BAD_REQUEST, &error)),
@@ -822,6 +870,9 @@ pub async fn start(
             }
         }
         return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, &e));
+    }
+    if let Some(pairing) = pairing {
+        pairing.keep();
     }
     // Keep a handle for immediate shutdown; the service survives web/MCP exit.
     let mut managed = managed.lock().await;
@@ -980,6 +1031,13 @@ pub async fn remove(
             .await
         {
             return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()));
+        }
+        if let Some(primary) = saved.config.primary_url.as_deref() {
+            if let Err(error) =
+                crate::server_node_credential::remove(primary, &saved.config.node_id)
+            {
+                return Err(fail(StatusCode::INTERNAL_SERVER_ERROR, &error));
+            }
         }
         let env_credentials =
             std::env::var(TOKEN_ENV).is_ok() && std::env::var(CONTROL_ENV).is_ok();
@@ -1140,6 +1198,97 @@ mod tests {
         assert!(operation_lock(dir.path()).is_err());
         drop(first);
         assert!(operation_lock(dir.path()).is_ok());
+    }
+    /// A Primary that pairs any node, issuing a new credential, for a cluster
+    /// with two projects.
+    async fn pairing_primary() -> String {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = axum::Router::new().route(
+            "/v1/enrollment",
+            axum::routing::post(|| async {
+                axum::Json(serde_json::json!({
+                    "protocol_version": 3,
+                    "cluster_id": "team",
+                    "project_ids": ["one", "two"],
+                    "node_credential": format!("axn_{}", "c".repeat(64)),
+                }))
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://127.0.0.1:{port}")
+    }
+    fn replica_request(primary: &str, project: &str) -> SetupRequest {
+        SetupRequest {
+            role: NodeRole::Replica,
+            cluster_id: String::new(),
+            project_id: project.into(),
+            primary_url: Some(primary.into()),
+            token: None,
+            port: 0,
+            advertise: None,
+        }
+    }
+    /// A setup that pairs and then fails leaves no credential file behind
+    /// for a node id that no saved settings name.
+    #[tokio::test]
+    async fn a_failed_setup_does_not_keep_the_credential_it_paired() {
+        let home = tempfile::tempdir().unwrap();
+        let primary = pairing_primary().await;
+        let token = "k".repeat(48);
+        let stored = |node: &str| {
+            crate::server_node_credential::load_in(home.path(), &primary, node).unwrap()
+        };
+        // Paired, but the Primary's projects need a choice: the attempt fails.
+        let mut request = replica_request(&primary, "");
+        let error = enroll_in(home.path(), &mut request, "first", &token, true)
+            .await
+            .unwrap_err();
+        assert!(error.contains("multiple projects"), "{error}");
+        assert_eq!(stored("first"), None);
+        // Paired, and a later setup step fails: dropping the pairing removes it.
+        let mut request = replica_request(&primary, "one");
+        let pairing = enroll_in(home.path(), &mut request, "second", &token, true)
+            .await
+            .unwrap();
+        assert!(stored("second").is_some());
+        drop(pairing);
+        assert_eq!(stored("second"), None);
+        // A completed setup keeps its credential.
+        let mut request = replica_request(&primary, "one");
+        enroll_in(home.path(), &mut request, "third", &token, true)
+            .await
+            .unwrap()
+            .keep();
+        let kept = stored("third").unwrap();
+        // A node that already held a credential keeps it when a new attempt fails.
+        let mut request = replica_request(&primary, "");
+        assert!(enroll_in(home.path(), &mut request, "third", &token, true)
+            .await
+            .is_err());
+        assert_eq!(stored("third"), Some(kept));
+    }
+    /// A node id that saved settings already name keeps the credential a
+    /// failed attempt paired: the Primary holds it as live for that id, so
+    /// removing it would make every retry fail with "already paired".
+    #[tokio::test]
+    async fn a_failed_setup_keeps_the_credential_of_a_reused_node_id() {
+        let home = tempfile::tempdir().unwrap();
+        let primary = pairing_primary().await;
+        let token = "k".repeat(48);
+        let mut request = replica_request(&primary, "one");
+        let pairing = enroll_in(home.path(), &mut request, "saved-node", &token, false)
+            .await
+            .unwrap();
+        drop(pairing);
+        assert!(
+            crate::server_node_credential::load_in(home.path(), &primary, "saved-node")
+                .unwrap()
+                .is_some(),
+            "the issued credential must survive a failed setup of a reused node id"
+        );
     }
     /// A Primary that answers enrollment only after a delay, to keep setup busy.
     async fn slow_primary() -> u16 {

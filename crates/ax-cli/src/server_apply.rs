@@ -594,8 +594,9 @@ mod tests {
         let on: std::collections::BTreeSet<String> = ["rule:utf8-no-bom".to_string()].into();
         let plan = ax_policy::seeding::plan(&target, &on, "custom", Default::default()).unwrap();
         ax_policy::seeding::apply(&target, &plan).unwrap();
-        let off = ax_policy::seeding::plan(&target, &Default::default(), "clean", Default::default())
-            .unwrap();
+        let off =
+            ax_policy::seeding::plan(&target, &Default::default(), "clean", Default::default())
+                .unwrap();
         ax_policy::seeding::apply(&target, &off).unwrap();
 
         let config = config();
@@ -604,6 +605,10 @@ mod tests {
             rule("team-own", "peer rule", None)
         ]));
         assert_eq!(stage_policies(&config, &incoming, root).unwrap(), (1, 0));
-        assert_eq!(pending_files(root).len(), 1, "only the team's own rule is staged");
+        assert_eq!(
+            pending_files(root).len(),
+            1,
+            "only the team's own rule is staged"
+        );
     }
 }

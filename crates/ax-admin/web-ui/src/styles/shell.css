@@ -417,14 +417,15 @@ kbd {
 }
 
 /* ---------- Memory and sessions ---------- */
-.memory-kind { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; border-radius: 8px; border: 1px solid var(--border-hi); color: var(--accent); background: var(--bg-input); }
-.memory-kind--fix { color: var(--info); }
-.memory-kind--convention { color: var(--warn); }
-.memory-kind--note { color: var(--text-dim); }
-.memory-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
+.memory-kind { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--kind-hue) 32%, var(--border)); color: var(--kind-hue); background: color-mix(in srgb, var(--kind-hue) 7%, var(--bg-input)); --kind-hue: var(--text-dim); }
+.memory-kind--accent { --kind-hue: var(--accent); }
+.memory-kind--info { --kind-hue: var(--info); }
+.memory-kind--warn { --kind-hue: var(--warn); }
+.memory-kind--ok { --kind-hue: var(--ok); }
+.memory-kind--dim { --kind-hue: var(--text-dim); background: transparent; }
+.memory-kind-label { color: var(--text); }
+.memory-row .policy-row-title { font-weight: 500; }
 .memory-age { color: var(--text-dim); font-size: 11px; white-space: nowrap; }
-.confidence { display: block; width: 46px; height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
-.confidence > span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent-dim), var(--accent)); }
 .list-more { display: flex; justify-content: center; padding: 10px; }
 .session-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--border-hi); }
 .session-dot--live { background: var(--accent); box-shadow: 0 0 10px var(--accent); animation: pulse-dot 2s infinite; }
@@ -890,6 +891,11 @@ button.tool-bar:hover { background: var(--bg-hover); }
 .usage-budget-body .meter { width: 96px; height: 96px; }
 .usage-budget-body .budget-text { flex: 1; min-width: 160px; }
 .usage-note { margin: 10px 0 0; }
+.usage-reset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; }
+.usage-subhead { margin: 14px 0 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-hi); }
+.advice-text { font-size: var(--fs-sm); color: var(--text); }
+.token-seg--cache-write { background: var(--warn); }
+.dot--cache-write { background: var(--warn); }
 .usage-budget-switch { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
 
 @media (max-width: 1080px), (max-height: 760px) {

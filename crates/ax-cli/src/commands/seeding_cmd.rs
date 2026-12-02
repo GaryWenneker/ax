@@ -419,7 +419,10 @@ pub async fn run_items(kind: ComponentKind, command: ItemCommands) -> Result<(),
         } => {
             let target = target_of(path, machine)?;
             if ids.is_empty() && !all {
-                return Err(format!("name the {}s to enable, or pass --all", kind.as_str()));
+                return Err(format!(
+                    "name the {}s to enable, or pass --all",
+                    kind.as_str()
+                ));
             }
             let request = Request {
                 enable: ids,
@@ -441,7 +444,10 @@ pub async fn run_items(kind: ComponentKind, command: ItemCommands) -> Result<(),
         } => {
             let target = target_of(path, machine)?;
             if ids.is_empty() && !all {
-                return Err(format!("name the {}s to disable, or pass --all", kind.as_str()));
+                return Err(format!(
+                    "name the {}s to disable, or pass --all",
+                    kind.as_str()
+                ));
             }
             let request = Request {
                 disable: ids,
@@ -508,7 +514,11 @@ fn print_list(
     );
     let mut last = String::new();
     for row in rows {
-        let group = format!("{}s · {}", row.component.kind.as_str(), row.component.category);
+        let group = format!(
+            "{}s · {}",
+            row.component.kind.as_str(),
+            row.component.category
+        );
         if group != last {
             println!("  {}", group.yellow().bold());
             last = group;
@@ -586,7 +596,10 @@ fn pick(target: &Target, existing: bool) -> Result<Option<Request>, String> {
         })
         .collect();
     let default = if has_selection {
-        profiles.iter().position(|p| *p == Profile::Existing).unwrap_or(0)
+        profiles
+            .iter()
+            .position(|p| *p == Profile::Existing)
+            .unwrap_or(0)
     } else {
         0
     };
@@ -594,7 +607,11 @@ fn pick(target: &Target, existing: bool) -> Result<Option<Request>, String> {
         "{}",
         info_line(format!(
             "Optional skills and rules for this {}",
-            if target.scope() == SeedScope::Machine { "machine" } else { "project" }
+            if target.scope() == SeedScope::Machine {
+                "machine"
+            } else {
+                "project"
+            }
         ))
     );
     println!(
@@ -647,7 +664,10 @@ fn pick(target: &Target, existing: bool) -> Result<Option<Request>, String> {
                 }
             })
             .collect();
-        let mut checked: Vec<bool> = order.iter().map(|&i| start.contains(&catalog[i].key)).collect();
+        let mut checked: Vec<bool> = order
+            .iter()
+            .map(|&i| start.contains(&catalog[i].key))
+            .collect();
         prompt_menu(&mut checked, &items)?;
         let select: Vec<String> = order
             .iter()
@@ -706,10 +726,14 @@ fn print_plan(plan: &SeedingPlan) {
         }
     };
     section("Enable", &plan.activate, |k| format!("+ {}", k.green()));
-    section("Switch off", &plan.deactivate, |k| format!("- {}", k.yellow()));
-    section("Needed by your choice (added)", &plan.added_dependencies, |k| {
-        format!("+ {}", k.green())
+    section("Switch off", &plan.deactivate, |k| {
+        format!("- {}", k.yellow())
     });
+    section(
+        "Needed by your choice (added)",
+        &plan.added_dependencies,
+        |k| format!("+ {}", k.green()),
+    );
     section("Switched off with it (--cascade)", &plan.cascaded, |k| {
         format!("- {}", k.yellow())
     });
@@ -764,7 +788,11 @@ fn print_summary(target: &Target) {
                 status.profile,
                 status.counts.rules_enabled,
                 status.counts.skills_enabled,
-                if target.scope() == SeedScope::Machine { " --machine" } else { "" }
+                if target.scope() == SeedScope::Machine {
+                    " --machine"
+                } else {
+                    ""
+                }
             ))
         );
     }

@@ -7,7 +7,6 @@ use serde_json::json;
 
 use super::GraphPayload;
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphExportFormat {
     Json,
@@ -59,7 +58,6 @@ impl GraphExportFormat {
         }
     }
 }
-
 
 fn god_ids(payload: &GraphPayload) -> std::collections::HashSet<&str> {
     if payload.nodes.is_empty() {

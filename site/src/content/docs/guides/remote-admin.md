@@ -196,11 +196,11 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Explore | `ax_explore` | Ask how something works |
 | | Architecture | `ax_graph`, `ax_insights`, `ax_report` | Map: the code graph as a live force layout (hover, select, filter, density, as-of, domain overlay, export); Insights: subsystems, the most connected symbols and surprising links; Report: the architecture report |
 | | Files | `ax_files` (admin) | The indexed files as a tree, with language, size, symbols and parse problems per file |
-| Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | Every memory at once, newest first, with filters by text, kind and on/off and the full text; a memory names the session it was stored in, with jumps to that session, to its other memories and to its calls; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question; an open memory shows "Context per recall": its tokens split into title, text, tags and files |
+| Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | The memories kept on purpose, newest first, each with the icon and name of its kind. **Scope** switches to the records ax writes by itself (turns, graph changes, file changes) or to everything; the kind menu lists every kind with its count, next to filters by text and on/off, and a memory opens with its full text; a memory names the session it was stored in, with jumps to that session, to its other memories and to its calls; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question; an open memory shows "Context per recall": its tokens split into title, text, tags and files |
 | | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. A session opens with "Context from ax": the tokens ax put into the agent's context, as a total, one stacked bar and a row per part (policy, code graph, memory, session notes, cache reads, specs, other) that opens to its tools; turns and list rows carry the same count as a badge. A session also shows its own rows of the call log, with a jump to the Call log and to its memories in the Vault. Without it: this connection's own working context |
 | Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool, session or failures, a compact table per tool; a call of a known session opens with "Context at this call": what ax had put into that session's context up to and including the call, split the way a session's "Context from ax" is, with the part and the tool of the call marked and opened; a call opens with its savings and with jumps to its session and to that session's memories |
 | | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
-| | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | One-screen dashboard: savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend, and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation; tokens and cost; the busiest tools and savings advice |
+| | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | One-screen dashboard: savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend (from twice the budget the ring shows the multiple, such as 12x, and the amount over), and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation, plus Reset and Undo reset, which restart or restore budget counting with `action: "reset"` after a confirmation and delete nothing; tokens and cost for this month (model calls, tokens split by input, output, cache read and cache write, and cost per model) with the latest Pi session below it when there is one; the busiest tools; and savings advice that names the tool called, what to use instead, one sentence of advice and the avoidable tokens |
 | System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
 | | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship and PR provider. Access: users and roles, clients and tokens, replication nodes, API keys and browser sign-ins. The entry an IDE needs to connect. And the theme, accent color and experience mode of this browser |
 | | Tools | always | Every tool the server offers, with a form built from its input schema |
@@ -297,10 +297,15 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Reviews | Language of the comments an agent posts on a pull request |
 | Ship | Target branch, test runner, index scope |
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
-| Policy | Policy sync, review required, the default storage for new rules and skills, and (read-only) the name of the rules folder |
-| Knowledge export | Write the Open Knowledge Format bundle of the project on the server, and check it |
-| Plugins | The extractor plugins of the project, whether each is trusted to run, and **Trust** or **Stop trusting** per plugin |
-| Status | Read-only: the environment, its embeddings model, what the server reports about itself (public address, project address, how people sign in, whether replication can run there), and the state of Neural Intelligence |
+| Policy | Policy sync, review required, the default storage for new rules and skills, and the name of the rules folder |
+| Review | Rules and skills received from a replication Primary or a policy pack: see both versions, approve or reject |
+| Policy pack | Export and import the policy pack of the project, and create or restore a zip package of rules and skills |
+| Policy sharing | Share rules, skills and memories through OneDrive or a git repository: settings, sync now, and the Microsoft sign-in of the server |
+| Command Center sign-ins | Who is signed in to the Command Center of that machine and which passkeys exist there: end a session, sign a member out everywhere, remove a passkey |
+| Knowledge export | Write the Open Knowledge Format bundle of the project on the server, check it, and publish it to the project's wiki |
+| Plugins | The extractor plugins of the project, what each runs, and trusting or untrusting one |
+| Vault folders | Folders of the server machine that the project lists and can import into memory: add, sync, switch importing, remove |
+| Status | The environment, its embeddings model, what the server reports about itself (public address, project address, how people sign in, whether replication can run there), and the state of Neural Intelligence. One action: **Stop this server** |
 | Users & roles | Members, their roles, add, disable, enable, remove |
 | Clients & tokens | Applications per member, their permissions, issue, rotate and revoke tokens |
 | Replication | This node: set up as Primary or Replica, start, stop, credential, remove. Trusted nodes: block, allow re-enrollment, remove |
@@ -312,15 +317,41 @@ An edited row is marked as modified and a bar shows how many changes are unsaved
 
 ### Policy
 
-**Review required** makes a new or changed rule or skill wait for approval before agents receive it. **Default storage** decides where a new rule or skill is kept; existing ones stay where they are. The name of the rules folder is shown but not changed here: changing it moves that folder, which is done on the machine itself.
+**Review required** makes a new or changed rule or skill wait for approval before agents receive it. **Default storage** decides where a new rule or skill is kept; existing ones stay where they are. Saving another name for the **Rules folder** moves that folder on the server machine, with every rule and skill in it; the admin asks before it does. A name that is already a folder there is refused and nothing moves.
+
+### Review
+
+A Replica does not hand received rules and skills to agents at once: they wait under **Settings → Review**, and so does what a policy pack brought in. The queue says for each item where it came from and what approving would do: add something new, replace the active version, or nothing because the active version already says the same.
+
+**Review** opens one item with the active text and the received text side by side and the fields that differ. **Approve** makes the received version active for every agent; **Reject** removes it and leaves the active version alone. Both ask first. The decision is sent together with the texts you were shown: when either changed on the server in the meantime, the server refuses it and you look again. A received file that is not a valid rule or skill is listed with the reason; it cannot be approved.
+
+### Policy pack
+
+**Settings → Policy pack** shares rules and skills in two ways. The **pack** is a folder in the project that travels with the repository: **Export to the pack** writes the shared rules and skills there, **Import from the pack** reads them in. Imported items that differ from active ones wait under Review, unless you tick the box to overwrite them, which the admin asks you to confirm.
+
+A **package** is a zip file. Name the rules and skills (or fill in all of them) and **Create and download**. To bring one in, choose the file under **Restore a package**: you see every item and how it compares with the project, choose per item to add or overwrite it or leave it, and confirm. A package of more than about 88 kB cannot be sent through the admin; restore it in the Command Center on the machine.
+
+### Policy sharing
+
+**Settings → Policy sharing** sets where the project shares its rules, skills and memories: a OneDrive share link, or a git repository with its branch, folder and an optional access token. The token goes to the credential store of the server and is never shown again; the page only says whether one is stored. **Bring in**, **Send** and **Both ways** run a sync now and ask first.
+
+OneDrive needs the server to be signed in at Microsoft. **Sign in at Microsoft** shows a code and an address: open the address, type the code and sign in with the account that owns the share, then press **I have signed in**. That sign-in is kept on the server machine and serves every project on it, so **Sign out** asks first.
 
 ### Knowledge export
 
-**Settings → Knowledge export** shows the export folder of the project and whether a bundle is there. **Export** asks first, then writes the bundle on the server; **Check the bundle** reports the number of pages and any links that lead nowhere. The folder is the one in the project's `ax.json` (`okf.outDir`) and cannot be chosen in the admin. The bundle is not downloaded through the admin, and publishing it to a wiki is done on the machine itself.
+**Settings → Knowledge export** shows the export folder of the project and whether a bundle is there. **Export** asks first, then writes the bundle on the server; **Check the bundle** reports the number of pages and any links that lead nowhere. The folder is the one in the project's `ax.json` (`okf.outDir`) and cannot be chosen in the admin. The bundle is not downloaded through the admin.
+
+When the project sets a wiki remote (`okf.azdoWiki` in `ax.json`), **Preview** says how many pages a publish would copy, and **Publish to wiki** copies the bundle into that wiki, commits and pushes. The push uses the git credentials of the server machine, so the admin asks first. The address of the remote is not shown.
 
 ### Plugins
 
-**Settings → Plugins** lists the extractor plugins in the project's `.ax/plugins` folder: the name, the file types each handles, whether it is a program or a WebAssembly module, and whether it may run. **Trust** lets a plugin run on the server machine during every index; **Stop trusting** takes that away. Both ask first. The page never shows the command line, the module file or a path of a plugin, so check the plugin folder in the project before you trust one. Trust holds for the files the plugin has at that moment: when they change, it has to be trusted again. Each change is written to the audit log of the server. On the machine itself the same is done with `ax plugins trust <name>` and `ax plugins untrust <name>`.
+**Settings → Plugins** lists the extractor plugins in the project's `.ax/plugins` folder: the name, the file types each handles, what it runs (the command with its arguments, or the WebAssembly module), and whether it may run. **Trust** asks first and shows that command again: a trusted program is started by the server, with the server's own rights, for every matching file. **Stop trusting** ends that. Trust is bound to the plugin's files, so a changed plugin stops running until it is trusted again.
+
+### Vault folders
+
+**Settings → Vault folders** shows the folders of the server machine that the project lists, with their paths. **Add folder** takes a name and an absolute path on that machine. With **Import its text files as memories** on, every text file in the folder becomes a memory in the project's archive, which agents find with an archive recall. Switching importing off, or removing the folder, deletes those memories; the folder on disk is never touched. Each of these asks first.
+
+An admin can add any folder the server process can read, also one outside the project, and read its text files back through recall. Give the admin grant only to people who may read that machine. Every change is in the audit trail with the folder's path and who made it. The vault drive itself (the WebDAV mount) is set up in the Command Center on the machine.
 
 ### Dashboard port and git repositories
 
@@ -337,7 +368,8 @@ A headless Ax shows two more rows under **Ship**: the dashboard port and (read-o
 They appear for a connection with the admin grant, and for a client token that carries `admin:team`, `admin:clients` or `admin:nodes` (then only the sections its scopes name). Unlike the project settings, these actions apply at once; the ones that take access away ask first and name the environment.
 
 - A new token is shown once, in a dialog with **Copy**. Ax keeps only a hash, so it cannot be shown again; afterwards the page shows its first characters. The admin never stores it.
-- Only an owner can give the owner role or change an owner. A connection made with an API key is no member, so it cannot.
+- Only an owner, or a connection with the admin grant, can give the owner role or change an owner, an owner's clients and their tokens. A client token of another role cannot.
+- A revoked token stays in the list until you choose **Remove** on it. An active token has no Remove: revoke it first.
 - The last active owner, your own member and the client you are connected with cannot be disabled, removed or revoked from here.
 
 Member passwords and passkeys belong to the login of the Command Center of a full ax; a headless Ax has no such login.
@@ -375,7 +407,15 @@ At the top of **Replication**, the card **This node** sets the Ax behind the env
 
 The token variable is the name of an environment variable on the server. The token itself is never shown or stored by `ax-admin`.
 
-What installs, mounts or moves something on the machine itself is done there with the `ax` command: IDE installers (`ax install`), the vault mount, policy sharing (`ax policy share`) and moving the rules folder. The server is not started or stopped from the admin: stopping it would cut the admin's own connection.
+### Command Center sign-ins
+
+**Settings → Command Center sign-ins** lists the sessions of the Command Center on that machine and its passkeys. **End** stops one session, **Sign … out everywhere** stops all sessions of one member, and **Remove** deletes a passkey; each asks first. The last way an owner can sign in is never removed. A new passkey is added in the Command Center itself, because a passkey is bound to that address; a member's password is set there too.
+
+### Stop the server
+
+**Settings → Status → Stop this server** shuts the server down, for every project it serves and every connected agent, after running index operations finished. The admin asks first. It then loses its connection and cannot start the server again: somebody at the machine, or its service manager, does that.
+
+What installs or mounts something on the machine itself is done there with the `ax` command: IDE installers (`ax install`) and the vault drive. Passkeys and member passwords belong to the Command Center of a full ax. Starting a stopped server is done on the machine as well.
 
 ## Give a key the admin grant
 

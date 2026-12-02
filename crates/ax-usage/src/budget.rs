@@ -539,7 +539,9 @@ pub fn validate_budget_patch(patch: &BudgetSectionPatch) -> Result<(), String> {
     }
     if let Some(raw) = patch.mode.as_deref() {
         if parse_mode(raw).is_none() {
-            return Err(format!("unknown mode {raw:?}: use cheap, balanced or quality"));
+            return Err(format!(
+                "unknown mode {raw:?}: use cheap, balanced or quality"
+            ));
         }
     }
     Ok(())
@@ -583,6 +585,24 @@ fn save_budget_reset_to(
         Ok(())
     })?;
     Ok(path.to_path_buf())
+}
+
+/// The moment a reset made now is stored with, in Unix milliseconds.
+pub fn budget_reset_now_ms() -> i64 {
+    chrono::Local::now().timestamp_millis()
+}
+
+/// What a reset (`Some`) or its undo (`None`) stored in `path` tells the user.
+pub fn budget_reset_message(reset_at_ms: Option<i64>, path: &str) -> String {
+    match reset_at_ms.and_then(chrono::DateTime::from_timestamp_millis) {
+        Some(at) => format!(
+            "Budget counting restarted at {} in {path}. Spend before that is not counted against this month's budget. No usage was deleted.",
+            at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+        ),
+        None => format!(
+            "Budget reset removed in {path}. The whole month counts against the budget again."
+        ),
+    }
 }
 
 /// The reset that applies to the month starting at `month_from_ms`: one from an
@@ -792,11 +812,13 @@ pub fn project_budget_since(
     let counted_n = counted.len() as u32;
     let remaining_n = (schedule.len() as u32).saturating_sub(elapsed_n);
     let month_end = last_day(month);
+    // An empty float sum is -0.0; adding 0.0 makes "nothing spent" a plain zero.
     let current = spend
         .iter()
         .filter(|d| d.date >= month && d.date <= today.min(month_end))
         .map(|d| d.usd)
-        .sum();
+        .sum::<f64>()
+        + 0.0;
     let trail: Vec<NaiveDate> = counted.iter().rev().take(5).copied().collect();
     let trail_avg = if trail.is_empty() {
         0.0
@@ -850,6 +872,23 @@ pub fn project_budget_since(
         reset_at_ms: None,
         spend_before_reset_usd: 0.0,
     }
+}
+
+/// The month-to-date numbers of a snapshot as `ax_budget` reports them, in USD.
+pub fn budget_month_json(snapshot: &BudgetSnapshot) -> Value {
+    serde_json::json!({
+        "spentUsd": snapshot.current_spend_usd,
+        "projectedUsd": snapshot.projected_spend_usd,
+        "budgetUsd": snapshot.monthly_budget_usd,
+        "remainingUsd": snapshot.remaining_budget_usd,
+        "recommendedDailyUsd": snapshot.recommended_daily_usd,
+        "usagePercent": snapshot.usage_percent,
+        "workingDays": snapshot.working_days,
+        "elapsedWorkingDays": snapshot.elapsed_working_days,
+        "fxKnown": snapshot.fx_known,
+        "resetAt": snapshot.reset_at_ms,
+        "spentBeforeResetUsd": snapshot.spend_before_reset_usd,
+    })
 }
 
 fn spend_on(spend: &[DaySpend], date: NaiveDate) -> f64 {
@@ -1060,12 +1099,55 @@ mod reset_tests {
             let json = format!(r#"{{"budget":{{"resetAt":{bad},"monthly":60}}}}"#);
             let (settings, diags) = parse_settings_with_diagnostics(None, Some(&json));
             assert_eq!(settings.reset_at_ms, None, "{bad}");
-            assert_eq!(settings.monthly, 60.0, "{bad}: the rest of the file is kept");
+            assert_eq!(
+                settings.monthly, 60.0,
+                "{bad}: the rest of the file is kept"
+            );
             assert!(
                 diags.iter().any(|d| d.contains("budget.resetAt")),
                 "{bad}: {diags:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_null_reset_at_is_no_reset_and_no_complaint() {
+        let (settings, diags) =
+            parse_settings_with_diagnostics(None, Some(r#"{"budget":{"resetAt":null}}"#));
+        assert_eq!(settings.reset_at_ms, None);
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn a_reset_into_a_file_without_a_budget_section_adds_only_reset_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ax.json");
+        std::fs::write(&path, r#"{"policy":{"x":1}}"#).unwrap();
+        save_project_budget_reset(dir.path(), Some(42)).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            after,
+            serde_json::json!({"policy": {"x": 1}, "budget": {"resetAt": 42}})
+        );
+        // No `enabled` was written, so a reset alone does not switch a budget on.
+        assert!(!parse_settings(None, Some(&after.to_string())).enabled);
+    }
+
+    #[test]
+    fn a_reset_is_refused_when_budget_is_not_an_object_and_the_file_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ax.json");
+        std::fs::write(&path, r#"{"budget":"sixty"}"#).unwrap();
+        let err = save_project_budget_reset(dir.path(), Some(42)).unwrap_err();
+        assert!(err.contains("budget is not an object"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"budget":"sixty"}"#
+        );
+        // Undo has nothing to remove there and leaves the file alone.
+        save_project_budget_reset(dir.path(), None).unwrap();
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(kept, serde_json::json!({"budget": "sixty"}));
     }
 
     #[test]
@@ -1136,6 +1218,26 @@ mod reset_tests {
     }
 
     #[test]
+    fn the_reset_message_gives_the_local_time_and_the_undo_message_says_what_counts() {
+        use chrono::TimeZone;
+        let at = chrono::Local
+            .with_ymd_and_hms(2026, 11, 29, 14, 5, 0)
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            budget_reset_message(Some(at), "/p/ax.json"),
+            "Budget counting restarted at 2026-11-29 14:05 in /p/ax.json. Spend before that is not counted against this month's budget. No usage was deleted."
+        );
+        assert_eq!(
+            budget_reset_message(None, "/p/ax.json"),
+            "Budget reset removed in /p/ax.json. The whole month counts against the budget again."
+        );
+        let before = chrono::Local::now().timestamp_millis();
+        let now = budget_reset_now_ms();
+        assert!((before..=before + 60_000).contains(&now), "{before} {now}");
+    }
+
+    #[test]
     fn a_reset_from_an_earlier_month_has_no_effect() {
         assert_eq!(effective_reset(Some(999), 1_000), None);
         assert_eq!(effective_reset(Some(1_000), 1_000), Some(1_000));
@@ -1149,48 +1251,130 @@ mod reset_tests {
     fn the_projection_after_a_reset_uses_the_working_days_since_the_reset() {
         // Reset on Thursday 19th, today Friday 20th: 2 working days since, $2 each.
         let spend = [
-            DaySpend { date: day(19), usd: 2.0 },
-            DaySpend { date: day(20), usd: 2.0 },
+            DaySpend {
+                date: day(19),
+                usd: 2.0,
+            },
+            DaySpend {
+                date: day(20),
+                usd: 2.0,
+            },
         ];
         let snap = project_budget_since(&usd(100.0), day(1), day(20), &spend, Some(day(19)));
         assert_eq!(snap.elapsed_working_days, 15);
         assert_eq!(snap.remaining_working_days, 6);
         assert_eq!(snap.current_spend_usd, 4.0);
         // run rate: 4 + 4/2 * 6 = 16; trailing: 4 + 2 * 6 = 16.
-        assert!((snap.projected_spend_usd - 16.0).abs() < 1e-9, "{}", snap.projected_spend_usd);
+        assert!(
+            (snap.projected_spend_usd - 16.0).abs() < 1e-9,
+            "{}",
+            snap.projected_spend_usd
+        );
         assert_eq!(snap.usage_percent, Some(4.0));
     }
 
     #[test]
     fn the_trailing_average_does_not_reach_back_before_the_reset() {
         // One working day since the reset, $6 on it; 6 working days remain.
-        let spend = [DaySpend { date: day(20), usd: 6.0 }];
+        let spend = [DaySpend {
+            date: day(20),
+            usd: 6.0,
+        }];
         let snap = project_budget_since(&usd(100.0), day(1), day(20), &spend, Some(day(20)));
         // run rate: 6 + 6/1 * 6 = 42; trailing over the 1 day since: 6 + 6 * 6 = 42.
-        assert!((snap.projected_spend_usd - 42.0).abs() < 1e-9, "{}", snap.projected_spend_usd);
+        assert!(
+            (snap.projected_spend_usd - 42.0).abs() < 1e-9,
+            "{}",
+            snap.projected_spend_usd
+        );
     }
 
     #[test]
     fn a_reset_on_a_day_with_no_working_day_since_projects_the_counted_spend() {
         // Reset on Saturday 21st, today Sunday 22nd.
-        let spend = [DaySpend { date: day(21), usd: 3.0 }];
+        let spend = [DaySpend {
+            date: day(21),
+            usd: 3.0,
+        }];
         let snap = project_budget_since(&usd(100.0), day(1), day(22), &spend, Some(day(21)));
         assert_eq!(snap.current_spend_usd, 3.0);
         assert_eq!(snap.projected_spend_usd, 3.0);
     }
 
     #[test]
+    fn the_month_json_reports_the_reset_and_the_spend_before_it() {
+        let mut snapshot = project_budget(
+            &usd(100.0),
+            day(1),
+            day(20),
+            &[DaySpend {
+                date: day(20),
+                usd: 4.0,
+            }],
+        );
+        let plain = budget_month_json(&snapshot);
+        assert_eq!(plain["spentUsd"], serde_json::json!(4.0));
+        assert_eq!(plain["budgetUsd"], serde_json::json!(100.0));
+        assert_eq!(plain["remainingUsd"], serde_json::json!(96.0));
+        assert_eq!(plain["usagePercent"], serde_json::json!(4.0));
+        assert_eq!(plain["workingDays"], serde_json::json!(21));
+        assert_eq!(plain["elapsedWorkingDays"], serde_json::json!(15));
+        assert_eq!(plain["fxKnown"], serde_json::json!(true));
+        assert!(plain["projectedUsd"].is_number() && plain["recommendedDailyUsd"].is_number());
+        assert_eq!(plain["resetAt"], Value::Null);
+        assert_eq!(plain["spentBeforeResetUsd"], serde_json::json!(0.0));
+        assert!(plain.as_object().unwrap().contains_key("resetAt"));
+        snapshot.reset_at_ms = Some(1_795_000_000_000);
+        snapshot.spend_before_reset_usd = 10.0;
+        let reset = budget_month_json(&snapshot);
+        assert_eq!(reset["resetAt"], serde_json::json!(1_795_000_000_000i64));
+        assert_eq!(reset["spentBeforeResetUsd"], serde_json::json!(10.0));
+    }
+
+    #[test]
+    fn nothing_spent_is_zero_and_not_negative_zero() {
+        // An empty sum of floats is -0.0, which prints as "-0.00".
+        for snap in [
+            project_budget(&usd(100.0), day(1), day(20), &[]),
+            project_budget_since(&usd(100.0), day(1), day(20), &[], Some(day(20))),
+            project_budget_since(&usd(100.0), day(1), day(22), &[], Some(day(21))),
+        ] {
+            assert!(snap.current_spend_usd.is_sign_positive(), "{snap:?}");
+            assert!(snap.projected_spend_usd.is_sign_positive(), "{snap:?}");
+            assert_eq!(format!("{:.2}", snap.current_spend_usd), "0.00");
+            assert_eq!(format!("{:.2}", snap.projected_spend_usd), "0.00");
+            assert_eq!(
+                snap.usage_percent.map(|p| format!("{p:.0}")),
+                Some("0".into())
+            );
+        }
+    }
+
+    #[test]
     fn without_a_reset_the_projection_is_what_project_budget_gives() {
         let spend = [
-            DaySpend { date: day(3), usd: 7.0 },
-            DaySpend { date: day(12), usd: 1.5 },
-            DaySpend { date: day(20), usd: 2.25 },
+            DaySpend {
+                date: day(3),
+                usd: 7.0,
+            },
+            DaySpend {
+                date: day(12),
+                usd: 1.5,
+            },
+            DaySpend {
+                date: day(20),
+                usd: 2.25,
+            },
         ];
         let plain = project_budget(&usd(100.0), day(1), day(20), &spend);
         let since = project_budget_since(&usd(100.0), day(1), day(20), &spend, None);
         assert_eq!(plain, since);
         // Run rate 10.75 / 15 * 21 = 15.05; trailing 10.75 + (2.25 / 5) * 6 = 13.45.
-        assert!((plain.projected_spend_usd - 14.25).abs() < 1e-9, "{}", plain.projected_spend_usd);
+        assert!(
+            (plain.projected_spend_usd - 14.25).abs() < 1e-9,
+            "{}",
+            plain.projected_spend_usd
+        );
     }
 }
 

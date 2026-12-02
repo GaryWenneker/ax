@@ -169,11 +169,18 @@ pub fn find(scope: SeedScope, key: &str) -> Option<&'static Component> {
 
 /// Turn a user-typed id into a catalog key. `kind` comes from the command
 /// (`ax skills …`); a bare id that names both a rule and a skill is refused.
-pub fn resolve_key(scope: SeedScope, kind: Option<ComponentKind>, raw: &str) -> Result<String, String> {
+pub fn resolve_key(
+    scope: SeedScope,
+    kind: Option<ComponentKind>,
+    raw: &str,
+) -> Result<String, String> {
     let raw = raw.trim();
     if let Some((k, id)) = split_key(raw) {
         if kind.is_some_and(|want| want != k) {
-            return Err(format!("{raw} is not a {}", kind.map(|k| k.as_str()).unwrap_or("")));
+            return Err(format!(
+                "{raw} is not a {}",
+                kind.map(|k| k.as_str()).unwrap_or("")
+            ));
         }
         let key = key_of(k, id);
         return find(scope, &key)
@@ -189,7 +196,10 @@ pub fn resolve_key(scope: SeedScope, kind: Option<ComponentKind>, raw: &str) -> 
         [] => Err(unknown_id(scope, raw)),
         many => Err(format!(
             "'{raw}' names more than one component; use one of {}",
-            many.iter().map(|c| c.key.as_str()).collect::<Vec<_>>().join(", ")
+            many.iter()
+                .map(|c| c.key.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     }
 }
@@ -198,7 +208,11 @@ fn unknown_id(scope: SeedScope, raw: &str) -> String {
     format!(
         "no bundled {} rule or skill named '{raw}' (see `ax rules list` / `ax skills list`{})",
         scope.as_str(),
-        if scope == SeedScope::Machine { " with --machine" } else { "" }
+        if scope == SeedScope::Machine {
+            " with --machine"
+        } else {
+            ""
+        }
     )
 }
 
@@ -289,7 +303,10 @@ fn bundle_component(
         })
         .collect();
     // SKILL.md first: it is the primary file.
-    files.sort_by_key(|f| !f.rel.ends_with(&format!("/{}", crate::paths::SKILL_FILENAME)));
+    files.sort_by_key(|f| {
+        !f.rel
+            .ends_with(&format!("/{}", crate::paths::SKILL_FILENAME))
+    });
     let primary = files.first()?.rel.clone();
     let mut c = component_from_files(&primary, files, origin, scope, bundle.global_db)?;
     if c.category == "general" {
@@ -478,13 +495,17 @@ impl Selection {
 
     pub fn set(&mut self, key: &str, enabled: bool, at: i64) {
         if let Some((kind, id)) = split_key(key) {
-            self.map_mut(kind).insert(id.to_string(), Choice { enabled, at });
+            self.map_mut(kind)
+                .insert(id.to_string(), Choice { enabled, at });
         }
     }
 
     pub fn enabled_keys(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        for (kind, map) in [(ComponentKind::Rule, &self.rules), (ComponentKind::Skill, &self.skills)] {
+        for (kind, map) in [
+            (ComponentKind::Rule, &self.rules),
+            (ComponentKind::Skill, &self.skills),
+        ] {
             for (id, choice) in map {
                 if choice.enabled {
                     out.insert(key_of(kind, id));
@@ -699,7 +720,10 @@ fn history_ids(target: &Target, c: &Component) -> Vec<(&'static str, String)> {
         }
         SeedScope::Machine => match c.kind {
             ComponentKind::Rule => vec![("global-rule", c.id.clone())],
-            ComponentKind::Skill => vec![("global-skill", c.id.clone()), ("cursor-skill", c.id.clone())],
+            ComponentKind::Skill => vec![
+                ("global-skill", c.id.clone()),
+                ("cursor-skill", c.id.clone()),
+            ],
         },
     }
 }
@@ -763,8 +787,12 @@ impl ApplyGuard {
             .write(true)
             .open(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        file.lock_exclusive()
-            .map_err(|e| format!("another ax is changing skills and rules ({}): {e}", path.display()))?;
+        file.lock_exclusive().map_err(|e| {
+            format!(
+                "another ax is changing skills and rules ({}): {e}",
+                path.display()
+            )
+        })?;
         Ok(Self(file))
     }
 }
@@ -931,9 +959,13 @@ fn status_of(target: &Target, selection: &Selection) -> SeedingStatus {
                     && !lock.seen.is_empty()
                     && !lock.seen.contains(&c.key),
                 required_by,
-                location: disk
-                    .active
-                    .then(|| target.policy_root().join(&c.primary().rel).display().to_string()),
+                location: disk.active.then(|| {
+                    target
+                        .policy_root()
+                        .join(&c.primary().rel)
+                        .display()
+                        .to_string()
+                }),
             }
         })
         .collect();
@@ -1078,12 +1110,19 @@ pub fn plan(
     options: PlanOptions,
 ) -> Result<SeedingPlan, String> {
     let scope = target.scope();
-    let unknown: Vec<&String> = desired.iter().filter(|k| find(scope, k).is_none()).collect();
+    let unknown: Vec<&String> = desired
+        .iter()
+        .filter(|k| find(scope, k).is_none())
+        .collect();
     if !unknown.is_empty() {
         return Err(format!(
             "not in the {} catalog: {}",
             scope.as_str(),
-            unknown.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")
+            unknown
+                .iter()
+                .map(|k| k.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     let current = ensure_selection(target)?;
@@ -1293,7 +1332,12 @@ fn user_item_exists(target: &Target, key: &str) -> bool {
 fn dependency_cycles(scope: SeedScope) -> BTreeSet<String> {
     let graph: BTreeMap<&str, Vec<&str>> = catalog(scope)
         .iter()
-        .map(|c| (c.key.as_str(), c.requires.iter().map(String::as_str).collect()))
+        .map(|c| {
+            (
+                c.key.as_str(),
+                c.requires.iter().map(String::as_str).collect(),
+            )
+        })
         .collect();
     cycles_in(&graph)
 }
@@ -1435,7 +1479,10 @@ fn reconcile_locked(
             report.warnings.push(format!("{}: {err}", c.key));
         }
     }
-    lock.seen = catalog(target.scope()).iter().map(|c| c.key.clone()).collect();
+    lock.seen = catalog(target.scope())
+        .iter()
+        .map(|c| c.key.clone())
+        .collect();
     write_lock(target, &lock)?;
     if matches!(target, Target::Project(_)) {
         prune_dangling_cursor_links(target, &mut report);
@@ -1622,7 +1669,12 @@ fn ensure_mirror(target: &Target, c: &Component, report: &mut ApplyReport) -> Re
     let Some(mirror) = target.skill_mirror() else {
         return Ok(());
     };
-    if c.kind != ComponentKind::Skill || mirror.join(&c.id).join(crate::paths::SKILL_FILENAME).is_file() {
+    if c.kind != ComponentKind::Skill
+        || mirror
+            .join(&c.id)
+            .join(crate::paths::SKILL_FILENAME)
+            .is_file()
+    {
         return Ok(());
     }
     let root = target.policy_root();
@@ -1669,7 +1721,10 @@ fn remove_mirror(
             let rel = file.rel.strip_prefix("skills/").unwrap_or(&file.rel);
             let _ = std::fs::remove_file(mirror.join(rel));
         }
-        remove_empty_dirs(&mirror, &format!("{}/{}", c.id, crate::paths::SKILL_FILENAME));
+        remove_empty_dirs(
+            &mirror,
+            &format!("{}/{}", c.id, crate::paths::SKILL_FILENAME),
+        );
         report.unlinked.push(dir.display().to_string());
     } else {
         let keep = target.inactive_root().join("cursor-skills").join(&c.id);
@@ -1732,7 +1787,8 @@ fn move_file(from: &Path, to: &Path) -> Result<(), String> {
         }
         std::fs::remove_dir_all(from).map_err(|e| e.to_string())
     } else {
-        std::fs::copy(from, to).map_err(|e| format!("{} → {}: {e}", from.display(), to.display()))?;
+        std::fs::copy(from, to)
+            .map_err(|e| format!("{} → {}: {e}", from.display(), to.display()))?;
         std::fs::remove_file(from).map_err(|e| format!("{}: {e}", from.display()))
     }
 }
@@ -1740,7 +1796,10 @@ fn move_file(from: &Path, to: &Path) -> Result<(), String> {
 /// Remove the folders of `rel` under `root` that are now empty (a skill's
 /// `references/` and its own folder). Never `root` itself or `rules/`.
 fn remove_empty_dirs(root: &Path, rel: &str) {
-    let Some(top) = rel.strip_prefix("skills/").and_then(|r| r.split('/').next()) else {
+    let Some(top) = rel
+        .strip_prefix("skills/")
+        .and_then(|r| r.split('/').next())
+    else {
         return;
     };
     let dir = root.join("skills").join(top);
@@ -1885,7 +1944,10 @@ pub fn desired_from_export(
     export: &SelectionExport,
 ) -> Result<(BTreeSet<String>, Vec<String>), String> {
     if export.format != EXPORT_FORMAT {
-        return Err(format!("not an ax seeding export (format '{}')", export.format));
+        return Err(format!(
+            "not an ax seeding export (format '{}')",
+            export.format
+        ));
     }
     if export.schema_version > SCHEMA_VERSION {
         return Err(format!(

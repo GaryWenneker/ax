@@ -31,7 +31,7 @@ Environment:
   AX_FORCE_COLOR=1   Force colors (overrides NO_COLOR from Cursor/CI shells)
   AX_UNICODE=1       Force Unicode glyphs (spinners, checkmarks) on Windows
   AX_ASCII=1         Force ASCII glyphs everywhere
-  NO_COLOR           Disable ANSI colors
+  NO_COLOR           Disable ANSI colors; output to a pipe or file is never colored
   AX_NO_BANNER=1     Hide the logo in help, install and version output
 
 Docs: https://getax.wenneker.io/";
@@ -171,8 +171,7 @@ pub const FILES_LONG: &str = "List indexed files and detected languages.
 
 Examples:
   ax files                   Plain list
-  ax files --json            JSON with paths and languages
-  ax files --format tree     Tree-style listing when supported";
+  ax files --json            JSON with paths and languages";
 
 pub const CONTEXT_LONG: &str = "Build task-oriented markdown context for a coding task.
 

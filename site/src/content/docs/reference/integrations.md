@@ -21,7 +21,7 @@ description: Supported agents, and manual MCP setup.
 
 The installer only adds or replaces its own `ax` entry and keeps every other key in the file. A config file it cannot parse (for example a strict JSON file with a comment or a trailing comma), or one whose server list is not a JSON object, is left untouched: that agent's install fails with a message naming the file, so you can fix it and run the install again. Zed settings, VS Code `.vscode/mcp.json` and `opencode.jsonc` may contain comments and trailing commas; ax rewrites such a file as plain JSON with all text (including non-ASCII characters) intact, and first saves the original, comments included, as `<file>.ax-backup` next to it.
 
-Run `ax install` — see [Installation](/getting-started/installation/#3-run-ax-install) for non-interactive flags. The command is the same in headless ax and in the full ax. `install-slim.sh` installs only the binary, so with headless ax you run `ax install` yourself. `npx @garywenneker/ax` downloads the full ax and starts the same installer.
+Run `ax install` — see [Installation](/getting-started/installation/#3-run-ax-install) for non-interactive flags. `install-slim.sh` and `install-slim.ps1` install only the binary, so you run `ax install` yourself.
 
 VS Code, Windsurf, and Zed are MCP-only integrations — these editors have no CLI of their own to run as a background agent (unlike Claude Code, Cursor, Codex, opencode, or Gemini CLI), so `ax install` wires the MCP server only. Connect one of them with `ax install --target vscode` (or `windsurf`, `zed`). The full ax, which is no longer released, can also show its Command Center inside the editor; see [Command Center inside your IDE](/guides/command-center/#command-center-inside-your-ide).
 

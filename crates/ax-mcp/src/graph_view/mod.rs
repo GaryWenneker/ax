@@ -313,7 +313,6 @@ pub async fn get_graph(
     })
 }
 
-
 // ---- ax_graph ---------------------------------------------------------------
 
 use ax_core::Ax;
@@ -357,8 +356,19 @@ const SOURCE_MAX_LINES: i64 = 500;
 /// its source slice from the source store (the Command Center read the file).
 async fn node_detail(ax: &Ax, id: &str) -> Result<Value, String> {
     type Row = (
-        String, String, String, String, String, String, i64, i64,
-        Option<String>, Option<String>, Option<String>, i64, i64,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+        i64,
     );
     let pool = ax.db_pool();
     let row: Option<Row> = sqlx::query_as(
@@ -466,12 +476,7 @@ pub async fn tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .get("recompute")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let computed = ax
-                .queries()
-                .communities_computed_at()
-                .await
-                .ok()
-                .flatten();
+            let computed = ax.queries().communities_computed_at().await.ok().flatten();
             if recompute || computed.is_none() {
                 ax.insights(1.0, 30, 30)
                     .await

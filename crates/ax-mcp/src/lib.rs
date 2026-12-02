@@ -30,6 +30,7 @@ pub mod staleness;
 #[cfg(test)]
 pub(crate) mod test_env;
 pub mod tool_filter;
+mod tool_schemas;
 pub mod tools;
 pub mod transport;
 pub mod verbose;

@@ -98,7 +98,11 @@ fn policy_test_passes_on_a_clean_project() {
     let (_dir, home, project) = clean_project();
     assert!(!project.join(".agents/skills/startup").exists());
     let out = ax(&project, &home, &["policy", "test", "--json"]);
-    assert!(out.status.success(), "ax policy test failed:\n{}", text(&out));
+    assert!(
+        out.status.success(),
+        "ax policy test failed:\n{}",
+        text(&out)
+    );
     let results: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let startup = results
         .as_array()
@@ -198,4 +202,19 @@ fn storage_switch_json_reports_what_was_migrated() {
     assert!(v["rulesFound"].as_u64().unwrap() > 0, "{v}");
     assert!(v["skillsFound"].as_u64().unwrap() > 0, "{v}");
     assert_eq!(project_storage(&project).as_deref(), Some("database"));
+}
+
+/// A gate's exit status must not depend on the output format: CI scripts that
+/// ask for JSON still check `$?`.
+#[test]
+fn a_blocked_guard_fails_with_and_without_json() {
+    let (_dir, home, project) = fresh_project("none");
+    std::fs::write(project.join("bom.txt"), b"\xEF\xBB\xBFhello\n").unwrap();
+    let text_out = ax(&project, &home, &["policy", "guard", "bom.txt"]);
+    assert_eq!(text_out.status.code(), Some(1), "{}", text(&text_out));
+    let json_out = ax(&project, &home, &["policy", "guard", "bom.txt", "--json"]);
+    let result: serde_json::Value = serde_json::from_slice(&json_out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", text(&json_out)));
+    assert_eq!(result["allowed"], serde_json::json!(false), "{result}");
+    assert_eq!(json_out.status.code(), Some(1), "{}", text(&json_out));
 }

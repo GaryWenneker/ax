@@ -137,8 +137,6 @@ enum Commands {
         force: bool,
         #[arg(long)]
         quiet: bool,
-        #[arg(long)]
-        verbose: bool,
         #[arg(long = "all", help = "Index every workspace member from ax.json")]
         all_members: bool,
     },
@@ -369,8 +367,6 @@ enum Commands {
     /// List project files
     #[command(long_about = help_text::FILES_LONG)]
     Files {
-        #[arg(long)]
-        format: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -682,10 +678,41 @@ enum Commands {
         #[command(subcommand)]
         action: Option<BudgetAction>,
     },
-    /// Pi agent economics and optimization advice
+    /// Agent definitions, sync and runs; Pi agent economics and optimization advice
     Agent {
         #[command(subcommand)]
         action: AgentAction,
+    },
+    /// Schedules: when an agent runs
+    Schedule {
+        #[command(subcommand)]
+        action: commands::orch::ScheduleCommand,
+    },
+    /// Events that can start schedules: record one, or list them
+    Event {
+        #[command(subcommand)]
+        action: commands::orch::EventCommand,
+    },
+    /// Workflows: several agents in a validated graph
+    Workflow {
+        #[command(subcommand)]
+        action: commands::orch::WorkflowCommand,
+    },
+    /// Runs of agents: list, inspect, logs, cancel, retry, kill switch
+    #[command(name = "run")]
+    AgentRuns {
+        #[command(subcommand)]
+        action: commands::orch::RunCommand,
+    },
+    /// Vendors and what ax can do with each
+    Vendor {
+        #[command(subcommand)]
+        action: commands::orch::VendorCommand,
+    },
+    /// Workers that execute runs
+    Worker {
+        #[command(subcommand)]
+        action: commands::orch::WorkerCommand,
     },
     /// Apply the versioned Ax and Pi architecture seed
     Bootstrap {
@@ -950,6 +977,11 @@ enum ServerAction {
         #[arg(long, default_value_t = 5)]
         seconds: u64,
     },
+    /// Pair a replica with its primary and store this node's own credential
+    Enroll {
+        #[arg(long)]
+        config: std::path::PathBuf,
+    },
     /// Exchange local knowledge and stage a verified cluster snapshot
     Sync {
         #[arg(long)]
@@ -1085,10 +1117,22 @@ enum BudgetAction {
         #[arg(long, help = "Optional context token budget")]
         context_tokens: Option<u32>,
     },
+    /// Restart budget counting from now; earlier spend this month is no longer compared with the budget
+    Reset {
+        #[arg(
+            long,
+            help = "Write to this project's ax.json instead of ~/.ax/config.json"
+        )]
+        project: bool,
+        #[arg(long, help = "Remove the reset, so the whole month counts again")]
+        undo: bool,
+    },
 }
 
 #[derive(Subcommand)]
 enum AgentAction {
+    #[command(flatten)]
+    Registry(commands::orch::AgentCommand),
     /// Session, turn, model, and tool token economics
     Economics {
         path: Option<String>,
@@ -1354,6 +1398,12 @@ enum MemoryCommands {
         on: bool,
         #[arg(long, help = "Only memories that are switched off")]
         off: bool,
+        #[arg(
+            long,
+            value_parser = ["kept", "automatic", "all"],
+            help = "kept: memories kept on purpose; automatic: records ax writes by itself (turns, graph changes); all: both (default)"
+        )]
+        scope: Option<String>,
         #[arg(long, help = "At most this many (default 50, at most 100)")]
         limit: Option<u32>,
         #[arg(long, help = "Skip this many (paging)")]
@@ -2422,9 +2472,8 @@ async fn async_main() {
             path,
             force,
             quiet,
-            verbose,
             all_members,
-        }) => commands::index::run(path, force, quiet, verbose, all_members).await,
+        }) => commands::index::run(path, force, quiet, all_members).await,
         Some(Commands::Sync {
             path,
             quiet,
@@ -2535,6 +2584,7 @@ async fn async_main() {
                 from_session,
                 on,
                 off,
+                scope,
                 limit,
                 offset,
                 json,
@@ -2546,6 +2596,7 @@ async fn async_main() {
                         text,
                         from_session,
                         enabled,
+                        scope,
                         limit,
                         offset,
                     },
@@ -2632,7 +2683,7 @@ async fn async_main() {
         Some(Commands::ReplayStatus { run_id }) => commands::replay::status(run_id).await,
         Some(Commands::ReplayPilotPrepare { dir }) => commands::replay::pilot_prepare(dir),
         Some(Commands::ReplayPilotScore { dir }) => commands::replay::pilot_score(dir),
-        Some(Commands::Files { format, json }) => commands::files::run(format, json).await,
+        Some(Commands::Files { json }) => commands::files::run(json).await,
         Some(Commands::Context { task }) => commands::context::run(task).await,
         Some(Commands::Preflight {
             path,
@@ -3158,7 +3209,14 @@ async fn async_main() {
             verify,
             json,
         }) => commands::bootstrap::run(path, dry_run, verify, json),
+        Some(Commands::Schedule { action }) => commands::orch::run_schedule(action).await,
+        Some(Commands::AgentRuns { action }) => commands::orch::run_run(action).await,
+        Some(Commands::Event { action }) => commands::orch::run_event(action).await,
+        Some(Commands::Workflow { action }) => commands::orch::run_workflow(action).await,
+        Some(Commands::Vendor { action }) => commands::orch::run_vendor(action).await,
+        Some(Commands::Worker { action }) => commands::orch::run_worker(action).await,
         Some(Commands::Agent { action }) => match action {
+            AgentAction::Registry(command) => commands::orch::run_agent(command).await,
             AgentAction::Economics {
                 path,
                 session,
@@ -3221,6 +3279,9 @@ async fn async_main() {
                     context_budget_tokens: context_tokens,
                 },
             ),
+            Some(BudgetAction::Reset { project, undo }) => {
+                commands::budget_cmd::run_reset(project, undo)
+            }
         },
         Some(Commands::DocsCatalog { action }) => match action {
             DocsCatalogAction::Sync {
@@ -3269,6 +3330,7 @@ async fn async_main() {
                     Ok(config) => server_discovery::discover(&config, port, seconds).await,
                     Err(error) => Err(error),
                 },
+            ServerAction::Enroll { config } => server_cli::enroll(&config).await,
             ServerAction::Sync { config } => server_replica::sync(&config).await,
             ServerAction::Apply { config } => server_replica::sync_with_apply(&config, true).await,
         },
@@ -3413,6 +3475,10 @@ async fn async_main() {
             ax_utils::file_lock::live_lock_holder(&ax_context::directory::get_ax_dir(&root));
         eprintln!("{}", ui::err_line(explain_busy_error(&e, holder)));
         std::process::exit(1);
+    }
+    let status = commands::pending_exit_status();
+    if status != 0 {
+        std::process::exit(status);
     }
 }
 
@@ -3610,6 +3676,12 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Costs { .. }) => Some("costs".into()),
         Some(Commands::Budget { .. }) => Some("budget".into()),
         Some(Commands::Agent { .. }) => Some("agent".into()),
+        Some(Commands::Schedule { .. }) => Some("schedule".into()),
+        Some(Commands::AgentRuns { .. }) => Some("run".into()),
+        Some(Commands::Event { .. }) => Some("event".into()),
+        Some(Commands::Workflow { .. }) => Some("workflow".into()),
+        Some(Commands::Vendor { .. }) => Some("vendor".into()),
+        Some(Commands::Worker { .. }) => Some("worker".into()),
         Some(Commands::Bootstrap { .. }) => Some("bootstrap".into()),
         Some(Commands::DocsCatalog { .. }) => Some("docs-catalog".into()),
         Some(Commands::Plugins { .. }) => Some("plugins".into()),
@@ -3725,6 +3797,27 @@ mod option_value_tests {
             .unwrap()
             .join()
             .unwrap()
+    }
+
+    /// Options that did nothing are gone, so clap refuses them instead of
+    /// letting the user believe they were applied.
+    #[test]
+    fn options_that_were_ignored_are_refused() {
+        assert!(parses(&["ax", "files", "--json"]));
+        assert!(!parses(&["ax", "files", "--format", "tree"]));
+        assert!(parses(&["ax", "index", "--quiet"]));
+        assert!(!parses(&["ax", "index", "--verbose"]));
+    }
+
+    #[test]
+    fn memory_list_scope_accepts_its_three_names_only() {
+        assert!(parses(&["ax", "memory", "list"]));
+        assert!(parses(&["ax", "memory", "list", "--scope", "kept"]));
+        assert!(parses(&["ax", "memory", "list", "--scope", "automatic"]));
+        assert!(parses(&["ax", "memory", "list", "--scope", "all"]));
+        assert!(!parses(&["ax", "memory", "list", "--scope", "everything"]));
+        assert!(!parses(&["ax", "memory", "list", "--scope", "Kept"]));
+        assert!(!parses(&["ax", "memory", "list", "--scope"]));
     }
 
     #[test]

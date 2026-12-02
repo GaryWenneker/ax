@@ -477,7 +477,12 @@ async fn index_agents_locked(
             let name = agent.frontmatter.name.clone();
             let path = agent_file(project_root, &name);
             if is_symlink(&path) {
-                skip(&mut result, &path, "a symbolic link; Ax does not follow it".into(), true);
+                skip(
+                    &mut result,
+                    &path,
+                    "a symbolic link; Ax does not follow it".into(),
+                    true,
+                );
                 held.insert(name);
                 continue;
             }
@@ -501,7 +506,12 @@ async fn index_agents_locked(
                     written.insert(name);
                 }
                 Err(e) => {
-                    skip(&mut result, &path, format!("could not be written: {e}"), true);
+                    skip(
+                        &mut result,
+                        &path,
+                        format!("could not be written: {e}"),
+                        true,
+                    );
                     held.insert(name);
                 }
             }
@@ -531,13 +541,22 @@ async fn index_agents_locked(
             if path.extension().and_then(|e| e.to_str()) != Some("md") {
                 continue;
             }
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
             if held.contains(&stem) || written.contains(&stem) {
                 continue;
             }
             let row = states.contains_key(&stem);
             if is_symlink(&path) {
-                skip(&mut result, &path, "a symbolic link; Ax does not follow it".into(), row);
+                skip(
+                    &mut result,
+                    &path,
+                    "a symbolic link; Ax does not follow it".into(),
+                    row,
+                );
                 if row {
                     seen.insert(stem);
                 }
@@ -566,7 +585,10 @@ async fn index_agents_locked(
             // A row saved in database mode is ahead of its file. If the file
             // changed too, neither is taken over the other (this is a forced
             // index in database mode; files mode held it above already).
-            if states.get(&stem).is_some_and(|(_, source)| source.is_empty()) {
+            if states
+                .get(&stem)
+                .is_some_and(|(_, source)| source.is_empty())
+            {
                 skip(
                     &mut result,
                     &path,
@@ -640,10 +662,7 @@ fn shown_path(project_root: &Path, path: &Path) -> String {
 
 /// Every agent of the project by name, the files in the IDE folder that
 /// belong to no agent, and the policy files Ax could not use.
-pub async fn list_agents(
-    pool: &SqlitePool,
-    project_root: &Path,
-) -> Result<AgentList, String> {
+pub async fn list_agents(pool: &SqlitePool, project_root: &Path) -> Result<AgentList, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
     let index = index_agents_locked(pool, project_root, false).await?;
     let agents = select_all(pool).await?;
@@ -769,7 +788,10 @@ async fn store_locked(
     let kept = if files {
         None
     } else {
-        file_states(pool).await?.remove(&name).and_then(|(hash, _)| hash)
+        file_states(pool)
+            .await?
+            .remove(&name)
+            .and_then(|(hash, _)| hash)
     };
     // In database mode no file is written: an empty source path says so, and
     // a later switch to files writes the row out.
@@ -874,9 +896,14 @@ pub async fn delete_agent(
     // says so: in files mode the next index reads that file again.
     let path = agent_file(project_root, name);
     let shown = shown_path(project_root, &path);
-    let owned = file_states(pool).await?.remove(name).and_then(|(hash, _)| hash);
+    let owned = file_states(pool)
+        .await?
+        .remove(name)
+        .and_then(|(hash, _)| hash);
     let policy_file_left = if is_symlink(&agents_folder(project_root)) || is_symlink(&path) {
-        Some(format!("{shown} is reached through a symbolic link and was left in place"))
+        Some(format!(
+            "{shown} is reached through a symbolic link and was left in place"
+        ))
     } else if !path.is_file() {
         None
     } else if hash_on_disk(&path) == owned {
@@ -922,8 +949,12 @@ pub async fn import_agent(
         return Err(format!("agent already in policy: {name}"));
     }
     let bytes = read_for_import(project_root, name)?;
-    let text = String::from_utf8(bytes.clone())
-        .map_err(|_| format!("{} is not UTF-8 text", crate::agent_export::ide_rel_path(name)))?;
+    let text = String::from_utf8(bytes.clone()).map_err(|_| {
+        format!(
+            "{} is not UTF-8 text",
+            crate::agent_export::ide_rel_path(name)
+        )
+    })?;
     let (frontmatter, body) = parse_agent(&text)?;
     if frontmatter.name != name {
         return Err(format!(
@@ -980,7 +1011,9 @@ mod tests {
     }
 
     fn ide_path(root: &Path, name: &str) -> PathBuf {
-        root.join(".claude").join("agents").join(format!("{name}.md"))
+        root.join(".claude")
+            .join("agents")
+            .join(format!("{name}.md"))
     }
 
     #[tokio::test]
@@ -1001,7 +1034,10 @@ mod tests {
         assert_eq!(read, fm);
         assert_eq!(body, "You are a validator.");
 
-        let got = get_agent(&pool, root, "spec-validator").await.unwrap().unwrap();
+        let got = get_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(got.frontmatter, fm);
         assert_eq!(got.frontmatter.to_json()["color"], "blue");
         assert_eq!(got.body, "You are a validator.");
@@ -1012,7 +1048,12 @@ mod tests {
             .await
             .unwrap();
         assert!(!again.created);
-        assert_eq!(std::fs::read_dir(root.join(".agents/agents")).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(root.join(".agents/agents"))
+                .unwrap()
+                .count(),
+            1
+        );
         assert!(std::fs::read_to_string(&file)
             .unwrap()
             .contains("Another description."));
@@ -1027,12 +1068,25 @@ mod tests {
             AgentFrontmatter::from_json(&v)
         };
         for bad in ["", "Has-Upper", "has space", "under_score", "a/b", "../x"] {
-            assert_eq!(with("name", json!(bad)).unwrap_err(), AGENT_NAME_RULE, "{bad}");
+            assert_eq!(
+                with("name", json!(bad)).unwrap_err(),
+                AGENT_NAME_RULE,
+                "{bad}"
+            );
         }
-        assert_eq!(with("name", json!("a".repeat(65))).unwrap_err(), AGENT_NAME_RULE);
+        assert_eq!(
+            with("name", json!("a".repeat(65))).unwrap_err(),
+            AGENT_NAME_RULE
+        );
         assert!(with("name", json!("a".repeat(64))).is_ok());
-        assert_eq!(with("description", Value::Null).unwrap_err(), "description is required");
-        assert_eq!(with("description", json!("  ")).unwrap_err(), "description is required");
+        assert_eq!(
+            with("description", Value::Null).unwrap_err(),
+            "description is required"
+        );
+        assert_eq!(
+            with("description", json!("  ")).unwrap_err(),
+            "description is required"
+        );
         for bad in [json!(0), json!(-1), json!(1.5), json!("30"), json!(true)] {
             assert_eq!(
                 with("maxTurns", bad.clone()).unwrap_err(),
@@ -1046,8 +1100,14 @@ mod tests {
             with("tools", json!([1])).unwrap_err(),
             "tools must be text or a list of names"
         );
-        assert_eq!(with("enabled", json!("yes")).unwrap_err(), "enabled must be true or false");
-        assert_eq!(with("scope", json!("company")).unwrap_err(), "scope must be project");
+        assert_eq!(
+            with("enabled", json!("yes")).unwrap_err(),
+            "enabled must be true or false"
+        );
+        assert_eq!(
+            with("scope", json!("company")).unwrap_err(),
+            "scope must be project"
+        );
         assert_eq!(
             with("status", json!("maybe")).unwrap_err(),
             "status must be approved, pending, or rejected"
@@ -1071,19 +1131,60 @@ mod tests {
             "---\nname: review\ndescription: A skill.\n---\n\nSkill body.\n",
         )
         .unwrap();
-        store.save_skill(skill.frontmatter, skill.body).await.unwrap();
+        store
+            .save_skill(skill.frontmatter, skill.body)
+            .await
+            .unwrap();
         let agent = frontmatter(json!({ "name": "review", "description": "An agent." }));
         save_agent(&pool, root, agent, "Agent body.").await.unwrap();
 
         // Each is read on its own.
-        assert!(store.get_rule_doc("review").await.unwrap().unwrap().body.contains("Rule body."));
-        assert!(store.get_skill_doc("review").await.unwrap().unwrap().body.contains("Skill body."));
-        assert_eq!(get_agent(&pool, root, "review").await.unwrap().unwrap().body, "Agent body.");
+        assert!(store
+            .get_rule_doc("review")
+            .await
+            .unwrap()
+            .unwrap()
+            .body
+            .contains("Rule body."));
+        assert!(store
+            .get_skill_doc("review")
+            .await
+            .unwrap()
+            .unwrap()
+            .body
+            .contains("Skill body."));
+        assert_eq!(
+            get_agent(&pool, root, "review")
+                .await
+                .unwrap()
+                .unwrap()
+                .body,
+            "Agent body."
+        );
 
         // Disabling and deleting the agent leaves the rule and the skill.
-        set_agent_enabled(&pool, root, "review", false).await.unwrap().unwrap();
-        assert!(store.get_rule_doc("review").await.unwrap().unwrap().frontmatter.enabled);
-        assert!(store.get_skill_doc("review").await.unwrap().unwrap().frontmatter.enabled);
+        set_agent_enabled(&pool, root, "review", false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            store
+                .get_rule_doc("review")
+                .await
+                .unwrap()
+                .unwrap()
+                .frontmatter
+                .enabled
+        );
+        assert!(
+            store
+                .get_skill_doc("review")
+                .await
+                .unwrap()
+                .unwrap()
+                .frontmatter
+                .enabled
+        );
         assert!(delete_agent(&pool, root, "review").await.unwrap().is_some());
         assert!(get_agent(&pool, root, "review").await.unwrap().is_none());
         assert!(store.get_rule_doc("review").await.unwrap().is_some());
@@ -1104,9 +1205,21 @@ mod tests {
         let root = dir.path();
         let folder = root.join(".agents/agents");
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("good.md"), "---\nname: good\ndescription: Fine.\n---\n\nBody.\n").unwrap();
-        std::fs::write(folder.join("broken.md"), "---\nname: [unclosed\n---\n\nBody.\n").unwrap();
-        std::fs::write(folder.join("no-description.md"), "---\nname: no-description\n---\n\nBody.\n").unwrap();
+        std::fs::write(
+            folder.join("good.md"),
+            "---\nname: good\ndescription: Fine.\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("broken.md"),
+            "---\nname: [unclosed\n---\n\nBody.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("no-description.md"),
+            "---\nname: no-description\n---\n\nBody.\n",
+        )
+        .unwrap();
         std::fs::write(folder.join("notes.txt"), "not an agent").unwrap();
 
         let result = index_agents(&pool, root, false).await.unwrap();
@@ -1124,7 +1237,13 @@ mod tests {
 
         // A file removed by hand takes its row with it.
         std::fs::remove_file(folder.join("good.md")).unwrap();
-        assert_eq!(index_agents(&pool, root, false).await.unwrap().agents_indexed, 0);
+        assert_eq!(
+            index_agents(&pool, root, false)
+                .await
+                .unwrap()
+                .agents_indexed,
+            0
+        );
     }
 
     #[tokio::test]
@@ -1134,13 +1253,38 @@ mod tests {
         save_agent(&pool, root, validator(), "Body.").await.unwrap();
         assert!(!root.join(".agents/agents/spec-validator.md").exists());
         // An index pass without force keeps a database row that has no file.
-        assert_eq!(index_agents(&pool, root, false).await.unwrap().agents_indexed, 1);
-        let got = get_agent(&pool, root, "spec-validator").await.unwrap().unwrap();
+        assert_eq!(
+            index_agents(&pool, root, false)
+                .await
+                .unwrap()
+                .agents_indexed,
+            1
+        );
+        let got = get_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(got.frontmatter, validator());
-        set_agent_enabled(&pool, root, "spec-validator", false).await.unwrap().unwrap();
-        assert!(!get_agent(&pool, root, "spec-validator").await.unwrap().unwrap().frontmatter.enabled);
-        assert!(delete_agent(&pool, root, "spec-validator").await.unwrap().is_some());
-        assert!(get_agent(&pool, root, "spec-validator").await.unwrap().is_none());
+        set_agent_enabled(&pool, root, "spec-validator", false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !get_agent(&pool, root, "spec-validator")
+                .await
+                .unwrap()
+                .unwrap()
+                .frontmatter
+                .enabled
+        );
+        assert!(delete_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .is_some());
+        assert!(get_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -1148,9 +1292,14 @@ mod tests {
         let (dir, pool) = project(PolicyStorage::Files).await;
         let root = dir.path();
         std::fs::create_dir_all(root.join(".claude")).unwrap();
-        let saved = save_agent(&pool, root, validator(), "First body.").await.unwrap();
+        let saved = save_agent(&pool, root, validator(), "First body.")
+            .await
+            .unwrap();
         assert_eq!(saved.export.state, "written");
-        assert_eq!(saved.export.path.as_deref(), Some(".claude/agents/spec-validator.md"));
+        assert_eq!(
+            saved.export.path.as_deref(),
+            Some(".claude/agents/spec-validator.md")
+        );
         let ide = ide_path(root, "spec-validator");
         let text = std::fs::read_to_string(&ide).unwrap();
         assert!(text.contains("First body."));
@@ -1158,10 +1307,17 @@ mod tests {
         assert!(!text.contains("enabled:"), "{text}");
 
         // Owned: the next save replaces it.
-        let again = save_agent(&pool, root, validator(), "Second body.").await.unwrap();
+        let again = save_agent(&pool, root, validator(), "Second body.")
+            .await
+            .unwrap();
         assert_eq!(again.export.state, "written");
-        assert!(std::fs::read_to_string(&ide).unwrap().contains("Second body."));
-        let listed = get_agent(&pool, root, "spec-validator").await.unwrap().unwrap();
+        assert!(std::fs::read_to_string(&ide)
+            .unwrap()
+            .contains("Second body."));
+        let listed = get_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(agent_export_state(root, &listed).state, "written");
     }
 
@@ -1174,25 +1330,46 @@ mod tests {
         save_agent(&pool, root, validator(), "Body.").await.unwrap();
         assert!(ide.is_file());
 
-        let off = set_agent_enabled(&pool, root, "spec-validator", false).await.unwrap().unwrap();
+        let off = set_agent_enabled(&pool, root, "spec-validator", false)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(off.export.state, "none");
         assert!(!ide.exists());
-        let policy = std::fs::read_to_string(root.join(".agents/agents/spec-validator.md")).unwrap();
+        let policy =
+            std::fs::read_to_string(root.join(".agents/agents/spec-validator.md")).unwrap();
         assert!(policy.contains("enabled: false"));
 
-        let on = set_agent_enabled(&pool, root, "spec-validator", true).await.unwrap().unwrap();
+        let on = set_agent_enabled(&pool, root, "spec-validator", true)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(on.export.state, "written");
         assert!(ide.is_file());
-        assert_eq!(delete_agent(&pool, root, "spec-validator").await.unwrap().unwrap().export.state, "none");
+        assert_eq!(
+            delete_agent(&pool, root, "spec-validator")
+                .await
+                .unwrap()
+                .unwrap()
+                .export
+                .state,
+            "none"
+        );
         assert!(!ide.exists());
 
         // A file Ax does not own stays through disable and delete.
         save_agent(&pool, root, validator(), "Body.").await.unwrap();
         std::fs::write(&ide, "edited by hand").unwrap();
-        let off = set_agent_enabled(&pool, root, "spec-validator", false).await.unwrap().unwrap();
+        let off = set_agent_enabled(&pool, root, "spec-validator", false)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(off.export.state, "conflict");
         assert_eq!(std::fs::read_to_string(&ide).unwrap(), "edited by hand");
-        delete_agent(&pool, root, "spec-validator").await.unwrap().unwrap();
+        delete_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(std::fs::read_to_string(&ide).unwrap(), "edited by hand");
     }
 
@@ -1205,20 +1382,32 @@ mod tests {
         save_agent(&pool, root, validator(), "Body.").await.unwrap();
         std::fs::write(&ide, "edited by hand").unwrap();
 
-        let saved = save_agent(&pool, root, validator(), "New body.").await.unwrap();
+        let saved = save_agent(&pool, root, validator(), "New body.")
+            .await
+            .unwrap();
         assert_eq!(saved.export.state, "conflict");
-        assert_eq!(saved.export.path.as_deref(), Some(".claude/agents/spec-validator.md"));
+        assert_eq!(
+            saved.export.path.as_deref(),
+            Some(".claude/agents/spec-validator.md")
+        );
         assert_eq!(std::fs::read_to_string(&ide).unwrap(), "edited by hand");
         // The save in the policy folder still succeeded.
-        let policy = std::fs::read_to_string(root.join(".agents/agents/spec-validator.md")).unwrap();
+        let policy =
+            std::fs::read_to_string(root.join(".agents/agents/spec-validator.md")).unwrap();
         assert!(policy.contains("New body."));
 
         // A file that was there before Ax ever wrote one is a conflict too.
-        std::fs::write(ide_path(root, "other"), "---\nname: other\ndescription: Mine.\n---\n\nMine.\n").unwrap();
+        std::fs::write(
+            ide_path(root, "other"),
+            "---\nname: other\ndescription: Mine.\n---\n\nMine.\n",
+        )
+        .unwrap();
         let other = frontmatter(json!({ "name": "other", "description": "Ax's." }));
         let saved = save_agent(&pool, root, other, "Ax's body.").await.unwrap();
         assert_eq!(saved.export.state, "conflict");
-        assert!(std::fs::read_to_string(ide_path(root, "other")).unwrap().contains("Mine."));
+        assert!(std::fs::read_to_string(ide_path(root, "other"))
+            .unwrap()
+            .contains("Mine."));
     }
 
     #[tokio::test]
@@ -1233,7 +1422,9 @@ mod tests {
         std::fs::write(&ide, original).unwrap();
         save_agent(&pool, root, validator(), "Body.").await.unwrap();
 
-        let AgentList { agents, unmanaged, .. } = list_agents(&pool, root).await.unwrap();
+        let AgentList {
+            agents, unmanaged, ..
+        } = list_agents(&pool, root).await.unwrap();
         assert_eq!(agents.len(), 1);
         assert_eq!(
             unmanaged,
@@ -1245,9 +1436,14 @@ mod tests {
         // Nothing is imported without the action.
         assert!(!root.join(".agents/agents/website-maintainer.md").exists());
 
-        let imported = import_agent(&pool, root, "website-maintainer").await.unwrap();
+        let imported = import_agent(&pool, root, "website-maintainer")
+            .await
+            .unwrap();
         assert!(imported.created);
-        assert_eq!(imported.agent.frontmatter.description, "Keeps the site: accurate");
+        assert_eq!(
+            imported.agent.frontmatter.description,
+            "Keeps the site: accurate"
+        );
         assert_eq!(imported.agent.frontmatter.tools, Some(json!("Read, Edit")));
         assert_eq!(imported.agent.frontmatter.properties["color"], "green");
         assert_eq!(imported.agent.body, "You maintain the site.");
@@ -1261,12 +1457,16 @@ mod tests {
         // Owned now: a later save replaces the IDE file.
         let mut fm = imported.agent.frontmatter.clone();
         fm.description = "Changed.".into();
-        let saved = save_agent(&pool, root, fm, "You maintain the site.").await.unwrap();
+        let saved = save_agent(&pool, root, fm, "You maintain the site.")
+            .await
+            .unwrap();
         assert_eq!(saved.export.state, "written");
         assert!(std::fs::read_to_string(&ide).unwrap().contains("Changed."));
 
         assert_eq!(
-            import_agent(&pool, root, "website-maintainer").await.unwrap_err(),
+            import_agent(&pool, root, "website-maintainer")
+                .await
+                .unwrap_err(),
             "agent already in policy: website-maintainer"
         );
         assert_eq!(
@@ -1283,14 +1483,25 @@ mod tests {
         std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
         let outside = TempDir::new().unwrap();
         let secret = outside.path().join("secret.md");
-        std::fs::write(&secret, "---\nname: linked\ndescription: Outside.\n---\n\nSecret.\n").unwrap();
+        std::fs::write(
+            &secret,
+            "---\nname: linked\ndescription: Outside.\n---\n\nSecret.\n",
+        )
+        .unwrap();
         std::os::unix::fs::symlink(&secret, ide_path(root, "linked")).unwrap();
 
         for bad in ["../x", "a/b", "..", "linked/../x"] {
-            assert_eq!(import_agent(&pool, root, bad).await.unwrap_err(), AGENT_NAME_RULE, "{bad}");
+            assert_eq!(
+                import_agent(&pool, root, bad).await.unwrap_err(),
+                AGENT_NAME_RULE,
+                "{bad}"
+            );
         }
         // A link is not read on import and not listed as unmanaged.
-        assert!(import_agent(&pool, root, "linked").await.unwrap_err().contains("symbolic link"));
+        assert!(import_agent(&pool, root, "linked")
+            .await
+            .unwrap_err()
+            .contains("symbolic link"));
         assert!(list_agents(&pool, root).await.unwrap().unmanaged.is_empty());
 
         // A link is not written through or removed on save, disable and delete.
@@ -1298,7 +1509,9 @@ mod tests {
         let saved = save_agent(&pool, root, linked, "Ax's body.").await.unwrap();
         assert_eq!(saved.export.state, "conflict");
         delete_agent(&pool, root, "linked").await.unwrap().unwrap();
-        assert!(std::fs::read_to_string(&secret).unwrap().contains("Secret."));
+        assert!(std::fs::read_to_string(&secret)
+            .unwrap()
+            .contains("Secret."));
         assert!(std::fs::symlink_metadata(ide_path(root, "linked")).is_ok());
     }
 
@@ -1308,7 +1521,10 @@ mod tests {
         let root = dir.path();
         let saved = save_agent(&pool, root, validator(), "Body.").await.unwrap();
         assert_eq!(saved.export.state, "none");
-        assert_eq!(saved.export.reason.as_deref(), Some("no Claude Code folder in this project"));
+        assert_eq!(
+            saved.export.reason.as_deref(),
+            Some("no Claude Code folder in this project")
+        );
         assert!(!root.join(".claude").exists());
         assert!(root.join(".agents/agents/spec-validator.md").is_file());
         assert!(list_agents(&pool, root).await.unwrap().unmanaged.is_empty());
@@ -1322,12 +1538,21 @@ mod tests {
         let (dir, pool) = project(PolicyStorage::Files).await;
         let root = dir.path();
         let file = root.join(".agents/agents/spec-validator.md");
-        save_agent(&pool, root, validator(), "Files body.").await.unwrap();
+        save_agent(&pool, root, validator(), "Files body.")
+            .await
+            .unwrap();
         crate::config::write_project_policy_storage(root, PolicyStorage::Database).unwrap();
-        save_agent(&pool, root, validator(), "Database body.").await.unwrap();
-        let other = frontmatter(json!({ "name": "db-only", "description": "Made in database mode." }));
-        save_agent(&pool, root, other, "Only in the database.").await.unwrap();
-        assert!(std::fs::read_to_string(&file).unwrap().contains("Files body."));
+        save_agent(&pool, root, validator(), "Database body.")
+            .await
+            .unwrap();
+        let other =
+            frontmatter(json!({ "name": "db-only", "description": "Made in database mode." }));
+        save_agent(&pool, root, other, "Only in the database.")
+            .await
+            .unwrap();
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("Files body."));
         assert!(!root.join(".agents/agents/db-only.md").exists());
 
         // Switched back however (here: the setting alone), nothing is lost.
@@ -1335,10 +1560,14 @@ mod tests {
         let AgentList { agents, .. } = list_agents(&pool, root).await.unwrap();
         let names: Vec<&str> = agents.iter().map(|a| a.frontmatter.name.as_str()).collect();
         assert_eq!(names, ["db-only", "spec-validator"]);
-        assert!(std::fs::read_to_string(&file).unwrap().contains("Database body."));
-        assert!(std::fs::read_to_string(root.join(".agents/agents/db-only.md"))
+        assert!(std::fs::read_to_string(&file)
             .unwrap()
-            .contains("Only in the database."));
+            .contains("Database body."));
+        assert!(
+            std::fs::read_to_string(root.join(".agents/agents/db-only.md"))
+                .unwrap()
+                .contains("Only in the database.")
+        );
         // From now on the files are the truth again: one removed by hand is gone.
         std::fs::remove_file(root.join(".agents/agents/db-only.md")).unwrap();
         assert!(get_agent(&pool, root, "db-only").await.unwrap().is_none());
@@ -1360,18 +1589,29 @@ mod tests {
         let result = index_agents(&pool, root, false).await.unwrap();
         assert_eq!(result.skipped.len(), 1);
         assert!(result.skipped[0].kept);
-        let AgentList { agents, unmanaged, .. } = list_agents(&pool, root).await.unwrap();
+        let AgentList {
+            agents, unmanaged, ..
+        } = list_agents(&pool, root).await.unwrap();
         assert_eq!(agents.len(), 1, "the row stays");
-        assert!(unmanaged.is_empty(), "the IDE file stays owned, not offered for import");
+        assert!(
+            unmanaged.is_empty(),
+            "the IDE file stays owned, not offered for import"
+        );
         assert!(import_agent(&pool, root, "spec-validator").await.is_err());
-        let refused = save_agent(&pool, root, validator(), "Ax's body.").await.unwrap_err();
+        let refused = save_agent(&pool, root, validator(), "Ax's body.")
+            .await
+            .unwrap_err();
         assert!(refused.contains("cannot be read"), "{refused}");
-        assert!(set_agent_enabled(&pool, root, "spec-validator", false).await.is_err());
+        assert!(set_agent_enabled(&pool, root, "spec-validator", false)
+            .await
+            .is_err());
         assert_eq!(std::fs::read_to_string(&policy).unwrap(), broken);
 
         // Fixed by hand: Ax picks it up, still owns its IDE file, and saves again.
         std::fs::write(&policy, &good).unwrap();
-        let saved = save_agent(&pool, root, validator(), "Next body.").await.unwrap();
+        let saved = save_agent(&pool, root, validator(), "Next body.")
+            .await
+            .unwrap();
         assert_eq!(saved.export.state, "written");
 
         // A file with no row (never readable): import and a new save both refuse.
@@ -1382,10 +1622,16 @@ mod tests {
             "---\nname: other\ndescription: In the IDE.\n---\n\nIDE body.\n",
         )
         .unwrap();
-        assert!(import_agent(&pool, root, "other").await.unwrap_err().contains("cannot be read"));
+        assert!(import_agent(&pool, root, "other")
+            .await
+            .unwrap_err()
+            .contains("cannot be read"));
         let new_one = frontmatter(json!({ "name": "other", "description": "New." }));
         assert!(save_agent(&pool, root, new_one, "New.").await.is_err());
-        assert_eq!(std::fs::read_to_string(&other).unwrap(), "not an agent at all");
+        assert_eq!(
+            std::fs::read_to_string(&other).unwrap(),
+            "not an agent at all"
+        );
     }
 
     /// Review finding 3: no write or read through a link in the policy folder.
@@ -1396,7 +1642,11 @@ mod tests {
         let root = dir.path();
         let outside = TempDir::new().unwrap();
         let target = outside.path().join("bashrc");
-        std::fs::write(&target, "---\nname: linked\ndescription: Outside.\n---\n\nOutside.\n").unwrap();
+        std::fs::write(
+            &target,
+            "---\nname: linked\ndescription: Outside.\n---\n\nOutside.\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(root.join(".agents/agents")).unwrap();
         std::os::unix::fs::symlink(&target, root.join(".agents/agents/linked.md")).unwrap();
 
@@ -1404,18 +1654,29 @@ mod tests {
         assert_eq!(result.agents_indexed, 0, "a linked file is not read");
         assert!(result.skipped[0].reason.contains("symbolic link"));
         let linked = frontmatter(json!({ "name": "linked", "description": "Ax's." }));
-        let refused = save_agent(&pool, root, linked, "Ax's text.").await.unwrap_err();
+        let refused = save_agent(&pool, root, linked, "Ax's text.")
+            .await
+            .unwrap_err();
         assert!(refused.contains("symbolic link"), "{refused}");
-        assert!(std::fs::read_to_string(&target).unwrap().contains("Outside."));
+        assert!(std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("Outside."));
 
         // A linked folder is not written into either.
         let linked_root = TempDir::new().unwrap();
         std::fs::create_dir_all(linked_root.path().join(".ax")).unwrap();
         let elsewhere = TempDir::new().unwrap();
         std::fs::create_dir_all(linked_root.path().join(".agents")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), linked_root.path().join(".agents/agents")).unwrap();
-        let db = ax_db::Database::open(&linked_root.path().join(".ax/ax.db")).await.unwrap();
-        assert!(save_agent(db.pool(), linked_root.path(), validator(), "Body.").await.is_err());
+        std::os::unix::fs::symlink(elsewhere.path(), linked_root.path().join(".agents/agents"))
+            .unwrap();
+        let db = ax_db::Database::open(&linked_root.path().join(".ax/ax.db"))
+            .await
+            .unwrap();
+        assert!(
+            save_agent(db.pool(), linked_root.path(), validator(), "Body.")
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 
@@ -1430,9 +1691,17 @@ mod tests {
         std::fs::write(root.join(".claude/agents"), "in the way").unwrap();
         let saved = save_agent(&pool, root, validator(), "Body.").await.unwrap();
         assert_eq!(saved.export.state, "conflict");
-        assert!(saved.export.reason.as_deref().unwrap().contains("could not be changed"));
+        assert!(saved
+            .export
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("could not be changed"));
         assert!(root.join(".agents/agents/spec-validator.md").is_file());
-        assert!(get_agent(&pool, root, "spec-validator").await.unwrap().is_some());
+        assert!(get_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .is_some());
     }
 
     /// Review findings 5, 6, 8 and 9.
@@ -1444,7 +1713,11 @@ mod tests {
 
         // 6: an imported disabled agent leaves the IDE folder (C3).
         let off = ide_path(root, "sleeper");
-        std::fs::write(&off, "---\nname: sleeper\ndescription: Off.\nenabled: false\n---\n\nZzz.\n").unwrap();
+        std::fs::write(
+            &off,
+            "---\nname: sleeper\ndescription: Off.\nenabled: false\n---\n\nZzz.\n",
+        )
+        .unwrap();
         let imported = import_agent(&pool, root, "sleeper").await.unwrap();
         assert!(!imported.agent.frontmatter.enabled);
         assert_eq!(imported.export.state, "none");
@@ -1466,8 +1739,12 @@ mod tests {
         assert_eq!(got.frontmatter.to_json()["color"], Value::Null);
 
         // 5: a delete is in the project's policy history.
-        delete_agent(&pool, root, "keeps-all").await.unwrap().unwrap();
-        let events = crate::history::read_events(&crate::history::project_history_path(root)).unwrap();
+        delete_agent(&pool, root, "keeps-all")
+            .await
+            .unwrap()
+            .unwrap();
+        let events =
+            crate::history::read_events(&crate::history::project_history_path(root)).unwrap();
         assert_eq!(
             crate::history::latest(&events, "agent", "agents/keeps-all.md"),
             Some("removed")
@@ -1482,35 +1759,64 @@ mod tests {
         let (dir, pool) = project(PolicyStorage::Files).await;
         let root = dir.path();
         let file = root.join(".agents/agents/spec-validator.md");
-        save_agent(&pool, root, validator(), "Files body.").await.unwrap();
+        save_agent(&pool, root, validator(), "Files body.")
+            .await
+            .unwrap();
         crate::config::write_project_policy_storage(root, PolicyStorage::Database).unwrap();
-        save_agent(&pool, root, validator(), "Database body.").await.unwrap();
+        save_agent(&pool, root, validator(), "Database body.")
+            .await
+            .unwrap();
 
         // 5: a forced index keeps the database edit while the file is unchanged.
         index_agents(&pool, root, true).await.unwrap();
-        assert_eq!(get_agent(&pool, root, "spec-validator").await.unwrap().unwrap().body, "Database body.");
+        assert_eq!(
+            get_agent(&pool, root, "spec-validator")
+                .await
+                .unwrap()
+                .unwrap()
+                .body,
+            "Database body."
+        );
 
         // 1: a teammate changes the file; the switch back writes over nothing.
-        let theirs = std::fs::read_to_string(&file).unwrap().replace("Files body.", "Teammate body.");
+        let theirs = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("Files body.", "Teammate body.");
         std::fs::write(&file, &theirs).unwrap();
         crate::config::write_project_policy_storage(root, PolicyStorage::Files).unwrap();
         let listed = list_agents(&pool, root).await.unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
-        assert_eq!(listed.agents[0].body, "Database body.", "the database row is kept as well");
-        assert!(listed.problems[0].reason.contains("changed in the database and in this file"));
+        assert_eq!(
+            listed.agents[0].body, "Database body.",
+            "the database row is kept as well"
+        );
+        assert!(listed.problems[0]
+            .reason
+            .contains("changed in the database and in this file"));
         assert_eq!(listed.problems[0].path, ".agents/agents/spec-validator.md");
         // Removing the file resolves it: the database text is written out.
         std::fs::remove_file(&file).unwrap();
         let listed = list_agents(&pool, root).await.unwrap();
         assert!(listed.problems.is_empty());
-        assert!(std::fs::read_to_string(&file).unwrap().contains("Database body."));
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("Database body."));
 
         // 5, the other way: in database mode a forced index imports a file that changed.
         crate::config::write_project_policy_storage(root, PolicyStorage::Database).unwrap();
-        let edited = std::fs::read_to_string(&file).unwrap().replace("Database body.", "Edited on disk.");
+        let edited = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("Database body.", "Edited on disk.");
         std::fs::write(&file, edited).unwrap();
         index_agents(&pool, root, true).await.unwrap();
-        assert_eq!(get_agent(&pool, root, "spec-validator").await.unwrap().unwrap().body, "Edited on disk.");
+        assert_eq!(
+            get_agent(&pool, root, "spec-validator")
+                .await
+                .unwrap()
+                .unwrap()
+                .body,
+            "Edited on disk."
+        );
     }
 
     /// Review round 2, findings 2 and 8: one file that cannot be written or a
@@ -1534,8 +1840,14 @@ mod tests {
 
         // A history that cannot be written does not turn a delete into an error.
         std::fs::create_dir_all(crate::history::project_history_path(root)).unwrap();
-        assert!(delete_agent(&pool, root, "spec-validator").await.unwrap().is_some());
-        assert!(get_agent(&pool, root, "spec-validator").await.unwrap().is_none());
+        assert!(delete_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .is_some());
+        assert!(get_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     /// Review round 2, findings 3 and 4: a linked policy folder is reported,
@@ -1547,13 +1859,15 @@ mod tests {
         let root = dir.path();
         save_agent(&pool, root, validator(), "Body.").await.unwrap();
         crate::config::write_project_policy_storage(root, PolicyStorage::Database).unwrap();
-        let other = frontmatter(json!({ "name": "other", "description": "Made in database mode." }));
+        let other =
+            frontmatter(json!({ "name": "other", "description": "Made in database mode." }));
         save_agent(&pool, root, other, "Body.").await.unwrap();
 
         // The folder becomes a link to a place that has files with these names.
         let elsewhere = TempDir::new().unwrap();
         std::fs::rename(root.join(".agents/agents"), elsewhere.path().join("agents")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path().join("agents"), root.join(".agents/agents")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("agents"), root.join(".agents/agents"))
+            .unwrap();
         std::fs::write(elsewhere.path().join("agents/other.md"), "not Ax's").unwrap();
         crate::config::write_project_policy_storage(root, PolicyStorage::Files).unwrap();
 
@@ -1561,8 +1875,14 @@ mod tests {
         assert_eq!(listed.agents.len(), 2, "nothing is dropped");
         assert!(listed.problems[0].reason.contains("symbolic link"));
         delete_agent(&pool, root, "other").await.unwrap().unwrap();
-        delete_agent(&pool, root, "spec-validator").await.unwrap().unwrap();
-        assert_eq!(std::fs::read_to_string(elsewhere.path().join("agents/other.md")).unwrap(), "not Ax's");
+        delete_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(elsewhere.path().join("agents/other.md")).unwrap(),
+            "not Ax's"
+        );
         assert!(elsewhere.path().join("agents/spec-validator.md").is_file());
     }
 
@@ -1578,15 +1898,24 @@ mod tests {
         std::fs::remove_file(root.join(".agents/agents/spec-validator.md")).unwrap();
         let listed = list_agents(&pool, root).await.unwrap();
         assert!(listed.agents.is_empty());
-        assert!(!ide_path(root, "spec-validator").exists(), "the IDE copy Ax owned goes too");
+        assert!(
+            !ide_path(root, "spec-validator").exists(),
+            "the IDE copy Ax owned goes too"
+        );
         assert!(listed.unmanaged.is_empty());
 
         save_agent(&pool, root, validator(), "Body.").await.unwrap();
         crate::config::write_project_policy_storage(root, PolicyStorage::Database).unwrap();
-        delete_agent(&pool, root, "spec-validator").await.unwrap().unwrap();
+        delete_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!root.join(".agents/agents/spec-validator.md").exists());
         crate::config::write_project_policy_storage(root, PolicyStorage::Files).unwrap();
-        assert!(list_agents(&pool, root).await.unwrap().agents.is_empty(), "it does not come back");
+        assert!(
+            list_agents(&pool, root).await.unwrap().agents.is_empty(),
+            "it does not come back"
+        );
     }
 
     /// Review round 3, finding 1: a policy file changed by a pull changes the
@@ -1598,12 +1927,18 @@ mod tests {
         std::fs::create_dir_all(root.join(".claude")).unwrap();
         let policy = root.join(".agents/agents/spec-validator.md");
         let ide = ide_path(root, "spec-validator");
-        save_agent(&pool, root, validator(), "Old body.").await.unwrap();
+        save_agent(&pool, root, validator(), "Old body.")
+            .await
+            .unwrap();
 
-        let pulled = std::fs::read_to_string(&policy).unwrap().replace("Old body.", "Pulled body.");
+        let pulled = std::fs::read_to_string(&policy)
+            .unwrap()
+            .replace("Old body.", "Pulled body.");
         std::fs::write(&policy, &pulled).unwrap();
         list_agents(&pool, root).await.unwrap();
-        assert!(std::fs::read_to_string(&ide).unwrap().contains("Pulled body."));
+        assert!(std::fs::read_to_string(&ide)
+            .unwrap()
+            .contains("Pulled body."));
 
         std::fs::write(&policy, pulled.replace("enabled: true", "enabled: false")).unwrap();
         list_agents(&pool, root).await.unwrap();
@@ -1615,7 +1950,18 @@ mod tests {
         )
         .unwrap();
         let listed = list_agents(&pool, root).await.unwrap();
-        assert_eq!(agent_export_state(root, listed.agents.iter().find(|a| a.frontmatter.name == "newcomer").unwrap()).state, "written");
+        assert_eq!(
+            agent_export_state(
+                root,
+                listed
+                    .agents
+                    .iter()
+                    .find(|a| a.frontmatter.name == "newcomer")
+                    .unwrap()
+            )
+            .state,
+            "written"
+        );
         assert!(ide_path(root, "newcomer").is_file());
     }
 
@@ -1632,8 +1978,15 @@ mod tests {
 
         let listed = list_agents(&pool, root).await.unwrap();
         assert_eq!(listed.agents.len(), 1);
-        assert!(listed.problems[0].reason.contains("cannot be listed"), "{:?}", listed.problems);
-        assert!(ide_path(root, "spec-validator").is_file(), "the IDE copy stays");
+        assert!(
+            listed.problems[0].reason.contains("cannot be listed"),
+            "{:?}",
+            listed.problems
+        );
+        assert!(
+            ide_path(root, "spec-validator").is_file(),
+            "the IDE copy stays"
+        );
     }
 
     /// Review round 3, finding 3: a forced index in database mode does not take
@@ -1643,15 +1996,30 @@ mod tests {
         let (dir, pool) = project(PolicyStorage::Files).await;
         let root = dir.path();
         let policy = root.join(".agents/agents/spec-validator.md");
-        save_agent(&pool, root, validator(), "Files body.").await.unwrap();
+        save_agent(&pool, root, validator(), "Files body.")
+            .await
+            .unwrap();
         crate::config::write_project_policy_storage(root, PolicyStorage::Database).unwrap();
-        save_agent(&pool, root, validator(), "Database body.").await.unwrap();
-        let edited = std::fs::read_to_string(&policy).unwrap().replace("Files body.", "Hand edit.");
+        save_agent(&pool, root, validator(), "Database body.")
+            .await
+            .unwrap();
+        let edited = std::fs::read_to_string(&policy)
+            .unwrap()
+            .replace("Files body.", "Hand edit.");
         std::fs::write(&policy, &edited).unwrap();
 
         let result = index_agents(&pool, root, true).await.unwrap();
-        assert!(result.skipped[0].reason.contains("changed in the database and in this file"));
-        assert_eq!(get_agent(&pool, root, "spec-validator").await.unwrap().unwrap().body, "Database body.");
+        assert!(result.skipped[0]
+            .reason
+            .contains("changed in the database and in this file"));
+        assert_eq!(
+            get_agent(&pool, root, "spec-validator")
+                .await
+                .unwrap()
+                .unwrap()
+                .body,
+            "Database body."
+        );
         assert_eq!(std::fs::read_to_string(&policy).unwrap(), edited);
     }
 
@@ -1665,17 +2033,32 @@ mod tests {
         save_agent(&pool, root, validator(), "Body.").await.unwrap();
         crate::config::write_project_policy_storage(root, PolicyStorage::Database).unwrap();
         std::fs::write(&policy, "changed outside Ax").unwrap();
-        let deleted = delete_agent(&pool, root, "spec-validator").await.unwrap().unwrap();
-        assert!(deleted.policy_file_left.unwrap().contains("changed outside Ax"));
-        assert_eq!(std::fs::read_to_string(&policy).unwrap(), "changed outside Ax");
+        let deleted = delete_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(deleted
+            .policy_file_left
+            .unwrap()
+            .contains("changed outside Ax"));
+        assert_eq!(
+            std::fs::read_to_string(&policy).unwrap(),
+            "changed outside Ax"
+        );
         std::fs::remove_file(&policy).unwrap();
 
         // A row indexed before migration 49 has no file hash.
         crate::config::write_project_policy_storage(root, PolicyStorage::Files).unwrap();
         save_agent(&pool, root, validator(), "Body.").await.unwrap();
-        sqlx::query("UPDATE policy_agents SET file_hash = NULL").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE policy_agents SET file_hash = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
         crate::config::write_project_policy_storage(root, PolicyStorage::Database).unwrap();
-        let deleted = delete_agent(&pool, root, "spec-validator").await.unwrap().unwrap();
+        let deleted = delete_agent(&pool, root, "spec-validator")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(deleted.policy_file_left, None);
         assert!(!policy.exists());
         crate::config::write_project_policy_storage(root, PolicyStorage::Files).unwrap();
@@ -1690,10 +2073,12 @@ mod tests {
         let root = dir.path();
         save_agent(&pool, root, validator(), "Body.").await.unwrap();
         let stamp = || async {
-            sqlx::query_scalar::<_, i64>("SELECT updated_at FROM policy_agents WHERE name = 'spec-validator'")
-                .fetch_one(&pool)
-                .await
-                .unwrap()
+            sqlx::query_scalar::<_, i64>(
+                "SELECT updated_at FROM policy_agents WHERE name = 'spec-validator'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
         };
         let before = stamp().await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -1710,14 +2095,27 @@ mod tests {
         let root = dir.path();
         let policy = root.join(".agents/agents/spec-validator.md");
         // A row indexed from its file before migration 49.
-        save_agent(&pool, root, validator(), "Version one.").await.unwrap();
-        sqlx::query("UPDATE policy_agents SET file_hash = NULL").execute(&pool).await.unwrap();
+        save_agent(&pool, root, validator(), "Version one.")
+            .await
+            .unwrap();
+        sqlx::query("UPDATE policy_agents SET file_hash = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
         crate::config::write_project_policy_storage(root, PolicyStorage::Database).unwrap();
-        save_agent(&pool, root, validator(), "Version two.").await.unwrap();
+        save_agent(&pool, root, validator(), "Version two.")
+            .await
+            .unwrap();
         crate::config::write_project_policy_storage(root, PolicyStorage::Files).unwrap();
         let listed = list_agents(&pool, root).await.unwrap();
-        assert!(listed.problems.is_empty(), "no false conflict: {:?}", listed.problems);
-        assert!(std::fs::read_to_string(&policy).unwrap().contains("Version two."));
+        assert!(
+            listed.problems.is_empty(),
+            "no false conflict: {:?}",
+            listed.problems
+        );
+        assert!(std::fs::read_to_string(&policy)
+            .unwrap()
+            .contains("Version two."));
 
         // A new agent made in database mode owns no file, even one with its exact text.
         crate::config::write_project_policy_storage(root, PolicyStorage::Database).unwrap();
@@ -1745,7 +2143,10 @@ mod tests {
         let deleted = delete_agent(&pool, root, "spec-validator").await;
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         let deleted = deleted.unwrap().unwrap();
-        assert!(deleted.policy_file_left.unwrap().contains("could not be removed"));
+        assert!(deleted
+            .policy_file_left
+            .unwrap()
+            .contains("could not be removed"));
         assert_eq!(deleted.export.state, "none", "the IDE copy went");
         assert!(!ide_path(root, "spec-validator").exists());
     }
@@ -1757,13 +2158,32 @@ mod tests {
         let (dir, pool) = project(PolicyStorage::Files).await;
         let root = dir.path();
         let texts = [
-            "plain", "with: colon", "# hash", "\"quoted\"", "it's", "true", "123", "null",
-            "multi\nline", "  spaces  kept inside", "tab\there", "back\\slash", "ünïcödé ✓",
-            "- dash", "{brace}", "[bracket]", "a | b > c", "@at `tick` %pct", "~", "---",
+            "plain",
+            "with: colon",
+            "# hash",
+            "\"quoted\"",
+            "it's",
+            "true",
+            "123",
+            "null",
+            "multi\nline",
+            "  spaces  kept inside",
+            "tab\there",
+            "back\\slash",
+            "ünïcödé ✓",
+            "- dash",
+            "{brace}",
+            "[bracket]",
+            "a | b > c",
+            "@at `tick` %pct",
+            "~",
+            "---",
         ];
         let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
         let mut next = |n: usize| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((seed >> 33) as usize) % n
         };
         for case in 0..60 {
@@ -1783,7 +2203,8 @@ mod tests {
             value["enabled"] = json!(next(2) == 0);
             if next(2) == 0 {
                 value["color"] = json!(texts[next(texts.len())]);
-                value["nested"] = json!({ "list": [1, texts[next(texts.len())]], "flag": next(2) == 0 });
+                value["nested"] =
+                    json!({ "list": [1, texts[next(texts.len())]], "flag": next(2) == 0 });
             }
             let Ok(fm) = AgentFrontmatter::from_json(&value) else {
                 // A blank description, model or tools is not valid input.

@@ -107,6 +107,78 @@ pub fn snapshot() -> Value {
     json!({"latency": latency, "warnings": warnings})
 }
 
+/// A call slower than this logs which of its stages took the time
+/// (aggregated per operation by [`warn_repeated`]).
+pub const SLOW_CALL: Duration = Duration::from_millis(1000);
+
+/// Times the consecutive stages of one call.
+///
+/// [`Stages::lap`] closes the stage that ran since the previous lap.
+/// [`Stages::finish`] records every stage as `{op}.{stage}` and the whole
+/// call as `{op}.total`, so [`snapshot`] reports percentiles per stage, and
+/// returns the stage durations of this call as JSON. A call slower than
+/// [`SLOW_CALL`] logs its three slowest stages.
+pub struct Stages {
+    op: &'static str,
+    started: Instant,
+    last: Instant,
+    laps: Vec<(&'static str, f64)>,
+}
+
+impl Stages {
+    pub fn new(op: &'static str) -> Self {
+        let now = Instant::now();
+        Self {
+            op,
+            started: now,
+            last: now,
+            laps: Vec::new(),
+        }
+    }
+
+    /// Closes `stage`: the time since the previous lap (or the start).
+    pub fn lap(&mut self, stage: &'static str) {
+        let now = Instant::now();
+        let ms = now.duration_since(self.last).as_secs_f64() * 1000.0;
+        self.last = now;
+        match self.laps.iter_mut().find(|(name, _)| *name == stage) {
+            Some((_, total)) => *total += ms,
+            None => self.laps.push((stage, ms)),
+        }
+    }
+
+    /// Records the stages and returns `{"totalMs": .., "stages": {stage: ms}}`.
+    pub fn finish(self) -> Value {
+        let total = self.started.elapsed();
+        let total_ms = total.as_secs_f64() * 1000.0;
+        let mut stages = serde_json::Map::new();
+        for (stage, ms) in &self.laps {
+            record(&format!("{}.{stage}", self.op), *ms);
+            stages.insert((*stage).to_string(), json!(round(*ms)));
+        }
+        record(&format!("{}.total", self.op), total_ms);
+        if total >= SLOW_CALL {
+            let mut slowest = self.laps.clone();
+            slowest.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let top: Vec<String> = slowest
+                .iter()
+                .take(3)
+                .map(|(stage, ms)| format!("{stage} {}ms", round(*ms)))
+                .collect();
+            warn_repeated(
+                &format!("slow.{}", self.op),
+                &format!(
+                    "{} took {}ms; slowest stages: {}",
+                    self.op,
+                    round(total_ms),
+                    top.join(", ")
+                ),
+            );
+        }
+        json!({"totalMs": round(total_ms), "stages": stages})
+    }
+}
+
 /// What [`warn_repeated`] should log for one occurrence, if anything.
 fn note_warning(key: &str, message: &str, now: Instant) -> Option<String> {
     let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
@@ -163,6 +235,33 @@ mod tests {
         let op = &snap["latency"]["perf_test_op"];
         assert!(op["count"].as_u64().unwrap() >= 10);
         assert!(op["maxMs"].as_f64().unwrap() >= 10.0);
+    }
+
+    #[test]
+    fn stages_sum_repeated_laps_and_record_each_stage() {
+        let mut stages = Stages::new("perf_test_stages");
+        stages.lap("a");
+        std::thread::sleep(Duration::from_millis(5));
+        stages.lap("b");
+        stages.lap("a");
+        let out = stages.finish();
+        let names: Vec<&String> = out["stages"].as_object().unwrap().keys().collect();
+        assert!(names.contains(&&"a".to_string()) && names.contains(&&"b".to_string()));
+        assert!(out["stages"]["b"].as_f64().unwrap() >= 4.0, "{out}");
+        assert!(out["totalMs"].as_f64().unwrap() >= out["stages"]["b"].as_f64().unwrap());
+        let snap = snapshot();
+        assert!(
+            snap["latency"]["perf_test_stages.b"]["count"]
+                .as_u64()
+                .unwrap()
+                >= 1
+        );
+        assert!(
+            snap["latency"]["perf_test_stages.total"]["count"]
+                .as_u64()
+                .unwrap()
+                >= 1
+        );
     }
 
     #[test]

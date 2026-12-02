@@ -28,7 +28,7 @@ const member = (over: Partial<Member> = {}): Member => ({ id: 'm1', name: 'Mo', 
 test('the describe answer is read, and anything else is refused', () => {
   const parsed = info();
   assert.deepEqual(parsed.can, { team: true, clients: true, nodes: false });
-  assert.deepEqual(parsed.caller, { label: 'client:c1', memberId: 'm-admin', clientId: 'c1', role: 'admin' });
+  assert.deepEqual(parsed.caller, { label: 'client:c1', memberId: 'm-admin', clientId: 'c1', role: 'admin', owner: false });
   assert.equal(parsed.roles.length, 4);
   assert.deepEqual(parsed.roles[3], { id: 'readonly', label: 'Read-only', description: 'Read.', scopes: ['memory:read'] });
   assert.deepEqual(parsed.clientTypes, DESCRIBE.clientTypes);
@@ -36,7 +36,7 @@ test('the describe answer is read, and anything else is refused', () => {
   // An API key has no member; odd values read as "no".
   const key = parseInfo({ can: { team: 'yes', clients: 1, nodes: true }, caller: { label: 'key:ops', memberId: null, clientId: '', role: null }, roles: [{ id: '' }, { id: 'x' }, 7], clientTypes: 'no' });
   assert.deepEqual(key?.can, { team: false, clients: false, nodes: true });
-  assert.deepEqual(key?.caller, { label: 'key:ops', memberId: null, clientId: null, role: null });
+  assert.deepEqual(key?.caller, { label: 'key:ops', memberId: null, clientId: null, role: null, owner: false });
   assert.deepEqual(key?.roles, [{ id: 'x', label: 'x', description: '', scopes: [] }]);
   assert.deepEqual(key?.clientTypes, []);
 });
@@ -86,6 +86,11 @@ test('ownership is touched by owners only', () => {
   assert.equal(mayTouch(info('admin'), owner), false);
   assert.equal(mayTouch(info(null), owner), false);
   assert.equal(mayTouch(info('owner'), owner), true);
+  // The admin grant: no member, but the server says it has an owner's rights.
+  const grant = parseInfo({ ...DESCRIBE, caller: { label: 'api-key:ops', memberId: null, clientId: null, role: null, owner: true } }) as AccessInfo;
+  assert.equal(mayTouch(grant, owner), true);
+  assert.equal(mayToggleRole(grant, member(), 'owner'), true);
+  for (const odd of ['true', 1, null]) assert.equal(parseInfo({ ...DESCRIBE, caller: { ...DESCRIBE.caller, owner: odd } })?.caller.owner, false);
   assert.equal(mayTouch(info('admin'), member()), true);
   assert.equal(mayTouch(info('admin'), undefined), true);
   assert.equal(mayToggleRole(info('admin'), member(), 'owner'), false);

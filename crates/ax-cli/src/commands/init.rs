@@ -72,21 +72,42 @@ pub async fn refresh_discovered_projects() -> Result<(), String> {
             false,
             &Default::default(),
         )
-        .await {
+        .await
+        {
             failed += 1;
             eprintln!("{}", dim(format!("init failed for {label}: {err}")));
         }
     }
     run_savings_setup().await;
     if failed > 0 {
-        eprintln!(
-            "{}",
-            dim(format!(
-                "{failed} project(s) failed. Re-run `ax init --all`."
-            ))
-        );
+        return Err(format!(
+            "{failed} project(s) failed. Fix them and re-run `ax init --all`."
+        ));
     }
     Ok(())
+}
+
+/// The result of one seeding step; a failure is reported, not swallowed.
+fn seed_step<T, E: std::fmt::Display>(label: &str, result: Result<T, E>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            eprintln!("{}", dim(format!("{label} skipped: {error}")));
+            None
+        }
+    }
+}
+
+/// Print a heading for the files a step created, then the files.
+fn print_files(heading: String, files: &[String], prefix: &str) {
+    if files.is_empty() {
+        return;
+    }
+    println!("{}", ok_line(heading));
+    for rel in files {
+        println!("  {}", dim(format!("{prefix}{rel}")));
+    }
+    println!();
 }
 
 async fn run_inner(
@@ -176,14 +197,21 @@ async fn run_inner(
     ax_policy::ensure_ax_share_gitignore(&root).map_err(|e| format!(".ax/.gitignore: {e}"))?;
     // Optional skills and rules: ax works without any of them. The selection
     // is settled (picker, options, or clean) before anything is seeded.
-    let seeding_report =
-        crate::commands::seeding_cmd::configure_for_init(&root, seeding, interactive, already_initialized)?;
-    let seed = ax_policy::seed_default_policy(&ax_dir).ok();
+    let seeding_report = crate::commands::seeding_cmd::configure_for_init(
+        &root,
+        seeding,
+        interactive,
+        already_initialized,
+    )?;
+    let seed = seed_step("Default policy", ax_policy::seed_default_policy(&ax_dir));
     if let Err(e) = choose_agents_dir_for_init(&root, interactive) {
         eprintln!("{}", dim(format!("Policy directory prompt skipped: {e}")));
     }
-    let cursor = ax_policy::seed_project_cursor_skills(&root).ok();
-    let global_policy = ax_policy::seed_global_policy().ok();
+    let cursor = seed_step(
+        "Cursor skills",
+        ax_policy::seed_project_cursor_skills(&root),
+    );
+    let global_policy = seed_step("Global policy", ax_policy::seed_global_policy());
     match choose_stacks_for_init(&root, interactive) {
         Ok(selected) => match ax_policy::replace_selection(&root, &selected, false) {
             Ok(report) => {
@@ -210,104 +238,76 @@ async fn run_inner(
         }
     }
     let project_name = root.file_name().and_then(|n| n.to_str());
-    let ship = ax_ship::seed_ship_config(&ax_dir, project_name).ok();
-    let ide = ax_policy::seed_ide_agent_workflow(&root).ok();
-    let sync = ax_policy::sync_instructions(&ax_dir, true).ok();
-    if let Some(ref s) = seed {
-        if !s.created.is_empty() {
-            println!(
-                "{}",
-                ok_line(format!(
-                    "Seeded {} default policy file(s) in .ax/policy/",
-                    s.created.len()
-                ))
+    let ship = seed_step(
+        "Command Center config",
+        ax_ship::seed_ship_config(&ax_dir, project_name),
+    );
+    let ide = seed_step("IDE bootstrap", ax_policy::seed_ide_agent_workflow(&root));
+    let sync = seed_step(
+        "Startup protocol",
+        ax_policy::sync_instructions(&ax_dir, true),
+    );
+    if let Some(s) = &seed {
+        print_files(
+            format!(
+                "Seeded {} default policy file(s) in .ax/policy/",
+                s.created.len()
+            ),
+            &s.created,
+            "",
+        );
+    }
+    if let Some(c) = &cursor {
+        print_files(
+            format!(
+                "Seeded {} baseline Cursor skill(s) in .cursor/skills/",
+                c.created.len()
+            ),
+            &c.created,
+            "",
+        );
+    }
+    if let Some(g) = &global_policy {
+        print_files(
+            format!(
+                "Seeded {} global policy skill(s) in ~/.ax/global_policy/skills/",
+                g.created.len()
+            ),
+            &g.created,
+            "",
+        );
+    }
+    if let Some(s) = &ship {
+        print_files(
+            format!(
+                "Seeded Command Center config (.ax/{})",
+                s.created.join(", .ax/")
+            ),
+            &s.created,
+            ".ax/",
+        );
+    }
+    if let Some(i) = &ide {
+        if i.created.is_empty() {
+            print_files(
+                format!("Updated {} IDE bootstrap file(s)", i.updated.len()),
+                &i.updated,
+                "",
             );
-            for rel in &s.created {
-                println!("  {}", dim(rel));
-            }
-            println!();
+        } else {
+            print_files(
+                format!("Seeded {} IDE bootstrap file(s)", i.created.len()),
+                &i.created,
+                "",
+            );
         }
     }
-    if let Some(ref c) = cursor {
-        if !c.created.is_empty() {
-            println!(
-                "{}",
-                ok_line(format!(
-                    "Seeded {} baseline Cursor skill(s) in .cursor/skills/",
-                    c.created.len()
-                ))
-            );
-            for rel in &c.created {
-                println!("  {}", dim(rel));
-            }
-            println!();
-        }
-    }
-    if let Some(ref g) = global_policy {
-        if !g.created.is_empty() {
-            println!(
-                "{}",
-                ok_line(format!(
-                    "Seeded {} global policy skill(s) in ~/.ax/global_policy/skills/",
-                    g.created.len()
-                ))
-            );
-            for rel in &g.created {
-                println!("  {}", dim(rel));
-            }
-            println!();
-        }
-    }
-    if let Some(ref s) = ship {
-        if !s.created.is_empty() {
-            println!(
-                "{}",
-                ok_line(format!(
-                    "Seeded Command Center config (.ax/{})",
-                    s.created.join(", .ax/")
-                ))
-            );
-            for rel in &s.created {
-                println!("  {}", dim(format!(".ax/{rel}")));
-            }
-            println!();
-        }
-    }
-    if let Some(ref i) = ide {
-        if !i.created.is_empty() {
-            println!(
-                "{}",
-                ok_line(format!("Seeded {} IDE bootstrap file(s)", i.created.len()))
-            );
-            for rel in &i.created {
-                println!("  {}", dim(rel));
-            }
-            println!();
-        } else if !i.updated.is_empty() {
-            println!(
-                "{}",
-                ok_line(format!("Updated {} IDE bootstrap file(s)", i.updated.len()))
-            );
-            for rel in &i.updated {
-                println!("  {}", dim(rel));
-            }
-            println!();
-        }
-    }
-    if let Some(ref s) = sync {
-        if !s.fixed.is_empty() {
-            println!(
-                "{}",
-                ok_line(format!(
-                    "Ensured {} startup protocol file(s)",
-                    s.fixed.len()
-                ))
-            );
-            for rel in &s.fixed {
-                println!("  {}", dim(rel));
-            }
-            println!();
-        }
+    if let Some(s) = &sync {
+        print_files(
+            format!("Ensured {} startup protocol file(s)", s.fixed.len()),
+            &s.fixed,
+            "",
+        );
     }
 
     for line in offload_init_lines(ax_reasoning::read_offload_config().url.as_deref(), |key| {
@@ -329,16 +329,14 @@ async fn run_inner(
     let on_progress = progress
         .as_ref()
         .map(|pb| index_progress_callback(Arc::clone(pb)));
-    let result = if already_initialized {
-        ax.sync(IndexOptions::default(), on_progress)
-            .await
-            .map_err(|e| e.to_string())?
+    let indexed = if already_initialized {
+        ax.sync(IndexOptions::default(), on_progress).await
     } else {
-        ax.index_all(IndexOptions::default(), on_progress)
-            .await
-            .map_err(|e| e.to_string())?
+        ax.index_all(IndexOptions::default(), on_progress).await
     };
+    // Close the progress bar before reporting an indexing error.
     finish_progress_bar(progress);
+    let result = indexed.map_err(|e| e.to_string())?;
     if already_initialized && seeding_report.changed() {
         if let Err(e) = ax_policy::seeding::reindex(ax.db_pool(), &root, &seeding_report).await {
             eprintln!("{}", dim(format!("Policy re-index skipped: {e}")));
@@ -567,7 +565,11 @@ fn stack_menu_lines(
     menu_lines(&stack_items(grouped), checked, cursor)
 }
 
-pub(crate) fn menu_lines(items: &[MenuItem], checked: &[bool], cursor: usize) -> Vec<StackMenuLine> {
+pub(crate) fn menu_lines(
+    items: &[MenuItem],
+    checked: &[bool],
+    cursor: usize,
+) -> Vec<StackMenuLine> {
     let mut lines = Vec::new();
     let mut last_group = "";
     for (index, item) in items.iter().enumerate() {
@@ -589,19 +591,16 @@ pub(crate) fn menu_lines(items: &[MenuItem], checked: &[bool], cursor: usize) ->
         } else {
             "[ ]".dimmed().to_string()
         };
+        // Pad before styling: escape sequences would count toward the width.
+        let padded = format!("{:<12}", item.id);
         let id = if active {
-            item.id.cyan().bold().to_string()
+            padded.cyan().bold()
         } else {
-            item.id.cyan().to_string()
+            padded.cyan()
         };
         lines.push(StackMenuLine {
             item: Some(index),
-            // Pad on the plain id: escape codes must not count toward the width.
-            text: format!(
-                "{pointer} {mark} {id}{} {}",
-                " ".repeat(12usize.saturating_sub(item.id.chars().count())),
-                item.note.dimmed()
-            ),
+            text: format!("{pointer} {mark} {id} {}", item.note.dimmed()),
         });
     }
     lines
@@ -627,7 +626,9 @@ pub(crate) fn toggle_menu_group(items: &[MenuItem], checked: &mut [bool], cursor
     let Some(group) = items.get(cursor).map(|i| i.group.clone()) else {
         return;
     };
-    let rows: Vec<usize> = (0..items.len()).filter(|&i| items[i].group == group).collect();
+    let rows: Vec<usize> = (0..items.len())
+        .filter(|&i| items[i].group == group)
+        .collect();
     let on = !rows.iter().all(|&i| checked[i]);
     for i in rows {
         checked[i] = on;
@@ -959,7 +960,13 @@ pub(crate) async fn store_seeded_skills_in_global_db(
     db_path: &std::path::Path,
     machine_root: &std::path::Path,
 ) -> Result<Vec<String>, String> {
-    store_global_db_skills(db_path, machine_root, &ax_policy::global_db_seed_skills(), &[]).await
+    store_global_db_skills(
+        db_path,
+        machine_root,
+        &ax_policy::global_db_seed_skills(),
+        &[],
+    )
+    .await
 }
 
 /// Store the machine skills the selection enables in `~/.ax/global.db` (never
@@ -1117,7 +1124,11 @@ mod tests {
         toggle_menu_group(&items, &mut checked, 1);
         assert_eq!(checked, [false, false, false], "all on: all off");
         toggle_menu_group(&items, &mut checked, 9);
-        assert_eq!(checked, [false, false, false], "cursor past the end: no change");
+        assert_eq!(
+            checked,
+            [false, false, false],
+            "cursor past the end: no change"
+        );
     }
 
     #[test]
@@ -1272,8 +1283,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let result =
-            rt.block_on(async {
+        let result = rt.block_on(async {
             store_seeded_skills_blocking_at(
                 db.clone(),
                 dir.join(".ax"),

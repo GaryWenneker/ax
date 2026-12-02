@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  renameAsk,
   changedKeys, check, errorDetail, errorKey, isVisible, matches, parseSettings, payload, problems, sectionsOf, unsavedLabel,
   type SettingDef,
 } from './settingsModel.ts';
@@ -238,5 +239,19 @@ test('D4: what the server says about itself is read, and nothing else is', () =>
   }
   const noProvider = parseSettings({ ...WITH_D, status: { remote: { ...WITH_D.status.remote, sign_in: { built_in: false, provider: null } } } });
   assert.equal(noProvider?.remote?.signIn, 'An external sign-in provider');
+});
+
+test('L2: saving another rules folder name asks first and says the folder moves', () => {
+  assert.deepEqual(renameAsk('Alpha admin', { 'policy.agentsDir': '.agents', a: 1 }, { 'policy.agentsDir': 'team-rules', a: 2 }), {
+    title: 'Move the rules folder of Alpha admin?',
+    message: 'The folder .agents on the server machine is renamed to team-rules, with every rule and skill in it.',
+    confirm: 'Save and move',
+  });
+  // An empty name is the default again.
+  assert.equal(renameAsk('Alpha admin', { 'policy.agentsDir': 'old' }, { 'policy.agentsDir': '  ' })?.message, 'The folder old on the server machine is renamed to .agents, with every rule and skill in it.');
+  // Nothing to ask when the name does not change, or the setting is not there.
+  assert.equal(renameAsk('Alpha admin', { 'policy.agentsDir': '.agents' }, { 'policy.agentsDir': '.agents' }), null);
+  assert.equal(renameAsk('Alpha admin', { 'policy.agentsDir': '.agents' }, { 'policy.agentsDir': ' .agents ' }), null);
+  assert.equal(renameAsk('Alpha admin', { a: 1 }, { a: 2 }), null);
 });
 

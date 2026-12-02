@@ -1,9 +1,11 @@
+mod common;
 use ax_core::Ax;
 use ax_mcp::ToolHandler;
 use serde_json::json;
 
 #[tokio::test]
 async fn budget_counts_footers_and_structured_metadata_and_reports_required_minimum() {
+    common::isolate_process();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let mut ax = Ax::init(root).await.unwrap();
@@ -44,6 +46,7 @@ async fn budget_counts_footers_and_structured_metadata_and_reports_required_mini
 
 #[test]
 fn budget_projection_is_exact_across_limits_and_optional_block_sizes() {
+    common::isolate_process();
     use ax_usage::{ContextBlock, ContextClass};
     for limit in [1, 100, 300, 500, 1000, 3000] {
         for optional_size in [0, 1, 50, 500] {
@@ -82,6 +85,7 @@ fn budget_projection_is_exact_across_limits_and_optional_block_sizes() {
 
 #[tokio::test]
 async fn omitted_optional_rule_remains_eligible_after_budget_increases() {
+    common::isolate_process();
     let dir = tempfile::tempdir().unwrap();
     let _ax = ax_core::Ax::init(dir.path()).await.unwrap();
     let rules = dir.path().join(".agents/rules");

@@ -1775,9 +1775,14 @@ mod tests {
             answer(&dir, "What owns the agent execution loop?").unwrap(),
             "Pi"
         );
-        let rules = fs::read_dir(agents_rules(&dir)).map(|d| d.count()).unwrap_or(0);
+        let rules = fs::read_dir(agents_rules(&dir))
+            .map(|d| d.count())
+            .unwrap_or(0);
         assert_eq!(rules, 0, "a clean project got seed rules");
-        assert_eq!(answer(&dir, "Can Ax failure terminate Pi?").unwrap(), "unresolved");
+        assert_eq!(
+            answer(&dir, "Can Ax failure terminate Pi?").unwrap(),
+            "unresolved"
+        );
     }
 
     #[test]

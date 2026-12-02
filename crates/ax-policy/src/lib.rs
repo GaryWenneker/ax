@@ -37,8 +37,8 @@ pub mod zip_package;
 pub use agent_export::{AgentExport, UnmanagedAgent, IDE_AGENTS_DIR};
 pub use agents::{
     agent_export_state, agents_folder, delete_agent, get_agent, import_agent, index_agents,
-    is_valid_agent_name, list_agents, parse_agent, save_agent, serialize_agent,
-    set_agent_enabled, AgentFrontmatter, AgentIndexResult, AgentList, DeletedAgent, PolicyAgent, SavedAgent,
+    is_valid_agent_name, list_agents, parse_agent, save_agent, serialize_agent, set_agent_enabled,
+    AgentFrontmatter, AgentIndexResult, AgentList, DeletedAgent, PolicyAgent, SavedAgent,
     AGENT_NAME_RULE,
 };
 pub use agents_share::{
@@ -106,21 +106,21 @@ pub use paths::{
 };
 pub use review::{
     approve_pending, approve_pending_kind, ensure_pending_dirs, list_pending, list_pending_report,
-    pending_diff, reject_pending, reject_pending_kind, show_pending, show_pending_kind,
-    InvalidPending, PendingDiff, PendingItem, PendingQueue, ReviewActionResult,
+    pending_details, pending_diff, reject_pending, reject_pending_kind, show_pending,
+    show_pending_kind, verify_pending_snapshot, InvalidPending, PendingDiff, PendingItem,
+    PendingQueue, ReviewActionResult,
 };
 pub use revisions::{
     get_revision, list_revisions, record_if_changed, record_restore_writes, PolicyRevision,
     SOURCE_RESTORE, SOURCE_SAVE,
 };
 pub use seed::{
-    check_cursor_rule_duplicates, global_db_seed_skills, global_db_seed_skills_enabled, global_db_seed_skills_disabled,
-    restore_removed_item,
-    restore_removed_project_item, seed_cursor_skills, seed_default_policy,
-    seed_global_cursor_skills, seed_global_policy, seed_global_policy_skills,
-    seed_global_policy_with_force, seed_project_cursor_skills, sync_instructions,
-    sync_instructions_with_force, verify_content, verify_instructions, InstructionCheck,
-    RestoredItem, SeedResult, SyncResult,
+    check_cursor_rule_duplicates, global_db_seed_skills, global_db_seed_skills_disabled,
+    global_db_seed_skills_enabled, restore_removed_item, restore_removed_project_item,
+    seed_cursor_skills, seed_default_policy, seed_global_cursor_skills, seed_global_policy,
+    seed_global_policy_skills, seed_global_policy_with_force, seed_project_cursor_skills,
+    sync_instructions, sync_instructions_with_force, verify_content, verify_instructions,
+    InstructionCheck, RestoredItem, SeedResult, SyncResult,
 };
 pub use skill_groups::{
     catalog as skill_group_catalog, catalog_json as skill_groups_json, resolve_skill_group,

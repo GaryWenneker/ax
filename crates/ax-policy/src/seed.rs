@@ -945,7 +945,9 @@ pub fn sync_instructions_with_force(
         let kind = kind_for_rel(rel);
         // Only protocol files the seeding selection enables are checked or restored.
         let not_selected = !enabled.contains(&managed_key(rel));
-        if not_selected || (!path.exists() && crate::history::leave_absent(&history, kind, rel, force)?) {
+        if not_selected
+            || (!path.exists() && crate::history::leave_absent(&history, kind, rel, force)?)
+        {
             result.checks.push(InstructionCheck {
                 label: (*label).to_string(),
                 path,
@@ -1161,11 +1163,8 @@ mod tests {
         let seeded =
             std::fs::read_to_string(dir.path().join(".agents/rules/author-skill-rule.mdc"))
                 .expect("author-skill-rule is seeded");
-        let template = TEMPLATES
-            .iter()
-            .find(|t| t.rel == "rules/author-skill-rule.mdc")
-            .unwrap()
-            .body;
+        // This repository's own policy no longer carries the rule; new projects get the template.
+        let template = include_str!("../templates/rules/author-skill-rule.mdc");
         assert_eq!(seeded, template);
     }
 
@@ -1253,7 +1252,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let (target, rules) = machine(dir.path());
         let seeded = crate::seeding::reconcile(&target).unwrap();
-        assert!(!seeded.changed(), "deleted rules must not be written back: {seeded:?}");
+        assert!(
+            !seeded.changed(),
+            "deleted rules must not be written back: {seeded:?}"
+        );
         assert!(std::fs::read_dir(&rules).unwrap().next().is_none());
     }
 
@@ -1458,7 +1460,10 @@ mod tests {
         .unwrap();
         let result = crate::seeding::reconcile_upgrading(&target).unwrap();
         assert!(
-            result.upgraded.iter().any(|k| k == "rule:old-coder-mandatory"),
+            result
+                .upgraded
+                .iter()
+                .any(|k| k == "rule:old-coder-mandatory"),
             "{result:?}"
         );
         let body = std::fs::read_to_string(rules.join("old-coder-mandatory.mdc")).unwrap();
@@ -1618,7 +1623,10 @@ mod tests {
         let custom = "---\nid: old-coder-mandatory\nlevel: CRITICAL\nalwaysApply: true\n---\n\nCUSTOM HAND EDIT\n";
         std::fs::write(&dest, custom).unwrap();
         let result = crate::seeding::reconcile(&target).unwrap();
-        assert!(result.upgraded.is_empty(), "custom rule must not be rewritten: {result:?}");
+        assert!(
+            result.upgraded.is_empty(),
+            "custom rule must not be rewritten: {result:?}"
+        );
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), custom);
     }
 

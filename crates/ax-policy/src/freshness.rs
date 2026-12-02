@@ -128,6 +128,11 @@ pub async fn ensure_policy_fresh(
     pool: &SqlitePool,
     project_root: &Path,
 ) -> Result<PolicyFreshness, AxError> {
+    // One spelling of the root for every write: the index and other writers
+    // store canonical source paths, and a second spelling (`/var` against
+    // `/private/var` on macOS) would rewrite every row on each refresh.
+    let canonical = root_key(project_root);
+    let project_root = canonical.as_path();
     let slot = slot(project_root);
     let waited = Instant::now();
     let mut verified = slot.lock().await;

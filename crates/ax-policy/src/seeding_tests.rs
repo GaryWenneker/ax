@@ -112,14 +112,20 @@ fn profiles_parse_with_their_aliases() {
 
 #[test]
 fn ids_resolve_with_or_without_a_kind() {
-    assert_eq!(resolve_key(SeedScope::Project, None, "utf8-no-bom").unwrap(), RULE);
+    assert_eq!(
+        resolve_key(SeedScope::Project, None, "utf8-no-bom").unwrap(),
+        RULE
+    );
     assert_eq!(
         resolve_key(SeedScope::Project, Some(ComponentKind::Skill), "startup").unwrap(),
         SKILL
     );
     // `subagents` is both a rule and a skill.
     let err = resolve_key(SeedScope::Project, None, "subagents").unwrap_err();
-    assert!(err.contains("rule:subagents") && err.contains("skill:subagents"), "{err}");
+    assert!(
+        err.contains("rule:subagents") && err.contains("skill:subagents"),
+        "{err}"
+    );
     assert!(resolve_key(SeedScope::Project, None, "no-such-thing").is_err());
 }
 
@@ -137,7 +143,10 @@ fn a_clean_project_has_no_optional_files_and_no_selection_entries() {
     assert_eq!(selection.profile, "clean");
     assert!(selection.enabled_keys().is_empty());
     let status = status(&target).unwrap();
-    assert_eq!(status.counts.rules_enabled + status.counts.skills_enabled, 0);
+    assert_eq!(
+        status.counts.rules_enabled + status.counts.skills_enabled,
+        0
+    );
     assert!(status
         .components
         .iter()
@@ -171,7 +180,10 @@ fn a_clean_machine_gets_no_global_rules_or_skills() {
 fn switching_a_skill_off_removes_its_cursor_link_and_keeps_real_folders() {
     let (dir, target) = project();
     set(&target, &["skill:tdd"], PlanOptions::default());
-    let skill_dir = file_of(&target, "skill:tdd").parent().unwrap().to_path_buf();
+    let skill_dir = file_of(&target, "skill:tdd")
+        .parent()
+        .unwrap()
+        .to_path_buf();
     let cursor = dir.path().join(".cursor/skills");
     std::fs::create_dir_all(&cursor).unwrap();
     std::os::unix::fs::symlink(&skill_dir, cursor.join("tdd")).unwrap();
@@ -180,7 +192,10 @@ fn switching_a_skill_off_removes_its_cursor_link_and_keeps_real_folders() {
     let report = set(&target, &[], PlanOptions::default());
     assert!(!cursor.join("tdd").symlink_metadata().is_ok(), "{report:?}");
     assert_eq!(report.unlinked.len(), 1, "{report:?}");
-    assert!(cursor.join("mine").is_dir(), "a real folder is never removed");
+    assert!(
+        cursor.join("mine").is_dir(),
+        "a real folder is never removed"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -191,7 +206,11 @@ fn recommended_writes_exactly_the_recommended_files() {
     let (_dir, target) = project();
     select_profile(&target, Profile::Recommended).unwrap();
     let report = reconcile(&target).unwrap();
-    let rec = profile_keys(Profile::Recommended, SeedScope::Project, &Selection::default());
+    let rec = profile_keys(
+        Profile::Recommended,
+        SeedScope::Project,
+        &Selection::default(),
+    );
     assert_eq!(report.written.iter().cloned().collect::<BTreeSet<_>>(), rec);
     assert!(file_of(&target, RULE).is_file());
     assert!(!file_of(&target, OTHER).exists());
@@ -209,7 +228,10 @@ fn disabling_an_unmodified_item_removes_it_and_enabling_writes_it_again() {
     let on = set(&target, &[RULE, SKILL], PlanOptions::default());
     assert_eq!(on.written, vec![RULE.to_string()]);
     let template = &find(SeedScope::Project, RULE).unwrap().bodies[0].body;
-    assert_eq!(&std::fs::read_to_string(file_of(&target, RULE)).unwrap(), template);
+    assert_eq!(
+        &std::fs::read_to_string(file_of(&target, RULE)).unwrap(),
+        template
+    );
 }
 
 #[test]
@@ -217,7 +239,10 @@ fn disabling_a_modified_item_keeps_the_users_text_and_enabling_brings_it_back() 
     let (_dir, target) = project();
     set(&target, &[RULE], PlanOptions::default());
     let path = file_of(&target, RULE);
-    let edited = format!("{}\nOur team note.\n", std::fs::read_to_string(&path).unwrap());
+    let edited = format!(
+        "{}\nOur team note.\n",
+        std::fs::read_to_string(&path).unwrap()
+    );
     std::fs::write(&path, &edited).unwrap();
     assert!(status(&target)
         .unwrap()
@@ -232,7 +257,11 @@ fn disabling_a_modified_item_keeps_the_users_text_and_enabling_brings_it_back() 
     assert!(kept.contains("Our team note."));
     assert!(kept.contains("enabled: false"));
     let row = status(&target).unwrap();
-    let row = row.components.iter().find(|c| c.component.key == RULE).unwrap();
+    let row = row
+        .components
+        .iter()
+        .find(|c| c.component.key == RULE)
+        .unwrap();
     assert_eq!(row.state, Activation::Disabled);
     assert!(row.modified);
 
@@ -290,7 +319,13 @@ fn never_selected_items_and_unmanaged_files_are_left_alone() {
 fn applying_the_same_plan_twice_changes_nothing_the_second_time() {
     let (_dir, target) = project();
     set(&target, &[RULE, SKILL], PlanOptions::default());
-    let again = plan(&target, &keys(&[RULE, SKILL]), "custom", PlanOptions::default()).unwrap();
+    let again = plan(
+        &target,
+        &keys(&[RULE, SKILL]),
+        "custom",
+        PlanOptions::default(),
+    )
+    .unwrap();
     assert!(again.is_noop(), "{again:?}");
     assert!(!apply(&target, &again).unwrap().changed());
     assert!(!reconcile(&target).unwrap().changed());
@@ -320,7 +355,13 @@ fn a_file_the_user_deleted_stays_deleted_until_they_enable_it_again() {
 #[test]
 fn an_unknown_key_is_an_error_and_writes_nothing() {
     let (_dir, target) = project();
-    let err = plan(&target, &keys(&["rule:nope"]), "custom", PlanOptions::default()).unwrap_err();
+    let err = plan(
+        &target,
+        &keys(&["rule:nope"]),
+        "custom",
+        PlanOptions::default(),
+    )
+    .unwrap_err();
     assert!(err.contains("rule:nope"), "{err}");
     assert!(read_selection(&target).is_none());
 }
@@ -350,7 +391,11 @@ fn concurrent_applies_end_in_one_consistent_state() {
         .map(|i| {
             let target = target.clone();
             std::thread::spawn(move || {
-                let desired = if i % 2 == 0 { vec![RULE] } else { vec![RULE, SKILL] };
+                let desired = if i % 2 == 0 {
+                    vec![RULE]
+                } else {
+                    vec![RULE, SKILL]
+                };
                 let p = plan(&target, &keys(&desired), "custom", PlanOptions::default()).unwrap();
                 apply(&target, &p).unwrap();
             })
@@ -387,11 +432,18 @@ fn an_unchanged_file_ax_wrote_is_upgraded_and_an_edited_one_is_not() {
     }
     write_lock(&target, &lock).unwrap();
     // The user then edits one of them.
-    std::fs::write(file_of(&target, OTHER), "---\nid: kubernetes-safety\n---\nours\n").unwrap();
+    std::fs::write(
+        file_of(&target, OTHER),
+        "---\nid: kubernetes-safety\n---\nours\n",
+    )
+    .unwrap();
     let report = reconcile(&target).unwrap();
     assert_eq!(report.upgraded, vec![RULE.to_string()]);
     let template = &find(SeedScope::Project, RULE).unwrap().bodies[0].body;
-    assert_eq!(&std::fs::read_to_string(file_of(&target, RULE)).unwrap(), template);
+    assert_eq!(
+        &std::fs::read_to_string(file_of(&target, RULE)).unwrap(),
+        template
+    );
     assert!(std::fs::read_to_string(file_of(&target, OTHER))
         .unwrap()
         .contains("ours"));
@@ -426,7 +478,11 @@ fn enabling_without_a_dependency_is_blocked_and_with_deps_adds_it() {
     let blocked = plan(&target, &keys(&[NEEDS]), "custom", PlanOptions::default()).unwrap();
     assert!(blocked.is_blocked());
     assert!(apply(&target, &blocked).is_err());
-    assert_eq!(ensure_selection(&target).unwrap(), before, "a blocked plan saves nothing");
+    assert_eq!(
+        ensure_selection(&target).unwrap(),
+        before,
+        "a blocked plan saves nothing"
+    );
     assert!(!target.config_path().exists());
     assert_eq!(active_files(&target), 0);
 
@@ -452,7 +508,11 @@ fn disabling_a_dependency_is_blocked_and_cascade_disables_the_dependant() {
     let (_dir, target) = machine();
     set(&target, &[NEEDS, NEEDED], PlanOptions::default());
     let blocked = plan(&target, &keys(&[NEEDS]), "custom", PlanOptions::default()).unwrap();
-    assert!(blocked.blocked.iter().any(|b| b.key == NEEDED), "{:?}", blocked.blocked);
+    assert!(
+        blocked.blocked.iter().any(|b| b.key == NEEDED),
+        "{:?}",
+        blocked.blocked
+    );
 
     let cascade = plan(
         &target,
@@ -517,8 +577,13 @@ fn migration_keeps_what_an_existing_project_has_and_is_idempotent() {
     }
     let kept = kept_of(&target, OTHER);
     std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
-    std::fs::write(&kept, "---\nid: kubernetes-safety\nenabled: false\n---\nx\n").unwrap();
-    crate::history::note_removed(&target.history_path(), "rule", "rules/docker-images.mdc").unwrap();
+    std::fs::write(
+        &kept,
+        "---\nid: kubernetes-safety\nenabled: false\n---\nx\n",
+    )
+    .unwrap();
+    crate::history::note_removed(&target.history_path(), "rule", "rules/docker-images.mdc")
+        .unwrap();
 
     let first = ensure_selection(&target).unwrap();
     assert_eq!(first.profile, "existing");
@@ -570,7 +635,11 @@ fn a_choice_made_elsewhere_lands_in_the_selection() {
     assert_eq!(selection.profile, "custom");
     // Ids outside the catalog are not the selection's business.
     note_user_choice(dir.path(), ComponentKind::Rule, "our-own", false);
-    assert!(read_selection(&target).unwrap().rules.get("our-own").is_none());
+    assert!(read_selection(&target)
+        .unwrap()
+        .rules
+        .get("our-own")
+        .is_none());
 }
 
 #[test]
@@ -578,9 +647,21 @@ fn a_replica_cannot_bring_back_a_disabled_bundled_item() {
     let (dir, target) = project();
     set(&target, &[SKILL], PlanOptions::default());
     set(&target, &[], PlanOptions::default());
-    assert!(blocks_replica_item(dir.path(), ComponentKind::Skill, "startup"));
-    assert!(!blocks_replica_item(dir.path(), ComponentKind::Rule, "utf8-no-bom"));
-    assert!(!blocks_replica_item(dir.path(), ComponentKind::Rule, "our-own"));
+    assert!(blocks_replica_item(
+        dir.path(),
+        ComponentKind::Skill,
+        "startup"
+    ));
+    assert!(!blocks_replica_item(
+        dir.path(),
+        ComponentKind::Rule,
+        "utf8-no-bom"
+    ));
+    assert!(!blocks_replica_item(
+        dir.path(),
+        ComponentKind::Rule,
+        "our-own"
+    ));
 }
 
 #[test]
@@ -600,7 +681,10 @@ fn export_and_import_round_trip() {
     assert!(unknown.is_empty());
     let p = plan(&other, &desired, &parsed.profile, PlanOptions::default()).unwrap();
     apply(&other, &p).unwrap();
-    assert_eq!(read_selection(&other).unwrap().enabled_keys(), keys(&[SKILL]));
+    assert_eq!(
+        read_selection(&other).unwrap().enabled_keys(),
+        keys(&[SKILL])
+    );
     assert!(file_of(&other, SKILL).is_file());
 }
 
