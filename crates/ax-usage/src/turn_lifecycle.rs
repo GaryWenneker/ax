@@ -844,14 +844,17 @@ async fn save_cli_turn_memory(
     );
     let files_json = serde_json::to_string(&snap.files).unwrap_or_else(|_| "[]".into());
     let now = now_ms();
+    // The session id ties the turn memory to its session, so `ax sessions get` and the
+    // Vault find it.
     let sql = if overwrite {
-        r#"INSERT INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled)
-           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1)
+        r#"INSERT INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id)
+           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?)
            ON CONFLICT(id) DO UPDATE SET title = excluded.title, body = excluded.body,
-               files = excluded.files, updated_at = excluded.updated_at"#
+               files = excluded.files, updated_at = excluded.updated_at,
+               session_id = excluded.session_id"#
     } else {
-        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled)
-           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1)"#
+        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id)
+           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?)"#
     };
     sqlx::query(sql)
         .bind(&id)
@@ -861,6 +864,7 @@ async fn save_cli_turn_memory(
         .bind(TURN_SOURCE_CLI)
         .bind(now)
         .bind(now)
+        .bind(&snap.session_id)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -1023,7 +1027,8 @@ mod tests {
             "CREATE TABLE memories (
                 id TEXT PRIMARY KEY, kind TEXT, title TEXT, body TEXT, tags TEXT,
                 files TEXT, confidence REAL, source TEXT, created_at INTEGER,
-                updated_at INTEGER, embedding BLOB, enabled INTEGER)",
+                updated_at INTEGER, embedding BLOB, enabled INTEGER,
+                session_id TEXT NOT NULL DEFAULT '')",
         )
         .execute(&pool)
         .await
@@ -1066,6 +1071,13 @@ mod tests {
         .unwrap();
         assert!(receipt.memory_id.is_some());
         assert!(receipt.files.is_empty());
+        // The turn memory belongs to its session, so the session list and Vault find it.
+        let session: String = sqlx::query_scalar("SELECT session_id FROM memories WHERE id = ?")
+            .bind(receipt.memory_id.as_deref().unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(session, "sess-a");
         let again = turn_finish(
             &root,
             &pool,

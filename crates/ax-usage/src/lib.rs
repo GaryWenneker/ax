@@ -39,8 +39,9 @@ mod turn_lifecycle;
 mod working_context;
 
 pub use activity::{
-    event_to_json, list_activity, record_activity, record_cli_command, ActivityEvent,
-    ActivityRecord, ActivitySource, ActivityStatus, TokenMetrics, ACTIVITY_SCHEMA_VERSION,
+    event_to_json, list_activity, project_cli_sessions, record_activity, record_cli_command,
+    session_cli_turns, ActivityEvent, ActivityRecord, ActivitySource, ActivityStatus, CliSession,
+    CliTurn, TokenMetrics, ACTIVITY_SCHEMA_VERSION,
 };
 pub use advice::{
     advise_calls, call_log_advice, sort_advice, tool_call_stats_in, AdviceItem, ToolCallStats,

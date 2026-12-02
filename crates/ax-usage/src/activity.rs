@@ -397,6 +397,98 @@ fn dual_write_verbose(root: &Path, event: &ActivityEvent) {
     log_domain_event(Some(root), domain, msg);
 }
 
+/// A session that ran turns through the CLI (`ax turn begin` / `ax turn finish`) in a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliSession {
+    pub session_id: String,
+    /// Unix milliseconds of the session's newest turn event.
+    pub last_at_ms: i64,
+    /// Turns it began.
+    pub turns: usize,
+}
+
+/// One CLI turn of a session, from the activity log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliTurn {
+    pub turn_id: String,
+    pub started_at_ms: i64,
+    /// When it was finished or failed; `None` while it is open.
+    pub ended_at_ms: Option<i64>,
+    pub failed: bool,
+    /// The start of the prompt, as `ax turn begin` recorded it.
+    pub summary: String,
+}
+
+/// Sessions with CLI turns in this project, newest activity first. Agents that use ax
+/// through the CLI leave no MCP events, so this is how their sessions are found.
+pub async fn project_cli_sessions(root: &Path, limit: usize) -> Result<Vec<CliSession>, String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT session_id, MAX(timestamp_ms),
+                COUNT(DISTINCT CASE WHEN operation = 'turn.started' THEN turn_id END)
+         FROM ax_activity_event
+         WHERE project_id = ?1 AND session_id IS NOT NULL AND session_id <> ''
+           AND turn_id IS NOT NULL AND operation LIKE 'turn.%'
+         GROUP BY session_id
+         HAVING COUNT(DISTINCT CASE WHEN operation = 'turn.started' THEN turn_id END) > 0
+         ORDER BY MAX(timestamp_ms) DESC
+         LIMIT ?2",
+    )
+    .bind(project_scope(root))
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|(session_id, last_at_ms, turns)| CliSession {
+            session_id,
+            last_at_ms,
+            turns: usize::try_from(turns).unwrap_or(0),
+        })
+        .collect())
+}
+
+/// The CLI turns of one session in this project, newest first.
+pub async fn session_cli_turns(root: &Path, session_id: &str) -> Result<Vec<CliTurn>, String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let rows: Vec<(String, String, i64, String)> = sqlx::query_as(
+        "SELECT turn_id, operation, timestamp_ms, summary
+         FROM ax_activity_event
+         WHERE project_id = ?1 AND session_id = ?2 AND turn_id IS NOT NULL
+           AND operation IN ('turn.started', 'turn.completed', 'turn.failed')
+         -- A turn can start and end within one millisecond: its start comes first.
+         ORDER BY timestamp_ms, operation <> 'turn.started'",
+    )
+    .bind(project_scope(root))
+    .bind(session_id)
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut turns: Vec<CliTurn> = Vec::new();
+    for (turn_id, operation, at, summary) in rows {
+        if operation == "turn.started" {
+            if !turns.iter().any(|t| t.turn_id == turn_id) {
+                turns.push(CliTurn {
+                    turn_id,
+                    started_at_ms: at,
+                    ended_at_ms: None,
+                    failed: false,
+                    summary: summary
+                        .strip_prefix("turn begin: ")
+                        .unwrap_or(&summary)
+                        .to_string(),
+                });
+            }
+        } else if let Some(turn) = turns.iter_mut().find(|t| t.turn_id == turn_id) {
+            turn.ended_at_ms = Some(at);
+            turn.failed = operation == "turn.failed";
+        }
+    }
+    turns.reverse();
+    Ok(turns)
+}
+
 /// List recent activity for a project (newest first).
 pub async fn list_activity(
     root: &Path,
@@ -592,6 +684,87 @@ mod tests {
         // while one of them still holds the database file open.
         open_pool_at(&db).await.unwrap().close().await;
         (TempRoot(dir), guard)
+    }
+
+    async fn turn(root: &Path, session: &str, turn: &str, operation: &str, summary: &str) {
+        record_activity(
+            root,
+            ActivityRecord {
+                idempotency_key: format!("{operation}:{session}:{turn}"),
+                operation: operation.into(),
+                summary: summary.into(),
+                source: Some(ActivitySource::Cli),
+                session_id: Some(session.into()),
+                turn_id: Some(turn.into()),
+                ..ActivityRecord::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cli_sessions_and_their_turns_come_from_turn_events() {
+        let (root, _guard) = tmp_root().await;
+        turn(
+            &root,
+            "axs_a",
+            "t1",
+            "turn.started",
+            "turn begin: fix the login",
+        )
+        .await;
+        turn(&root, "axs_a", "t1", "turn.completed", "done").await;
+        turn(
+            &root,
+            "axs_a",
+            "t2",
+            "turn.started",
+            "turn begin: add a test",
+        )
+        .await;
+        turn(&root, "axs_b", "t3", "turn.started", "turn begin: other").await;
+        turn(&root, "axs_b", "t3", "turn.failed", "broke").await;
+        // Not a turn: a session with only other activity is not a CLI session.
+        record_activity(
+            &root,
+            ActivityRecord {
+                idempotency_key: "explore".into(),
+                operation: "graph.explore".into(),
+                source: Some(ActivitySource::Cli),
+                session_id: Some("axs_c".into()),
+                ..ActivityRecord::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let sessions = project_cli_sessions(&root, 10).await.unwrap();
+        let ids: Vec<(&str, usize)> = sessions
+            .iter()
+            .map(|s| (s.session_id.as_str(), s.turns))
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(
+            ids.contains(&("axs_a", 2)) && ids.contains(&("axs_b", 1)),
+            "{ids:?}"
+        );
+
+        let a = session_cli_turns(&root, "axs_a").await.unwrap();
+        assert_eq!(
+            a.iter().map(|t| t.turn_id.as_str()).collect::<Vec<_>>(),
+            ["t2", "t1"]
+        );
+        assert_eq!(a[1].summary, "fix the login");
+        assert!(a[1].ended_at_ms.is_some() && !a[1].failed);
+        assert!(a[0].ended_at_ms.is_none(), "t2 is still open");
+        let b = session_cli_turns(&root, "axs_b").await.unwrap();
+        assert!(b[0].failed);
+
+        // Another project sees none of them.
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(project_cli_sessions(&other, 10).await.unwrap().is_empty());
     }
 
     #[tokio::test]
