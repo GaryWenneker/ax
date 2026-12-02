@@ -424,6 +424,11 @@ pub async fn run_skill(path: Option<String>, name: String) -> Result<(), String>
     let skill = match ax.get_policy_skill(&name).await {
         Ok(Some(s)) => s,
         Ok(None) => {
+            if let Some(body) = ax_policy::seeding::core_skill_notice(&name) {
+                trace.finish_ok(body);
+                print!("{body}");
+                return Ok(());
+            }
             let err = format!("skill not found: {name}");
             ax_usage::log_policy(Some(&root), "skill get fail");
             trace.finish_err(&err);
@@ -661,11 +666,17 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
     };
 
     let ready = ax.ensure_policy_ready().await.map_err(|e| e.to_string())?;
+    // Bundled rules and skills are optional: a clean project has none and is
+    // healthy. Rules are required only when the selection enables one.
+    let selected = ax_policy::seeding::enabled_keys(&root);
+    let rule_selected = selected.iter().any(|k| k.starts_with("rule:"));
+    let startup_selected = selected.contains("skill:startup");
+    let none_selected = if rule_selected { "" } else { " (no bundled rule selected)" };
     check(
         "ensure_policy_ready",
-        ready.rules_indexed > 0,
+        ready.rules_indexed > 0 || !rule_selected,
         &format!(
-            "{} rules, {} skills",
+            "{} rules, {} skills{none_selected}",
             ready.rules_indexed, ready.skills_indexed
         ),
     );
@@ -673,9 +684,9 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
     let status = ax.policy_status().await.map_err(|e| e.to_string())?;
     check(
         "policy_status",
-        status.indexed && status.rules > 0,
+        (status.indexed && status.rules > 0) || !rule_selected,
         &format!(
-            "mode={} rules={} skills={}",
+            "mode={} rules={} skills={}{none_selected}",
             status.mode, status.rules, status.skills
         ),
     );
@@ -688,7 +699,11 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
         .await
         .map_err(|e| e.to_string())?;
     let startup_skill = skills.iter().any(|s| s.name == "startup");
-    check("startup_skill", startup_skill, "startup skill indexed");
+    if startup_selected || startup_skill {
+        check("startup_skill", startup_skill, "startup skill indexed");
+    } else {
+        check("startup_skill", true, "skipped — startup skill not selected");
+    }
 
     let baseline = MatchInput {
         prompt: "generic session".into(),
@@ -804,7 +819,11 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
         .checks
         .iter()
         .any(|c| c.label.contains("startup") && c.ok);
-    check("bootstrap_startup", startup_ok, "startup skill file OK");
+    if startup_selected || startup_ok {
+        check("bootstrap_startup", startup_ok, "startup skill file OK");
+    } else {
+        check("bootstrap_startup", true, "skipped — startup skill not selected");
+    }
 
     if root.join(".cursor").is_dir() {
         let ide = ax_policy::sync_ide_bootstrap(&root, false).map_err(|e| e.to_string())?;

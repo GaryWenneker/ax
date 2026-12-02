@@ -404,3 +404,10 @@ section[aria-label='Knowledge export'] .acc-actions { margin-top: 14px; }
 .stg-table thead th { font-family: var(--stg-mono); font-size: 11px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stg-dim); }
 .stg-table tbody th { font-weight: 600; color: var(--stg-hi); }
 .stg-table td .chip + .chip { margin-left: 6px; }
+
+/* Skills & rules (ax_seeding) */
+.seed-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+.seed-profiles { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+.seed-filter { flex: 1 1 160px; min-width: 0; padding: 6px 10px; border: 1px solid var(--stg-line); border-radius: 6px; background: transparent; color: inherit; font: inherit; }
+.seed-group { padding-top: 18px; font-family: var(--stg-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stg-dim); }
+.stg-table code + .chip { margin-left: 6px; }

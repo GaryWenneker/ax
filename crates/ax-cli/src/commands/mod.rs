@@ -53,6 +53,7 @@ pub mod replay;
 pub mod report;
 pub mod savings;
 pub mod session_cmd;
+pub mod seeding_cmd;
 pub mod session_hook;
 pub mod share;
 pub mod ship;

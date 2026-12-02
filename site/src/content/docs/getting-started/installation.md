@@ -30,11 +30,15 @@ The same command works in a Linux shell, in a WSL2 distribution and in the macOS
 irm https://getax.wenneker.io/install-slim.ps1 | iex
 ```
 
-The installer picks the binary for the system and CPU and puts it in `/usr/local/bin` as root, otherwise in `~/.local/bin`; on Windows in `%LOCALAPPDATA%\ax-slim\bin`, which it adds to your user `PATH`. It does not configure agents and does not create an `~/.ax` install tree. Headless ax never updates itself: run the installer again to upgrade. It refuses to replace an older full ax at the same path unless you pass `--force`, and it tells you when another `ax` comes first on `PATH`. Options such as `--version`, `--bin-dir` and `--uninstall` are in [Headless ax](/guides/headless-ax/#install).
+The installer picks the binary for the system and CPU and puts it in `/usr/local/bin` as root, otherwise in `~/.local/bin`; on Windows in `%LOCALAPPDATA%\ax-slim\bin`, which it adds to your user `PATH`. It does not configure agents and does not create an `~/.ax` install tree. Headless ax never updates itself: run the installer again to upgrade. On a machine that still runs the full ax, it replaces the full ax (see below), and it tells you when another `ax` comes first on `PATH`. Options such as `--version`, `--bin-dir` and `--uninstall` are in [Headless ax](/guides/headless-ax/#install).
 
 - **Windows**: `install-slim.ps1` in PowerShell installs the Windows program. See [Windows](/guides/headless-ax/#windows).
 - **WSL2**: to run ax inside WSL, run the shell installer in your WSL2 Linux terminal. See [WSL2](/guides/headless-ax/#wsl2-on-windows).
 - **macOS**: `~/.local/bin` is not on `PATH` by default. See [macOS](/guides/headless-ax/#macos).
+
+### Versions
+
+Ax is numbered by year, with a build number inside the year: `2026.1.0`, `2026.2.0`, `2026.3.0`, and `2027.1.0` for the first build of the next year. New builds come out between larger changes, and each build raises the build number by one. A fix on top of a build raises the last part (`2026.3.1`). Headless ax and `ax-admin` carry the same number. `ax version` prints it, for example `ax 2026.1.0 (headless)`. To install a specific build, pass `--version v2026.1.0`.
 
 ### Containers and the cloud
 
@@ -72,8 +76,14 @@ irm https://getax.wenneker.io/install-admin.ps1 | iex
 <a id="3-the-full-ax"></a>
 <a id="linux"></a>
 
-:::note[The full ax is no longer distributed]
-The full ax, with the built-in Command Center, is not released any more. `install.sh` and `install.ps1` install nothing: they print the two commands above. An existing installation keeps running and receives no updates. See [Headless ax and ax-admin](/guides/phase-out/).
+:::note[The full ax is replaced by headless ax]
+The full ax, with the built-in Command Center, is not released any more. On a machine that still runs it, any of these moves it to headless ax:
+
+- the headless installer above (`install-slim.sh`, `install-slim.ps1`);
+- the old install command (`install.sh`, `install.ps1`), which now runs the headless installer;
+- `ax upgrade` in the full ax, which downloads headless ax.
+
+The installers replace the full ax, stop its programs, remove its program folders (`~/.ax/current` and `~/.ax/versions`, or `%LOCALAPPDATA%\ax\current` on Windows) and run `ax init --all`, so agent hooks and MCP configurations start headless ax. Projects, memories and settings stay. Headless ax uses the same database schema and brings an older database up to date when it opens it. See [Headless ax and ax-admin](/guides/phase-out/).
 :::
 
 <a id="2-run-ax-install"></a>

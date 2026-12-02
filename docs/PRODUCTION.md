@@ -24,42 +24,52 @@ Legacy bootstrap for repository setup only. For production releases use the trun
 
 ## 1. GitHub Releases (`ax upgrade` + install scripts)
 
-### Required assets (all six — no partial releases)
+### Versions
 
-Every tag **must** publish these files to GitHub Releases **and** mirror them to getax.wenneker.io before updating `latest.txt`:
+Headless ax and ax-admin are numbered by year and build: `YEAR.BUILD.0`. The first build of a year is `YEAR.1.0`; every release in that year raises the build number by one (`2026.1.0`, `2026.2.0`, …). A fix on top of a published build raises the last part (`2026.4.1`). Release often: a build may carry one finished change.
 
-| Asset | Platform |
+Set the next version in the release PR:
+
+```bash
+python3 scripts/set-version.py --next      # 2026.4.0 -> 2026.5.0, or YEAR.1.0 in a new year
+python3 scripts/set-version.py --show
+```
+
+It sets every workspace crate, the ax-admin web UI package and their Cargo.lock entries. The old ax (`ax-web`, `ax-desktop-client`, the Command Center web UI) keeps its version.
+
+### Required assets (eighteen — no partial releases)
+
+Every release publishes, for `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64` and `win32-arm64`:
+
+| Asset | Contents |
 |---|---|
-| `ax-win32-x64.zip` | Windows x64 |
-| `ax-win32-arm64.zip` | Windows arm64 |
-| `ax-linux-x64.tar.gz` | Linux x64, **WSL2** (default) |
-| `ax-linux-arm64.tar.gz` | Linux arm64, WSL2 on ARM |
-| `ax-darwin-x64.tar.gz` | macOS Intel |
-| `ax-darwin-arm64.tar.gz` | macOS Apple Silicon |
+| `ax-slim-<platform>.tar.gz` / `.zip` | Headless ax, for `install-slim.sh` / `install-slim.ps1` |
+| `ax-admin-<platform>.tar.gz` / `.zip` | ax-admin, for `install-admin.sh` / `install-admin.ps1` |
+| `ax-<platform>.tar.gz` / `.zip` | Migration bundle: the same headless ax under the name the retired full ax's `ax upgrade` downloads, so a full ax upgrades to headless |
 
-Verify locally:
+`scripts/package-migration-bundles.sh dist` creates the migration bundles from the `ax-slim-*` archives. Verify locally:
 
 ```bash
 bash scripts/verify-release-assets.sh dist/
 ```
 
-Partial uploads (e.g. Windows-only) break Mac/Linux/WSL installs — **never** bump `site/public/releases/latest.txt` until all six pass verification.
+The verifier fails when an asset is missing, or when a migration bundle holds anything other than the headless binary of the matching `ax-slim-*` archive. Partial uploads break installs: **never** bump `site/public/releases/latest.txt` until every asset passes verification.
 
 ### Trunk-based releases
 
 Production source must be merged into `main` through a PR. Feature branches validate and preview only; never publish production from them.
 
-1. Update source and documentation in the same PR. Keep the download pointer at the last complete published release.
+1. Update source and documentation in the same PR, with the next version from `python3 scripts/set-version.py --next`. Keep the download pointer at the last complete published release.
 2. Merge only after Linux, Windows, macOS, Clippy, browser tests, and the docs build pass.
 3. Successful push CI on `main` starts the Release workflow automatically when its CLI version has not been published yet.
-4. The workflow checks out the exact validated main commit, builds all six bundles, uploads a draft, verifies every asset and checksum file, then publishes the release.
+4. The workflow checks out the exact validated main commit, builds the headless ax and ax-admin archives, repacks the migration bundles, uploads a draft, verifies every asset and checksum file, then publishes the release.
 5. Only after that does it advance the deployed download pointer and publish the main documentation and Netlify functions. Set repository secrets `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID` for production deployment; missing secrets fail visibly.
 6. Published releases are immutable. Fix a published binary through a new version and PR.
 
 For a retry, run the Release workflow on `main`, optionally supplying the matching version tag:
 
 ```bash
-gh workflow run release.yml --ref main -f tag=v8.0.0
+gh workflow run release.yml --ref main -f tag=v2026.1.0
 ```
 
 The maintainer wrapper `scripts/release-tag.ps1` dispatches this guarded workflow. It rejects feature branches, dirty checkouts, local commits outside origin/main, direct version bumps and force-retagging. Production `scripts/deploy-netlify.ps1` likewise requires clean validated main and a fresh build; previews remain available.

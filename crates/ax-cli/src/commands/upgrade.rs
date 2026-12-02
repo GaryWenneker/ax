@@ -57,7 +57,10 @@ pub async fn run(
 ) -> Result<(), String> {
     if !cfg!(feature = "self-update") {
         return Err(
-            "self-update is disabled in this headless ax build; rebuild or pull a newer image"
+            "the headless ax updates through its installer; run it again for the newest build:\n  \
+             curl -fsSL https://getax.wenneker.io/install-slim.sh | sh\n  \
+             irm https://getax.wenneker.io/install-slim.ps1 | iex   (Windows)\n\
+             A container image updates by pulling the newer image."
                 .into(),
         );
     }

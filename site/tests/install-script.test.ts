@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 // The full ax is no longer distributed. `install.sh` and `install.ps1` stay at their old
-// addresses as notices that install nothing and name the installers of headless ax and
-// ax-admin. The installers that install something are tested by scripts/test-install-*.sh.
+// addresses and run the headless installers, which replace a full ax. Those installers
+// are tested by scripts/test-install-*.sh.
 const repo = (name: string) => fileURLToPath(new URL(`../../${name}`, import.meta.url));
 const served = (name: string) => fileURLToPath(new URL(`../public/${name}`, import.meta.url));
 const scripts = ['install.sh', 'install.ps1', 'install-slim.sh', 'install-slim.ps1', 'install-admin.sh', 'install-admin.ps1'];
@@ -28,44 +28,48 @@ for (const installer of [repo('install.sh'), served('install.sh')]) {
   }
 }
 
-test('install.sh installs nothing, downloads nothing and names both installers', () => {
-  const root = mkdtempSync(join(tmpdir(), 'ax-retired-installer-'));
+test('install.sh hands over to install-slim.sh with the same arguments', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ax-old-installer-'));
   try {
     const home = join(root, 'home');
-    const bin = join(root, 'bin');
     mkdirSync(home);
-    mkdirSync(bin);
-    const trace = join(root, 'network');
-    for (const tool of ['curl', 'wget']) writeFileSync(join(bin, tool), `#!/bin/sh\necho "$0 $*" >> "${trace}"\nexit 1\n`, { mode: 0o755 });
-    // Piped, as `curl … | sh` runs it, and with arguments the full installer accepted.
-    for (const args of [[], ['--uninstall']]) {
-      const result = spawnSync('sh', ['-s', '--', ...args], {
-        input: readFileSync(served('install.sh'), 'utf8'), encoding: 'utf8',
-        env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, AX_INSTALL_DIR: join(root, 'install'), AX_BIN_DIR: join(root, 'linked') },
-      });
-      assert.equal(result.status, 1, 'a script that installs nothing does not report success');
-      assert.equal(result.stdout, '');
-      assert.match(result.stderr, /full ax, with the built-in Command Center, is no longer distributed/);
-      assert.match(result.stderr, /nothing was installed or changed/);
-      assert.match(result.stderr, /curl -fsSL https:\/\/getax\.wenneker\.io\/install-slim\.sh \| sh/);
-      assert.match(result.stderr, /curl -fsSL https:\/\/getax\.wenneker\.io\/install-admin\.sh \| sh/);
-    }
-    assert.equal(existsSync(trace), false, 'no download was attempted');
-    assert.deepEqual(readdirSync(home), [], 'the home directory is untouched');
-    assert.deepEqual(readdirSync(root).sort(), ['bin', 'home']);
+    const record = join(root, 'args');
+    const slim = join(root, 'install-slim.sh');
+    writeFileSync(slim, `#!/bin/sh\necho "$*" > "${record}"\necho "slim ran" >&2\n`);
+    // Piped, as `curl … | sh` runs it.
+    const result = spawnSync('sh', ['-s', '--', '--version', 'v2026.1.0', '--bin-dir', join(root, 'bin')], {
+      input: readFileSync(served('install.sh'), 'utf8'), encoding: 'utf8',
+      env: { HOME: home, PATH: '/usr/bin:/bin', AX_INSTALL_SLIM_URL: `file://${slim}` },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /full ax is no longer distributed; installing the headless ax/);
+    assert.match(result.stderr, /slim ran/);
+    assert.match(result.stderr, /install-admin\.sh/);
+    assert.equal(readFileSync(record, 'utf8').trim(), `--version v2026.1.0 --bin-dir ${join(root, 'bin')}`);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('the retired installers hold no download or install step', () => {
-  for (const name of ['install.sh', 'install.ps1']) {
-    const text = readFileSync(repo(name), 'utf8');
-    assert.doesNotMatch(text, /releases\/|github\.com|tar |Expand-Archive|Invoke-WebRequest|Invoke-RestMethod/, name);
-    assert.ok(text.split('\n').length < 40, `${name} is a notice, not an installer`);
-  }
+test('install.sh fails when install-slim.sh cannot be downloaded', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ax-old-installer-'));
+  try {
+    const result = spawnSync('sh', ['-s'], {
+      input: readFileSync(served('install.sh'), 'utf8'), encoding: 'utf8',
+      env: { HOME: root, PATH: '/usr/bin:/bin', AX_INSTALL_SLIM_URL: `file://${join(root, 'missing.sh')}` },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /download failed/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the old install addresses run the headless installers and nothing else', () => {
+  const sh = readFileSync(repo('install.sh'), 'utf8');
+  assert.match(sh, /https:\/\/getax\.wenneker\.io\/install-slim\.sh/);
+  assert.doesNotMatch(sh, /releases\/|github\.com|tar /);
   const ps1 = readFileSync(repo('install.ps1'), 'utf8');
-  assert.match(ps1, /irm https:\/\/getax\.wenneker\.io\/install-slim\.ps1 \| iex/);
+  assert.match(ps1, /https:\/\/getax\.wenneker\.io\/install-slim\.ps1/);
   assert.match(ps1, /irm https:\/\/getax\.wenneker\.io\/install-admin\.ps1 \| iex/);
-  assert.match(ps1, /^throw /m);
+  assert.doesNotMatch(ps1, /releases\/|github\.com|Expand-Archive|Invoke-WebRequest/);
+  for (const text of [sh, ps1]) assert.ok(text.split('\n').length < 40, 'a hand-over, not an installer');
   // `exit` under `irm | iex` closes the caller's window.
   assert.doesNotMatch(ps1, /^\s*exit\b/m);
 });

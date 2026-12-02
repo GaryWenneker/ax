@@ -200,8 +200,9 @@ impl From<McpError> for ApiError {
 }
 
 /// A local failure that leaves something behind. Never contains a secret.
+/// It goes to ax-admin's own diagnostic log (`diagnostics`), never to AX.
 fn warn(what: &str, error: &str) {
-    eprintln!("ax-admin: {what}: {error}");
+    tracing::warn!("{what}: {error}");
 }
 
 fn bad_request(message: impl Into<String>) -> ApiError {
@@ -1173,7 +1174,18 @@ async fn call_tool(
             ),
         ));
     }
-    let result = remote.call_tool(&name, arguments).await?;
+    // Diagnostics name the tool and the outcome, never arguments or answers.
+    let started = std::time::Instant::now();
+    let result = match remote.call_tool(&name, arguments).await {
+        Ok(result) => {
+            tracing::debug!(tool = %name, ms = started.elapsed().as_millis() as u64, "tool call");
+            result
+        }
+        Err(e) => {
+            tracing::warn!(tool = %name, code = e.code(), "tool call failed");
+            return Err(e.into());
+        }
+    };
     let text = result
         .get("content")
         .and_then(Value::as_array)

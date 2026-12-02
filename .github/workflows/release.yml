@@ -67,7 +67,7 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' > /tmp/release-draft 2>/dev/null; then
             if [ "$(cat /tmp/release-draft)" = false ]; then
               gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > /tmp/release-assets
-              for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz SHA256SUMS; do
+              for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz ax-win32-x64.zip ax-win32-arm64.zip SHA256SUMS; do
                 grep -Fxq "$asset" /tmp/release-assets || { echo "::error::Published release is incomplete: $asset"; exit 1; }
               done
               echo "Release $TAG is already published; published releases are immutable."
@@ -304,7 +304,9 @@ jobs:
           path: dist
           pattern: ax-*
           merge-multiple: true
-      - name: Verify every headless ax and ax-admin asset, and write checksums
+      - name: Migration bundles, so ax upgrade on a full ax installs the headless ax
+        run: bash scripts/package-migration-bundles.sh dist
+      - name: Verify every headless ax, ax-admin and migration asset, and write checksums
         run: |
           bash scripts/verify-release-assets.sh dist
           cd dist
@@ -321,6 +323,7 @@ jobs:
             Ax built from main commit ${{ needs.prepare.outputs.sha }} after successful workspace CI.
             ax, headless (CLI and MCP server): ax-slim-linux-x64/arm64 for Linux, WSL2, sandboxes and containers; ax-slim-darwin-x64/arm64 for macOS; ax-slim-win32-x64/arm64 for Windows. Install with install-slim.sh / install-slim.ps1.
             ax-admin, the visual interface for a remote Ax, for Windows, macOS and Linux on x64 and arm64: install-admin.sh / install-admin.ps1.
+            ax-linux-*, ax-darwin-* and ax-win32-* are migration bundles: they hold the same headless ax, under the names the retired full ax upgrades from, so `ax upgrade` on a full ax installs the headless ax.
           files: |
             dist/ax-slim-linux-x64.tar.gz
             dist/ax-slim-linux-arm64.tar.gz
@@ -334,6 +337,12 @@ jobs:
             dist/ax-admin-linux-x64.tar.gz
             dist/ax-admin-win32-arm64.zip
             dist/ax-admin-win32-x64.zip
+            dist/ax-linux-x64.tar.gz
+            dist/ax-linux-arm64.tar.gz
+            dist/ax-darwin-x64.tar.gz
+            dist/ax-darwin-arm64.tar.gz
+            dist/ax-win32-x64.zip
+            dist/ax-win32-arm64.zip
             dist/SHA256SUMS
       - name: Verify uploaded assets before publishing
         env:
@@ -341,7 +350,7 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > /tmp/release-assets
-          for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz SHA256SUMS; do
+          for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz ax-win32-x64.zip ax-win32-arm64.zip SHA256SUMS; do
             grep -Fxq "$asset" /tmp/release-assets || { echo "::error::Missing uploaded asset: $asset"; exit 1; }
           done
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

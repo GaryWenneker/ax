@@ -20,6 +20,7 @@ import { AccessPanel, accessSections, type AccessSection } from './settingsAcces
 import { API_KEYS_SECTION, ApiKeysPanel } from './settingsApiKeys';
 import { KNOWLEDGE_SECTION, KnowledgePanel } from './settingsKnowledge';
 import { PLUGINS_SECTION, PluginsPanel } from './settingsPlugins';
+import { SEEDING_SECTION, SeedingPanel } from './settingsSeeding';
 import { SIGN_INS_SECTION, SignInsPanel } from './settingsSignIns';
 import { parseNeural, type NeuralFacts } from '../neuralModel';
 import '../styles/pages/settings.css';
@@ -304,6 +305,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const hasReplication = tools.some((tool) => tool.name === 'ax_replication');
   const hasKnowledge = tools.some((tool) => tool.name === 'ax_knowledge_export');
   const hasPlugins = tools.some((tool) => tool.name === 'ax_plugins');
+  const hasSeeding = tools.some((tool) => tool.name === 'ax_seeding');
   const hasSignIns = tools.some((tool) => tool.name === 'ax_sign_ins');
   const hasNeural = tools.some((tool) => tool.name === 'ax_neural_status');
   const [neural, setNeural] = useState<NeuralFacts | null>(null);
@@ -511,6 +513,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
     ...(hasKnowledge ? [{ id: KNOWLEDGE_SECTION, label: 'Knowledge export', icon: 'export', count: 0 }] : []),
+    ...(hasSeeding ? [{ id: SEEDING_SECTION, label: 'Skills & rules', icon: 'checklist', count: 0 }] : []),
     ...(hasPlugins ? [{ id: PLUGINS_SECTION, label: 'Plugins', icon: 'extensions', count: 0 }] : []),
     ...(hasSettings ? [{ id: STATUS, label: 'Status', icon: 'pulse', count: 0 }] : []),
     ...accessItems.map((item, index) => ({ ...item, count: 0, ...(index === 0 ? { group: 'Access' } : {}) })),
@@ -576,6 +579,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             ))
           ) : shownSection === KNOWLEDGE_SECTION ? (
             <KnowledgePanel />
+          ) : shownSection === SEEDING_SECTION ? (
+            <SeedingPanel />
           ) : shownSection === PLUGINS_SECTION ? (
             <PluginsPanel />
           ) : shownSection === API_KEYS_SECTION ? (
