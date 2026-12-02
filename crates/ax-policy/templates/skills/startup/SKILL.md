@@ -137,9 +137,10 @@ Shell `ax …` is also allowed for ops with no MCP tool (`install`, `upgrade`, `
 
 If the MCP **server is unreachable** (connection error, no tools listed) **or** the project is CLI-only:
 
-1. Report once: `ax MCP unreachable: [error]` and `Mode: DEGRADED` (skip the unreachable line for intentional CLI-only installs).
+1. Report once: `ax MCP unreachable: [error]` and `Mode: CLI` (skip the unreachable line for intentional CLI-only installs). Losing the MCP transport is not a degradation: the CLI gives the full workflow.
 2. Continue with the CLI table in SS-02c — **not** editor Grep/Read as the first choice for structural work.
 3. Prefer `ax explore` / `ax turn begin` over skipping graph/policy.
+4. State `Mode: DEGRADED` only when a required ax capability fails through the CLI too: the `ax` executable cannot be found, or the CLI command errors. `ax doctor --capabilities` separates transport, executable and features.
 
 If `ax_preflight` **returns a payload** (including empty inject or `policyError`): continue the turn. Graph and memory tools remain available. Do **not** invent `Mode: PARTIAL` or skip `ax_explore` / `ax explore` because policy files failed to parse.
 

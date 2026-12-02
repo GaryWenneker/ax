@@ -52,7 +52,7 @@ ax is actively developed. **Do not rely on cached knowledge of ax features.** `a
 | Rest of a cut reply | `ax_expand` (id from the footer) |
 | Build task context | `ax_context` |
 
-**Prefer MCP over shell:** When ax MCP is connected, call these tools directly — do **not** shell `ax sync` / `ax lsp` / `ax ship --ci` / `ax policy index`. Shell CLI is for CLI-only projects, DEGRADED mode, or ops with no MCP tool.
+**Prefer MCP over shell:** When ax MCP is connected, call these tools directly — do **not** shell `ax sync` / `ax lsp` / `ax ship --ci` / `ax policy index`. Shell CLI is for CLI-only projects, `Mode: CLI` (MCP unreachable), or ops with no MCP tool.
 
 ## Version freshness
 
@@ -62,8 +62,8 @@ If `ax_status` reports a stale index or outdated version, warn immediately and s
 
 Prefer MCP when connected. When MCP is unavailable or the project is CLI-only (`ax install --mode cli-only`), use the CLI equivalents — do not skip the workflow: `ax preflight` (or `ax turn begin`), `ax explore` / `ax query` / `ax node`, `ax policy guard <path>`, `ax policy capture` / `ax policy skill`, `ax session` / `ax turn`, `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm`. See `.agents/skills/ax-cli/SKILL.md` when present.
 
-## Degraded mode
+## MCP unreachable (Mode: CLI)
 
-MCP unreachable → report `ax MCP unreachable: [error]`, state `Mode: DEGRADED`. Continue with the CLI graph/ops commands above — do not silently proceed without policy checks.
+MCP unreachable is a transport problem, not a degradation: report `ax MCP unreachable: [error]` once, state `Mode: CLI`, and continue with the CLI equivalents at full functionality. State `Mode: DEGRADED` only when a required ax capability fails through both MCP and CLI (the `ax` executable cannot be found, or the CLI command itself errors); `ax doctor --capabilities` shows which. Keep running the policy checks through the CLI commands above.
 
 Full guide: [Policy Engine](https://getax.wenneker.io/guides/policy-engine/).

@@ -19,7 +19,7 @@ Default bump: **patch** unless the user says minor/major or the diff clearly add
 ## Preconditions
 
 - On branch `main`, `origin` → GitHub `GaryWenneker/ax`
-- `ax ship --evaluate` passes (`ax_ship` MCP or shell in DEGRADED mode)
+- `ax ship --evaluate` passes (`ax_ship` MCP, or shell in `Mode: CLI`)
 - Feature work **committed** before `release-tag.ps1` (script blocks dirty trees outside release files)
 - Cargo output path is **`target-dev/release/ax.exe`** (not `target/debug`)
 

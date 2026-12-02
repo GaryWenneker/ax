@@ -158,6 +158,33 @@ pub fn catalog_with_status(project_root: &Path) -> Result<Vec<AgentTargetStatus>
     agent_status(project_root)
 }
 
+/// One agent's ax MCP entry, read from its config files only.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct McpConfigStatus {
+    pub id: String,
+    /// The config has an ax MCP server that runs the ax agents resolve to.
+    pub configured: bool,
+    pub config_paths: Vec<String>,
+}
+
+/// Which agents have an ax MCP server configured. Reads config files only: no agent
+/// CLI is started and nothing is written (`doctor --capabilities`).
+pub fn mcp_config_status(project_root: &Path) -> Vec<McpConfigStatus> {
+    TARGETS
+        .iter()
+        .filter(|id| **id != "jetbrains")
+        .filter_map(|id| {
+            is_ax_configured(id, project_root)
+                .ok()
+                .map(|(configured, config_paths)| McpConfigStatus {
+                    id: (*id).to_string(),
+                    configured,
+                    config_paths,
+                })
+        })
+        .collect()
+}
+
 pub fn install_targets(project_root: &Path, selected: &[String]) -> Result<InstallSummary, String> {
     let mut reports = Vec::new();
     for target in selected {

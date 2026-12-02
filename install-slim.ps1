@@ -19,7 +19,11 @@
 # cannot check that way, off skips the signature check.
 #
 # Installs %LOCALAPPDATA%\ax-slim\bin\ax.exe and adds that folder to the user
-# PATH. No self-update: run this script again to upgrade.
+# PATH (HKCU, no administrator rights; other entries and %VARIABLES% are kept as
+# written) and to this session's PATH, then checks that `Get-Command ax` finds it.
+# When a device policy blocks the PATH change, the script says so and prints the
+# absolute path and the command to add it by hand. No self-update: run this script
+# again to upgrade.
 #
 # A computer that still runs the full ax is moved to the headless ax: the full ax's
 # programs stop, its program folders (%LOCALAPPDATA%\ax\current, versions and upgrade
@@ -54,25 +58,65 @@ function Invoke-Native([string]$file, [string[]]$arguments) {
 }
 
 # The user PATH is read and written unexpanded, so entries such as
-# %USERPROFILE%\bin stay as they are.
+# %USERPROFILE%\bin stay as they are. Callers wrap the result in @(): PowerShell
+# unrolls a returned array, so a PATH with one entry would come back as a string,
+# and `string + string` joins two folders without a ';' (the folder ax was added
+# to became one broken entry; a new user's PATH has exactly one entry).
+# The .NET registry API is tried first; reg.exe is the fallback for a session in
+# constrained language mode, where device policy blocks .NET calls.
 function Get-UserPathEntries {
-  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
-  if (-not $key) { return @() }
+  $path = $null
   try {
-    $path = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-  } finally {
-    $key.Dispose()
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    if ($key) {
+      try {
+        $path = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+      } finally {
+        $key.Dispose()
+      }
+    }
+  } catch {
+    $first = $_.Exception.Message
+    # The whole key, so a user without a Path value is not an error.
+    $r = Invoke-Native 'reg.exe' @('query', 'HKCU\Environment')
+    if ($r.Code -ne 0) { throw "cannot read the user PATH ($first; reg.exe: $($r.Out))" }
+    foreach ($line in ($r.Out -split "`r?`n")) {
+      if ($line -match '^\s+Path\s+REG_(EXPAND_)?SZ\s+(.*)$') { $path = $Matches[2]; break }
+    }
   }
   if (-not $path) { return @() }
   return @(([string]$path).Split(';') | Where-Object { $_ })
 }
 
+# Compares PATH entries the way Windows resolves them: variables expanded, no
+# trailing '\', case-insensitive.
+function Get-PathKey([string]$entry) {
+  $value = $entry.Trim().Trim('"')
+  try { $value = [Environment]::ExpandEnvironmentVariables($value) } catch { }
+  return $value.TrimEnd('\').ToLowerInvariant()
+}
+
+function Test-PathHasEntry([string[]]$entries, [string]$dir) {
+  $want = Get-PathKey $dir
+  return [bool](@($entries | Where-Object { $_ -and (Get-PathKey $_) -eq $want }).Count)
+}
+
 function Set-UserPathEntries([string[]]$entries) {
-  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+  $value = (@($entries | Where-Object { $_ }) -join ';')
   try {
-    $key.SetValue('Path', ($entries -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
-  } finally {
-    $key.Dispose()
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try {
+      $key.SetValue('Path', $value, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+    } finally {
+      $key.Dispose()
+    }
+  } catch {
+    $first = $_.Exception.Message
+    $r = Invoke-Native 'reg.exe' @('add', 'HKCU\Environment', '/v', 'Path', '/t', 'REG_EXPAND_SZ', '/d', $value, '/f')
+    if ($r.Code -ne 0) { throw "the user PATH could not be written ($first; reg.exe: $($r.Out))" }
+  }
+  if ($value.Length -gt 2047) {
+    Say "note: the user PATH is $($value.Length) characters; some programs read only the first 2047. Remove entries you no longer need if 'ax' is not found."
   }
   # A direct registry write is not announced. Tell running programs (Explorer
   # among them) that the environment changed, so a new terminal sees the PATH.
@@ -90,6 +134,13 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
     [void][AxSlim.Environment]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
   } catch {
     Say 'the PATH change could not be announced; sign out and in again if a new terminal does not see it'
+  }
+}
+
+# This session's PATH, so `ax` works here without a new terminal.
+function Add-SessionPath([string]$dir) {
+  if (-not (Test-PathHasEntry @($env:Path -split ';') $dir)) {
+    $env:Path = $dir + ';' + $env:Path
   }
 }
 
@@ -116,11 +167,15 @@ if ($Uninstall) {
     Say "nothing to remove at $exe"
   }
   if ($onWindows) {
-    $entries = Get-UserPathEntries
-    $kept = @($entries | Where-Object { $_.TrimEnd('\') -ne $binDir.TrimEnd('\') })
-    if ($kept.Count -ne $entries.Count) {
-      Set-UserPathEntries $kept
-      Say "removed $binDir from the user PATH (open a new terminal to see it)"
+    try {
+      $entries = @(Get-UserPathEntries)
+      $kept = @($entries | Where-Object { (Get-PathKey $_) -ne (Get-PathKey $binDir) })
+      if ($kept.Count -ne $entries.Count) {
+        Set-UserPathEntries $kept
+        Say "removed $binDir from the user PATH (open a new terminal to see it)"
+      }
+    } catch {
+      Say "note: $binDir could not be removed from the user PATH ($($_.Exception.Message)); remove it by hand"
     }
   }
   Say 'project indexes (.ax in each project) and ~/.ax were left in place'
@@ -274,11 +329,26 @@ if (-not $onWindows) {
   Say "run it as: $exe"
   return
 }
-$entries = Get-UserPathEntries
-if (-not ($entries | Where-Object { $_.TrimEnd('\') -eq $binDir.TrimEnd('\') })) {
-  Set-UserPathEntries ($entries + $binDir)
-  Say "added $binDir to the user PATH; open a new terminal, then run: ax"
+$pathPersisted = $true
+try {
+  $entries = @(Get-UserPathEntries)
+  if (Test-PathHasEntry $entries $binDir) {
+    Say "$binDir is already on the user PATH"
+  } else {
+    Set-UserPathEntries ($entries + $binDir.TrimEnd('\'))
+    Say "added $binDir to the user PATH (new terminals see it)"
+  }
+} catch {
+  $pathPersisted = $false
+  Say "the user PATH could not be changed: $($_.Exception.Message)"
+  Say 'a device or group policy probably blocks it. ax is installed and works by its full path:'
+  Say "  $exe"
+  Say 'add it to your PATH by hand (PowerShell, no administrator rights):'
+  Say "  `$p = (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames'); Set-ItemProperty 'HKCU:\Environment' Path ((@(`$p -split ';' | Where-Object { `$_ }) + '$($binDir.TrimEnd('\'))') -join ';') -Type ExpandString"
+  Say "or: Start, 'Edit environment variables for your account', Path, New: $binDir"
+  Say "or ask your IT department to add $binDir to your PATH. Agents can use the full path: `$env:AX_BIN = '$exe' before 'ax init --all'."
 }
+Add-SessionPath $binDir
 # Move a computer that runs the full ax to the headless ax.
 function Test-FullAx([string]$path) {
   if (-not (Test-Path -LiteralPath $path)) { return $false }
@@ -315,14 +385,20 @@ if ((Test-Path -LiteralPath $legacyCurrent) -or $fullCargo) {
   }
   # The full ax's PATH entries point into its install folder.
   $prefix = $legacyRoot.TrimEnd('\') + '\'
-  $entries = Get-UserPathEntries
+  $entries = @()
+  try { $entries = @(Get-UserPathEntries) } catch { Say "note: the user PATH could not be read ($($_.Exception.Message))" }
   $kept = @($entries | Where-Object {
       $expanded = [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') + '\'
-      -not $expanded.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+      ((Get-PathKey $_) -eq (Get-PathKey $binDir)) -or
+        -not $expanded.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
     })
   if ($kept.Count -ne $entries.Count) {
-    Set-UserPathEntries $kept
-    Say "removed the full ax's folders from the user PATH"
+    try {
+      Set-UserPathEntries $kept
+      Say "removed the full ax's folders from the user PATH"
+    } catch {
+      Say "note: the full ax's folders could not be removed from the user PATH ($($_.Exception.Message)); remove them by hand"
+    }
   }
   if ($fullCargo) {
     try {
@@ -334,7 +410,8 @@ if ((Test-Path -LiteralPath $legacyCurrent) -or $fullCargo) {
   }
   # This session finds the headless ax first, so the configurations name it.
   $env:Path = $binDir + ';' + (@($env:Path -split ';' | Where-Object {
-        $_ -and -not ([Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') + '\').StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+        $_ -and ((Get-PathKey $_) -ne (Get-PathKey $binDir)) -and
+          -not ([Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') + '\').StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
       }) -join ';')
   if ($env:AX_SKIP_PROJECT_INIT -eq '1') {
     Say "skipped project discovery (AX_SKIP_PROJECT_INIT=1); run 'ax init --all' to point agents at the headless ax"
@@ -345,8 +422,15 @@ if ((Test-Path -LiteralPath $legacyCurrent) -or $fullCargo) {
   }
 }
 
-# Another ax earlier on PATH (an older full ax) would still win.
+# Verify: this session finds ax by name. Another ax earlier on PATH (an older full ax)
+# would still win.
 $first = Get-Command ax -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($first -and $first.Source -and ($first.Source -ne $exe)) {
-  Say "note: 'ax' on PATH is $($first.Source), not $exe; remove the other ax or put $binDir before it in PATH"
+if (-not $first) {
+  Say "warning: Get-Command ax finds nothing in this session; run ax by its full path: $exe"
+} elseif ($first.Source -and ($first.Source -ne $exe)) {
+  Say "note: Get-Command ax finds $($first.Source), not $exe; remove the other ax or put $binDir before it in PATH"
+} elseif ($pathPersisted) {
+  Say "verified: Get-Command ax -> $($first.Source). ax works in this terminal and in new ones."
+} else {
+  Say "verified for this terminal only: Get-Command ax -> $($first.Source). New terminals need the PATH change above."
 }

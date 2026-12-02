@@ -90,7 +90,57 @@ export interface SessionCounts {
   symbols: number;
 }
 
-export interface SessionSummary {
+/** Lifecycle state from the session registry; null from a server without one. */
+export type SessionStatus = 'active' | 'completed' | 'interrupted' | 'abandoned';
+
+const STATUSES: readonly SessionStatus[] = ['active', 'completed', 'interrupted', 'abandoned'];
+
+function statusFrom(value: unknown): SessionStatus | null {
+  return STATUSES.find((s) => s === value) ?? null;
+}
+
+/** Registry fields a list row and a session detail share. */
+export interface SessionRegistry {
+  status: SessionStatus | null;
+  /** Where the session began: cli, mcp, hook, replica. */
+  source: string;
+  /** registered, recovered or replica. */
+  origin: string;
+  /** Provisional title from the first prompt, or the one given at start. */
+  title: string;
+  createdAt: number | null;
+  completedAt: number | null;
+  /** False when ax only knows the session from older records (repair registers it). */
+  registered: boolean | null;
+  specIds: string[];
+  planIds: string[];
+  warnings: string[];
+}
+
+function registryFrom(f: Record<string, unknown>): SessionRegistry {
+  return {
+    status: statusFrom(f.status),
+    source: str(f.source),
+    origin: str(f.origin),
+    title: str(f.title),
+    createdAt: toMs(f.createdAt),
+    completedAt: toMs(f.completedAt),
+    registered: typeof f.registered === 'boolean' ? f.registered : null,
+    specIds: strings(f.specIds),
+    planIds: strings(f.planIds),
+    warnings: strings(f.warnings),
+  };
+}
+
+/** Badge tone for a session status. */
+export function statusTone(status: SessionStatus | null): 'ok' | 'warn' | 'info' | undefined {
+  if (status === 'active') return 'ok';
+  if (status === 'interrupted' || status === 'abandoned') return 'warn';
+  if (status === 'completed') return 'info';
+  return undefined;
+}
+
+export interface SessionSummary extends SessionRegistry {
   id: string;
   objective: string;
   updatedAt: number | null;
@@ -107,16 +157,19 @@ export interface SessionSummary {
   model: string;
 }
 
-/** The line a session is listed under: its objective, else what is known about it. */
-export function sessionTitle(s: Pick<SessionSummary, 'objective' | 'notes' | 'agent' | 'turns'>): string {
+/** The line a session is listed under: its objective, its title, else what is known about it. */
+export function sessionTitle(s: Pick<SessionSummary, 'objective' | 'notes' | 'agent' | 'turns'> & { title?: string }): string {
   if (s.objective) return s.objective;
+  if (s.title) return s.title;
   const who = s.agent ? `${s.agent} session` : 'Agent session';
   if (!s.notes) return s.turns ? `${who} · ${s.turns} ${s.turns === 1 ? 'turn' : 'turns'}, no notes` : `${who} without notes`;
   return 'No objective set';
 }
 
-export interface SessionDetail {
+export interface SessionDetail extends SessionRegistry {
   id: string;
+  parentSessionId: string;
+  externalChatId: string;
   objective: string;
   facts: string[];
   files: string[];
@@ -154,7 +207,7 @@ export interface SessionTurn {
   endedAt: number | null;
   /** One-line prompt summary, when the prompt hook recorded one. */
   summary: string;
-  status: 'active' | 'finished';
+  status: 'active' | 'finished' | 'failed';
   calls: number;
   tools: TurnTool[];
   memories: TurnMemory[];
@@ -180,7 +233,7 @@ export function sessionTurnFrom(value: unknown): SessionTurn | null {
     startedAt: toMs(f.startedAt),
     endedAt: toMs(f.endedAt),
     summary: str(f.summary),
-    status: f.status === 'active' ? 'active' : 'finished',
+    status: f.status === 'active' ? 'active' : f.failed === true || f.state === 'failed' ? 'failed' : 'finished',
     calls: num(f.calls) ?? tools.reduce((sum, t) => sum + t.count, 0),
     tools,
     memories,
@@ -225,6 +278,7 @@ export function sessionSummaryFrom(value: unknown): SessionSummary | null {
     notes: f.notes !== false,
     agent: str(f.agent),
     model: str(f.model),
+    ...registryFrom(f),
   };
 }
 
@@ -253,6 +307,9 @@ export function sessionDetailFrom(structured: unknown): { session: SessionDetail
       updatedAt: toMs(s.updatedAt),
       agent: str(s.agent),
       model: str(s.model),
+      parentSessionId: str(s.parentSessionId),
+      externalChatId: str(s.externalChatId),
+      ...registryFrom(s),
     },
     memories: (Array.isArray(f.memories) ? f.memories : []).map(memoryFrom).filter((m): m is Memory => m !== null),
     calls: (Array.isArray(f.calls) ? f.calls : []).map((c) => {

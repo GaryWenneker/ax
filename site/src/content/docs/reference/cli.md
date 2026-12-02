@@ -767,22 +767,36 @@ printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json
 
 ### `ax session`
 
-Working-context notes for a conversation (`add`, `get`, `update`, `compact`, `clear`, `fork`, `handoff`).
+Working-context notes for a conversation (`add`, `get`, `update`, `compact`, `clear`, `fork`, `handoff`) and the session's lifecycle (`start`, `end`, `resume`).
+
+`ax session start` registers the session at once, so `ax sessions list` and `ax sessions get` show it before it has an objective, notes or turns. `--agent`, `--external-chat`, `--title` and `--parent` are optional and stored with it; without `--title` the first turn's prompt becomes a provisional title. `ax session end` marks the session `completed`: its notes, turns and memories stay and it stays listed. Running `end` twice changes nothing. `ax session resume` makes a completed session `active` again; a new turn in a completed session does the same. `ax session clear` only deletes the notes, never the session.
 
 ```bash
-SESSION=$(ax session start --json | jq -r .session)
+SESSION=$(ax session start --agent claude --title "Fix auth refresh" --json | jq -r .session)
 printf '%s' '{"action":"add","facts":["Auth uses SameSite=Lax"]}' \
   | ax session add --session "$SESSION" --stdin
 ax session get --session "$SESSION"
+ax session end --session "$SESSION"
+ax session resume --session "$SESSION"
 ```
 
-### `ax sessions list|get`
+### `ax sessions list|get|doctor|repair`
 
-Every agent session of this project, newest first, with its objective, agent, model and counts (`list`), also a session that only ran CLI turns (`ax turn begin`) and has no objective, or one session with its working context, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
+Every session of this project, by last activity, with its status, source, title or objective, agent, model and counts (`list`), or one session with its working context, its turns in order, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
+
+Every session is kept in a registry in the usage store (`~/.ax/usage.db`): sessions started with `ax session start`, by an agent's first ax MCP call, or by `ax turn begin`. A registered session is never pruned, also after it is completed. Its status is `active`, `completed`, `interrupted` (a turn has been open for more than 6 hours) or `abandoned` (no activity for 7 days while still active). Each turn has a sequence number in its session; a retried `ax turn begin` with the same turn id adds nothing.
+
+`list` filters: `--status`, `--agent`, `--source` (`cli`, `mcp`, `hook`, `replica`, or `recovered` when repair could not tell), `--spec`, `--plan`, `--since` (last activity on or after) and `--until` (started on or before). Times are `YYYY-MM-DD` or Unix milliseconds.
+
+`doctor` compares the registry with the older records (working-context notes, the activity log, the MCP call index, durable transcripts, turn snapshots under `.ax/cli-turns/` and turn memories) and lists what is missing or does not agree. It writes nothing. `repair --dry-run` lists the changes `repair` would make. `repair` first copies this project's registry rows to `backups/sessions-<hash>-<run>.db` beside the usage store (`~/.ax/backups/` by default), then registers the missing sessions and turns with their original times (`origin: recovered`), records the run, and runs the check again. A second `repair` adds nothing. Conflicts it cannot settle (a snapshot in the wrong folder, a turn memory that no longer exists) are reported and left alone.
 
 ```bash
 ax sessions list --limit 20
+ax sessions list --status completed --source cli --since 2026-11-01
 ax sessions get axs_870896cd466d482f --json
+ax sessions doctor
+ax sessions repair --dry-run --json
+ax sessions repair
 ```
 
 ### `ax specs list|get|plan|save|import|approve`
@@ -853,6 +867,25 @@ ax doctor --mode all --json
 `--mode` takes `cli` (the default) or `all`; any other value is rejected.
 
 `ax doctor` also runs a quick integrity check of `.ax/ax.db` and names `ax db repair` when that check finds a problem. When an older MCP build is registered, it names that process and says to restart the MCP server in Cursor. It does not stop the server.
+
+`--capabilities` reports what this machine can actually do, in three separate parts, and changes nothing:
+
+```bash
+ax doctor --capabilities
+ax doctor --capabilities --json
+```
+
+- **Transport**: which agents have an ax MCP server configured, and whether the project's MCP daemon runs and answers. No MCP client and no daemon is fine: an MCP client starts the daemon on demand, and CLI-only setups are fully supported.
+- **Executable**: the `ax` that agent hooks and MCP configurations run, where it came from (`override`, `path`, `running`, `install_location` or `bare`), whether `ax` is on `PATH`, and the command that adds its folder to `PATH` when it is not.
+- **Features**: checks that run the real code: a graph query on the index, the memory store, the session registry and the policy engine. Each failure names its repair command.
+
+`mode` is `full` when every feature works through the CLI, also when MCP is down. It is `degraded` only when a feature check fails or agents cannot find `ax` at all. `agent_mode` is what an agent states: `MCP`, `CLI` (MCP unreachable, CLI works: full functionality) or `DEGRADED`.
+
+Agent hooks and MCP configurations name the first `ax` on `PATH` (on Windows every `PATHEXT` extension is tried; a `.cmd` or `.bat` shim is not written because agents start programs without a shell). Without one, they name the running binary, unless it is a build output (`target*/…/debug` or `release*`): then a standard install location (`~/.local/bin/ax`, `%LOCALAPPDATA%\ax-slim\bin\ax.exe`, `~/.cargo/bin`, Homebrew) is used. Set `AX_BIN` to an absolute path to choose the program yourself, for example where policy allows programs only in one folder:
+
+```bash
+AX_BIN=/opt/tools/ax ax init --all
+```
 
 ### `ax db`
 

@@ -28,6 +28,8 @@ pub mod replication;
 mod retention;
 mod reuse_cache;
 mod savings;
+mod session_recovery;
+mod session_registry;
 mod session_turns;
 mod spec_documents;
 mod spec_hierarchy;
@@ -42,6 +44,17 @@ pub use activity::{
     event_to_json, list_activity, project_cli_sessions, record_activity, record_cli_command,
     session_cli_turns, ActivityEvent, ActivityRecord, ActivitySource, ActivityStatus, CliSession,
     CliTurn, TokenMetrics, ACTIVITY_SCHEMA_VERSION,
+};
+pub use session_recovery::{
+    session_doctor, session_repair, RecoveryAction, RecoveryFinding, RecoveryReport,
+    REPAIR_VERSION,
+};
+pub use session_registry::{
+    checked_session_id, derive_status, end_session, get_session, link_session_spec,
+    list_sessions, matches_filter, provisional_title, record_turn_end, record_turn_start,
+    register_session, resume_session, session_json, session_turn_records, RegisterSession,
+    SessionFilter, SessionRecord, SessionStatus, TurnRecord, TurnStart, ABANDONED_AFTER_MS,
+    INTERRUPTED_AFTER_MS,
 };
 pub use advice::{
     advise_calls, call_log_advice, sort_advice, tool_call_stats_in, AdviceItem, ToolCallStats,

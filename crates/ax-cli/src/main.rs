@@ -418,6 +418,10 @@ enum Commands {
         path: Option<String>,
         #[arg(long)]
         json: bool,
+        /// Report transport (MCP), executable and feature availability separately;
+        /// read-only. Mode is `full` when the CLI works, also with MCP down.
+        #[arg(long)]
+        capabilities: bool,
     },
     /// Check or repair a SQLite database
     Db {
@@ -1490,18 +1494,44 @@ enum MemoryCommands {
 
 #[derive(Subcommand)]
 enum SessionsCommands {
-    /// Agent sessions of this project, newest first (same as ax_sessions list)
+    /// Agent sessions of this project, newest first, completed ones included (same as ax_sessions list)
     List {
         #[arg(long, help = "At most this many (default 50, at most 100)")]
         limit: Option<u32>,
         #[arg(long, help = "Skip this many (paging)")]
         offset: Option<u32>,
+        #[arg(long, help = "Only sessions in this state: active, completed, interrupted or abandoned")]
+        status: Option<String>,
+        #[arg(long, help = "Only sessions of this agent")]
+        agent: Option<String>,
+        #[arg(long, help = "Only sessions registered from cli, mcp, api, hook or recovered")]
+        source: Option<String>,
+        #[arg(long, help = "Only sessions linked to this spec id")]
+        spec: Option<String>,
+        #[arg(long, help = "Only sessions linked to this plan id")]
+        plan: Option<String>,
+        #[arg(long, help = "Only sessions active at or after this time: YYYY-MM-DD or Unix milliseconds")]
+        since: Option<String>,
+        #[arg(long, help = "Only sessions created at or before this time: YYYY-MM-DD or Unix milliseconds")]
+        until: Option<String>,
         #[arg(long)]
         json: bool,
     },
-    /// One session: its working context, memories and activity (same as ax_sessions get)
+    /// One session: status, turns, memories, notes and warnings (same as ax_sessions get)
     Get {
         id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Find sessions and turns that older records hold but the session registry does not. Read only
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Register what doctor finds, after a backup. Running it again changes nothing
+    Repair {
+        #[arg(long = "dry-run", help = "Show what would change without writing")]
+        dry_run: bool,
         #[arg(long)]
         json: bool,
     },
@@ -2677,10 +2707,39 @@ async fn async_main() {
             SessionsCommands::List {
                 limit,
                 offset,
+                status,
+                agent,
+                source,
+                spec,
+                plan,
+                since,
+                until,
                 json,
-            } => commands::memory_manage::run_sessions_list(limit, offset, json).await,
+            } => {
+                commands::memory_manage::run_sessions_list(
+                    limit,
+                    offset,
+                    commands::memory_manage::SessionListFilter {
+                        status,
+                        agent,
+                        source,
+                        spec,
+                        plan,
+                        since,
+                        until,
+                    },
+                    json,
+                )
+                .await
+            }
             SessionsCommands::Get { id, json } => {
                 commands::memory_manage::run_sessions_get(id, json).await
+            }
+            SessionsCommands::Doctor { json } => {
+                commands::memory_manage::run_sessions_recovery("doctor", false, json).await
+            }
+            SessionsCommands::Repair { dry_run, json } => {
+                commands::memory_manage::run_sessions_recovery("repair", dry_run, json).await
             }
         },
         Some(Commands::Node { name }) => commands::node::run(name).await,
@@ -2738,8 +2797,17 @@ async fn async_main() {
         Some(Commands::Durable { action }) => commands::durable_cmd::run(action.into()).await,
         Some(Commands::Turn { action }) => commands::turn_cmd::run(action.into()).await,
         Some(Commands::Cache { action }) => commands::cache_cmd::run(action.into()).await,
-        Some(Commands::Doctor { mode, path, json }) => {
-            commands::doctor::run(mode, path, json).await
+        Some(Commands::Doctor {
+            mode,
+            path,
+            json,
+            capabilities,
+        }) => {
+            if capabilities {
+                commands::doctor::run_capabilities(path, json).await
+            } else {
+                commands::doctor::run(mode, path, json).await
+            }
         },
         Some(Commands::Db { action }) => match action {
             DbCommands::Check { path, db, quick, json } => {

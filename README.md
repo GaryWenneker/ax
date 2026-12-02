@@ -223,6 +223,9 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax workflow …` | Several agents in a validated graph with approval nodes. |
 | `ax vendor …`, `ax worker status` | The vendor capability matrix and what the local worker can run. |
 | `ax mcp remote init` | Writes a remote MCP configuration for a project, with the built-in sign-in and an API key it prints once; then `ax mcp remote serve --config …` starts the server ax-admin connects to. |
+| `ax session start/end/resume`, `ax sessions list/get` | Every session is registered when it starts and stays listed after it ends, with its status, turns in order and memories; `list` filters by status, agent, source, spec, plan and date. |
+| `ax sessions doctor`, `ax sessions repair [--dry-run]` | Finds sessions and turns that only older records know, and registers them with their original times after a backup; a second run adds nothing. |
+| `ax doctor --capabilities` | Reports transport (MCP), the `ax` executable agents run (on `PATH` or not) and the features exercised through the CLI, separately. Mode stays `full` with MCP down; agents then state `Mode: CLI`. |
 
 A separate hierarchy mode stays off until `ax spec-flag on`, and `ax spec-flag off` restores the current list and capture. The commands are in the [CLI reference](https://getax.wenneker.io/reference/cli/#specifications-and-plans).
 

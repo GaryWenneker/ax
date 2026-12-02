@@ -73,3 +73,27 @@ test('the old install addresses run the headless installers and nothing else', (
   // `exit` under `irm | iex` closes the caller's window.
   assert.doesNotMatch(ps1, /^\s*exit\b/m);
 });
+
+// PowerShell unrolls a returned array: a user PATH with one entry came back as a string,
+// and `string + string` merged the ax folder into that entry without a ';'. Every caller
+// wraps the result in @(), and the slim installer also fixes this session's PATH and
+// verifies with Get-Command.
+for (const name of ['install-slim.ps1', 'install-admin.ps1']) {
+  test(`${name}: every read of the user PATH is wrapped in @()`, () => {
+    const text = readFileSync(repo(name), 'utf8');
+    const calls = text.split('\n').filter((line) => /Get-UserPathEntries/.test(line) && !/^\s*function\s/.test(line) && !/^\s*#/.test(line));
+    assert.ok(calls.length >= 2, 'install and uninstall read the user PATH');
+    for (const line of calls) assert.match(line, /@\(Get-UserPathEntries\)/, line);
+  });
+}
+
+test('install-slim.ps1 updates this session, verifies with Get-Command and explains a blocked PATH', () => {
+  const text = readFileSync(repo('install-slim.ps1'), 'utf8');
+  assert.match(text, /Add-SessionPath \$binDir/);
+  assert.match(text, /Get-Command ax -CommandType Application/);
+  assert.match(text, /RegistryValueKind\]::ExpandString/);
+  assert.match(text, /DoNotExpandEnvironmentNames/);
+  assert.match(text, /reg\.exe/);
+  assert.match(text, /the user PATH could not be changed/);
+  assert.match(text, /AX_BIN/);
+});
