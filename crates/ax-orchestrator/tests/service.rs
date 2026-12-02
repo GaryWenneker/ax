@@ -770,3 +770,35 @@ async fn r4_stranded_runs_never_skip_their_gates() {
         (Some("pending".into()), "waiting_for_approval".into())
     );
 }
+
+// ---------------------------------------------------------------------------
+// Review round 2 of phase 03 (EVIDENCE-03)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn r5_a_group_whose_stop_was_cut_off_is_stopped_by_a_later_pass() {
+    let f = Fixture::new(on(2)).await;
+    let id = held_run(&f).await;
+    let pid = leaked_group("39.903", &id);
+    ax_orchestrator::exec::record_process_group(&f.pool, &id, pid)
+        .await
+        .unwrap();
+    until("tree up", || async { alive("sleep 39.903") }).await;
+    // Recovered already (by a pass that was cut off before it stopped the
+    // group): no later recovery returns this run again.
+    sqlx::query("UPDATE orch_runs SET state = 'unknown_outcome', lease_owner = NULL WHERE id = ?1")
+        .bind(&id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let supervisor = Supervisor::start(f.registry(), f.options("after", "echo ran"));
+    until("the group is gone", || async { !alive("sleep 39.903") }).await;
+    assert_eq!(f.state(&id).await, RunState::UnknownOutcome);
+    assert_eq!(
+        f.count("SELECT COUNT(*) FROM orch_flags WHERE key LIKE 'pgroup:%'")
+            .await,
+        0,
+        "the record is gone"
+    );
+    supervisor.stop().await;
+}

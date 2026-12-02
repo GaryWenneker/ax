@@ -297,6 +297,18 @@ async fn forget_group(pool: &sqlx::SqlitePool, run_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Runs recovered after a crash (`interrupted` or `unknown_outcome`) whose
+/// process group is still recorded: a stop that was cut off or failed.
+pub async fn recorded_orphans(pool: &sqlx::SqlitePool) -> Result<Vec<String>> {
+    let ids: Vec<(String,)> = sqlx::query_as(
+        "SELECT r.id FROM orch_flags f JOIN orch_runs r ON f.key = 'pgroup:' || r.id \
+         WHERE r.state IN ('interrupted', 'unknown_outcome')",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(ids.into_iter().map(|(id,)| id).collect())
+}
+
 /// After a run's lease expired (its process crashed): stop the process group
 /// it left behind, when that group was started on this machine and, where the
 /// system shows it (Linux), still belongs to that run. Returns whether a

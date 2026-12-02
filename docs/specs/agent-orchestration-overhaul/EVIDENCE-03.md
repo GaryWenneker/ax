@@ -8,9 +8,9 @@ Base: `a4302e29` (end of phase 02). Builds in this cloud container under the own
 
 | Suite | Result |
 |---|---|
-| `cargo test -p ax-orchestrator` | **154 passed**, 0 failed, 1 ignored (pre-existing), after the review-round fixes. |
-| `tests/service.rs` | **17 of 17**: l1–l13 (see PLAN-03 for which requirement each proves) and r1–r4 from review round 1 |
-| `cargo test -p ax-mcp --no-fail-fast` | **547 passed**, 0 failed |
+| `cargo test -p ax-orchestrator` | **155 passed**, 0 failed, 1 ignored (pre-existing), after the review-round fixes. |
+| `tests/service.rs` | **18 of 18**: l1–l13 (see PLAN-03 for which requirement each proves), r1–r4 from review round 1, r5 from round 2. Two consecutive full runs green. |
+| `cargo test -p ax-mcp --no-fail-fast` | **547 passed**, 0 failed (rerun after the review-round fixes) |
 | `cargo clippy --no-deps -D warnings` (ax-orchestrator all targets, ax-mcp, headless ax-cli) | clean |
 
 Assertions changed (none weakened):
@@ -50,7 +50,8 @@ Assertions changed (none weakened):
 | Round | Reviewer | Findings | Fixed |
 |---|---|---|---|
 | 1 | independent read-only subagent, the phase 03 diff | 16 | 16 |
-| 2 | independent read-only subagent, the round-1 fixes | ROUND2 | ROUND2FIX |
+| 2 | independent read-only subagent, the round-1 fixes | 4 (minor), 0 critical or important | 4 |
+| 3 | independent read-only subagent, the round-2 fixes | ROUND3 | |
 
 Round 1 fixes, each with a test where one can prove it:
 - **Service lease.** The leader tracks when it last renewed. If renewal fails, it keeps leading only while the lease is still fresh: renewed less than the lease minus two ticks ago. After that it stops claiming. A replica releases the lease and stands by. If the replication role cannot be read, the leader renews and stands by (fail closed). `l9`, `r3`.
@@ -63,6 +64,12 @@ Round 1 fixes, each with a test where one can prove it:
 - **Shutdown.** The hosts signal every supervisor as soon as SIGINT or SIGTERM arrives, then stop them in parallel, before waiting for the index. `ax schedule serve` and `ax server run` handle SIGTERM as well as Ctrl-C.
 - **`retry`** is one transaction that writes first, so it cannot fail with SQLITE_BUSY.
 - **`l7`** now asserts that the grace period was actually waited for (≥ 800 ms).
+
+Round 2 fixes:
+- **The lease is released only after the worker pool drained.** A run claimed while a stop arrived used to be counted too late, so the lease could be released while it still ran. `supervise` now waits for the pool's own "drained" mark, bounded by grace plus 15 s.
+- **Startup schedules fire at most once per process**, also when the lease goes to another process and comes back.
+- **The `--once` renewer retries a transient error.** It stops only when the lease is no longer this process's.
+- **A cut-off orphan stop is finished later.** Every maintenance pass stops the still-recorded group of a run that is already `interrupted` or `unknown_outcome`. `r5` was RED before the fix (the group lived on) and is GREEN after it.
 
 ## Limitations and unresolved issues
 

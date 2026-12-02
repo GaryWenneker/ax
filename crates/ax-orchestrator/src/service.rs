@@ -276,6 +276,12 @@ struct Shared {
     health: Mutex<Health>,
     /// Woken when a run ends, so workflows move on without waiting a tick.
     run_ended: tokio::sync::Notify,
+    /// True once the worker pool has stopped claiming and drained its runs.
+    /// The lease is released only after that, so a run claimed while a stop
+    /// arrives is never left running without the service lease.
+    pool_done: AtomicBool,
+    /// True once this process fired the startup schedules.
+    startup_fired: AtomicBool,
 }
 
 impl Shared {
@@ -370,6 +376,8 @@ impl Supervisor {
             stopping: AtomicBool::new(false),
             health: Mutex::new(health),
             run_ended: tokio::sync::Notify::new(),
+            pool_done: AtomicBool::new(false),
+            startup_fired: AtomicBool::new(false),
         });
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let mut tasks = JoinSet::new();
@@ -495,7 +503,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receive
     if lease.fencing.is_some() {
         let deadline =
             tokio::time::Instant::now() + shared.options.shutdown_grace + Duration::from_secs(15);
-        while busy(&shared) > 0 && tokio::time::Instant::now() < deadline {
+        while !shared.pool_done.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
             lease.renew(&shared).await;
             tokio::time::sleep(shared.options.tick.min(Duration::from_millis(500))).await;
         }
@@ -504,10 +512,6 @@ async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receive
     shared.set_state(ServiceState::Stopped {
         reason: "stopped".into(),
     });
-}
-
-fn busy(shared: &Shared) -> u32 {
-    shared.health.lock().unwrap_or_else(|e| e.into_inner()).busy
 }
 
 /// The service lease as this process holds it.
@@ -743,8 +747,14 @@ fn scheduler_step(
             // Startup schedules fire once per service start (this process),
             // whatever happens to its lease. The mark is claimed first, in one
             // statement, so a failure afterwards never fires them twice.
+            // The process-local mark keeps a lease handed back and forth from
+            // firing them again here; the shared flag keeps a process that
+            // fired them from firing them twice after a restart of its task.
             let _ = fencing;
-            if runs::claim_flag(pool, "service.startup_fired", &shared.options.owner).await? {
+            if !shared.startup_fired.load(Ordering::SeqCst)
+                && runs::claim_flag(pool, "service.startup_fired", &shared.options.owner).await?
+            {
+                shared.startup_fired.store(true, Ordering::SeqCst);
                 schedule::fire_startup(registry).await?;
             }
         }
@@ -785,6 +795,13 @@ fn maintenance_step(
                     Err(format!("run {}: {error}", run.id)),
                     false,
                 );
+            }
+        }
+        // A group whose stop was cut off (the step aborted, or the stop
+        // failed) after its run was recovered is still recorded: stop it now.
+        for run_id in exec::recorded_orphans(pool).await? {
+            if let Err(error) = exec::stop_orphan(pool, &run_id).await {
+                shared.record("maintenance", Err(format!("run {run_id}: {error}")), false);
             }
         }
         runs::recover_stranded(pool).await?;
@@ -864,6 +881,7 @@ async fn worker_pool(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Recei
         }
     }
     drain(&shared, &mut running).await;
+    shared.pool_done.store(true, Ordering::SeqCst);
 }
 
 /// Claim one queued run within the project's maximum.
@@ -1029,10 +1047,9 @@ pub async fn run_once(registry: Registry, options: ServiceOptions) -> Result<Pas
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(lease / 3).await;
-                if !matches!(
-                    renew_lease(&pool, &owner, fencing, lease, "{}").await,
-                    Ok(true)
-                ) {
+                // A transient error is retried at the next interval; only a
+                // lease that is no longer ours ends the renewal.
+                if let Ok(false) = renew_lease(&pool, &owner, fencing, lease, "{}").await {
                     break;
                 }
             }
@@ -1083,6 +1100,8 @@ async fn pass(
             updated_at: now_ms(),
         }),
         run_ended: tokio::sync::Notify::new(),
+        pool_done: AtomicBool::new(false),
+        startup_fired: AtomicBool::new(false),
     });
     let mut running: JoinSet<Result<runs::Run>> = JoinSet::new();
     let mut failure: Option<Error> = None;
