@@ -274,6 +274,12 @@ fn group_key(run_id: &str) -> String {
     format!("pgroup:{run_id}")
 }
 
+/// Record the process group a run's runtime leads, so recovery after a crash
+/// of this process can stop it. Public for tests and other executors.
+pub async fn record_process_group(pool: &sqlx::SqlitePool, run_id: &str, pid: u32) -> Result<()> {
+    record_group(pool, run_id, pid).await
+}
+
 async fn record_group(pool: &sqlx::SqlitePool, run_id: &str, pid: u32) -> Result<()> {
     runs::set_flag(
         pool,
@@ -309,16 +315,12 @@ pub async fn stop_orphan(pool: &sqlx::SqlitePool, run_id: &str) -> Result<bool> 
     if marker != host_marker() || pid <= 1 {
         return Ok(false);
     }
-    // A reused pid must not be signalled: on Linux the leader's environment
-    // still names the run it was started for.
-    if let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) {
-        let wanted = format!("AX_RUN_ID={run_id}");
-        if !environ
-            .split(|b| *b == 0)
-            .any(|entry| entry == wanted.as_bytes())
-        {
-            return Ok(false);
-        }
+    // A reused pid must not be signalled: the leader's environment must still
+    // name the run it was started for. Linux reads /proc; macOS and the other
+    // Unix systems ask `ps -E`; where neither can tell, nothing is signalled.
+    let wanted = format!("AX_RUN_ID={run_id}");
+    if !leader_belongs_to(pid, &wanted).await {
+        return Ok(false);
     }
     #[cfg(unix)]
     {
@@ -336,18 +338,63 @@ pub async fn stop_orphan(pool: &sqlx::SqlitePool, run_id: &str) -> Result<bool> 
         }
         Ok(true)
     }
-    #[cfg(windows)]
-    {
-        let _ = tokio::process::Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-        Ok(true)
-    }
-    #[cfg(not(any(unix, windows)))]
+    // Windows: the leader cannot be checked, so nothing is signalled.
+    #[cfg(not(unix))]
     Ok(false)
+}
+
+/// Whether process `pid` still carries `wanted` (`AX_RUN_ID=<run>`) in its
+/// environment. False when that cannot be checked: Windows, or a process this
+/// user may not inspect.
+async fn leader_belongs_to(pid: u32, wanted: &str) -> bool {
+    let carries = |id: &str| {
+        std::fs::read(format!("/proc/{id}/environ")).is_ok_and(|environ| {
+            environ
+                .split(|b| *b == 0)
+                .any(|entry| entry == wanted.as_bytes())
+        })
+    };
+    if std::path::Path::new("/proc/self/stat").exists() {
+        // Linux: the leader itself, or (when the leader is gone or defunct,
+        // as after a crash) any live member of its process group. A pid that
+        // still names a group with members cannot have been reused.
+        if carries(&pid.to_string()) {
+            return true;
+        }
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return false;
+        };
+        return entries.flatten().any(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+            let in_group = std::fs::read_to_string(format!("/proc/{name}/stat"))
+                .ok()
+                .and_then(|stat| {
+                    // Fields after the command, which is in parentheses: state, ppid, pgrp.
+                    let rest = stat.rsplit_once(')')?.1;
+                    rest.split_whitespace().nth(2)?.parse::<u32>().ok()
+                })
+                == Some(pid);
+            in_group && carries(&name)
+        });
+    }
+    #[cfg(unix)]
+    {
+        // BSD `ps -E` (macOS) appends the environment to the command.
+        if let Ok(out) = tokio::process::Command::new("ps")
+            .args(["-E", "-ww", "-o", "command=", "-p", &pid.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .await
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return out.status.success() && text.split_whitespace().any(|word| word == wanted);
+        }
+    }
+    let _ = (pid, wanted);
+    false
 }
 
 /// Renews a run's lease from claim to finish, in its own task, so neither a
@@ -749,13 +796,26 @@ pub async fn execute(
                 if beat.lost() {
                     // Another claim owns the run now. Stop, and write nothing more.
                     stop_group(pid, &mut child, options.kill_grace).await;
+                    let _ = forget_group(pool, &run.id).await;
                     return Err(Error::StaleWorker(run.id.clone()));
                 }
             }
         }
     };
-    let output = stdout.await.unwrap_or_default();
-    let errors = stderr.await.unwrap_or_default();
+    // The run has ended: whatever it left in its process group goes too, so a
+    // background process cannot keep the run's output open forever.
+    stop_group(pid, &mut child, options.kill_grace).await;
+    let collect = Duration::from_secs(10);
+    let output = tokio::time::timeout(collect, stdout)
+        .await
+        .ok()
+        .and_then(|joined| joined.ok())
+        .unwrap_or_default();
+    let errors = tokio::time::timeout(collect, stderr)
+        .await
+        .ok()
+        .and_then(|joined| joined.ok())
+        .unwrap_or_default();
     let cost = runtime.reported_cost_usd(&output);
     let detail = if state == RunState::Failed && !errors.trim().is_empty() {
         format!(

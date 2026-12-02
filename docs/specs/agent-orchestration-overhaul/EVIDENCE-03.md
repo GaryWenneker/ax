@@ -8,8 +8,8 @@ Base: `a4302e29` (end of phase 02). Builds in this cloud container under the own
 
 | Suite | Result |
 |---|---|
-| `cargo test -p ax-orchestrator` | **150 passed**, 0 failed, 1 ignored (pre-existing). Four consecutive full runs gave the same result after the SQLITE_BUSY fix below. |
-| `tests/service.rs` | **13 of 13**: l1–l13 (see PLAN-03 for which requirement each proves) |
+| `cargo test -p ax-orchestrator` | **154 passed**, 0 failed, 1 ignored (pre-existing), after the review-round fixes. |
+| `tests/service.rs` | **17 of 17**: l1–l13 (see PLAN-03 for which requirement each proves) and r1–r4 from review round 1 |
 | `cargo test -p ax-mcp --no-fail-fast` | **547 passed**, 0 failed |
 | `cargo clippy --no-deps -D warnings` (ax-orchestrator all targets, ax-mcp, headless ax-cli) | clean |
 
@@ -49,13 +49,26 @@ Assertions changed (none weakened):
 
 | Round | Reviewer | Findings | Fixed |
 |---|---|---|---|
-| 1 | independent read-only subagent, the phase 03 diff | (pending at the time of writing; recorded below) | |
+| 1 | independent read-only subagent, the phase 03 diff | 16 | 16 |
+| 2 | independent read-only subagent, the round-1 fixes | ROUND2 | ROUND2FIX |
+
+Round 1 fixes, each with a test where one can prove it:
+- **Service lease.** The leader tracks when it last renewed. If renewal fails, it keeps leading only while the lease is still fresh: renewed less than the lease minus two ticks ago. After that it stops claiming. A replica releases the lease and stands by. If the replication role cannot be read, the leader renews and stands by (fail closed). `l9`, `r3`.
+- **Startup schedules fire once per service start, across processes.** A compare-and-set flag (`claim_flag`) replaces a read followed by a write.
+- **Recovery.** `recover_expired` moves a run in one statement and checks the lease again. It skips paused runs. Runs stuck in `pending` are cancelled and runs stuck in `retrying` are queued again, so they never skip their gates. `r4`.
+- **Orphans.** Recovery on the same host stops the recorded process group, but only after it proves the group belongs to the run. On Linux, the leader, or any live member of the group, must carry `AX_RUN_ID=<run>` in its environment. A pid that does not belong to the run is never signalled. `r1` (a real crash with the leader already reaped), `r2` (a stranger's process is left alone), `l6`.
+- **Process groups after a normal exit.** The group is stopped after a normal exit too. Collecting output is bounded by 10 s, so a grandchild holding stdout cannot hang the worker. The recorded group is removed when the run ends.
+- **Switching the module off** while a run is being prepared cancels it. The executor polls the module every 2 s.
+- **Component steps.** A step listens for the stop signal, is aborted when it times out, and backs off after a failure. In a schedule tick, a broken row pauses that schedule. Only a disabled module or a storage error ends the tick.
+- **Shutdown.** The hosts signal every supervisor as soon as SIGINT or SIGTERM arrives, then stop them in parallel, before waiting for the index. `ax schedule serve` and `ax server run` handle SIGTERM as well as Ctrl-C.
+- **`retry`** is one transaction that writes first, so it cannot fail with SQLITE_BUSY.
+- **`l7`** now asserts that the grace period was actually waited for (≥ 800 ms).
 
 ## Limitations and unresolved issues
 
 1. **Windows:** process-tree stopping uses `taskkill /T` then `/F`. It is not tested here (AOO-03-13), and there is no job object.
 2. **A panic in the supervisor task itself** stops that project's service until the host restarts (AOO-03-14). Component steps are isolated.
-3. **Orphan stopping after a crash** works on the same host only. On macOS there is no `/proc` check, so a reused pid within the lease window could be signalled. The risk is low (the group must exist and the recorded host must match), but it is not zero.
+3. **Orphan stopping after a crash** works on the same host only. On Linux it is pid-reuse safe. Without `/proc` (macOS), it reads the leader with `ps -E`. If the leader is gone there, nothing is stopped, and the left-over agents run until they end on their own.
 4. **Takeover takes up to 60 s** after a crash: the service lease plus the run lease. A graceful stop releases the lease at once.
 5. **`ax mcp remote serve` refuses to restart** for some time after a SIGKILL, because of its own publication lease. That predates this phase.
 6. **Hosts:** only `ax mcp remote serve` and `ax server run` host the service. A machine that runs neither needs `ax schedule serve`.

@@ -152,12 +152,18 @@ fn running(health: &service::Health) -> bool {
     matches!(health.service, ServiceState::Running { .. })
 }
 
-/// A process with this marker in its command line is still alive.
+/// A live (not defunct) process with this marker in its command line exists.
+/// `pgrep -f` also matches an unreaped leader the test itself started, so
+/// `ps` is read and zombies are skipped.
 fn alive(marker: &str) -> bool {
-    std::process::Command::new("pgrep")
-        .args(["-f", marker])
-        .status()
-        .is_ok_and(|status| status.success())
+    let out = std::process::Command::new("ps")
+        .args(["-eo", "stat=,args="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+        let line = line.trim_start();
+        !line.starts_with('Z') && line.contains(marker)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -376,11 +382,13 @@ async fn l7_a_graceful_stop_waits_then_cancels_and_stops_the_tree() {
     until("tree up", || async { alive("sleep 32.222") }).await;
     let started = Instant::now();
     supervisor.stop().await;
+    let took = started.elapsed();
+    // The 500 ms grace, then SIGTERM with its 300 ms grace, then SIGKILL.
     assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        started.elapsed()
+        took >= Duration::from_millis(800),
+        "the grace periods were waited: {took:?}"
     );
+    assert!(took < Duration::from_secs(10), "{took:?}");
     assert_eq!(f.state(&ids[0]).await, RunState::Cancelled);
     assert!(!alive("sleep 32.222"), "child and grandchild are gone");
     assert!(!service::lease_holder(&f.pool).await.unwrap().unwrap().live);
@@ -573,4 +581,192 @@ fn l13_the_backoff_doubles_and_is_bounded() {
     assert_eq!(service::backoff(every, 1, max), Duration::from_millis(200));
     assert_eq!(service::backoff(every, 3, max), Duration::from_millis(800));
     assert_eq!(service::backoff(every, 30, max), max);
+}
+
+// ---------------------------------------------------------------------------
+// Review round 1 of phase 03 (EVIDENCE-03)
+// ---------------------------------------------------------------------------
+
+/// Start a real process group that outlives its starter, as an agent does
+/// when the ax process that ran it crashes.
+fn leaked_group(marker: &str, run_id: &str) -> u32 {
+    use std::os::unix::process::CommandExt;
+    let child = std::process::Command::new("sh")
+        .args(["-c", &format!("sleep {marker} & sleep {marker}; wait")])
+        .env("AX_RUN_ID", run_id)
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    // Reap the leader when it ends, as init would after the real parent died.
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    pid
+}
+
+/// A run that a crashed process held: running, its lease about to expire.
+async fn held_run(f: &Fixture) -> String {
+    let ids = f.queue(1).await;
+    let claimed = runs::claim(&f.pool, &ids[0], "crashed-process", 200)
+        .await
+        .unwrap();
+    runs::transition(
+        &f.pool,
+        &ids[0],
+        RunState::Running,
+        "started",
+        Some(claimed.fencing),
+    )
+    .await
+    .unwrap();
+    ids[0].clone()
+}
+
+#[tokio::test]
+async fn r1_after_a_real_crash_recovery_stops_the_left_over_process_group() {
+    let f = Fixture::new(on(2)).await;
+    let id = held_run(&f).await;
+    let pid = leaked_group("37.701", &id);
+    ax_orchestrator::exec::record_process_group(&f.pool, &id, pid)
+        .await
+        .unwrap();
+    until("tree up", || async { alive("sleep 37.701") }).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let supervisor = Supervisor::start(f.registry(), f.options("after", "echo ran"));
+    until("recovered", || async {
+        f.state(&id).await == RunState::UnknownOutcome
+    })
+    .await;
+    until("the group is gone", || async { !alive("sleep 37.701") }).await;
+    assert_eq!(
+        f.count("SELECT COUNT(*) FROM orch_runs").await,
+        1,
+        "not run again"
+    );
+    supervisor.stop().await;
+}
+
+#[tokio::test]
+async fn r2_a_process_that_does_not_belong_to_the_run_is_left_alone() {
+    let f = Fixture::new(on(2)).await;
+    let id = held_run(&f).await;
+    // The recorded pid now leads a group of another run (a reused pid).
+    let pid = leaked_group("38.802", "some-other-run");
+    ax_orchestrator::exec::record_process_group(&f.pool, &id, pid)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let supervisor = Supervisor::start(f.registry(), f.options("after", "echo ran"));
+    until("recovered", || async {
+        f.state(&id).await == RunState::UnknownOutcome
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let survived = alive("sleep 38.802");
+    supervisor.stop().await;
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .status();
+    assert!(survived, "a process of another run is never signalled");
+}
+
+#[tokio::test]
+async fn r3_a_crashed_leader_is_replaced_once_its_lease_expires() {
+    let f = Fixture::new(on(2)).await;
+    let a = Supervisor::start(f.registry(), f.options("first", "echo ran"));
+    until("a leads", || async { running(&a.health()) }).await;
+    let b = Supervisor::start(f.registry(), f.options("second", "echo ran"));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!running(&b.health()));
+    // A crash: no release.
+    drop(a);
+    let started = Instant::now();
+    until("b leads", || async { running(&b.health()) }).await;
+    // Not before the 1.5 s lease ran out.
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "{:?}",
+        started.elapsed()
+    );
+    let ids = f.queue(1).await;
+    until("b executes", || async {
+        f.state(&ids[0]).await == RunState::Completed
+    })
+    .await;
+    b.stop().await;
+}
+
+#[tokio::test]
+async fn r4_stranded_runs_never_skip_their_gates() {
+    let f = Fixture::new(on(2)).await;
+    let ids = f.queue(2).await;
+    let old = runs::now_ms() - 120_000;
+    // An old build left one run `pending` (its gates never decided) and one
+    // between two attempts.
+    for (state, id) in [("pending", &ids[0]), ("retrying", &ids[1])] {
+        sqlx::query("UPDATE orch_runs SET state = ?1, created_at = ?2 WHERE id = ?3")
+            .bind(state)
+            .bind(old)
+            .bind(id)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE orch_run_events SET at = ?1")
+        .bind(old)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let recovered = runs::recover_stranded(&f.pool).await.unwrap();
+    assert_eq!(recovered.len(), 2);
+    assert_eq!(
+        f.state(&ids[0]).await,
+        RunState::Cancelled,
+        "pending is never queued"
+    );
+    assert_eq!(
+        f.state(&ids[1]).await,
+        RunState::Queued,
+        "retrying had passed its gates"
+    );
+    // A run that needs approval is decided in the transaction that made it.
+    let careful: AgentDefinition = serde_json::from_value(json!({
+        "id": "careful", "name": "Careful", "vendor": "mock",
+        "executionPolicy": { "requiresApproval": true },
+        "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
+                         "gitPush": true, "deploy": true } }))
+    .unwrap();
+    let registry = f.registry();
+    registry
+        .create(Scope::Project, careful, "gary")
+        .await
+        .unwrap();
+    registry.set_enabled("careful", true).await.unwrap();
+    let run = runs::create_run(
+        &registry,
+        NewRun {
+            agent_id: "careful".into(),
+            trigger_kind: "manual".into(),
+            ..NewRun::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(run.state, RunState::WaitingForApproval);
+    let history: Vec<(Option<String>, String)> = runs::events(&f.pool, &run.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.from, e.to))
+        .collect();
+    assert_eq!(history[0].1, "pending");
+    assert_eq!(
+        history[1],
+        (Some("pending".into()), "waiting_for_approval".into())
+    );
 }

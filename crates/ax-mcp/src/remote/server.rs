@@ -2962,6 +2962,7 @@ async fn serve_with_launch(
     // setting itself and does nothing while the module is off.
     let roots: Vec<_> = config.projects.iter().map(|p| p.root.clone()).collect();
     let orchestration = crate::orchestration_host::Services::start(&roots, "remote-mcp").await;
+    let orchestration_stopper = orchestration.stopper();
     // Remote engines start no connect-time catch-up, so an empty memory vault
     // is seeded here, once per registered project.
     for project in &config.projects {
@@ -3006,6 +3007,9 @@ async fn serve_with_launch(
             // Container platforms stop with SIGTERM; shutting down cleanly releases the
             // publication lease so a restarted container can start at once.
             tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate()=>{},_=receiver.changed()=>{}}
+            // The orchestration service stops taking work at once, while open
+            // connections are still being closed.
+            orchestration_stopper.signal();
         })
         .await
         .map_err(|e| e.to_string());

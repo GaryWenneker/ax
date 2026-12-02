@@ -107,11 +107,40 @@ impl Services {
         self.running.iter().map(Supervisor::health).collect()
     }
 
-    /// Stop every supervisor: no new claims, running runs get their grace
-    /// period, leases are released.
+    /// A handle that asks every supervisor to stop at once; a host fires it
+    /// as soon as its shutdown signal arrives.
+    pub fn stopper(&self) -> Stopper {
+        Stopper(self.running.iter().map(Supervisor::stopper).collect())
+    }
+
+    /// Stop every supervisor together: no new claims anywhere, running runs
+    /// get their grace period in parallel, leases are released.
     pub async fn stop(self) {
-        for supervisor in self.running {
-            supervisor.stop().await;
+        self.stopper().signal();
+        let joins = self.running.into_iter().map(Supervisor::join);
+        futures_join_all(joins).await;
+    }
+}
+
+/// Stops all supervisors of a host.
+#[derive(Clone, Default)]
+pub struct Stopper(Vec<ax_orchestrator::service::Stopper>);
+
+impl Stopper {
+    pub fn signal(&self) {
+        for stopper in &self.0 {
+            stopper.signal();
         }
     }
+}
+
+/// Wait for every future, together.
+async fn futures_join_all<F: std::future::Future<Output = ()> + Send + 'static>(
+    futures: impl Iterator<Item = F>,
+) {
+    let mut set = tokio::task::JoinSet::new();
+    for future in futures {
+        set.spawn(future);
+    }
+    while set.join_next().await.is_some() {}
 }

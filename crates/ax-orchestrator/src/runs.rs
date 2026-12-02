@@ -287,6 +287,24 @@ pub async fn flag(pool: &SqlitePool, key: &str) -> Result<Option<String>> {
     )
 }
 
+/// Set a flag to `value` unless it holds that value already, in one
+/// statement. True when this call changed it.
+pub async fn claim_flag(pool: &SqlitePool, key: &str, value: &str) -> Result<bool> {
+    ensure_schema(pool).await?;
+    let changed: Option<String> = sqlx::query_scalar(
+        "INSERT INTO orch_flags (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+         WHERE orch_flags.value != excluded.value
+         RETURNING key",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(now_ms())
+    .fetch_optional(pool)
+    .await?;
+    Ok(changed.is_some())
+}
+
 /// Store a flag.
 pub async fn set_flag(pool: &SqlitePool, key: &str, value: &str) -> Result<()> {
     ensure_schema(pool).await?;
@@ -715,31 +733,34 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await?;
-    if let Some(reason) = &new.skip_reason {
-        return transition(pool, &id, Skipped, reason, None).await;
-    }
-    match verdict {
-        BudgetVerdict::Over(reason) => {
-            return transition(pool, &id, BudgetExceeded, &reason, None).await;
-        }
-        BudgetVerdict::NeedsApproval(reason) => {
-            return transition(pool, &id, WaitingForApproval, &reason, None).await;
-        }
-        BudgetVerdict::Fits => {}
-    }
-    if resolved.merged.execution_policy.requires_approval {
-        transition(
-            pool,
-            &id,
-            WaitingForApproval,
-            "the agent requires approval",
-            None,
-        )
-        .await
+    // The run's first real state is decided in the transaction that made it:
+    // a crash can never leave a `pending` run that skipped its gates.
+    let (to, message) = if let Some(reason) = &new.skip_reason {
+        (Skipped, reason.clone())
     } else {
-        transition(pool, &id, Queued, "queued", None).await
-    }
+        match verdict {
+            BudgetVerdict::Over(reason) => (BudgetExceeded, reason),
+            BudgetVerdict::NeedsApproval(reason) => (WaitingForApproval, reason),
+            BudgetVerdict::Fits if resolved.merged.execution_policy.requires_approval => (
+                WaitingForApproval,
+                "the agent requires approval".to_string(),
+            ),
+            BudgetVerdict::Fits => (Queued, "queued".to_string()),
+        }
+    };
+    sqlx::query(
+        "UPDATE orch_runs SET state = ?1, ended_at = CASE WHEN ?2 THEN ?3 ELSE ended_at END
+         WHERE id = ?4",
+    )
+    .bind(to.as_str())
+    .bind(to.is_finished())
+    .bind(now_ms())
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+    add_event(&mut tx, &id, Some(Pending), to, &message).await?;
+    tx.commit().await?;
+    get_run(pool, &id).await
 }
 
 /// What [`stop_for_disable`] did.
@@ -1109,31 +1130,32 @@ pub async fn recover_expired(pool: &SqlitePool) -> Result<Vec<Run>> {
 /// runtime ever started for them, so they are queued, not guessed at.
 pub async fn recover_stranded(pool: &SqlitePool) -> Result<Vec<String>> {
     ensure_schema(pool).await?;
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT r.id FROM orch_runs r WHERE r.state IN ('pending', 'retrying')
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT r.id, r.state FROM orch_runs r WHERE r.state IN ('pending', 'retrying')
            AND COALESCE((SELECT MAX(e.at) FROM orch_run_events e WHERE e.run_id = r.id), r.created_at) < ?1",
     )
     .bind(now_ms() - 60_000)
     .fetch_all(pool)
     .await?;
-    let mut queued = Vec::new();
-    for id in ids {
-        if transition(
-            pool,
-            &id,
-            Queued,
-            "recovered: left between two steps by a stopped process",
-            None,
-        )
-        .await
-        .is_ok()
-        {
-            queued.push(id);
+    let mut recovered = Vec::new();
+    for (id, state) in rows {
+        // `pending`: its approval, budget and skip gates were never applied, so
+        // it is not queued; a person starts it again. `retrying` (an attempt
+        // whose gates passed) goes back to the queue.
+        let (to, message) = if state == "pending" {
+            (Cancelled, "recovered: made by a process that stopped before its gates were checked; not started")
+        } else {
+            (
+                Queued,
+                "recovered: left between two attempts by a stopped process",
+            )
+        };
+        if transition(pool, &id, to, message, None).await.is_ok() {
+            recovered.push(id);
         }
     }
-    Ok(queued)
+    Ok(recovered)
 }
-
 /// The active runs a worker holds.
 pub async fn active_of(pool: &SqlitePool, owner: &str) -> Result<Vec<String>> {
     Ok(sqlx::query_scalar(

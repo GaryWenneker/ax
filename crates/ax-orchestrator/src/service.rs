@@ -325,11 +325,28 @@ fn tracing_line(options: &ServiceOptions, text: &str) {
     );
 }
 
-/// A running supervisor. Dropping it does not stop it; call [`Supervisor::stop`].
+/// A running supervisor. Call [`Supervisor::stop`]: dropping it aborts its
+/// tasks without a grace period, the release of the lease or the stop of the
+/// process groups (runs then end as `unknown_outcome` through recovery).
 pub struct Supervisor {
     shared: Arc<Shared>,
     tasks: JoinSet<()>,
-    stop: tokio::sync::watch::Sender<bool>,
+    stop: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+/// Asks a supervisor to stop, from anywhere (a signal handler, for example).
+#[derive(Clone)]
+pub struct Stopper {
+    shared: Arc<Shared>,
+    stop: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Stopper {
+    /// No new claims from now on; the supervisor drains and releases its lease.
+    pub fn signal(&self) {
+        self.shared.stopping.store(true, Ordering::SeqCst);
+        let _ = self.stop.send(true);
+    }
 }
 
 impl Supervisor {
@@ -385,7 +402,15 @@ impl Supervisor {
         Self {
             shared,
             tasks,
-            stop,
+            stop: Arc::new(stop),
+        }
+    }
+
+    /// A handle that asks this supervisor to stop.
+    pub fn stopper(&self) -> Stopper {
+        Stopper {
+            shared: self.shared.clone(),
+            stop: self.stop.clone(),
         }
     }
 
@@ -400,46 +425,45 @@ impl Supervisor {
 
     /// Stop: no new claims; running runs get the grace period and are then
     /// cancelled (their process groups stopped); the lease is released.
-    pub async fn stop(mut self) {
-        self.shared.stopping.store(true, Ordering::SeqCst);
-        let _ = self.stop.send(true);
+    pub async fn stop(self) {
+        self.stopper().signal();
+        self.join().await;
+    }
+
+    /// Wait until a signalled supervisor has drained and stopped.
+    pub async fn join(mut self) {
         while self.tasks.join_next().await.is_some() {}
     }
 }
 
 /// Follows the module and the lease: starts and stops the service.
 async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receiver<bool>) {
-    let mut fencing: Option<i64> = None;
+    let mut lease = Held::default();
     let mut was_enabled: Option<bool> = None;
     loop {
         let module = shared.registry.module();
         let wanted = module.enabled && module.machine.auto_start;
         // Switched off: what waits is cancelled and what runs is asked to stop.
-        if was_enabled == Some(true) && !module.enabled {
-            if let Some(held) = fencing {
-                if let Ok(pool) = shared.pool() {
-                    let reason = module.reason.clone().unwrap_or_else(|| "turned off".into());
-                    match runs::stop_for_disable(pool, &reason).await {
-                        Ok(report) => tracing_line(
-                            &shared.options,
-                            &format!(
-                                "{reason}: {} waiting runs cancelled, {} running runs asked to stop",
-                                report.cancelled.len(),
-                                report.stopping.len()
-                            ),
+        if was_enabled == Some(true) && !module.enabled && lease.fencing.is_some() {
+            if let Ok(pool) = shared.pool() {
+                let reason = module.reason.clone().unwrap_or_else(|| "turned off".into());
+                match runs::stop_for_disable(pool, &reason).await {
+                    Ok(report) => tracing_line(
+                        &shared.options,
+                        &format!(
+                            "{reason}: {} waiting runs cancelled, {} running runs asked to stop",
+                            report.cancelled.len(),
+                            report.stopping.len()
                         ),
-                        Err(error) => shared.record("supervisor", Err(error.to_string()), false),
-                    }
+                    ),
+                    Err(error) => shared.record("supervisor", Err(error.to_string()), false),
                 }
-                let _ = held;
             }
         }
         was_enabled = Some(module.enabled);
         let next = if !wanted {
             shared.leading.store(false, Ordering::SeqCst);
-            if let (Some(held), Ok(pool)) = (fencing.take(), shared.pool()) {
-                let _ = release_lease(pool, &shared.options.owner, held).await;
-            }
+            lease.release(&shared).await;
             ServiceState::Stopped {
                 reason: if module.enabled {
                     "automatic start is off (orchestration.autoStart)".into()
@@ -451,46 +475,12 @@ async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receive
                 },
             }
         } else {
-            match lead(&shared, fencing).await {
-                Ok(Some(held)) => {
-                    let since = match &shared
-                        .health
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .service
-                    {
-                        ServiceState::Running { since, fencing } if *fencing == held => *since,
-                        _ => now_ms(),
-                    };
-                    fencing = Some(held);
-                    shared.leading.store(true, Ordering::SeqCst);
-                    ServiceState::Running {
-                        since,
-                        fencing: held,
-                    }
-                }
-                Ok(None) => {
-                    shared.leading.store(false, Ordering::SeqCst);
-                    fencing = None;
-                    let reason = match shared.pool().map(lease_holder) {
-                        Ok(future) => match future.await {
-                            Ok(Some(holder)) if holder.live => {
-                                format!("the service runs in {} ({})", holder.owner, holder.host)
-                            }
-                            _ => "the lease is held elsewhere".into(),
-                        },
-                        Err(_) => "no project store".into(),
-                    };
-                    ServiceState::Standby { reason }
-                }
-                Err(standby) => {
-                    shared.leading.store(false, Ordering::SeqCst);
-                    if let (Some(held), Ok(pool)) = (fencing.take(), shared.pool()) {
-                        let _ = release_lease(pool, &shared.options.owner, held).await;
-                    }
-                    ServiceState::Standby { reason: standby }
-                }
-            }
+            let state = lead(&shared, &mut lease).await;
+            shared.leading.store(
+                matches!(state, ServiceState::Running { .. }),
+                Ordering::SeqCst,
+            );
+            state
         };
         shared.set_state(next);
         tokio::select! {
@@ -498,17 +488,18 @@ async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receive
             _ = tokio::time::sleep(shared.options.tick) => {}
         }
     }
-    // Stopping: the worker pool drains; the lease goes once it has.
+    // Stopping: the worker pool drains while the lease is still renewed, so no
+    // other process takes over before the runs here have ended.
     shared.leading.store(false, Ordering::SeqCst);
     shared.set_state(ServiceState::Stopping);
-    if let (Some(held), Ok(pool)) = (fencing, shared.pool()) {
-        // Wait for the pool to finish its runs before others may take over.
+    if lease.fencing.is_some() {
         let deadline =
             tokio::time::Instant::now() + shared.options.shutdown_grace + Duration::from_secs(15);
         while busy(&shared) > 0 && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            lease.renew(&shared).await;
+            tokio::time::sleep(shared.options.tick.min(Duration::from_millis(500))).await;
         }
-        let _ = release_lease(pool, &shared.options.owner, held).await;
+        lease.release(&shared).await;
     }
     shared.set_state(ServiceState::Stopped {
         reason: "stopped".into(),
@@ -519,53 +510,139 @@ fn busy(shared: &Shared) -> u32 {
     shared.health.lock().unwrap_or_else(|e| e.into_inner()).busy
 }
 
-/// Take or keep the lease. `Ok(None)`: someone else holds it. `Err(reason)`:
-/// this process must not lead (a Replica, or its role cannot be read).
-async fn lead(shared: &Shared, held: Option<i64>) -> std::result::Result<Option<i64>, String> {
+/// The service lease as this process holds it.
+#[derive(Default)]
+struct Held {
+    fencing: Option<i64>,
+    /// When the lease was last renewed (or taken).
+    renewed_at: Option<tokio::time::Instant>,
+    since: Option<i64>,
+}
+
+impl Held {
+    async fn renew(&mut self, shared: &Shared) -> Option<std::result::Result<bool, String>> {
+        let fencing = self.fencing?;
+        let pool = shared.pool().ok()?;
+        let options = &shared.options;
+        let health =
+            serde_json::to_string(&*shared.health.lock().unwrap_or_else(|e| e.into_inner()))
+                .unwrap_or_else(|_| "{}".into());
+        let result = renew_lease(pool, &options.owner, fencing, options.lease, &health)
+            .await
+            .map_err(|e| e.to_string());
+        if let Ok(true) = result {
+            self.renewed_at = Some(tokio::time::Instant::now());
+        }
+        Some(result)
+    }
+
+    async fn release(&mut self, shared: &Shared) {
+        if let (Some(held), Ok(pool)) = (self.fencing.take(), shared.pool()) {
+            let _ = release_lease(pool, &shared.options.owner, held).await;
+        }
+        self.renewed_at = None;
+        self.since = None;
+    }
+
+    /// Still safely ours: renewed within the lease, with a margin of two ticks.
+    fn fresh(&self, shared: &Shared) -> bool {
+        let margin = shared.options.tick.saturating_mul(2);
+        self.renewed_at
+            .is_some_and(|at| at.elapsed() + margin < shared.options.lease)
+    }
+}
+
+/// Take or keep the lease, and say what this process may do now.
+async fn lead(shared: &Shared, lease: &mut Held) -> ServiceState {
     // Primary-only: a Replica never schedules or executes.
     match replication_role(shared.registry.global()).await {
         Ok(Some(role)) if role.eq_ignore_ascii_case("replica") => {
-            return Err("this node is a Replica: the Primary schedules and executes".into())
+            lease.release(shared).await;
+            return ServiceState::Standby {
+                reason: "this node is a Replica: the Primary schedules and executes".into(),
+            };
         }
         Ok(_) => {}
+        // Not proven to be no Replica: do nothing, but keep the lease (a
+        // passing read error must not hand the service to another process
+        // and back, which would fire startup schedules again).
         Err(error) => {
-            return Err(format!(
-                "the replication role cannot be read ({error}); nothing runs until it can"
-            ))
+            let _ = lease.renew(shared).await;
+            return ServiceState::Standby {
+                reason: format!(
+                    "the replication role cannot be read ({error}); nothing runs until it can"
+                ),
+            };
         }
     }
-    let pool = shared.pool().map_err(|e| e.to_string())?;
     let options = &shared.options;
-    let health = serde_json::to_string(&*shared.health.lock().unwrap_or_else(|e| e.into_inner()))
-        .unwrap_or_else(|_| "{}".into());
-    if let Some(fencing) = held {
-        match renew_lease(pool, &options.owner, fencing, options.lease, &health).await {
-            Ok(true) => return Ok(Some(fencing)),
-            Ok(false) => {
+    if let Some(fencing) = lease.fencing {
+        match lease.renew(shared).await {
+            Some(Ok(true)) => {}
+            Some(Ok(false)) => {
                 tracing_line(
                     options,
                     "the service lease was taken over; this process stands by",
                 );
-                return Ok(None);
+                lease.fencing = None;
+                lease.renewed_at = None;
+                lease.since = None;
+                return standby_elsewhere(shared).await;
             }
-            // A transient database error: keep leading while the lease lasts.
-            Err(error) => {
-                shared.record("lease", Err(error.to_string()), false);
-                return Ok(Some(fencing));
+            // A database error: keep leading only while the last renewal is
+            // safely inside the lease, so two processes never lead at once.
+            Some(Err(error)) => {
+                shared.record("lease", Err(error), false);
+                if !lease.fresh(shared) {
+                    return ServiceState::Standby {
+                        reason: "the service lease cannot be renewed (database errors)".into(),
+                    };
+                }
             }
+            None => {}
         }
+        return ServiceState::Running {
+            since: lease.since.unwrap_or_else(now_ms),
+            fencing,
+        };
     }
+    let Ok(pool) = shared.pool() else {
+        return ServiceState::Standby {
+            reason: "no project store".into(),
+        };
+    };
     match acquire_lease(pool, &options.owner, &options.host, options.lease).await {
         Ok(Some(fencing)) => {
-            let _ = renew_lease(pool, &options.owner, fencing, options.lease, &health).await;
-            Ok(Some(fencing))
+            lease.fencing = Some(fencing);
+            lease.renewed_at = Some(tokio::time::Instant::now());
+            lease.since = Some(now_ms());
+            let _ = lease.renew(shared).await;
+            ServiceState::Running {
+                since: lease.since.unwrap_or_else(now_ms),
+                fencing,
+            }
         }
-        Ok(None) => Ok(None),
+        Ok(None) => standby_elsewhere(shared).await,
         Err(error) => {
             shared.record("lease", Err(error.to_string()), false);
-            Ok(None)
+            ServiceState::Standby {
+                reason: "the service lease cannot be read (database error)".into(),
+            }
         }
     }
+}
+
+async fn standby_elsewhere(shared: &Shared) -> ServiceState {
+    let reason = match shared.pool().map(lease_holder) {
+        Ok(future) => match future.await {
+            Ok(Some(holder)) if holder.live => {
+                format!("the service runs in {} ({})", holder.owner, holder.host)
+            }
+            _ => "the lease is held elsewhere".into(),
+        },
+        Err(_) => "no project store".into(),
+    };
+    ServiceState::Standby { reason }
 }
 
 type Step =
@@ -595,8 +672,19 @@ async fn component(
             continue;
         }
         let started = std::time::Instant::now();
-        let task = tokio::spawn(step(shared.clone()));
-        let outcome = tokio::time::timeout(shared.options.step_timeout, task).await;
+        let mut task = tokio::spawn(step(shared.clone()));
+        let outcome = tokio::select! {
+            // A stop does not wait for a slow step.
+            _ = stopped.changed() => {
+                task.abort();
+                return;
+            }
+            outcome = tokio::time::timeout(shared.options.step_timeout, &mut task) => outcome,
+        };
+        if outcome.is_err() {
+            // Timed out: end it, so it cannot run on next to the next step.
+            task.abort();
+        }
         let elapsed = started.elapsed().as_millis() as u64;
         let (result, restarted) = match outcome {
             Ok(Ok(Ok(()))) => (Ok(elapsed), false),
@@ -640,7 +728,7 @@ fn scheduler_step(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
     Box::pin(async move {
         let registry = &shared.registry;
-        // Startup schedules fire once per lease: when this process starts leading.
+        // Startup schedules fire once per service start of this process.
         let fencing = match &shared
             .health
             .lock()
@@ -652,13 +740,12 @@ fn scheduler_step(
         };
         let pool = shared.pool()?;
         if let Some(fencing) = fencing {
-            // Startup schedules fire once per service start: once for each
-            // lease this process takes, never twice for the same one.
-            let mark = format!("{}:{fencing}", shared.options.owner);
-            let fired = runs::flag(pool, "service.startup_fired").await?;
-            if fired.as_deref() != Some(mark.as_str()) {
+            // Startup schedules fire once per service start (this process),
+            // whatever happens to its lease. The mark is claimed first, in one
+            // statement, so a failure afterwards never fires them twice.
+            let _ = fencing;
+            if runs::claim_flag(pool, "service.startup_fired", &shared.options.owner).await? {
                 schedule::fire_startup(registry).await?;
-                runs::set_flag(pool, "service.startup_fired", &mark).await?;
             }
         }
         schedule::tick(registry, now_ms()).await.map(|_| ())
@@ -690,7 +777,15 @@ fn maintenance_step(
         // never started again by itself.
         for run in runs::recover_expired(pool).await? {
             // The process that held it is gone: stop what it left running here.
-            exec::stop_orphan(pool, &run.id).await?;
+            // Best effort per run: the run is recorded already, and a failure
+            // here must not leave the other runs' processes alone.
+            if let Err(error) = exec::stop_orphan(pool, &run.id).await {
+                shared.record(
+                    "maintenance",
+                    Err(format!("run {}: {error}", run.id)),
+                    false,
+                );
+            }
         }
         runs::recover_stranded(pool).await?;
         let module = shared.registry.module();
@@ -928,7 +1023,23 @@ pub async fn run_once(registry: Registry, options: ServiceOptions) -> Result<Pas
             )
         )));
     };
+    // The lease is renewed for as long as the pass runs.
+    let renewer = {
+        let (pool, owner, lease) = (pool.clone(), options.owner.clone(), options.lease);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(lease / 3).await;
+                if !matches!(
+                    renew_lease(&pool, &owner, fencing, lease, "{}").await,
+                    Ok(true)
+                ) {
+                    break;
+                }
+            }
+        })
+    };
     let result = pass(&registry, &options, &pool, &module).await;
+    renewer.abort();
     release_lease(&pool, &options.owner, fencing).await?;
     result
 }
@@ -941,7 +1052,7 @@ async fn pass(
 ) -> Result<PassReport> {
     let mut report = PassReport::default();
     for run in runs::recover_expired(pool).await? {
-        exec::stop_orphan(pool, &run.id).await?;
+        let _ = exec::stop_orphan(pool, &run.id).await;
         report.recovered.push(run.id);
     }
     report.requeued = runs::recover_stranded(pool).await?;
@@ -974,15 +1085,20 @@ async fn pass(
         run_ended: tokio::sync::Notify::new(),
     });
     let mut running: JoinSet<Result<runs::Run>> = JoinSet::new();
-    loop {
+    let mut failure: Option<Error> = None;
+    'pass: loop {
         while (running.len() as u32) < module.max_concurrency {
-            match claim(&shared, module).await? {
-                Some((run, runtime)) => {
+            match claim(&shared, module).await {
+                Ok(Some((run, runtime))) => {
                     let shared = shared.clone();
                     let module = module.clone();
                     running.spawn(async move { execute(shared, run, runtime, module).await });
                 }
-                None => break,
+                Ok(None) => break,
+                Err(error) => {
+                    failure = Some(error);
+                    break 'pass;
+                }
             }
         }
         let Some(done) = running.join_next().await else {
@@ -993,7 +1109,16 @@ async fn pass(
                 .finished
                 .push((run.id.clone(), run.state.as_str().to_string()));
         }
-        workflow::advance_all(registry).await?;
+        if let Err(error) = workflow::advance_all(registry).await {
+            failure = Some(error);
+            break;
+        }
+    }
+    // Never return with runs still going: they finish within the grace
+    // period, or are stopped with their process groups.
+    drain(&shared, &mut running).await;
+    if let Some(error) = failure {
+        return Err(error);
     }
     Ok(report)
 }

@@ -21,11 +21,11 @@ A box is ticked only with the evidence named in [EVIDENCE-03.md](EVIDENCE-03.md)
 - [x] **AOO-03-04** Bounded concurrency with backpressure. The project maximum is counted inside the claim, so no two processes take the last slot.
   - *Acceptance:* `l4` (never more than 2 at once, all 5 complete); `r4` from phase 02 (one winner among 4 concurrent claims).
 - [x] **AOO-03-05** One service per project across processes: a service lease with a fencing token; standby and takeover.
-  - *Acceptance:* `l5`: the second process stands by; 5 fire times give 5 runs; takeover after a stop. Smoke P3.
+  - *Acceptance:* `l5`: the second process stands by; 5 fire times give 5 runs; takeover after a stop. `r3`: takeover after a crash. Smoke P3.
 - [x] **AOO-03-06** Heartbeat renewal from claim to finish, in its own task, tolerant of transient database errors.
   - *Acceptance:* `l11` (preparation 3× the lease, never interrupted); `l12` (a writer holds the lock for 2 s and the run still completes).
 - [x] **AOO-03-07** Recovery never re-executes work with an unknown outcome: an expired lease becomes `interrupted` or `unknown_outcome`, atomically, with the lease re-checked. The process tree a crashed host left behind is stopped. Runs stuck in `pending` or `retrying` are re-queued. `retry` is one transaction.
-  - *Acceptance:* `l6`; smoke P6 (after a SIGKILL: `unknown_outcome`, the left-over tree stopped, no new run); `one_claim_wins_and_a_stale_worker_cannot_write` (the retry path).
+  - *Acceptance:* `l6`, `r1`, `r2`, `r4`; smoke P6 (after a SIGKILL: `unknown_outcome`, the left-over tree stopped, no new run); `one_claim_wins_and_a_stale_worker_cannot_write` (the retry path).
 - [x] **AOO-03-08** Component failures are bounded: a step that fails, times out or panics is retried with a backoff that doubles up to 60 s, and it never ends the service. A broken schedule is paused and named while the others keep firing.
   - *Acceptance:* `l10`, `l13`.
 - [x] **AOO-03-09** Graceful shutdown on SIGINT and SIGTERM: no new claims; the grace period (30 s); then cancel; the process group gets SIGTERM, then SIGKILL; the lease is released.

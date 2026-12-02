@@ -1160,6 +1160,14 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             }
             let supervisor = ax_orchestrator::service::Supervisor::start(registry.clone(), options);
             let mut last = String::new();
+            // One listener for the whole run, so no signal falls between two waits.
+            let signal = async {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate() => {}
+                }
+            };
+            tokio::pin!(signal);
             loop {
                 let state = format!("{:?}", supervisor.health().service);
                 if state != last {
@@ -1167,8 +1175,7 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                     last = state;
                 }
                 tokio::select! {
-                    _ = tokio::signal::ctrl_c() => break,
-                    _ = terminate() => break,
+                    _ = &mut signal => break,
                     _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
                 }
             }

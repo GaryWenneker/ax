@@ -460,8 +460,9 @@ pub async fn tick(registry: &Registry, now: i64) -> Result<Vec<Run>> {
         let id: String = row.try_get("id").unwrap_or_default();
         match tick_one(registry, pool, row, now, &mut created).await {
             Ok(()) => {}
-            // Switched off mid-tick: stop here, the next tick sees it.
-            Err(error @ Error::Disabled(_)) => return Err(error),
+            // Switched off mid-tick, or a database error: stop here; the fire
+            // times stay due and the component tries again after its backoff.
+            Err(error @ (Error::Disabled(_) | Error::Storage(_))) => return Err(error),
             // One schedule that cannot be read or planned is paused and named;
             // the others still fire.
             Err(error) => {
@@ -527,8 +528,8 @@ async fn tick_one(
                 fired = true;
                 created.push(run);
             }
-            // Switched off: the fire time stays due for when it is on again.
-            Err(error @ Error::Disabled(_)) => return Err(error),
+            // Switched off, or a database error: the fire time stays due.
+            Err(error @ (Error::Disabled(_) | Error::Storage(_))) => return Err(error),
             // A disabled or deleted agent stops this schedule's run, not the scheduler.
             Err(error) => {
                 runs::audit(
