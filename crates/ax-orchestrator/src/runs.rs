@@ -804,7 +804,10 @@ pub async fn stop_for_disable(pool: &SqlitePool, reason: &str) -> Result<StopRep
 
 /// Cancel queued runs created before the module was last switched on: they
 /// waited through an off period and are not started by surprise.
-pub async fn cancel_stale_queued(pool: &SqlitePool, enabled_at: Option<i64>) -> Result<Vec<String>> {
+pub async fn cancel_stale_queued(
+    pool: &SqlitePool,
+    enabled_at: Option<i64>,
+) -> Result<Vec<String>> {
     let Some(enabled_at) = enabled_at else {
         return Ok(Vec::new());
     };
@@ -821,7 +824,10 @@ pub async fn cancel_stale_queued(pool: &SqlitePool, enabled_at: Option<i64>) -> 
     let mut cancelled = Vec::new();
     for id in ids {
         let message = "queued before orchestration was last turned on; not started";
-        if transition(pool, &id, Cancelled, message, None).await.is_ok() {
+        if transition(pool, &id, Cancelled, message, None)
+            .await
+            .is_ok()
+        {
             cancelled.push(id);
         }
     }
@@ -870,17 +876,46 @@ pub async fn cancel(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
 }
 
 /// Queue a failed, timed-out or interrupted run again as its next attempt.
+/// One transaction: a crash cannot leave the run in `retrying`.
 pub async fn retry(pool: &SqlitePool, id: &str, reason: &str, delay_ms: i64) -> Result<Run> {
-    transition(pool, id, Retrying, reason, None).await?;
+    let mut tx = pool.begin().await?;
+    // Write first, so the transaction holds the write lock from its start: a
+    // read that later upgrades can fail with SQLITE_BUSY under concurrency.
+    sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let state: String = sqlx::query_scalar("SELECT state FROM orch_runs WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("run {id}")))?;
+    let from = RunState::parse(&state)?;
+    if !from.next().contains(&Retrying) {
+        return Err(Error::InvalidTransition {
+            from: from.as_str().into(),
+            to: Retrying.as_str().into(),
+        });
+    }
     sqlx::query(
-        "UPDATE orch_runs SET attempt = attempt + 1, not_before = ?1, ended_at = NULL,
-            exit_code = NULL, error = NULL WHERE id = ?2",
+        "UPDATE orch_runs SET state = 'queued', attempt = attempt + 1, not_before = ?1,
+            ended_at = NULL, exit_code = NULL, error = NULL WHERE id = ?2",
     )
     .bind(now_ms() + delay_ms)
     .bind(id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    transition(pool, id, Queued, "queued for another attempt", None).await
+    add_event(&mut tx, id, Some(from), Retrying, reason).await?;
+    add_event(
+        &mut tx,
+        id,
+        Some(Retrying),
+        Queued,
+        "queued for another attempt",
+    )
+    .await?;
+    tx.commit().await?;
+    get_run(pool, id).await
 }
 
 /// Claim the next queued run for a worker, atomically. The claim carries a
@@ -1037,20 +1072,77 @@ pub async fn recover_expired(pool: &SqlitePool) -> Result<Vec<Run>> {
     let mut recovered = Vec::new();
     for row in rows {
         let id: String = row.try_get("id")?;
-        let to = match RunState::parse(&row.try_get::<String, _>("state")?)? {
+        let from = RunState::parse(&row.try_get::<String, _>("state")?)?;
+        // Never back to running, and never started again by itself.
+        let to = match from {
             Preparing => Interrupted,
+            // Not a valid edge from paused; nothing moves a run there today (OD-36).
             Paused => continue,
             _ => UnknownOutcome,
         };
-        sqlx::query("UPDATE orch_runs SET fencing = fencing + 1 WHERE id = ?1")
-            .bind(&id)
-            .execute(pool)
-            .await?;
-        if let Ok(run) = transition(pool, &id, to, "the worker's lease expired", None).await {
-            recovered.push(run);
+        // One transaction, and the lease is checked again in the statement:
+        // a worker that renewed meanwhile keeps its run.
+        let mut tx = pool.begin().await?;
+        let taken = sqlx::query(
+            "UPDATE orch_runs SET fencing = fencing + 1, state = ?1, ended_at = ?2, lease_owner = NULL
+             WHERE id = ?3 AND state = ?4 AND lease_expires_at < ?2",
+        )
+        .bind(to.as_str())
+        .bind(now_ms())
+        .bind(&id)
+        .bind(from.as_str())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if taken == 0 {
+            continue;
         }
+        add_event(&mut tx, &id, Some(from), to, "the worker's lease expired").await?;
+        tx.commit().await?;
+        recovered.push(get_run(pool, &id).await?);
     }
     Ok(recovered)
+}
+
+/// Runs that a crash left between two steps with no worker: `pending` (made,
+/// not yet queued) and `retrying` (between attempts) for over a minute. No
+/// runtime ever started for them, so they are queued, not guessed at.
+pub async fn recover_stranded(pool: &SqlitePool) -> Result<Vec<String>> {
+    ensure_schema(pool).await?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT r.id FROM orch_runs r WHERE r.state IN ('pending', 'retrying')
+           AND COALESCE((SELECT MAX(e.at) FROM orch_run_events e WHERE e.run_id = r.id), r.created_at) < ?1",
+    )
+    .bind(now_ms() - 60_000)
+    .fetch_all(pool)
+    .await?;
+    let mut queued = Vec::new();
+    for id in ids {
+        if transition(
+            pool,
+            &id,
+            Queued,
+            "recovered: left between two steps by a stopped process",
+            None,
+        )
+        .await
+        .is_ok()
+        {
+            queued.push(id);
+        }
+    }
+    Ok(queued)
+}
+
+/// The active runs a worker holds.
+pub async fn active_of(pool: &SqlitePool, owner: &str) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM orch_runs WHERE lease_owner = ?1
+           AND state IN ('preparing', 'running', 'paused')",
+    )
+    .bind(owner)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Runs, newest first.

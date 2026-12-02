@@ -248,7 +248,10 @@ impl Registry {
     }
 
     /// Read the module state from `source` for every check.
-    pub fn with_module(mut self, source: std::sync::Arc<dyn crate::settings::ModuleSource>) -> Self {
+    pub fn with_module(
+        mut self,
+        source: std::sync::Arc<dyn crate::settings::ModuleSource>,
+    ) -> Self {
         self.module = source;
         self
     }
@@ -259,7 +262,10 @@ impl Registry {
     }
 
     /// The module state now, or `Error::Disabled` when it does not allow `access`.
-    pub fn require(&self, access: crate::settings::Access) -> Result<crate::settings::ModuleStatus> {
+    pub fn require(
+        &self,
+        access: crate::settings::Access,
+    ) -> Result<crate::settings::ModuleStatus> {
         let status = self.module();
         status.require(access)?;
         Ok(status)

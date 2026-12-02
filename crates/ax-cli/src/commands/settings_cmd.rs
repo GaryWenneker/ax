@@ -10,7 +10,10 @@ pub fn run_get(json_out: bool) -> Result<(), String> {
     let root = resolve_project_root(None);
     let out = ax_mcp::settings_tool::settings_tool(&root, &json!({ "action": "get" }))?;
     if json_out {
-        println!("{}", serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
         return Ok(());
     }
     print_settings(&out);
@@ -38,7 +41,10 @@ pub fn run_set(pairs: &[String], json_out: bool) -> Result<(), String> {
         &json!({ "action": "set", "values": Value::Object(values) }),
     )?;
     if json_out {
-        println!("{}", serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
         return Ok(());
     }
     println!("{}", out["text"].as_str().unwrap_or("Saved"));
@@ -56,7 +62,11 @@ fn print_settings(out: &Value) {
             group = this_group;
             println!("\n[{group}]");
         }
-        let scope = if def["scope"] == "machine" { "  (whole machine)" } else { "" };
+        let scope = if def["scope"] == "machine" {
+            "  (whole machine)"
+        } else {
+            ""
+        };
         println!("{key} = {}{scope}", out["settings"][key]);
     }
     println!();

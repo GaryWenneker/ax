@@ -34,7 +34,8 @@ pub struct MachineSettings {
     /// When the module was last switched on (ms since the epoch). A run queued
     /// before it is not started: it waited through an off period.
     pub enabled_at: Option<i64>,
-    /// Start the orchestration service with ax (used by phase 03).
+    /// Start the orchestration service with a long-running ax process
+    /// (`ax mcp remote serve`, `ax server run`). On by default.
     pub auto_start: bool,
     pub max_concurrency: u32,
     pub default_runtime: Option<String>,
@@ -51,7 +52,7 @@ impl Default for MachineSettings {
         Self {
             enabled: false,
             enabled_at: None,
-            auto_start: false,
+            auto_start: true,
             max_concurrency: 1,
             default_runtime: None,
             default_timeout_secs: 900,
@@ -171,7 +172,9 @@ impl ModuleStatus {
         Err(Error::Disabled(format!(
             "{}. Turn it on under Settings > Optional modules, or with \
              `ax settings set {key}=true`",
-            self.reason.as_deref().unwrap_or("agent orchestration is off")
+            self.reason
+                .as_deref()
+                .unwrap_or("agent orchestration is off")
         )))
     }
 }
@@ -268,9 +271,7 @@ fn section(
 }
 
 fn note_bad(notes: &mut Vec<String>, key: &str, rule: &str) {
-    notes.push(format!(
-        "orchestration.{key} {rule}; the default is used"
-    ));
+    notes.push(format!("orchestration.{key} {rule}; the default is used"));
 }
 
 fn machine_settings(
@@ -281,9 +282,8 @@ fn machine_settings(
     match map.get("enabled") {
         None | Some(Value::Null) => {}
         Some(Value::Bool(on)) => out.enabled = *on,
-        Some(_) => notes.push(
-            "global config: orchestration.enabled must be true or false; it is off".into(),
-        ),
+        Some(_) => notes
+            .push("global config: orchestration.enabled must be true or false; it is off".into()),
     }
     if let Some(at) = map.get("enabledAt").and_then(Value::as_i64) {
         out.enabled_at = Some(at);
@@ -296,7 +296,11 @@ fn machine_settings(
     if let Some(value) = map.get("maxConcurrency").filter(|v| !v.is_null()) {
         match value.as_u64().and_then(|n| u32::try_from(n).ok()) {
             Some(n) if (1..=MAX_CONCURRENCY).contains(&n) => out.max_concurrency = n,
-            _ => note_bad(notes, "maxConcurrency", &format!("must be 1 to {MAX_CONCURRENCY}")),
+            _ => note_bad(
+                notes,
+                "maxConcurrency",
+                &format!("must be 1 to {MAX_CONCURRENCY}"),
+            ),
         }
     }
     if let Some(value) = map.get("defaultRuntime").filter(|v| !v.is_null()) {
@@ -321,7 +325,11 @@ fn machine_settings(
     if let Some(value) = map.get("defaultMaxTurns").filter(|v| !v.is_null()) {
         match value.as_u64().and_then(|n| u32::try_from(n).ok()) {
             Some(n) if (1..=MAX_TURNS).contains(&n) => out.default_max_turns = Some(n),
-            _ => note_bad(notes, "defaultMaxTurns", &format!("must be 1 to {MAX_TURNS}")),
+            _ => note_bad(
+                notes,
+                "defaultMaxTurns",
+                &format!("must be 1 to {MAX_TURNS}"),
+            ),
         }
     }
     for (key, slot) in [

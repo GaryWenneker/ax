@@ -1,23 +1,31 @@
-# PLAN-08: context, snapshot, replay
+# PLAN-08: interfaces and service-crate consolidation
 
-Spec: [SPEC.md](SPEC.md) · Previous: [PLAN-07](PLAN-07.md) · Next: [PLAN-09](PLAN-09.md)
+Spec: [SPEC.md](SPEC.md) (N3) · Previous: [PLAN-07](PLAN-07.md) · Next: [PLAN-09](PLAN-09.md)
 
-Plan id in ax: `aoo-plan-08`. Depends on: PLAN-04.
+Plan id in ax: `aoo-plan-08`. Depends on: PLAN-04 to PLAN-07, as each lands.
 
-Fixes: OA-06 (context, snapshot). Old ids: AO-5-*.
+Numbering: the former PLAN-10. Phase 02's AOO-02-15 (compile-time exclusion) is planned here.
+
+Fixes: OA-02.
 
 ## Requirements
 
-- [ ] **AOO-08-01** A run's context comes from the shared preflight engine (the same function as `ax preflight` and `ax_preflight`). Its inputs are the agent's skills, rules, specs, plans and memory selectors, with a token budget (`context.maxTokens`, default 8,000).
-  - *Acceptance:* `AxContext` in `ax-cli` is removed.
-  - *Acceptance:* a test asserts that the snapshot lists the matched rule ids for an agent that names a rule.
-- [ ] **AOO-08-02** A context build failure is recorded, not swallowed. The run continues without context only if `context.required` is false; otherwise it fails with the error.
-  - *Acceptance:* both paths are tested.
-- [ ] **AOO-08-03** The snapshot is a sealed `context_manifests` row with a content hash, linked from `orch_runs.manifest_id`, and holds the 17 fields of the original request.
-  - *Acceptance:* `ax run snapshot <id> --json` returns the 17 keys, and the hash re-computes.
-- [ ] **AOO-08-04** Replay uses `replay_runs` in three modes: `original` context, `latest` context, and another vendor that the matrix marks compatible. Replay never has push, deploy or network grants unless a person grants them for that replay.
-  - *Acceptance:* the existing replay test stays green, and a cross-vendor replay is refused when the matrix cell is not `supported`.
-- [ ] **AOO-08-05** Reports say "context reproducible", never "output reproducible".
-  - *Acceptance:* text check in the CLI and MCP output.
-- [ ] **AOO-08-06** Preflight cost is unchanged: building a run's context does not write to the preflight caches of the interactive session.
-  - *Acceptance:* preflight baseline before and after 10 runs (same numbers ±5%).
+- [ ] **AOO-08-01** No orchestration logic in `ax-cli` or `ax-mcp`. The following move into `ax-orchestrator`, behind one function each:
+  - the raw SQL (`orch.rs:1182-1193`);
+  - the overview metrics;
+  - the `agentSave` upsert.
+  - *Acceptance:* a call-site test parses `crates/ax-cli/src/commands/orch.rs` and `crates/ax-mcp/src/remote/orchestration.rs` and fails on `sqlx::` or `Registry::new` outside one shared constructor.
+- [ ] **AOO-08-02** CLI and MCP parity: every CLI `--json` output and the matching MCP action return the same field names and shapes.
+  - *Acceptance:* a parity test runs each pair on a fixture and diffs the keys.
+- [ ] **AOO-08-03** Optimistic concurrency on every save: `agentSave`, `scheduleSave` and `workflowSave` require `basedOn` (the version the editor loaded). A mismatch returns `conflict` with the current version. A create with an existing id returns `exists`.
+  - *Acceptance:* tests for both. These are the backend half of OD-51.
+- [ ] **AOO-08-04** Delete for schedules and workflows, in the backend and the CLI, refused while a run is active.
+  - *Acceptance:* tests.
+- [ ] **AOO-08-05** Run and start accept a prompt and input in CLI and MCP. The MCP schema documents them.
+  - *Acceptance:* `runStart{id,prompt}` and `workflowStart{id,input}` reach the vendor (fake vendor asserts it).
+- [ ] **AOO-08-06** Local MCP tool `ax_orchestration` (read actions plus `runStart` for an operator), under the same gate.
+  - *Acceptance:* stdio MCP test.
+- [ ] **AOO-08-07** A full run, from definition to result, works with MCP not installed (old AO-9-04).
+  - *Acceptance:* CLI-only e2e script in CI.
+- [ ] **AOO-08-08** Help and the CLI reference are updated (`docs-with-features`). The `ax agent` help separates definition, run and Pi economics commands.
+  - *Acceptance:* doc diff.

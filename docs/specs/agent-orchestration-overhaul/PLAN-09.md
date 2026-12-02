@@ -1,26 +1,52 @@
-# PLAN-09: vendor integration
+# PLAN-09: admin UI
 
-Spec: [SPEC.md](SPEC.md) (N16) · Previous: [PLAN-08](PLAN-08.md) · Next: [PLAN-10](PLAN-10.md)
+Spec: [SPEC.md](SPEC.md) (N15) · Previous: [PLAN-08](PLAN-08.md) · Next: [PLAN-10](PLAN-10.md)
 
-Plan id in ax: `aoo-plan-09`. Depends on: PLAN-02, PLAN-04.
+Plan id in ax: `aoo-plan-09`. Depends on: PLAN-03 (service state), PLAN-08.
 
-Fixes: OA-07. Old ids: AO-2-*, AO-12-*.
+Numbering: the former PLAN-11.
+
+Fixes: OD-50 to OD-58.
 
 ## Requirements
 
-- [ ] **AOO-09-01** One adapter trait with the twelve operations of old D8: detect, version, capabilities, validate, import, export, availability, execute, cancel, normalize output, usage, continue session. The separate `Runtime` trait is merged into it. Unsupported operations return `Unsupported(reason)`.
-  - *Acceptance:* a compile-time test lists the operations, and a mock adapter returns `Unsupported` for each.
-- [ ] **AOO-09-02** Vendor detection reuses the `ax-installer` target catalog. `vendor::find_on_path` and the private list are removed.
-  - *Acceptance:* `ax vendor detect --json` equals the catalog's CLI targets with versions.
-- [ ] **AOO-09-03** The capability matrix keeps the six states, and each `supported` cell needs a `source` (documentation URL or recorded run id), checked by a schema test.
-  - *Acceptance:* the schema test fails when a `supported` cell has no source.
-- [ ] **AOO-09-04** The Claude Code runtime flags (`-p`, `--output-format json`, `--append-system-prompt`, `--max-turns`, `--allowedTools`, `--disallowedTools`, `--model`, stdin prompt) are verified by one recorded real run on the owner's machine, and the matrix cells link it.
-  - *Acceptance:* an `EVIDENCE-09.md` row with the run id. Until then the cells stay `not_verified`, and `enforced.tools` is reported as `claimed, not verified`.
-- [ ] **AOO-09-05** Claude Code output normalization parses the JSON result: result text, cost, turns, session id. Cost goes to the ledger with kind `reported`.
-  - *Acceptance:* fixtures of recorded output.
-- [ ] **AOO-09-06** Compatibility report: export lists every agent property the target cannot hold. Nothing is dropped silently.
-  - *Acceptance:* an agent with a memory selector exported to Claude Code reports `memorySelectors: not representable`.
-- [ ] **AOO-09-07** Further vendors are added one per slice, each only after its format is verified. This phase adds none unless the owner names one.
-  - *Acceptance:* the matrix rows for the other vendors stay `not_verified`.
-- [ ] **AOO-09-08** The fifteen templates are installable as **policy agents**: disabled, with no permissions, and no vendor unless the owner sets a default.
-  - *Acceptance:* `ax agent install code-reviewer` creates `.agents/agents/code-reviewer.md`, disabled.
+- [ ] **AOO-09-01** A refused or failed tool call renders an error state with the server message and a retry button, never an empty state.
+  - *Acceptance:* a component test per page forces `isError` and expects the error text. RED on `7938f5bc` (OD-50).
+- [ ] **AOO-09-02** One Agents page, under Policy, with tabs:
+  - Definition (form, plus raw source)
+  - Run
+  - Schedules
+  - History
+  - Logs
+
+  The second "Agents" entry is removed.
+  - *Acceptance:* `pages.test.ts` asserts a single Agents route, and the e2e story covers each tab.
+- [ ] **AOO-09-03** With the module off, every orchestration page shows one "Orchestration is off" panel with the reason and how to turn it on. Action buttons are hidden.
+  - *Acceptance:* a component test with `overview.module = off`.
+- [ ] **AOO-09-04** Destructive and operator actions use `ConfirmDialog`: stop everything, kill switch off, cancel, disable, approve, delete. Action buttons show a busy state and are disabled while busy.
+  - *Acceptance:* a test double-clicks Run and gets 1 call.
+- [ ] **AOO-09-05** Editors:
+  - New definitions require a free id: the server's `exists` error is shown.
+  - Saves send `basedOn`, and a `conflict` shows a reload-and-compare panel.
+  - Existing schedules are editable.
+  - Schedules and workflows can be deleted.
+  - Run and Start ask for a prompt or input in a modal form.
+  - *Acceptance:* component tests per case.
+- [ ] **AOO-09-06** Truthful statuses:
+  - Unknown cost shows "unknown".
+  - Workers show `host: absent` when no host runs.
+  - Schedules show "not running: module off", "kill switch" or "no host" instead of "active".
+  - The overview states its window.
+  - Vendor cells link their `source`.
+  - Isolation reflects the real setting.
+  - *Acceptance:* a model test per mapping.
+- [ ] **AOO-09-07** A "once" schedule is converted in the schedule's timezone.
+  - *Acceptance:* a model test with `Europe/Amsterdam` set and a browser in UTC.
+- [ ] **AOO-09-08** RunDetail stops polling at a terminal state and fetches logs incrementally (`after_seq`).
+  - *Acceptance:* a test counts the calls after `completed`.
+- [ ] **AOO-09-09** Limits and events pages (or tabs) use the existing `limits`, `limitsSet` and `events` actions.
+  - *Acceptance:* e2e story.
+- [ ] **AOO-09-10** Phone width: no page scrolls sideways at 390 px, the Workers table included. Row buttons have `aria-label`s naming the row. Contrast follows `wcag-contrast`.
+  - *Acceptance:* Playwright check at 390 px with `scrollWidth <= clientWidth`, plus an axe run with 0 serious findings.
+- [ ] **AOO-09-11** Browser stories for the six pages, covering populated, empty, error and module-off states.
+  - *Acceptance:* `e2e/admin.spec.ts` additions pass in `tools/ax-admin-e2e.sh`.

@@ -3,7 +3,7 @@
 use crate::error::Result;
 use sqlx::SqlitePool;
 
-const TABLES: [&str; 18] = [
+const TABLES: [&str; 19] = [
     "orch_agents",
     "orch_agent_revisions",
     "orch_agent_overrides",
@@ -22,6 +22,7 @@ const TABLES: [&str; 18] = [
     "orch_workflow_runs",
     "orch_workflow_nodes",
     "orch_events",
+    "orch_service_lease",
 ];
 
 const SCHEMA: &str = "
@@ -201,6 +202,16 @@ CREATE TABLE IF NOT EXISTS orch_workflow_nodes (
     ready_at INTEGER,
     message TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (workflow_run_id, node_id)
+);
+CREATE TABLE IF NOT EXISTS orch_service_lease (
+    key TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    host TEXT NOT NULL,
+    fencing INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    started_at INTEGER NOT NULL,
+    heartbeat_at INTEGER NOT NULL,
+    health TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS orch_events (
     id TEXT PRIMARY KEY,

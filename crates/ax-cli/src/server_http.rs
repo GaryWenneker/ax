@@ -738,6 +738,15 @@ pub async fn run(path: &Path, options: RunOptions) -> Result<(), String> {
         .iter()
         .map(|project| ax_core::Ax::spawn_background_watch(project.path.clone()))
         .collect();
+    // Agent orchestration runs on this node when the module is on: the
+    // service never leads on a Replica (it checks the role itself).
+    let roots: Vec<_> = state
+        .config
+        .projects
+        .iter()
+        .map(|p| p.path.clone())
+        .collect();
+    let orchestration = ax_mcp::orchestration_host::Services::start(&roots, "server").await;
     let result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -752,6 +761,7 @@ pub async fn run(path: &Path, options: RunOptions) -> Result<(), String> {
     .await
     .map_err(|e| e.to_string());
     let _ = shutdown.send(true);
+    orchestration.stop().await;
     if let Some(task) = control_task {
         let _ = task.await;
     }

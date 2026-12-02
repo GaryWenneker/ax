@@ -2958,6 +2958,10 @@ async fn serve_with_launch(
         .iter()
         .map(|project| ax_core::Ax::spawn_background_watch_as(project.root.clone(), "mcp"))
         .collect();
+    // Agent orchestration: one supervisor per project. It follows the module
+    // setting itself and does nothing while the module is off.
+    let roots: Vec<_> = config.projects.iter().map(|p| p.root.clone()).collect();
+    let orchestration = crate::orchestration_host::Services::start(&roots, "remote-mcp").await;
     // Remote engines start no connect-time catch-up, so an empty memory vault
     // is seeded here, once per registered project.
     for project in &config.projects {
@@ -3005,6 +3009,8 @@ async fn serve_with_launch(
         })
         .await
         .map_err(|e| e.to_string());
+    // Running agent runs get their grace period; the service leases are released.
+    orchestration.stop().await;
     // An index run that outlived its request finishes before the process ends.
     if admin_running.try_write().is_err() {
         eprintln!("ax: waiting for a running index operation to finish before stopping (up to {} seconds)", ADMIN_TOOL_TIMEOUT.as_secs());

@@ -21,7 +21,7 @@ Both store the switch in `~/.ax/config.json` (`{ "orchestration": { "enabled": t
 | Setting | Scope | Default | What it does |
 |---|---|---|---|
 | `orchestration.enabled` | machine | off | The master switch |
-| `orchestration.autoStart` | machine | off | Start the orchestration service with the ax server. Until the service supervisor ships, start it with `ax schedule serve` |
+| `orchestration.autoStart` | machine | on | Run the orchestration service inside the long-running ax process (see below). Off: nothing runs by itself |
 | `orchestration.maxConcurrency` | machine | 1 | Most runs active at once in a project (1 to 32) |
 | `orchestration.defaultRuntime` | machine | none | The runtime for an agent that names none (`claude`) |
 | `orchestration.defaultTimeoutSecs` | machine | 900 | The timeout of an agent without its own (30 to 86,400 seconds) |
@@ -40,12 +40,41 @@ While the module is off:
 Switching it off stops what runs:
 
 - A running agent's process is stopped within a few seconds and the run is recorded as `cancelled`.
-- Runs that wait are cancelled, and `ax schedule serve` exits.
+- Runs that wait are cancelled, and the service stops.
 - Agents, schedules, runs, logs and snapshots are kept.
 
 When it is switched on again, a run that was queued before is cancelled instead of started by surprise.
 
 A process that an agent run started (it has `AX_RUN_ID` set) can read these settings but cannot change them.
+
+## The orchestration service
+
+Nothing needs to stay open in a terminal. The long-running ax process of the machine runs the orchestration service for every project it serves:
+
+- `ax mcp remote serve`, the server ax-admin talks to;
+- `ax server run` on a replication node.
+
+The service starts within a few seconds of switching the module on, and stops when it is switched off. `orchestration.autoStart=false` keeps it from starting by itself.
+
+| Part | What it does |
+|---|---|
+| Scheduler | Fires due schedules. A broken schedule is paused and named; the others keep firing. |
+| Events | Records changes (specs, plans, memory, Git) and starts the schedules that wait for them. |
+| Workflows | Moves workflow runs on when their runs end. |
+| Maintenance | Recovers runs whose worker disappeared, and prunes old logs. |
+| Worker pool | Runs up to `orchestration.maxConcurrency` agents at once, each on its own. A long run takes one slot and delays nothing else. |
+
+One process per project runs the service, the holder of its lease. A second process on the same project, such as another server or `ax schedule serve`, stands by and takes over when the first stops or its lease runs out. A replication Replica never runs it: the Primary schedules and executes. If the role cannot be read, nothing runs.
+
+**Stopping.** On Ctrl-C or SIGTERM the service:
+
+1. stops taking new runs;
+2. gives running agents 30 seconds to finish;
+3. then stops each agent's process group: SIGTERM, a 5-second grace period, then SIGKILL.
+
+**After a crash.** If the process dies, the next service records the runs it held as `unknown_outcome` (or `interrupted` if they had not started). It stops the processes they left on this machine. It does not run them again: a person decides with `ax run retry`.
+
+`ax worker status` shows whether the service runs, in which process, and when it last checked in. `ax schedule serve` runs the same service in a terminal for diagnostics; `ax schedule serve --once` does one pass and exits, and refuses while a service holds the lease.
 
 ## Define an agent
 
@@ -185,7 +214,7 @@ ax schedule serve
 
 A schedule is its own record; an agent can have several. A new schedule is paused. Triggers are `cron` (five fields), `interval` (`everySecs`), `once` (`at`, milliseconds since the epoch), `startup` and `manual`.
 
-`ax schedule serve` is the scheduler and a local worker in the foreground. Run one per project. On a node that replicates as a Replica it refuses to start, because the Primary is where schedules fire; `--allow-replica` is for a setup whose Primary runs none. Each fire time creates at most one run, also when two ticks see it.
+With orchestration on, the orchestration service (above) fires schedules; `ax schedule serve` runs that service in the foreground for diagnostics. A Replica never runs it, and `--allow-replica` is ignored. Each fire time creates at most one run, also when two processes see it.
 
 - **Daylight saving.** A local time that does not exist fires once, right after the gap. A local time that happens twice fires once.
 - **Overlap.** `skip` records a skipped run while the previous one is going; `queue` waits; `replace` cancels the previous one; `parallel` allows up to `maxConcurrent`.
@@ -222,7 +251,7 @@ ax workflow cancel <workflow-run-id>
 ax workflow history
 ```
 
-Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them. `when` reads the recorded outcome of another node, never what an agent wrote. A cycle is refused when the workflow is stored. Progress is in the database, so `ax schedule serve` continues a workflow after a restart.
+Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them. `when` reads the recorded outcome of another node, never what an agent wrote. A cycle is refused when the workflow is stored. Progress is in the database, so the orchestration service continues a workflow after a restart.
 
 ## Templates
 
@@ -305,11 +334,11 @@ ax run prune --auto-days 30
 
 A remote ax offers the tool `ax_orchestration` to a credential with the admin grant. ax-admin uses it for six pages under **Agents**: Agents, Schedules, Workflows, Runs, Workers and Vendors. The pages list and sort, show a run's state changes and output, and offer the switches: enable, run, pause, resume, approve, cancel, retry and the kill switch. An agent opens in ten tabs that show what it resolves to. Agents are edited as their JSON definition or installed from a template; a schedule is made in a form that describes the cron expression in words and previews the next fire times and a calendar; a workflow is edited as its source with the graph drawn beside it.
 
-The server records runs. `ax schedule serve` on the machine executes them.
+The server records runs, and the orchestration service in that same server executes them.
 
 ## What is not there yet
 
-- Remote workers. Run `ax schedule serve` on one machine only.
+- Remote workers. Runs execute on the machine that holds the project's service lease.
 - Replication of agents, schedules and workflows.
 - Isolation stronger than a worktree: network, filesystem and Git restrictions are checked, not sandboxed, so a runtime that cannot enforce them is refused.
 - Drag-and-drop editing of a workflow graph: the graph is drawn from the source, not edited directly.

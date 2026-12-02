@@ -2190,6 +2190,16 @@ The Command Center of the full ax serves the same operations over HTTP. Headless
 
 Full guide: [Agents, schedules and workflows](/guides/agent-orchestration/). Agent orchestration is an optional module and is off until `ax settings set orchestration.enabled=true` (or ax-admin, Settings > Optional modules). While it is off, every command that starts or changes work is refused; reading and stopping work on what is stored, and nothing is created.
 
+### The orchestration service
+
+With the module on, the service runs inside `ax mcp remote serve` and `ax server run`; no command is needed. For diagnostics:
+
+```bash
+ax worker status                 # is the service running, in which process, last heartbeat
+ax schedule serve                # the service in the foreground; stands by while another process runs it
+ax schedule serve --once         # one pass of every part, then exit (refused next to a running service)
+```
+
 ### `ax settings`
 
 The project settings and the machine settings of the optional modules, with the same engine and the same keys as the `ax_settings` MCP tool.

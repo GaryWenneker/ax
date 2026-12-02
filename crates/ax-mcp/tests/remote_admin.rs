@@ -5415,7 +5415,11 @@ async fn orchestration_follows_the_module_switch_and_creates_nothing_while_off()
         }
     };
     let module = ask("ax_orchestration", json!({"action":"module"})).await;
-    assert_eq!(module["structuredContent"]["module"]["enabled"], json!(true), "{module}");
+    assert_eq!(
+        module["structuredContent"]["module"]["enabled"],
+        json!(true),
+        "{module}"
+    );
 
     // The project switches it off for itself through the settings tool.
     let saved = ask(
@@ -5430,7 +5434,10 @@ async fn orchestration_follows_the_module_switch_and_creates_nothing_while_off()
         "{saved}"
     );
     let module = ask("ax_orchestration", json!({"action":"module"})).await;
-    assert_eq!(module["structuredContent"]["module"]["enabled"], json!(false));
+    assert_eq!(
+        module["structuredContent"]["module"]["enabled"],
+        json!(false)
+    );
     assert_eq!(
         module["structuredContent"]["module"]["reason"],
         json!("agent orchestration is off for this project")
@@ -5448,7 +5455,10 @@ async fn orchestration_follows_the_module_switch_and_creates_nothing_while_off()
     ] {
         let refused = ask("ax_orchestration", args.clone()).await;
         assert_eq!(refused["isError"], json!(true), "{args}: {refused}");
-        assert!(refused.to_string().contains("Optional modules"), "{refused}");
+        assert!(
+            refused.to_string().contains("Optional modules"),
+            "{refused}"
+        );
     }
     // Reading and stopping answer, with nothing stored.
     for args in [
@@ -5459,7 +5469,11 @@ async fn orchestration_follows_the_module_switch_and_creates_nothing_while_off()
     ] {
         let answer = ask("ax_orchestration", args.clone()).await;
         assert_eq!(answer["isError"], json!(false), "{args}: {answer}");
-        assert_eq!(answer["structuredContent"]["empty"], json!(true), "{answer}");
+        assert_eq!(
+            answer["structuredContent"]["empty"],
+            json!(true),
+            "{answer}"
+        );
     }
     let database = dir.path().join("alpha").join(".ax").join("ax.db");
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display()))

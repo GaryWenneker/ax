@@ -174,7 +174,10 @@ fn machine_root(text: Option<&str>) -> Result<Value, String> {
         Some(text) if text.trim().is_empty() => Ok(json!({})),
         Some(text) => match serde_json::from_str::<Value>(text) {
             Ok(value) if value.is_object() => Ok(value),
-            _ => Err("~/.ax/config.json is not a JSON object; fix it before changing machine settings".into()),
+            _ => Err(
+                "~/.ax/config.json is not a JSON object; fix it before changing machine settings"
+                    .into(),
+            ),
         },
     }
 }
@@ -251,7 +254,9 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
     if changed.iter().any(|key| in_ax_json(key)) {
         let now = serde_json::to_string(&read_ax_json(root)?).map_err(|e| e.to_string())?;
         if now != read_ax_json_text {
-            return Err("ax.json changed while the settings were saved; load them again and retry".into());
+            return Err(
+                "ax.json changed while the settings were saved; load them again and retry".into(),
+            );
         }
     }
     // Renaming the rules folder moves it on disk. That can still fail (a
@@ -291,7 +296,9 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
                         .ok()
                         .and_then(|root| root.get("orchestration").cloned());
                     if let Err(undo) = restore_machine(path, &machine_changed, prior.as_ref()) {
-                        return Err(format!("{problem}; the machine settings could not be restored: {undo}"));
+                        return Err(format!(
+                            "{problem}; the machine settings could not be restored: {undo}"
+                        ));
                     }
                 }
             }
@@ -312,7 +319,11 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
 /// Writes the changed machine keys into `~/.ax/config.json` under its lock,
 /// on the file as it is now: every other key, and a change another writer
 /// made meanwhile, stays. Switching the module on records `enabledAt`.
-fn save_machine(path: &Path, changed: &[(&str, &str)], after: &Map<String, Value>) -> Result<(), String> {
+fn save_machine(
+    path: &Path,
+    changed: &[(&str, &str)],
+    after: &Map<String, Value>,
+) -> Result<(), String> {
     let mut refusal: Option<String> = None;
     let result = ax_utils::update_locked(path, |current| {
         let text = current.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
@@ -328,7 +339,8 @@ fn save_machine(path: &Path, changed: &[(&str, &str)], after: &Map<String, Value
             .map(|root| root.entry("orchestration").or_insert_with(|| json!({})))
             .and_then(Value::as_object_mut)
         else {
-            let problem = "~/.ax/config.json: orchestration is not a JSON object; fix it first".to_string();
+            let problem =
+                "~/.ax/config.json: orchestration is not a JSON object; fix it first".to_string();
             refusal = Some(problem.clone());
             return Err(std::io::Error::other(problem));
         };
@@ -355,13 +367,19 @@ fn save_machine(path: &Path, changed: &[(&str, &str)], after: &Map<String, Value
     if let Some(problem) = refusal {
         return Err(problem);
     }
-    result.map(|_| ()).map_err(|e| format!("~/.ax/config.json: {e}"))
+    result
+        .map(|_| ())
+        .map_err(|e| format!("~/.ax/config.json: {e}"))
 }
 
 /// Puts the changed machine fields, and `enabledAt`, back to their raw
 /// stored values in `prior` (the `orchestration` object before the set); a
 /// field that was absent is removed again.
-fn restore_machine(path: &Path, changed: &[(&str, &str)], prior: Option<&Value>) -> Result<(), String> {
+fn restore_machine(
+    path: &Path,
+    changed: &[(&str, &str)],
+    prior: Option<&Value>,
+) -> Result<(), String> {
     let result = ax_utils::update_locked(path, |current| {
         let text = current.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
         let mut root = machine_root(text.as_deref()).map_err(std::io::Error::other)?;
@@ -397,7 +415,9 @@ fn restore_machine(path: &Path, changed: &[(&str, &str)], prior: Option<&Value>)
         let body = serde_json::to_string_pretty(&root).map_err(std::io::Error::other)? + "\n";
         Ok(Some(body.into_bytes()))
     });
-    result.map(|_| ()).map_err(|e| format!("~/.ax/config.json: {e}"))
+    result
+        .map(|_| ())
+        .map_err(|e| format!("~/.ax/config.json: {e}"))
 }
 
 /// Replaces `ax.json` atomically under the lock its other writers use, and
@@ -414,7 +434,9 @@ fn save_ax_json(root: &Path, read: &str, text: String) -> Result<(), String> {
         };
         let now = if now.is_null() { json!({}) } else { now };
         if serde_json::to_string(&now).ok().as_deref() != Some(read) {
-            let problem = "ax.json changed while the settings were saved; load them again and retry".to_string();
+            let problem =
+                "ax.json changed while the settings were saved; load them again and retry"
+                    .to_string();
             refusal = Some(problem.clone());
             return Err(std::io::Error::other(problem));
         }
@@ -458,7 +480,9 @@ fn money(key: &str, value: &Value, max: f64) -> Result<f64, String> {
         .as_f64()
         .filter(|n| n.is_finite() && *n >= 0.01 && *n <= max)
         .map(|n| (n * 100.0).round() / 100.0)
-        .ok_or_else(|| format!("{key} must be an amount in US dollars from 0.01 to {max}, or null for none"))
+        .ok_or_else(|| {
+            format!("{key} must be an amount in US dollars from 0.01 to {max}, or null for none")
+        })
 }
 
 fn respond(text: String, settings: Map<String, Value>) -> Value {
@@ -479,7 +503,10 @@ fn port_in_use(port: u16) -> bool {
 }
 
 fn in_ship_toml(key: &str) -> bool {
-    key != BUDGET && key != LANGUAGE && !key.starts_with("policy.") && !key.starts_with("orchestration.")
+    key != BUDGET
+        && key != LANGUAGE
+        && !key.starts_with("policy.")
+        && !key.starts_with("orchestration.")
 }
 
 fn in_ax_json(key: &str) -> bool {
@@ -595,13 +622,22 @@ fn current(ship: &ShipConfig, ax_json: &Value, global: Option<&str>) -> Map<Stri
     map.insert(ORCH_ENABLED.into(), json!(m.enabled));
     map.insert(ORCH_AUTO_START.into(), json!(m.auto_start));
     map.insert(ORCH_MAX.into(), json!(m.max_concurrency));
-    map.insert(ORCH_RUNTIME.into(), json!(m.default_runtime.clone().unwrap_or_default()));
+    map.insert(
+        ORCH_RUNTIME.into(),
+        json!(m.default_runtime.clone().unwrap_or_default()),
+    );
     map.insert(ORCH_TIMEOUT.into(), json!(m.default_timeout_secs));
     map.insert(ORCH_TURNS.into(), json!(m.default_max_turns));
     map.insert(ORCH_COST.into(), json!(m.default_max_cost_usd));
     map.insert(ORCH_MONTHLY.into(), json!(m.monthly_limit_usd));
-    map.insert(ORCH_PROJECT.into(), json!(module.project.enabled.unwrap_or(true)));
-    map.insert(ORCH_PROJECT_MAX.into(), json!(module.project.max_concurrency));
+    map.insert(
+        ORCH_PROJECT.into(),
+        json!(module.project.enabled.unwrap_or(true)),
+    );
+    map.insert(
+        ORCH_PROJECT_MAX.into(),
+        json!(module.project.max_concurrency),
+    );
     map
 }
 
@@ -663,7 +699,12 @@ fn apply(
             let limit = if value.is_null() {
                 Value::Null
             } else {
-                json!(whole(key, value, 1, u64::from(ax_orchestrator::settings::MAX_CONCURRENCY))?)
+                json!(whole(
+                    key,
+                    value,
+                    1,
+                    u64::from(ax_orchestrator::settings::MAX_CONCURRENCY)
+                )?)
             };
             let section = object_at(ax_json, "orchestration")?;
             if limit.is_null() {
@@ -846,7 +887,7 @@ const SCHEMA: &[Def] = &[
     Def { key: POLICY_STORAGE, group: "policy", label: "Default storage", description: "Where a new rule or skill is kept. Existing ones stay where they are.", kind: "enum", default: || json!("files"), options: STORAGES },
     Def { key: POLICY_DIR, group: "policy", label: "Rules folder", description: "Name of the folder with rules and skills in the project. Saving another name moves that folder on the server machine.", kind: "string", default: || json!(".agents"), options: NO_OPTIONS },
     Def { key: ORCH_ENABLED, group: "modules", label: "Agent orchestration", description: "The master switch of the optional Agent orchestration module on this machine. Off (the default): no agent run, schedule, event, workflow, retry or replay starts, running runs are stopped, and its pages are hidden. Stored data stays. A project can switch it off for itself, never on.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
-    Def { key: ORCH_AUTO_START, group: "modules", label: "Start the service automatically", description: "Start the orchestration service whenever the ax server starts on this machine. Until the service supervisor is installed, start it with `ax schedule serve`.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: ORCH_AUTO_START, group: "modules", label: "Start the service automatically", description: "Run the orchestration service inside the long-running ax process of this machine (ax mcp remote serve, ax server run): it starts when the module is switched on and stops when it is switched off. Off: nothing runs by itself; `ax schedule serve` runs it in a terminal.", kind: "boolean", default: || json!(true), options: NO_OPTIONS },
     Def { key: ORCH_MAX, group: "modules", label: "Maximum concurrent runs", description: "Most agent runs that may be active at once in a project on this machine. A project can lower it.", kind: "integer", default: || json!(1), options: NO_OPTIONS },
     Def { key: ORCH_RUNTIME, group: "modules", label: "Default runtime", description: "The runtime for an agent that names none. Only runtimes ax can execute are offered.", kind: "enum", default: || json!(""), options: RUNTIME_OPTIONS },
     Def { key: ORCH_TIMEOUT, group: "modules", label: "Default timeout", description: "How long a run of an agent without its own timeout may take before it is stopped.", kind: "integer", default: || json!(900), options: NO_OPTIONS },
@@ -892,12 +933,25 @@ fn schema_json() -> Value {
                 entry["when"] = json!({ "key": PROVIDER, "equals": "azure_devops" });
             }
             // Where a value is kept: the machine decides, a project only restricts.
-            entry["scope"] = json!(if machine_field(def.key).is_some() { "machine" } else { "project" });
-            use ax_orchestrator::settings::{MAX_CONCURRENCY, MAX_COST_USD, MAX_TURNS, TIMEOUT_RANGE};
+            entry["scope"] = json!(if machine_field(def.key).is_some() {
+                "machine"
+            } else {
+                "project"
+            });
+            use ax_orchestrator::settings::{
+                MAX_CONCURRENCY, MAX_COST_USD, MAX_TURNS, TIMEOUT_RANGE,
+            };
             let bounds = match def.key {
                 ORCH_MAX => Some((json!(1), json!(MAX_CONCURRENCY), "runs", None)),
-                ORCH_PROJECT_MAX => Some((json!(1), json!(MAX_CONCURRENCY), "runs", Some(json!(1)))),
-                ORCH_TIMEOUT => Some((json!(TIMEOUT_RANGE.0), json!(TIMEOUT_RANGE.1), "seconds", None)),
+                ORCH_PROJECT_MAX => {
+                    Some((json!(1), json!(MAX_CONCURRENCY), "runs", Some(json!(1))))
+                }
+                ORCH_TIMEOUT => Some((
+                    json!(TIMEOUT_RANGE.0),
+                    json!(TIMEOUT_RANGE.1),
+                    "seconds",
+                    None,
+                )),
                 ORCH_TURNS => Some((json!(1), json!(MAX_TURNS), "turns", Some(json!(50)))),
                 ORCH_COST => Some((json!(0.01), json!(MAX_COST_USD), "USD", Some(json!(1.0)))),
                 ORCH_MONTHLY => Some((json!(0.01), json!(MAX_COST_USD), "USD", Some(json!(100.0)))),
@@ -1761,15 +1815,25 @@ mod tests {
         assert_eq!(modules.len(), 10);
         for def in &modules {
             let key = def["key"].as_str().unwrap();
-            let scope = if key.starts_with("orchestration.project.") { "project" } else { "machine" };
+            let scope = if key.starts_with("orchestration.project.") {
+                "project"
+            } else {
+                "machine"
+            };
             assert_eq!(def["scope"], scope, "{key}");
             assert_eq!(out["settings"][key], def["default"], "{key}");
         }
         // Every other row is a project row.
-        assert!(schema.iter().filter(|d| d["group"] != "modules").all(|d| d["scope"] == "project"));
+        assert!(schema
+            .iter()
+            .filter(|d| d["group"] != "modules")
+            .all(|d| d["scope"] == "project"));
         assert_eq!(out["settings"][ORCH_ENABLED], json!(false));
         assert_eq!(out["settings"][ORCH_PROJECT], json!(true));
-        assert_eq!(out["status"]["modules"]["orchestration"]["enabled"], json!(false));
+        assert_eq!(
+            out["status"]["modules"]["orchestration"]["enabled"],
+            json!(false)
+        );
         assert!(machine_file(home.path()).is_none(), "get writes no file");
         assert!(!root.path().join("ax.json").exists());
         let def = |key: &str| schema.iter().find(|d| d["key"] == key).unwrap().clone();
@@ -1789,20 +1853,27 @@ mod tests {
             r#"{"agents":{"keep":1},"orchestration":{"futureKey":"kept"}}"#,
         )
         .unwrap();
-        let out = with_machine(root.path(), home.path(), json!({ "action": "set", "values": {
-            ORCH_ENABLED: true, ORCH_AUTO_START: true, ORCH_MAX: 4, ORCH_RUNTIME: "claude",
-            ORCH_TIMEOUT: 600, ORCH_TURNS: 30, ORCH_COST: 2.505, ORCH_MONTHLY: 150
-        }}))
+        let out = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": {
+                ORCH_ENABLED: true, ORCH_AUTO_START: false, ORCH_MAX: 4, ORCH_RUNTIME: "claude",
+                ORCH_TIMEOUT: 600, ORCH_TURNS: 30, ORCH_COST: 2.505, ORCH_MONTHLY: 150
+            }}),
+        )
         .unwrap();
         assert_eq!(out["changed"].as_array().unwrap().len(), 8);
-        assert_eq!(out["status"]["modules"]["orchestration"]["enabled"], json!(true));
+        assert_eq!(
+            out["status"]["modules"]["orchestration"]["enabled"],
+            json!(true)
+        );
         let saved: Value = serde_json::from_str(&machine_file(home.path()).unwrap()).unwrap();
         assert_eq!(saved["agents"], json!({ "keep": 1 }));
         let o = &saved["orchestration"];
         assert_eq!(o["futureKey"], "kept");
         assert_eq!(o["enabled"], true);
         assert!(o["enabledAt"].as_i64().unwrap() > 1_700_000_000_000);
-        assert_eq!(o["autoStart"], true);
+        assert_eq!(o["autoStart"], false);
         assert_eq!(o["maxConcurrency"], 4);
         assert_eq!(o["defaultRuntime"], "claude");
         assert_eq!(o["defaultTimeoutSecs"], 600);
@@ -1813,13 +1884,18 @@ mod tests {
         assert!(!root.path().join("ax.json").exists());
         assert!(ship_text(root.path()).is_none());
         // The enforcing code reads the same values.
-        let status = ax_orchestrator::settings::status_from(machine_file(home.path()).as_deref(), None);
+        let status =
+            ax_orchestrator::settings::status_from(machine_file(home.path()).as_deref(), None);
         assert!(status.enabled && status.notes.is_empty());
         assert_eq!(status.machine.max_concurrency, 4);
         // Null switches a default off; an empty runtime is "none".
-        with_machine(root.path(), home.path(), json!({ "action": "set", "values": {
-            ORCH_COST: null, ORCH_RUNTIME: ""
-        }}))
+        with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": {
+                ORCH_COST: null, ORCH_RUNTIME: ""
+            }}),
+        )
         .unwrap();
         let saved: Value = serde_json::from_str(&machine_file(home.path()).unwrap()).unwrap();
         assert!(saved["orchestration"].get("defaultMaxCostUsd").is_none());
@@ -1829,15 +1905,24 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert!(names.iter().all(|n| n == "config.json" || n == "config.json.lock"), "{names:?}");
+        assert!(
+            names
+                .iter()
+                .all(|n| n == "config.json" || n == "config.json.lock"),
+            "{names:?}"
+        );
     }
 
     #[test]
     fn m3_switching_on_records_when_and_switching_off_keeps_the_data() {
         let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let set = |on: bool| {
-            with_machine(root.path(), home.path(), json!({ "action": "set", "values": { ORCH_ENABLED: on } }))
-                .unwrap()
+            with_machine(
+                root.path(),
+                home.path(),
+                json!({ "action": "set", "values": { ORCH_ENABLED: on } }),
+            )
+            .unwrap()
         };
         set(true);
         let first: Value = serde_json::from_str(&machine_file(home.path()).unwrap()).unwrap();
@@ -1866,14 +1951,22 @@ mod tests {
             (ORCH_PROJECT, json!("no")),
             (ORCH_PROJECT_MAX, json!(99)),
         ] {
-            let problem = with_machine(root.path(), home.path(), json!({ "action": "set", "values": { key: value } }))
-                .unwrap_err();
+            let problem = with_machine(
+                root.path(),
+                home.path(),
+                json!({ "action": "set", "values": { key: value } }),
+            )
+            .unwrap_err();
             assert!(problem.contains(key), "{key}: {problem}");
         }
         // A valid key next to an invalid one is not saved either.
-        with_machine(root.path(), home.path(), json!({ "action": "set", "values": {
-            ORCH_ENABLED: true, ORCH_MAX: 0
-        }}))
+        with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": {
+                ORCH_ENABLED: true, ORCH_MAX: 0
+            }}),
+        )
         .unwrap_err();
         assert!(machine_file(home.path()).is_none());
         assert!(!root.path().join("ax.json").exists());
@@ -1883,30 +1976,57 @@ mod tests {
     fn m5_a_project_restricts_and_never_overrides_the_machine() {
         let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         // The machine is off: the project saying yes changes nothing.
-        let out = with_machine(root.path(), home.path(), json!({ "action": "set", "values": { ORCH_PROJECT: true } }))
-            .unwrap();
-        assert_eq!(out["status"]["modules"]["orchestration"]["enabled"], json!(false));
-        with_machine(root.path(), home.path(), json!({ "action": "set", "values": { ORCH_ENABLED: true, ORCH_MAX: 4 } }))
-            .unwrap();
-        let out = with_machine(root.path(), home.path(), json!({ "action": "set", "values": {
-            ORCH_PROJECT: false, ORCH_PROJECT_MAX: 2
-        }}))
+        let out = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": { ORCH_PROJECT: true } }),
+        )
+        .unwrap();
+        assert_eq!(
+            out["status"]["modules"]["orchestration"]["enabled"],
+            json!(false)
+        );
+        with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": { ORCH_ENABLED: true, ORCH_MAX: 4 } }),
+        )
+        .unwrap();
+        let out = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": {
+                ORCH_PROJECT: false, ORCH_PROJECT_MAX: 2
+            }}),
+        )
         .unwrap();
         let status = &out["status"]["modules"]["orchestration"];
         assert_eq!(status["enabled"], json!(false));
-        assert_eq!(status["reason"], json!("agent orchestration is off for this project"));
+        assert_eq!(
+            status["reason"],
+            json!("agent orchestration is off for this project")
+        );
         assert_eq!(status["maxConcurrency"], json!(2));
         let project: Value =
-            serde_json::from_str(&std::fs::read_to_string(root.path().join("ax.json")).unwrap()).unwrap();
-        assert_eq!(project["orchestration"], json!({ "enabled": false, "maxConcurrency": 2 }));
+            serde_json::from_str(&std::fs::read_to_string(root.path().join("ax.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            project["orchestration"],
+            json!({ "enabled": false, "maxConcurrency": 2 })
+        );
         // The machine config holds no project value.
         let machine: Value = serde_json::from_str(&machine_file(home.path()).unwrap()).unwrap();
         assert_eq!(machine["orchestration"]["maxConcurrency"], 4);
         // Null removes the project limit again.
-        with_machine(root.path(), home.path(), json!({ "action": "set", "values": { ORCH_PROJECT_MAX: null } }))
-            .unwrap();
+        with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": { ORCH_PROJECT_MAX: null } }),
+        )
+        .unwrap();
         let project: Value =
-            serde_json::from_str(&std::fs::read_to_string(root.path().join("ax.json")).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(root.path().join("ax.json")).unwrap())
+                .unwrap();
         assert!(project["orchestration"].get("maxConcurrency").is_none());
     }
 
@@ -1915,15 +2035,28 @@ mod tests {
         let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let in_run = machine_at(home.path(), true);
         for key in [ORCH_ENABLED, ORCH_PROJECT, ORCH_MAX] {
-            let value = if key == ORCH_MAX { json!(2) } else { json!(true) };
-            let problem = settings_with(root.path(), &json!({ "action": "set", "values": { key: value } }), &in_run)
-                .unwrap_err();
+            let value = if key == ORCH_MAX {
+                json!(2)
+            } else {
+                json!(true)
+            };
+            let problem = settings_with(
+                root.path(),
+                &json!({ "action": "set", "values": { key: value } }),
+                &in_run,
+            )
+            .unwrap_err();
             assert!(problem.contains("agent run"), "{problem}");
         }
         assert!(machine_file(home.path()).is_none());
         // Reading works, and other settings stay changeable.
         settings_with(root.path(), &json!({}), &in_run).unwrap();
-        settings_with(root.path(), &json!({ "action": "set", "values": { BRANCH: "develop" } }), &in_run).unwrap();
+        settings_with(
+            root.path(),
+            &json!({ "action": "set", "values": { BRANCH: "develop" } }),
+            &in_run,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1932,14 +2065,21 @@ mod tests {
         std::fs::create_dir_all(home.path().join(".ax")).unwrap();
         let path = home.path().join(".ax").join("config.json");
         std::fs::write(&path, "{ broken").unwrap();
-        let problem = with_machine(root.path(), home.path(), json!({ "action": "set", "values": { ORCH_ENABLED: true } }))
-            .unwrap_err();
+        let problem = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": { ORCH_ENABLED: true } }),
+        )
+        .unwrap_err();
         assert!(problem.contains("config.json"), "{problem}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
         // Reading still answers, with the module off.
         let out = with_machine(root.path(), home.path(), json!({})).unwrap();
         assert_eq!(out["settings"][ORCH_ENABLED], json!(false));
-        assert_eq!(out["status"]["modules"]["orchestration"]["enabled"], json!(false));
+        assert_eq!(
+            out["status"]["modules"]["orchestration"]["enabled"],
+            json!(false)
+        );
     }
 
     #[test]
@@ -1952,9 +2092,20 @@ mod tests {
             std::fs::read_to_string(root.path().join("ax.json")).unwrap(),
             r#"{"someone":"else"}"#
         );
-        save_ax_json(root.path(), r#"{"someone":"else"}"#, "{\"mine\":1}\n".into()).unwrap();
-        assert_eq!(std::fs::read_to_string(root.path().join("ax.json")).unwrap(), "{\"mine\":1}\n");
-        assert!(root.path().join(".ax").join("ax.json.lock").exists(), "the shared lock was used");
+        save_ax_json(
+            root.path(),
+            r#"{"someone":"else"}"#,
+            "{\"mine\":1}\n".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("ax.json")).unwrap(),
+            "{\"mine\":1}\n"
+        );
+        assert!(
+            root.path().join(".ax").join("ax.json.lock").exists(),
+            "the shared lock was used"
+        );
     }
 
     #[test]
@@ -1963,7 +2114,11 @@ mod tests {
         std::fs::create_dir_all(home.path().join(".ax")).unwrap();
         let path = home.path().join(".ax").join("config.json");
         let prior = json!({"enabled": true, "enabledAt": 111, "keep": 1});
-        std::fs::write(&path, json!({"agents": {}, "orchestration": prior}).to_string()).unwrap();
+        std::fs::write(
+            &path,
+            json!({"agents": {}, "orchestration": prior}).to_string(),
+        )
+        .unwrap();
         // A set switched it off and set a concurrency the file never had.
         let mut after = Map::new();
         after.insert(ORCH_ENABLED.into(), json!(false));
@@ -1971,7 +2126,11 @@ mod tests {
         let changed = [(ORCH_ENABLED, "enabled"), (ORCH_MAX, "maxConcurrency")];
         save_machine(&path, &changed, &after).unwrap();
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved["orchestration"]["enabledAt"], json!(111), "switching off stamps nothing");
+        assert_eq!(
+            saved["orchestration"]["enabledAt"],
+            json!(111),
+            "switching off stamps nothing"
+        );
         restore_machine(&path, &changed, Some(&prior)).unwrap();
         let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(back["orchestration"], prior, "exactly as stored");
@@ -1979,7 +2138,8 @@ mod tests {
         // A set that did not touch the switch leaves enabledAt alone, even a newer one.
         let only_max = [(ORCH_MAX, "maxConcurrency")];
         save_machine(&path, &only_max, &after).unwrap();
-        let mut newer: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut newer: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         newer["orchestration"]["enabledAt"] = json!(222);
         std::fs::write(&path, newer.to_string()).unwrap();
         restore_machine(&path, &only_max, Some(&prior)).unwrap();
@@ -1995,8 +2155,12 @@ mod tests {
         on.insert(ORCH_ENABLED.into(), json!(true));
         let changed = [(ORCH_ENABLED, "enabled")];
         save_machine(&path, &changed, &on).unwrap();
-        let stamped: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert!(stamped["orchestration"]["enabledAt"].is_i64(), "the set stamped it");
+        let stamped: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(
+            stamped["orchestration"]["enabledAt"].is_i64(),
+            "the set stamped it"
+        );
         restore_machine(&path, &changed, Some(&off)).unwrap();
         let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(back["orchestration"], off);

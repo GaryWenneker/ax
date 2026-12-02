@@ -25,6 +25,8 @@ pub mod runs;
 /// Schedules and the scheduler tick.
 pub mod schedule;
 mod schema;
+/// The orchestration service: supervisor, lease, components, worker pool.
+pub mod service;
 /// The optional module: on or off, its settings, and its transitions.
 pub mod settings;
 /// Event sources ax watches itself: specs, plans, memory, Git.

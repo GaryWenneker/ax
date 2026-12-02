@@ -3,14 +3,14 @@
 
 use crate::commands::resolve_project_root;
 use ax_orchestrator::events::{self, NewEvent};
-use ax_orchestrator::exec::{self, ContextProvider, ExecOptions};
+use ax_orchestrator::exec::{self, ExecOptions};
 use ax_orchestrator::runs::{self, NewRun};
 use ax_orchestrator::schedule::{self, Schedule};
 use ax_orchestrator::sync::{self, SyncOptions};
 use ax_orchestrator::workflow::{self, Workflow};
 use ax_orchestrator::{
-    templates, vendor, yaml, Access, AgentDefinition, ConfigFiles, ModuleSource, ModuleStatus,
-    ModuleWatch, Patch, Registry, Scope, Transition,
+    templates, vendor, yaml, Access, AgentDefinition, ModuleSource, ModuleStatus, Patch, Registry,
+    Scope,
 };
 use clap::Subcommand;
 use serde::Serialize;
@@ -486,16 +486,21 @@ async fn open() -> Result<Session, String> {
 
 /// The machine config and this project's `ax.json`, read again for every check.
 fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
-    ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root)).shared()
+    ax_mcp::orchestration_host::module_source(root)
 }
 
-/// In the scheduler loop, a step the module refuses is a step with nothing to
-/// do: the next tick sees the change and stops the scheduler properly.
-fn off_is_nothing<T: Default>(result: ax_orchestrator::Result<T>) -> Result<T, String> {
-    match result {
-        Err(ax_orchestrator::Error::Disabled(_)) => Ok(T::default()),
-        other => other.map_err(err),
+/// SIGTERM on Unix (service managers stop with it); never on other systems.
+async fn terminate() {
+    #[cfg(unix)]
+    {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+            return;
+        }
     }
+    std::future::pending::<()>().await;
 }
 
 /// What a command may do once the gate has looked at the module.
@@ -526,7 +531,10 @@ async fn gate(session: &Session, access: Option<Access>) -> Result<Gate, String>
     }
     eprintln!(
         "{}. Nothing is stored for it in this project.",
-        status.reason.as_deref().unwrap_or("agent orchestration is off")
+        status
+            .reason
+            .as_deref()
+            .unwrap_or("agent orchestration is off")
     );
     Ok(Gate::Nothing)
 }
@@ -600,40 +608,11 @@ fn project(session: &Session) -> Result<&sqlx::SqlitePool, String> {
         .ok_or_else(|| "this folder is not an ax project (run `ax init`)".to_string())
 }
 
-/// Project context from the ax graph, memory and policy, built for the task.
-struct AxContext {
-    root: PathBuf,
-}
-
-impl ContextProvider for AxContext {
-    fn context<'a>(
-        &'a self,
-        agent: &'a ax_orchestrator::ResolvedAgent,
-        prompt: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
-        Box::pin(async move {
-            let task = format!("{}\n{}", agent.description, prompt);
-            if task.trim().is_empty() {
-                return None;
-            }
-            let mut ax = ax_core::Ax::open(&self.root).await.ok()?;
-            let built = ax
-                .build_context(
-                    ax_types::TaskInput::Text(task),
-                    ax_types::BuildContextOptions::default(),
-                )
-                .await
-                .ok()?;
-            Some(ax_context::format_context_as_markdown(&built))
-        })
-    }
-}
-
 /// A local worker with the machine's defaults. `enabled` stays true here: the
 /// registry's module gate decides, and it is read again for every run.
 fn local_options(root: &Path, module: &ModuleStatus) -> ExecOptions {
     ExecOptions {
-        context: Some(std::sync::Arc::new(AxContext {
+        context: Some(std::sync::Arc::new(ax_mcp::orchestration_host::AxContext {
             root: root.to_path_buf(),
         })),
         default_timeout: std::time::Duration::from_secs(module.machine.default_timeout_secs),
@@ -1150,76 +1129,52 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             once,
             allow_replica,
         } => {
-            // The gate above refused an off module already.
-            // One scheduler per project: in a replicated setup that is the Primary.
-            let node = ax_global_db::access::local_replication_status(registry.global())
-                .await
-                .ok()
-                .flatten();
-            if node.is_some_and(|node| node.role.eq_ignore_ascii_case("replica")) && !allow_replica
-            {
-                return Err("this node is a Replica. The scheduler runs on the Primary, so that a fire time starts one run. Pass --allow-replica only when the Primary runs none.".into());
+            // The diagnostic foreground mode of the orchestration service. In
+            // normal operation the service runs inside `ax mcp remote serve` or
+            // `ax server run`; this takes over only when none holds the lease.
+            if allow_replica {
+                eprintln!("--allow-replica is ignored: a Replica never runs the orchestration service; the Primary schedules and executes.");
             }
-            let mut watch = ModuleWatch::new(module_source(&session.root));
-            let mut options = local_options(&session.root, watch.current());
-            for run in schedule::fire_startup(registry).await.map_err(err)? {
-                println!("startup: run {} is {}", run.id, run.state.as_str());
-            }
-            loop {
-                // The service lifecycle: read the module each tick and act on a change.
-                match watch.observe() {
-                    Transition::Disabled(reason) => {
-                        let report = runs::stop_for_disable(pool, &reason).await.map_err(err)?;
-                        println!(
-                            "{reason}: the scheduler stops. {} waiting runs cancelled, {} running runs asked to stop. Nothing was deleted.",
-                            report.cancelled.len(),
-                            report.stopping.len()
-                        );
-                        return Ok(());
-                    }
-                    Transition::Reconfigured => {
-                        options = local_options(&session.root, watch.current());
-                        println!("orchestration settings changed: new runs use them");
-                    }
-                    Transition::Enabled | Transition::None => {}
-                }
-                for run in runs::recover_expired(pool).await.map_err(err)? {
-                    println!("recovered: run {} is {}", run.id, run.state.as_str());
-                }
-                for run in off_is_nothing(schedule::tick(registry, runs::now_ms()).await)?
-                {
-                    println!("scheduled: run {} is {}", run.id, run.state.as_str());
-                }
-                for event in ax_orchestrator::sources::poll(pool, &session.root)
+            let mut options = ax_mcp::orchestration_host::service_options(&session.root, "cli");
+            options.component_every = std::time::Duration::from_secs(every.max(1));
+            if once {
+                let report = ax_orchestrator::service::run_once(registry.clone(), options)
                     .await
-                    .map_err(err)?
-                {
-                    println!("source: event {} ({})", event.id, event.r#type);
+                    .map_err(err)?;
+                for id in &report.recovered {
+                    println!("recovered: run {id}");
                 }
-                if let Some(pruned) = runs::prune_if_due(pool).await.map_err(err)? {
-                    println!(
-                        "pruned: {} log lines, {} snapshots, {} events",
-                        pruned.log_lines, pruned.snapshots, pruned.events
-                    );
+                for id in &report.requeued {
+                    println!("requeued: run {id}");
                 }
-                for run in off_is_nothing(events::process(registry).await)? {
-                    println!("event: run {} is {}", run.id, run.state.as_str());
+                for id in &report.scheduled {
+                    println!("scheduled: run {id}");
                 }
-                off_is_nothing(workflow::advance_all(registry).await)?;
-                while let Some(run) = off_is_nothing(exec::work_once(registry, &options, None).await)?
-                {
-                    println!("finished: run {} is {}", run.id, run.state.as_str());
-                    for flow in off_is_nothing(workflow::advance_all(registry).await)? {
-                        if flow.state != "running" {
-                            println!("workflow run {} is {}", flow.id, flow.state);
-                        }
-                    }
+                for id in &report.from_events {
+                    println!("event: run {id}");
                 }
-                if once {
-                    return Ok(());
+                for (id, state) in &report.finished {
+                    println!("finished: run {id} is {state}");
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(every.max(1))).await;
+                return Ok(());
             }
+            let supervisor = ax_orchestrator::service::Supervisor::start(registry.clone(), options);
+            let mut last = String::new();
+            loop {
+                let state = format!("{:?}", supervisor.health().service);
+                if state != last {
+                    println!("service: {state}");
+                    last = state;
+                }
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => break,
+                    _ = terminate() => break,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
+                }
+            }
+            println!("stopping: running runs get their grace period");
+            supervisor.stop().await;
+            Ok(())
         }
     }
 }
@@ -1308,7 +1263,9 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             Ok(())
         }
         RunCommand::Approve { id } => {
-            let run = runs::approve_run(&session.registry, &id, &who).await.map_err(err)?;
+            let run = runs::approve_run(&session.registry, &id, &who)
+                .await
+                .map_err(err)?;
             println!("run {} is {}", run.id, run.state.as_str());
             Ok(())
         }
@@ -1528,32 +1485,49 @@ pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
         .map(|adapter| adapter.detect(&root))
         .filter(|detection| detection.executable.is_some())
         .collect();
+    // The service that holds this project's lease, read without creating tables.
+    let database = root.join(".ax").join("ax.db");
+    let service = if database.is_file() {
+        let opened = ax_db::Database::open(&database).await.map_err(err)?;
+        ax_orchestrator::service::lease_holder(opened.pool())
+            .await
+            .map_err(err)?
+    } else {
+        None
+    };
     let worker = serde_json::json!({
-        "id": format!("local-{}", std::process::id()),
-        "kind": "local",
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "orchestrationEnabled": module.enabled,
         "module": module,
         "runtimes": runtimes,
-        "isolation": [],
         "project": root,
+        "service": service,
     });
     if json {
         return print_json(&worker);
     }
     println!(
-        "local worker on {} {}; orchestration {}; runtimes: {}",
+        "orchestration {} on {} {}; runtimes: {}",
+        if module.enabled { "on" } else { "off" },
         std::env::consts::OS,
         std::env::consts::ARCH,
-        if module.enabled { "on" } else { "off" },
         runtimes
             .iter()
             .map(|d| d.vendor.clone())
             .collect::<Vec<_>>()
             .join(", ")
     );
-    println!("Remote workers are not available yet.");
+    match &service {
+        Some(holder) if holder.live => println!(
+            "service: running in {} ({}), heartbeat {} ms ago",
+            holder.owner,
+            holder.host,
+            runs::now_ms() - holder.heartbeat_at
+        ),
+        Some(holder) => println!("service: not running (last held by {})", holder.owner),
+        None => println!("service: not running"),
+    }
     Ok(())
 }
 

@@ -208,6 +208,8 @@ pub struct ExecOptions {
     pub worktrees: bool,
     /// Where project context comes from. `None`: the run gets no ax context.
     pub context: Option<std::sync::Arc<dyn ContextProvider>>,
+    /// How long a stopped run's process group gets after SIGTERM before SIGKILL.
+    pub kill_grace: Duration,
 }
 
 impl ExecOptions {
@@ -222,6 +224,7 @@ impl ExecOptions {
             poll: Duration::from_millis(500),
             worktrees: true,
             context: None,
+            kill_grace: Duration::from_secs(5),
         }
     }
 }
@@ -244,38 +247,215 @@ async fn fail(registry: &Registry, run: &Run, message: &str) -> Result<Run> {
     runs::transition(pool, &run.id, RunState::Failed, message, Some(run.fencing)).await
 }
 
-fn kill_group(pid: Option<u32>) {
+/// Record a claimed run as failed before anything ran, for a worker that
+/// cannot execute it (no runtime, for example).
+pub async fn fail_claimed(registry: &Registry, run: &Run, message: &str) -> Result<Run> {
+    fail(registry, run, message).await
+}
+
+/// This machine, as recorded next to a process group: the host name and,
+/// on Linux, the boot id (a pid is only meaningful within one boot).
+fn host_marker() -> &'static str {
+    static MARKER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MARKER.get_or_init(|| {
+        let name = std::process::Command::new("uname")
+            .arg("-n")
+            .output()
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .or_else(|| std::env::var("COMPUTERNAME").ok())
+            .unwrap_or_default();
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+        format!("{name}|{}", boot.trim())
+    })
+}
+
+fn group_key(run_id: &str) -> String {
+    format!("pgroup:{run_id}")
+}
+
+async fn record_group(pool: &sqlx::SqlitePool, run_id: &str, pid: u32) -> Result<()> {
+    runs::set_flag(
+        pool,
+        &group_key(run_id),
+        &format!("{}#{pid}", host_marker()),
+    )
+    .await
+}
+
+async fn forget_group(pool: &sqlx::SqlitePool, run_id: &str) -> Result<()> {
+    sqlx::query("DELETE FROM orch_flags WHERE key = ?1")
+        .bind(group_key(run_id))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// After a run's lease expired (its process crashed): stop the process group
+/// it left behind, when that group was started on this machine and, where the
+/// system shows it (Linux), still belongs to that run. Returns whether a
+/// group was stopped.
+pub async fn stop_orphan(pool: &sqlx::SqlitePool, run_id: &str) -> Result<bool> {
+    let Some(recorded) = runs::flag(pool, &group_key(run_id)).await? else {
+        return Ok(false);
+    };
+    let _ = forget_group(pool, run_id).await;
+    let Some((marker, pid)) = recorded.rsplit_once('#') else {
+        return Ok(false);
+    };
+    let Ok(pid) = pid.parse::<u32>() else {
+        return Ok(false);
+    };
+    if marker != host_marker() || pid <= 1 {
+        return Ok(false);
+    }
+    // A reused pid must not be signalled: on Linux the leader's environment
+    // still names the run it was started for.
+    if let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) {
+        let wanted = format!("AX_RUN_ID={run_id}");
+        if !environ
+            .split(|b| *b == 0)
+            .any(|entry| entry == wanted.as_bytes())
+        {
+            return Ok(false);
+        }
+    }
     #[cfg(unix)]
-    if let Some(pid) = pid {
-        // The child leads its own process group; this stops what it started too.
-        // A failure means the group is already gone.
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+    {
+        let group = format!("-{pid}");
+        for signal in ["-TERM", "-KILL"] {
+            let _ = tokio::process::Command::new("kill")
+                .args([signal, "--", &group])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+            if signal == "-TERM" {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+        Ok(true)
     }
     #[cfg(windows)]
-    if let Some(pid) = pid {
-        // Windows has no process groups here: stop the whole tree while the
-        // child is still alive, so what it started does not keep running.
-        // A failure means the tree is already gone.
-        let _ = std::process::Command::new("taskkill")
+    {
+        let _ = tokio::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .await;
+        Ok(true)
     }
     #[cfg(not(any(unix, windows)))]
-    let _ = pid;
+    Ok(false)
 }
 
-fn repository_revision(root: &Path) -> Option<String> {
-    let output = std::process::Command::new("git")
+/// Renews a run's lease from claim to finish, in its own task, so neither a
+/// slow preparation nor a busy poll loop lets the lease run out. A database
+/// error is retried; the run is lost only when the renewal is refused (a newer
+/// claim fenced it out) or when renewals keep failing until the lease is over.
+struct Heartbeat {
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Heartbeat {
+    fn start(
+        pool: sqlx::SqlitePool,
+        id: String,
+        worker: String,
+        fencing: i64,
+        lease: Duration,
+    ) -> Self {
+        let lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = lost.clone();
+        let lease_ms = lease.as_millis() as i64;
+        let task = tokio::spawn(async move {
+            let mut last_ok = tokio::time::Instant::now();
+            loop {
+                tokio::time::sleep((lease / 3).max(Duration::from_millis(50))).await;
+                match runs::heartbeat(&pool, &id, &worker, fencing, lease_ms).await {
+                    Ok(()) => last_ok = tokio::time::Instant::now(),
+                    Err(Error::StaleWorker(_)) => break,
+                    Err(_) if last_ok.elapsed() < lease => continue,
+                    Err(_) => break,
+                }
+            }
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        Self { lost, task }
+    }
+
+    fn lost(&self) -> bool {
+        self.lost.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Drop for Heartbeat {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Stop a run's process tree: ask first, then force. Unix and macOS: SIGTERM
+/// to the process group, wait up to `grace` while any member lives, then
+/// SIGKILL to the group. Windows: `taskkill /T`, then `taskkill /T /F`.
+async fn stop_group(pid: Option<u32>, child: &mut tokio::process::Child, grace: Duration) {
+    let deadline = tokio::time::Instant::now() + grace;
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        let group = format!("-{pid}");
+        let signal = |sig: &'static str| {
+            let group = group.clone();
+            async move {
+                tokio::process::Command::new("kill")
+                    .args([sig, "--", &group])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await
+                    .is_ok_and(|status| status.success())
+            }
+        };
+        signal("-TERM").await;
+        while tokio::time::Instant::now() < deadline {
+            // Reap the leader, so a finished leader does not count as alive.
+            let _ = child.try_wait();
+            if !signal("-0").await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        signal("-KILL").await;
+    }
+    #[cfg(windows)]
+    if let Some(pid) = pid {
+        let taskkill = |force: bool| {
+            let mut command = tokio::process::Command::new("taskkill");
+            command.arg("/T");
+            if force {
+                command.arg("/F");
+            }
+            command.args(["/PID", &pid.to_string()]);
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            command
+        };
+        let _ = taskkill(false).status().await;
+        let _ = tokio::time::timeout_at(deadline, child.wait()).await;
+        let _ = taskkill(true).status().await;
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (pid, deadline);
+    let _ = child.kill().await;
+}
+
+async fn repository_revision(root: &Path) -> Option<String> {
+    let output = tokio::process::Command::new("git")
         .arg("-C")
         .arg(root)
         .args(["rev-parse", "HEAD"])
         .output()
+        .await
         .ok()?;
     output
         .status
@@ -300,7 +480,7 @@ async fn original_agent(pool: &sqlx::SqlitePool, source: &str) -> Result<Resolve
 
 /// The folder a run works in. A run that may write files in a Git repository
 /// gets its own worktree, so two runs cannot damage each other's files.
-fn prepare_workdir(
+async fn prepare_workdir(
     agent: &ResolvedAgent,
     run: &Run,
     options: &ExecOptions,
@@ -314,12 +494,13 @@ fn prepare_workdir(
     if target.exists() {
         return Ok(target);
     }
-    let output = std::process::Command::new("git")
+    let output = tokio::process::Command::new("git")
         .arg("-C")
         .arg(root)
         .args(["worktree", "add", "--detach"])
         .arg(&target)
         .output()
+        .await
         .map_err(|error| format!("cannot start git for the run's worktree: {error}"))?;
     if !output.status.success() {
         return Err(format!(
@@ -353,6 +534,14 @@ pub async fn execute(
     if runs::kill_switch(pool).await? {
         return fail(registry, &run, "blocked: the kill switch is on").await;
     }
+    // From here to the end the lease is renewed by its own task.
+    let beat = Heartbeat::start(
+        pool.clone(),
+        run.id.clone(),
+        options.worker.clone(),
+        run.fencing,
+        options.lease,
+    );
     let resolved = if run.replay_mode.as_deref() == Some("original") {
         original_agent(pool, run.replay_of.as_deref().unwrap_or_default()).await
     } else {
@@ -399,7 +588,7 @@ pub async fn execute(
         ),
         None => run.prompt.clone(),
     };
-    let workdir = match prepare_workdir(&agent, &run, options) {
+    let workdir = match prepare_workdir(&agent, &run, options).await {
         Ok(workdir) => workdir,
         Err(message) => return fail(registry, &run, &format!("blocked: {message}")).await,
     };
@@ -417,7 +606,7 @@ pub async fn execute(
         "trigger": { "kind": run.trigger_kind, "ref": run.trigger_ref },
         "scheduleId": run.schedule_id,
         "workflowRunId": run.workflow_run_id,
-        "repositoryRevision": repository_revision(&options.project_root),
+        "repositoryRevision": repository_revision(&options.project_root).await,
         "replayOf": run.replay_of,
         "replayMode": run.replay_mode,
         "context": context,
@@ -433,6 +622,10 @@ pub async fn execute(
     .bind(&run.id)
     .execute(pool)
     .await?;
+    if beat.lost() {
+        // A newer claim owns the run: start nothing.
+        return Err(Error::StaleWorker(run.id.clone()));
+    }
     runs::transition(pool, &run.id, RunState::Running, "started", fencing).await?;
 
     let mut process = tokio::process::Command::new(&command.program);
@@ -476,6 +669,10 @@ pub async fn execute(
         }
     };
     let pid = child.id();
+    if let Some(pid) = pid {
+        // So that recovery after a crash of this process can stop the group.
+        let _ = record_group(pool, &run.id, pid).await;
+    }
     let reader = |stream: &'static str,
                   lines: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
         let (pool, id) = (pool.clone(), run.id.clone());
@@ -509,9 +706,9 @@ pub async fn execute(
     .map(Duration::from_secs)
     .unwrap_or(options.default_timeout);
     let deadline = tokio::time::Instant::now() + limit;
-    let lease_ms = options.lease.as_millis() as i64;
     // The module is read again every few seconds: turning it off stops the run.
-    let module_every = (Duration::from_secs(2).as_millis() / options.poll.as_millis().max(1)).max(1);
+    let module_every =
+        (Duration::from_secs(2).as_millis() / options.poll.as_millis().max(1)).max(1);
     let mut polls: u128 = 0;
     let (state, message, exit_code) = loop {
         tokio::select! {
@@ -524,15 +721,13 @@ pub async fn execute(
             }
             _ = tokio::time::sleep(options.poll) => {
                 if tokio::time::Instant::now() >= deadline {
-                    kill_group(pid);
-                    let _ = child.kill().await;
+                    stop_group(pid, &mut child, options.kill_grace).await;
                     break (RunState::TimedOut, format!("stopped after {} seconds", limit.as_secs()), None);
                 }
                 polls += 1;
                 if polls.is_multiple_of(module_every) {
                     if let Err(error) = registry.require(crate::settings::Access::Execute) {
-                        kill_group(pid);
-                        let _ = child.kill().await;
+                        stop_group(pid, &mut child, options.kill_grace).await;
                         let message = format!("stopped: {error}");
                         // Running -> cancelling -> cancelled, like a person's cancel. A host
                         // that saw the switch first may have moved it to cancelling already.
@@ -544,16 +739,16 @@ pub async fn execute(
                         break (RunState::Cancelled, message, None);
                     }
                 }
-                let current = runs::get_run(pool, &run.id).await?;
-                if current.state == RunState::Cancelling {
-                    kill_group(pid);
-                    let _ = child.kill().await;
-                    break (RunState::Cancelled, "cancelled".to_string(), None);
+                // A read that fails (a busy database) is tried again at the next poll.
+                if let Ok(current) = runs::get_run(pool, &run.id).await {
+                    if current.state == RunState::Cancelling {
+                        stop_group(pid, &mut child, options.kill_grace).await;
+                        break (RunState::Cancelled, "cancelled".to_string(), None);
+                    }
                 }
-                if runs::heartbeat(pool, &run.id, &options.worker, run.fencing, lease_ms).await.is_err() {
+                if beat.lost() {
                     // Another claim owns the run now. Stop, and write nothing more.
-                    kill_group(pid);
-                    let _ = child.kill().await;
+                    stop_group(pid, &mut child, options.kill_grace).await;
                     return Err(Error::StaleWorker(run.id.clone()));
                 }
             }
@@ -597,6 +792,7 @@ async fn finish(
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store".into()))?;
+    let _ = forget_group(pool, &run.id).await;
     let over_budget = matches!(
         (cost, agent.merged.budget.max_cost_usd),
         (Some(cost), Some(limit)) if cost > limit
@@ -652,7 +848,8 @@ async fn finish(
     let retries = agent.merged.execution_policy.max_retries.unwrap_or(0) as i64;
     // No retry is queued while the module is off.
     let may_retry = registry.require(crate::settings::Access::Execute).is_ok();
-    if matches!(state, RunState::Failed | RunState::TimedOut) && run.attempt <= retries && may_retry {
+    if matches!(state, RunState::Failed | RunState::TimedOut) && run.attempt <= retries && may_retry
+    {
         // Exponential backoff: 10 s, 20 s, 40 s, capped at 10 minutes.
         let delay = (10_000_i64 << (run.attempt - 1).clamp(0, 6)).min(600_000);
         return runs::retry(

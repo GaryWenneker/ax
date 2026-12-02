@@ -13,6 +13,8 @@ pub mod invoke;
 pub mod links;
 pub mod liveness_watchdog;
 pub mod neural_tool;
+/// The orchestration service in a long-running ax process.
+pub mod orchestration_host;
 pub mod pi_knowledge;
 pub mod policy_session;
 pub mod ppid_watchdog;

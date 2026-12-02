@@ -1,9 +1,9 @@
 //! `ax_orchestration` on the remote server: agents, schedules, workflows,
 //! runs, events, vendors and workers of the project of the connection.
 //!
-//! Every action calls `ax-orchestrator`; nothing is decided here. The server
-//! starts no agent: it records runs, and a scheduler (`ax schedule serve`)
-//! executes them. Admin grant only.
+//! Every action calls `ax-orchestrator`; nothing is decided here. The actions
+//! record runs; the orchestration service that this server hosts (see
+//! `orchestration_host`) executes them. Admin grant only.
 
 use std::path::Path;
 
@@ -56,7 +56,7 @@ const ACTIONS: &[&str] = &[
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run, workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowStart, workflowApprove, workflowCancel. The server records runs; a scheduler on the machine executes them. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run, workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowStart, workflowApprove, workflowCancel. The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -113,9 +113,7 @@ fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
 fn access(action: &str, args: &Value) -> Access {
     match action {
         "runCancel" | "schedulePause" | "agentDisable" | "workflowCancel" => Access::Shutdown,
-        "killSwitch" if args.get("state").and_then(Value::as_str) == Some("on") => {
-            Access::Shutdown
-        }
+        "killSwitch" if args.get("state").and_then(Value::as_str) == Some("on") => Access::Shutdown,
         "runStart" | "runApprove" | "runRetry" | "scheduleTrigger" | "workflowStart"
         | "workflowApprove" => Access::Execute,
         "agentSave" | "agentEnable" | "scheduleSave" | "scheduleResume" | "limitsSet"
@@ -185,6 +183,7 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             let data = json!({
                 "orchestrationEnabled": module.enabled,
                 "module": value(&module)?,
+                "service": value(&ax_orchestrator::service::lease_holder(&pool).await.map_err(err)?)?,
                 "killSwitch": runs::kill_switch(&pool).await.map_err(err)?,
                 "agents": agents.len(),
                 "enabledAgents": agents.iter().filter(|agent| agent.enabled).count(),
@@ -560,12 +559,33 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
                 .filter(|run| run.state.is_active())
                 .filter_map(|run| run.lease_owner.clone())
                 .collect();
-            let data = json!({ "workers": [{
-                "id": "local", "kind": "local", "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
-                "orchestrationEnabled": module.enabled, "module": value(&module)?, "runtimes": value(&runtimes)?,
-                "activeClaims": holders, "isolation": ["git worktree per writing run"],
-            }] });
-            ("1 worker (local)".to_string(), data)
+            // The worker is the orchestration service that holds this project's
+            // lease, as it reported itself; none when no service runs.
+            let service = ax_orchestrator::service::lease_holder(&pool)
+                .await
+                .map_err(err)?
+                .filter(|holder| holder.live);
+            let workers: Vec<Value> = service
+                .iter()
+                .map(|holder| {
+                    json!({
+                        "id": holder.owner, "kind": holder.host, "os": std::env::consts::OS,
+                        "arch": std::env::consts::ARCH, "orchestrationEnabled": module.enabled,
+                        "module": module, "runtimes": runtimes, "activeClaims": holders,
+                        "isolation": ["git worktree per run that writes files, in a Git repository"],
+                        "service": holder.health, "since": holder.started_at,
+                        "heartbeatAt": holder.heartbeat_at,
+                    })
+                })
+                .collect();
+            let text = match workers.len() {
+                0 => "No orchestration service runs for this project".to_string(),
+                _ => "1 worker: the orchestration service".to_string(),
+            };
+            (
+                text,
+                json!({ "workers": workers, "host": if service.is_some() { "running" } else { "absent" } }),
+            )
         }
         _ => return Err(format!("unknown action {action}")),
     };

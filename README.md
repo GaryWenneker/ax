@@ -220,7 +220,7 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax agent create/list/show/update/…` | Agent definitions: revisions, parents and overrides, YAML import and export. |
 | `ax agent sync` | Writes vendor agent files (Claude Code today); never overwrites a file ax does not own. |
 | `ax agent run`, `ax run …` | Starts an agent under enforced limits; lists runs, logs, cancel, retry, budget, kill switch. |
-| `ax schedule …` | Cron, interval and one-shot schedules; `ax schedule serve` is the scheduler and local worker. |
+| `ax schedule …` | Cron, interval and one-shot schedules. With orchestration on, the service runs inside `ax mcp remote serve` / `ax server run`; `ax schedule serve` is its diagnostic foreground mode. |
 | `ax workflow …` | Several agents in a validated graph with approval nodes. |
 | `ax vendor …`, `ax worker status` | The vendor capability matrix and what the local worker can run. |
 | `ax mcp remote init` | Writes a remote MCP configuration for a project, with the built-in sign-in and an API key it prints once; then `ax mcp remote serve --config …` starts the server ax-admin connects to. |

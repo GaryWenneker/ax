@@ -41,7 +41,10 @@ fn s1_without_any_setting_the_module_is_off_with_the_documented_defaults() {
         );
         assert!(status.notes.is_empty());
         let m = &status.machine;
-        assert!(!m.auto_start);
+        assert!(
+            m.auto_start,
+            "the service starts by itself once the module is on (SPEC-03 S2)"
+        );
         assert_eq!(m.max_concurrency, 1);
         assert_eq!(m.default_runtime, None);
         assert_eq!(m.default_timeout_secs, 900);
@@ -80,17 +83,21 @@ fn s2_the_machine_decides_and_a_project_can_only_restrict() {
 #[test]
 fn s3_every_machine_setting_is_read() {
     let text = json!({ "orchestration": {
-        "enabled": true, "enabledAt": 1_700_000_000_000_i64, "autoStart": true,
+        "enabled": true, "enabledAt": 1_700_000_000_000_i64, "autoStart": false,
         "maxConcurrency": 3, "defaultRuntime": "claude", "defaultTimeoutSecs": 120,
         "defaultMaxTurns": 25, "defaultMaxCostUsd": 1.5, "monthlyLimitUsd": 200.0,
         "somethingElse": "kept by the writer, ignored here"
     }})
     .to_string();
     let status = status_from(Some(&text), None);
-    assert!(status.enabled && status.notes.is_empty(), "{:?}", status.notes);
+    assert!(
+        status.enabled && status.notes.is_empty(),
+        "{:?}",
+        status.notes
+    );
     let m = status.machine;
     assert_eq!(m.enabled_at, Some(1_700_000_000_000));
-    assert!(m.auto_start);
+    assert!(!m.auto_start);
     assert_eq!(m.max_concurrency, 3);
     assert_eq!(m.default_runtime.as_deref(), Some("claude"));
     assert_eq!(m.default_timeout_secs, 120);
@@ -122,10 +129,13 @@ fn s4_a_bad_value_is_named_and_never_widens_anything() {
     assert_eq!(status.machine.max_concurrency, 1);
     assert_eq!(status.machine.default_runtime, None);
     assert_eq!(status.machine.default_timeout_secs, 900);
-    assert!(!status.machine.auto_start);
+    assert!(status.machine.auto_start, "a bad value keeps the default");
     // An unreadable project limit restricts most: one at a time.
     let machine = r#"{"orchestration":{"enabled":true,"maxConcurrency":8}}"#;
-    let status = status_from(Some(machine), Some(r#"{"orchestration":{"maxConcurrency":"x"}}"#));
+    let status = status_from(
+        Some(machine),
+        Some(r#"{"orchestration":{"maxConcurrency":"x"}}"#),
+    );
     assert_eq!(status.max_concurrency, 1);
     // A project switch that is not a boolean is off.
     assert!(!status_from(Some(ON), Some(r#"{"orchestration":{"enabled":1}}"#)).enabled);
@@ -136,11 +146,19 @@ fn s5_off_allows_reading_and_stopping_only() {
     let off = ModuleStatus::off("test");
     assert!(off.require(Access::Read).is_ok());
     assert!(off.require(Access::Shutdown).is_ok());
-    assert!(matches!(off.require(Access::Author), Err(Error::Disabled(_))));
+    assert!(matches!(
+        off.require(Access::Author),
+        Err(Error::Disabled(_))
+    ));
     let refused = off.require(Access::Execute).unwrap_err().to_string();
     assert!(refused.contains("Settings > Optional modules"), "{refused}");
     let on = ModuleStatus::on();
-    for access in [Access::Read, Access::Shutdown, Access::Author, Access::Execute] {
+    for access in [
+        Access::Read,
+        Access::Shutdown,
+        Access::Author,
+        Access::Execute,
+    ] {
         assert!(on.require(access).is_ok());
     }
 }
@@ -393,13 +411,20 @@ async fn s11_turning_the_module_off_stops_a_running_run_and_queues_no_retry() {
     let f = fixture().await;
     // An agent that would retry after a failure.
     add_agent(&f, json!({ "maxRetries": 3 })).await;
-    let run = runs::create_run(&f.registry, NewRun { agent_id: "extra".into(), ..manual() })
-        .await
-        .unwrap();
+    let run = runs::create_run(
+        &f.registry,
+        NewRun {
+            agent_id: "extra".into(),
+            ..manual()
+        },
+    )
+    .await
+    .unwrap();
     let (registry, opts) = (f.registry.clone(), options(&f));
-    let worker = tokio::spawn(async move {
-        exec::work_once(&registry, &opts, Some(&shell("sleep 30"))).await
-    });
+    let worker =
+        tokio::spawn(
+            async move { exec::work_once(&registry, &opts, Some(&shell("sleep 30"))).await },
+        );
     wait_for(&f.pool, &run.id, RunState::Running).await;
     let started = std::time::Instant::now();
     f.switch.set(ModuleStatus::off("turned off by the test"));
@@ -415,7 +440,10 @@ async fn s11_turning_the_module_off_stops_a_running_run_and_queues_no_retry() {
         .into_iter()
         .map(|e| e.to)
         .collect();
-    assert!(history.ends_with(&["cancelling".into(), "cancelled".into()]), "{history:?}");
+    assert!(
+        history.ends_with(&["cancelling".into(), "cancelled".into()]),
+        "{history:?}"
+    );
     assert_eq!(run_count(&f.pool).await, 1, "no retry and nothing deleted");
 }
 
@@ -424,14 +452,26 @@ async fn s12_stop_for_disable_cancels_waiting_runs_and_asks_running_ones_to_stop
     let f = fixture().await;
     let queued = runs::create_run(&f.registry, manual()).await.unwrap();
     add_agent(&f, json!({ "requiresApproval": true })).await;
-    let waiting = runs::create_run(&f.registry, NewRun { agent_id: "extra".into(), ..manual() })
-        .await
-        .unwrap();
+    let waiting = runs::create_run(
+        &f.registry,
+        NewRun {
+            agent_id: "extra".into(),
+            ..manual()
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(waiting.state, RunState::WaitingForApproval);
     let running = runs::claim(&f.pool, &queued.id, "w", 30_000).await.unwrap();
-    runs::transition(&f.pool, &running.id, RunState::Running, "started", Some(running.fencing))
-        .await
-        .unwrap();
+    runs::transition(
+        &f.pool,
+        &running.id,
+        RunState::Running,
+        "started",
+        Some(running.fencing),
+    )
+    .await
+    .unwrap();
     let before = run_count(&f.pool).await;
     let report = runs::stop_for_disable(&f.pool, "turned off").await.unwrap();
     assert_eq!(report.cancelled, vec![waiting.id.clone()]);
@@ -445,12 +485,11 @@ async fn s12_stop_for_disable_cancels_waiting_runs_and_asks_running_ones_to_stop
         RunState::Cancelled
     );
     assert_eq!(run_count(&f.pool).await, before, "every run row stays");
-    let audited: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM orch_audit WHERE action = 'module.disabled'",
-    )
-    .fetch_one(&f.pool)
-    .await
-    .unwrap();
+    let audited: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM orch_audit WHERE action = 'module.disabled'")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
     assert_eq!(audited, 1);
 }
 
@@ -467,10 +506,12 @@ async fn s13_a_run_queued_before_the_module_was_last_turned_on_is_not_started() 
     on.machine.enabled_at = Some(runs::now_ms());
     on.enabled_at = on.machine.enabled_at;
     f.switch.set(on);
-    assert!(exec::work_once(&f.registry, &options(&f), Some(&shell("echo ran")))
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        exec::work_once(&f.registry, &options(&f), Some(&shell("echo ran")))
+            .await
+            .unwrap()
+            .is_none()
+    );
     let old = runs::get_run(&f.pool, &old.id).await.unwrap();
     assert_eq!(old.state, RunState::Cancelled);
     // A run queued after that starts normally.
@@ -491,10 +532,12 @@ async fn s14_the_maximum_concurrency_counts_every_active_run() {
         .await
         .unwrap();
     // One active run and a maximum of one: nothing more is claimed.
-    assert!(exec::work_once(&f.registry, &options(&f), Some(&shell("echo ran")))
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        exec::work_once(&f.registry, &options(&f), Some(&shell("echo ran")))
+            .await
+            .unwrap()
+            .is_none()
+    );
     let mut two = ModuleStatus::on();
     two.machine.max_concurrency = 2;
     two.max_concurrency = 2;
@@ -521,7 +564,10 @@ async fn s15_the_default_runtime_applies_to_an_agent_without_a_vendor() {
         trigger_kind: "manual".into(),
         ..NewRun::default()
     };
-    assert_eq!(runs::create_run(&f.registry, new()).await.unwrap().vendor, None);
+    assert_eq!(
+        runs::create_run(&f.registry, new()).await.unwrap().vendor,
+        None
+    );
     let mut with_default = ModuleStatus::on();
     with_default.machine.default_runtime = Some("claude".into());
     f.switch.set(with_default);
@@ -628,11 +674,15 @@ async fn r1_a_run_already_cancelling_when_the_module_poll_sees_off_ends_cancelle
     let f = fixture().await;
     let run = runs::create_run(&f.registry, manual()).await.unwrap();
     // A poll of 2 s makes every poll a module poll, ahead of the state check.
-    let opts = ExecOptions { poll: Duration::from_millis(2000), ..options(&f) };
+    let opts = ExecOptions {
+        poll: Duration::from_millis(2000),
+        ..options(&f)
+    };
     let registry = f.registry.clone();
-    let worker = tokio::spawn(async move {
-        exec::work_once(&registry, &opts, Some(&shell("sleep 30"))).await
-    });
+    let worker =
+        tokio::spawn(
+            async move { exec::work_once(&registry, &opts, Some(&shell("sleep 30"))).await },
+        );
     wait_for(&f.pool, &run.id, RunState::Running).await;
     f.switch.set(ModuleStatus::off("turned off by the test"));
     // A host saw the switch first.
@@ -645,9 +695,15 @@ async fn r1_a_run_already_cancelling_when_the_module_poll_sees_off_ends_cancelle
 async fn r2_a_run_that_fails_while_the_module_is_off_is_not_retried() {
     let f = fixture().await;
     add_agent(&f, json!({ "maxRetries": 3 })).await;
-    let run = runs::create_run(&f.registry, NewRun { agent_id: "extra".into(), ..manual() })
-        .await
-        .unwrap();
+    let run = runs::create_run(
+        &f.registry,
+        NewRun {
+            agent_id: "extra".into(),
+            ..manual()
+        },
+    )
+    .await
+    .unwrap();
     let (registry, opts) = (f.registry.clone(), options(&f));
     let worker = tokio::spawn(async move {
         exec::work_once(&registry, &opts, Some(&shell("sleep 0.6; exit 1"))).await
@@ -655,8 +711,15 @@ async fn r2_a_run_that_fails_while_the_module_is_off_is_not_retried() {
     wait_for(&f.pool, &run.id, RunState::Running).await;
     f.switch.set(ModuleStatus::off("turned off by the test"));
     let done = worker.await.unwrap().unwrap().unwrap();
-    assert_eq!(done.state, RunState::Failed, "it ended on its own before the module poll");
-    assert_eq!(runs::get_run(&f.pool, &run.id).await.unwrap().state, RunState::Failed);
+    assert_eq!(
+        done.state,
+        RunState::Failed,
+        "it ended on its own before the module poll"
+    );
+    assert_eq!(
+        runs::get_run(&f.pool, &run.id).await.unwrap().state,
+        RunState::Failed
+    );
 }
 
 #[tokio::test]
@@ -673,7 +736,9 @@ async fn r3_a_run_a_person_retries_after_switching_on_is_started() {
     on.enabled_at = Some(runs::now_ms());
     f.switch.set(on);
     tokio::time::sleep(Duration::from_millis(5)).await;
-    runs::retry_run(&f.registry, &failed.id, "gary").await.unwrap();
+    runs::retry_run(&f.registry, &failed.id, "gary")
+        .await
+        .unwrap();
     let done = exec::work_once(&f.registry, &options(&f), Some(&shell("echo ran")))
         .await
         .unwrap()
@@ -691,7 +756,9 @@ async fn r4_two_claims_at_once_never_pass_the_project_maximum() {
     let claims = (0..4).map(|n| {
         let pool = f.pool.clone();
         tokio::spawn(async move {
-            runs::claim_next_within(&pool, &format!("w{n}"), 60_000, Some(1)).await.unwrap()
+            runs::claim_next_within(&pool, &format!("w{n}"), 60_000, Some(1))
+                .await
+                .unwrap()
         })
     });
     let mut won = 0;
@@ -703,10 +770,11 @@ async fn r4_two_claims_at_once_never_pass_the_project_maximum() {
     assert_eq!(won, 1);
     assert_eq!(runs::active_count(&f.pool).await.unwrap(), 1);
     // A specific claim at the limit says so and leaves the run queued.
-    let queued: String = sqlx::query_scalar("SELECT id FROM orch_runs WHERE state = 'queued' LIMIT 1")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
+    let queued: String =
+        sqlx::query_scalar("SELECT id FROM orch_runs WHERE state = 'queued' LIMIT 1")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
     let refused = runs::claim_within(&f.pool, &queued, "w", 60_000, Some(1)).await;
     assert!(matches!(refused, Err(Error::AtCapacity(_))), "{refused:?}");
 }
@@ -717,9 +785,15 @@ async fn r5_cleared_project_limits_fall_back_to_the_machine_default() {
     let mut limit = ModuleStatus::on();
     limit.machine.monthly_limit_usd = Some(10.0);
     f.switch.set(limit);
-    runs::set_period_limits(&f.pool, PeriodLimits::default(), "gary").await.unwrap();
+    runs::set_period_limits(&f.pool, PeriodLimits::default(), "gary")
+        .await
+        .unwrap();
     let run = runs::create_run(&f.registry, manual()).await.unwrap();
-    assert_eq!(run.state, RunState::WaitingForApproval, "the machine limit binds");
+    assert_eq!(
+        run.state,
+        RunState::WaitingForApproval,
+        "the machine limit binds"
+    );
 }
 
 #[tokio::test]
@@ -731,7 +805,9 @@ async fn r6_a_workflow_waits_instead_of_failing_when_the_module_goes_off() {
     ]}))
     .unwrap();
     workflow::save(&f.registry, flow, "gary").await.unwrap();
-    let started = workflow::start(&f.registry, "two", "", "gary").await.unwrap();
+    let started = workflow::start(&f.registry, "two", "", "gary")
+        .await
+        .unwrap();
     exec::work_once(&f.registry, &options(&f), Some(&shell("echo ran")))
         .await
         .unwrap()
@@ -744,7 +820,10 @@ async fn r6_a_workflow_waits_instead_of_failing_when_the_module_goes_off() {
     // Back on, it moves on.
     f.switch.set(ModuleStatus::on());
     let next = workflow::advance(&f.registry, &started.id).await.unwrap();
-    assert_eq!(next.nodes.iter().find(|n| n.node == "b").unwrap().state, "running");
+    assert_eq!(
+        next.nodes.iter().find(|n| n.node == "b").unwrap().state,
+        "running"
+    );
 }
 
 async fn wait_for(pool: &SqlitePool, id: &str, state: RunState) {

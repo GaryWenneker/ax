@@ -8,18 +8,18 @@ Spec: [SPEC.md](SPEC.md) (`agent-orchestration-overhaul`, draft). Audit: [AUDIT.
 |---|---|---|---|---|
 | 01 | [PLAN-01](PLAN-01.md) (`aoo-plan-01`) | Audit and specification | none | delivered for review; AOO-01-08, -11 and -12 open |
 | 02 | [PLAN-02](PLAN-02.md) (`aoo-plan-02`) | Optional module, settings and gates | 01 | implemented; see [EVIDENCE-02](EVIDENCE-02.md); AOO-02-15 moved to phase 10 |
-| 03 | [PLAN-03](PLAN-03.md) (`aoo-plan-03`) | Single definition store, real migrations, service supervision hand-over | 02, Q1–Q3 | not started |
-| 04 | [PLAN-04](PLAN-04.md) (`aoo-plan-04`) | Execution engine correctness | 03 | not started |
-| 05 | [PLAN-05](PLAN-05.md) (`aoo-plan-05`) | Scheduler host and workers | 04 | not started |
-| 06 | [PLAN-06](PLAN-06.md) (`aoo-plan-06`) | Security | 03, 04 | not started |
-| 07 | [PLAN-07](PLAN-07.md) (`aoo-plan-07`) | Budgets and cost | 04, 06 | not started |
-| 08 | [PLAN-08](PLAN-08.md) (`aoo-plan-08`) | Context, snapshot, replay | 04 | not started |
-| 09 | [PLAN-09](PLAN-09.md) (`aoo-plan-09`) | Vendor integration | 02, 04 | not started |
-| 10 | [PLAN-10](PLAN-10.md) (`aoo-plan-10`) | Interfaces and service-crate consolidation | 02–09 | not started |
-| 11 | [PLAN-11](PLAN-11.md) (`aoo-plan-11`) | Admin UI | 03, 10 | not started |
-| 12 | [PLAN-12](PLAN-12.md) (`aoo-plan-12`) | Performance, migration tests, failure suite, docs, independent audit | all | not started |
+| 03 | [PLAN-03](PLAN-03.md) (`aoo-plan-03`) | Service lifecycle and scheduler | 02 | implemented; see [EVIDENCE-03](EVIDENCE-03.md) |
+| 04 | [PLAN-04](PLAN-04.md) (`aoo-plan-04`) | Unified agent registry | 03 | not started |
+| 05 | [PLAN-05](PLAN-05.md) (`aoo-plan-05`) | Execution, context and security | 04 | not started |
+| 06 | [PLAN-06](PLAN-06.md) (`aoo-plan-06`) | Vendor runtime integration | 04, 05 | not started |
+| 07 | [PLAN-07](PLAN-07.md) (`aoo-plan-07`) | Budgets and cost | 05 | not started |
+| 08 | [PLAN-08](PLAN-08.md) (`aoo-plan-08`) | Interfaces and service-crate consolidation | 04–07 | not started |
+| 09 | [PLAN-09](PLAN-09.md) (`aoo-plan-09`) | Admin UI | 03, 08 | not started |
+| 10 | [PLAN-10](PLAN-10.md) (`aoo-plan-10`) | Performance, migration tests, failure suite, docs | all | not started |
+| 11 | [PLAN-11](PLAN-11.md) (`aoo-plan-11`) | Replication and remote workers | 03, 05 | not started |
+| 12 | [PLAN-12](PLAN-12.md) (`aoo-plan-12`) | Independent audit and release readiness | all | not started |
 
-Phases 06, 07 and 08 can run in parallel after phase 04. Phase 05 must land before any unattended run is called usable. Phase 06 must land before any document says unattended runs are safe.
+Phases 06 and 07 can run in parallel after phase 05. Phase 05 must land before any document says unattended runs are safe.
 
 ## How each phase runs
 

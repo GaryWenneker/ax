@@ -1,29 +1,46 @@
-# PLAN-10: interfaces and service-crate consolidation
+# PLAN-10: performance, migration tests, failure suite, docs
 
-Spec: [SPEC.md](SPEC.md) (N3) · Previous: [PLAN-09](PLAN-09.md) · Next: [PLAN-11](PLAN-11.md)
+Spec: [SPEC.md](SPEC.md) (N14) · Previous: [PLAN-09](PLAN-09.md) · Next: [PLAN-11](PLAN-11.md)
 
-Plan id in ax: `aoo-plan-10`. Depends on: PLAN-02 to PLAN-09, as each lands.
+Plan id in ax: `aoo-plan-10`. Depends on: all earlier plans.
 
-Fixes: OA-02. Old ids: AO-9-*.
+Numbering: the former PLAN-12, without the independent audit (now PLAN-12).
 
 ## Requirements
 
-- [ ] **AOO-10-01** No orchestration logic in `ax-cli` or `ax-mcp`. The following move into `ax-orchestrator`, behind one function each:
-  - the raw SQL (`orch.rs:1182-1193`);
-  - the overview metrics;
-  - the `agentSave` upsert.
-  - *Acceptance:* a call-site test parses `crates/ax-cli/src/commands/orch.rs` and `crates/ax-mcp/src/remote/orchestration.rs` and fails on `sqlx::` or `Registry::new` outside one shared constructor.
-- [ ] **AOO-10-02** CLI and MCP parity: every CLI `--json` output and the matching MCP action return the same field names and shapes.
-  - *Acceptance:* a parity test runs each pair on a fixture and diffs the keys.
-- [ ] **AOO-10-03** Optimistic concurrency on every save: `agentSave`, `scheduleSave` and `workflowSave` require `basedOn` (the version the editor loaded). A mismatch returns `conflict` with the current version. A create with an existing id returns `exists`.
-  - *Acceptance:* tests for both. These are the backend half of OD-51.
-- [ ] **AOO-10-04** Delete for schedules and workflows, in the backend and the CLI, refused while a run is active.
-  - *Acceptance:* tests.
-- [ ] **AOO-10-05** Run and start accept a prompt and input in CLI and MCP. The MCP schema documents them.
-  - *Acceptance:* `runStart{id,prompt}` and `workflowStart{id,input}` reach the vendor (fake vendor asserts it).
-- [ ] **AOO-10-06** Local MCP tool `ax_orchestration` (read actions plus `runStart` for an operator), under the same gate.
-  - *Acceptance:* stdio MCP test.
-- [ ] **AOO-10-07** A full run, from definition to result, works with MCP not installed (old AO-9-04).
-  - *Acceptance:* CLI-only e2e script in CI.
-- [ ] **AOO-10-08** Help and the CLI reference are updated (`docs-with-features`). The `ax agent` help separates definition, run and Pi economics commands.
-  - *Acceptance:* doc diff.
+- [ ] **AOO-10-01** Contention measurement. Run the host with 2 busy slots next to `ax sync` on this repository, and record p50 and p95 claim and heartbeat latency, lost leases, and busy errors. Decide N14 from the numbers and record the decision as a spec revision.
+  - *Acceptance:* `EVIDENCE-10.md` table, with a decision row.
+- [ ] **AOO-10-02** Performance targets of the spec measured against the AUDIT §5 baseline, with the same build profile.
+  - *Acceptance:* a table with before and after for each target, each either met or listed as a defect.
+- [ ] **AOO-10-03** Upgrade test: a database and `~/.ax` from 2026.3.0, holding agents, schedules, runs and global agents, upgrades.
+  - *Acceptance:* the PLAN-04 migration report is correct.
+  - *Acceptance:* runs and schedules are kept.
+  - *Acceptance:* the module stays off until enabled.
+  - *Acceptance:* the previous binary still opens the database.
+- [ ] **AOO-10-04** Failure suite from the testing strategy:
+  - kill the host mid-run;
+  - inject SQLITE_BUSY;
+  - a corrupt schedule;
+  - cancel racing completion;
+  - disk full on the log;
+  - clock jump forward and back;
+  - two hosts.
+  - *Acceptance:* each scenario is a named test with its expected terminal states.
+- [ ] **AOO-10-05** Real-runtime test with Claude Code on the owner's machine, covering a run, a cancel, a timeout and a replay. Every other vendor stays `not_verified`.
+  - *Acceptance:* recorded run ids in the evidence.
+- [ ] **AOO-10-06** Documentation:
+  - the guide, CLI reference, admin pages, the security model (grants and the run token), the module switch and the upgrade notes;
+  - site and README in the same change;
+  - no per-version pages;
+  - memory stays named as a primary capability (`memory-usp-docs`).
+  - *Acceptance:* the doc diff, and the site build passes.
+- [ ] **AOO-10-07** The old `docs/specs/agent-orchestration/PLAN.md` status tables are corrected, pointing to this spec. No box in the old SPEC is ticked without evidence.
+  - *Acceptance:* diff.
+- [ ] **AOO-10-08** (withdrawn: the independent verification is AOO-12-01.)
+- [ ] **AOO-10-09** Follow-up spec drafted for the deferred items, without starting them:
+  - replication of definitions;
+  - remote workers;
+  - Primary-only scheduling across nodes;
+  - new workflow node types;
+  - further vendors.
+  - *Acceptance:* a draft exists in ax.
