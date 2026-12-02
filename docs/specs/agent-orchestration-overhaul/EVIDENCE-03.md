@@ -52,7 +52,7 @@ Assertions changed (none weakened):
 | 1 | independent read-only subagent, the phase 03 diff | 16 | 16 |
 | 2 | independent read-only subagent, the round-1 fixes | 4 (minor), 0 critical or important | 4 |
 | 3 | independent read-only subagent, the round-2 fixes | 3 (1 medium-low, 2 low) | 3 |
-| 4 | independent read-only subagent, the round-3 fixes | ROUND4 | |
+| 4 | independent read-only subagent, the round-3 fixes (commit `e2206351`) | **0** | — |
 
 Round 1 fixes, each with a test where one can prove it:
 - **Service lease.** The leader tracks when it last renewed. If renewal fails, it keeps leading only while the lease is still fresh: renewed less than the lease minus two ticks ago. After that it stops claiming. A replica releases the lease and stands by. If the replication role cannot be read, the leader renews and stands by (fail closed). `l9`, `r3`.
@@ -78,6 +78,8 @@ Round 3 fixes:
 - **The shutdown wait for the pool has a 30 s margin** over the grace period (was 15 s). That covers a claim in progress and the cancel writes.
 
 The smoke run was repeated on the round-2 build. Every step gave the same result, and the log was replaced.
+
+The loop ends here: round 4 found no defects. It checked every caller of the orphan stop, the retry transaction (it writes first, and the delete is in the same transaction), and RETURNING support (bundled SQLite 3.46).
 
 ## Limitations and unresolved issues
 

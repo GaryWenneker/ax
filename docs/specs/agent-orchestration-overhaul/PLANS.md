@@ -8,18 +8,18 @@ Spec: [SPEC.md](SPEC.md) (`agent-orchestration-overhaul`, draft). Audit: [AUDIT.
 |---|---|---|---|---|
 | 01 | [PLAN-01](PLAN-01.md) (`aoo-plan-01`) | Audit and specification | none | delivered for review; AOO-01-08, -11 and -12 open |
 | 02 | [PLAN-02](PLAN-02.md) (`aoo-plan-02`) | Optional module, settings and gates | 01 | implemented; see [EVIDENCE-02](EVIDENCE-02.md); AOO-02-15 moved to phase 10 |
-| 03 | [PLAN-03](PLAN-03.md) (`aoo-plan-03`) | Service lifecycle and scheduler | 02 | implemented; see [EVIDENCE-03](EVIDENCE-03.md) |
+| 03 | [PLAN-03](PLAN-03.md) (`aoo-plan-03`) | Service lifecycle and scheduler | 02 | done after 4 review rounds (the last had no findings); see [EVIDENCE-03](EVIDENCE-03.md). AOO-03-13 (Windows test) and -14 (supervisor-task restart) open. |
 | 04 | [PLAN-04](PLAN-04.md) (`aoo-plan-04`) | Unified agent registry | 03 | not started |
 | 05 | [PLAN-05](PLAN-05.md) (`aoo-plan-05`) | Execution, context and security | 04 | not started |
 | 06 | [PLAN-06](PLAN-06.md) (`aoo-plan-06`) | Vendor runtime integration | 04, 05 | not started |
-| 07 | [PLAN-07](PLAN-07.md) (`aoo-plan-07`) | Budgets and cost | 05 | not started |
-| 08 | [PLAN-08](PLAN-08.md) (`aoo-plan-08`) | Interfaces and service-crate consolidation | 04–07 | not started |
-| 09 | [PLAN-09](PLAN-09.md) (`aoo-plan-09`) | Admin UI | 03, 08 | not started |
-| 10 | [PLAN-10](PLAN-10.md) (`aoo-plan-10`) | Performance, migration tests, failure suite, docs | all | not started |
-| 11 | [PLAN-11](PLAN-11.md) (`aoo-plan-11`) | Replication and remote workers | 03, 05 | not started |
-| 12 | [PLAN-12](PLAN-12.md) (`aoo-plan-12`) | Independent audit and release readiness | all | not started |
+| 07 | [PLAN-07](PLAN-07.md) (`aoo-plan-07`) | Admin UI and dashboard | 03, 05 | not started |
+| 08 | [PLAN-08](PLAN-08.md) (`aoo-plan-08`) | Structured agent editor | 04, 06, 07 | not started |
+| 09 | [PLAN-09](PLAN-09.md) (`aoo-plan-09`) | Scheduling and event automation | 03, 05, 07 | not started |
+| 10 | [PLAN-10](PLAN-10.md) (`aoo-plan-10`) | Visual workflow designer | 03, 05, 07 | not started |
+| 11 | [PLAN-11](PLAN-11.md) (`aoo-plan-11`) | Monitoring, budgets and performance | all earlier | not started |
+| 12 | [PLAN-12](PLAN-12.md) (`aoo-plan-12`) | Final integration and production readiness | all | not started |
 
-Phases 06 and 07 can run in parallel after phase 05. Phase 05 must land before any document says unattended runs are safe.
+The owner runs the phases in order. Phase 05 must land before any document says unattended runs are safe.
 
 ## How each phase runs
 
@@ -43,3 +43,4 @@ Phases 06 and 07 can run in parallel after phase 05. Phase 05 must land before a
 |---|---|
 | 2026-12-02 | Phase 01 done in a cloud session, in DEGRADED mode (no ax MCP). Audit, spec and 12 plans were written and stored as drafts in that session's ax. Not done: the test-suite baseline, because the owner's yes is needed for builds. Not done either: the owner's approval of SPEC.md and PLAN-02. Phase 02 not started. |
 | 2026-12-02 | Phase 02 done: optional module, settings, gates and admin navigation, after 5 review rounds (the last one had no defects). Evidence: [EVIDENCE-02](EVIDENCE-02.md). The owner's phase numbering from here on: 03 service lifecycle and scheduler, 04 unified agent registry, 05 execution, context and security, 06 vendor runtime integration. The plans are renumbered with phase 03 ([SPEC-03](SPEC-03.md)). |
+| 2026-12-02 | Phase 03 done: one orchestration service per project, hosted by `ax mcp remote serve` and `ax server run`, with a lease, recovery, bounded workers and graceful shutdown. It took 4 independent review rounds (16, 4, 3, 0 findings). 157 orchestrator tests and 547 ax-mcp tests pass, and the smoke run of real processes P1–P7 passed. Evidence: [EVIDENCE-03](EVIDENCE-03.md). Open: AOO-03-13 (Windows) and AOO-03-14. Next: phase 04, unified agent registry. |
