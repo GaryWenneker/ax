@@ -334,6 +334,132 @@ pub fn load_from(project_file: Option<&Path>, user_file: Option<&Path>) -> Loade
     }
 }
 
+
+/// How a key of the `"offline"` section is checked when it is saved.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Bool,
+    /// Inclusive range; `zero_off` also allows 0 (switched off).
+    Num { min: u64, max: u64, zero_off: bool },
+    Policy,
+}
+
+/// Every key, with the range `load_from` clamps to.
+const KEYS: &[(&str, Kind)] = &[
+    ("enabled", Kind::Bool),
+    ("auto_sync", Kind::Bool),
+    ("sync_on_startup", Kind::Bool),
+    ("sync_on_preflight", Kind::Bool),
+    ("sync_on_reconnect", Kind::Bool),
+    ("sync_interval_seconds", Kind::Num { min: 5, max: 86_400, zero_off: true }),
+    ("preflight_budget_ms", Kind::Num { min: 1, max: 5_000, zero_off: false }),
+    ("preflight_max_events", Kind::Num { min: 1, max: 1_000, zero_off: false }),
+    ("max_batch_size", Kind::Num { min: 1, max: 10_000, zero_off: false }),
+    ("max_event_size_bytes", Kind::Num { min: 1024, max: 16 * 1024 * 1024, zero_off: false }),
+    ("max_storage_mb", Kind::Num { min: 1, max: 10_240, zero_off: false }),
+    ("archive_synced_events", Kind::Bool),
+    ("retention_days", Kind::Num { min: 0, max: 3_650, zero_off: false }),
+    ("export_context_snapshots", Kind::Bool),
+    ("conflict_policy", Kind::Policy),
+    ("claim_timeout_seconds", Kind::Num { min: 10, max: 86_400, zero_off: false }),
+    ("malformed_grace_seconds", Kind::Num { min: 1, max: 86_400, zero_off: false }),
+];
+
+fn check(key: &str, value: &Value) -> Result<(), String> {
+    let kind = KEYS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, kind)| *kind)
+        .ok_or_else(|| format!("unknown offline key `{key}`"))?;
+    match kind {
+        Kind::Bool if value.is_boolean() => Ok(()),
+        Kind::Bool => Err(format!("offline.{key} is true or false")),
+        Kind::Num { min, max, zero_off } => match value.as_u64() {
+            Some(0) if zero_off => Ok(()),
+            Some(n) if (min..=max).contains(&n) => Ok(()),
+            _ if zero_off => Err(format!("offline.{key} is 0 (off) or {min} to {max}")),
+            _ => Err(format!("offline.{key} is a whole number from {min} to {max}")),
+        },
+        Kind::Policy if value.as_str() == Some("defer") => Ok(()),
+        Kind::Policy => Err("offline.conflict_policy: only \"defer\" is supported".into()),
+    }
+}
+
+/// The `"offline"` section of the project file as written (no defaults).
+pub fn project_section(project_root: &Path) -> Value {
+    std::fs::read_to_string(project_config_path(project_root))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("offline").cloned())
+        .unwrap_or(Value::Null)
+}
+
+/// Keys the user file `~/.ax/config.json` sets (names only, no values).
+pub fn user_keys() -> Vec<String> {
+    user_config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("offline").and_then(Value::as_object).map(|o| o.keys().cloned().collect()))
+        .unwrap_or_default()
+}
+
+/// Change keys of the project's `"offline"` section (the admin page, the
+/// `ax_offline configure` action). `null` removes a key, so the user file or
+/// the default applies again. Every value is checked first: nothing is
+/// written when one is wrong, and other keys of the file are kept.
+pub fn save_project(project_root: &Path, changes: &serde_json::Map<String, Value>) -> Result<PathBuf, String> {
+    if changes.is_empty() {
+        return Err("no offline settings to change".into());
+    }
+    for (key, value) in changes {
+        if !value.is_null() {
+            check(key, value)?;
+        } else if !KEYS.iter().any(|(k, _)| k == key) {
+            return Err(format!("unknown offline key `{key}`"));
+        }
+    }
+    let path = project_config_path(project_root);
+    let shown = path.display().to_string();
+    let mut failure = None;
+    let result = ax_utils::update_locked(&path, |current| {
+        let mut root = match current {
+            None => Value::Object(Default::default()),
+            Some(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Value::Object(Default::default()),
+            Some(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(v) if v.is_object() => v,
+                _ => {
+                    failure = Some(format!("{shown} is not a JSON object; it was left unchanged"));
+                    return Ok(None);
+                }
+            },
+        };
+        let obj = root.as_object_mut().expect("checked above");
+        let section = obj
+            .entry("offline")
+            .or_insert_with(|| Value::Object(Default::default()));
+        let Some(section) = section.as_object_mut() else {
+            failure = Some(format!("{shown}: \"offline\" is not an object; it was left unchanged"));
+            return Ok(None);
+        };
+        for (key, value) in changes {
+            if value.is_null() {
+                section.remove(key);
+            } else {
+                section.insert(key.clone(), value.clone());
+            }
+        }
+        if section.is_empty() {
+            obj.remove("offline");
+        }
+        let text = serde_json::to_string_pretty(&root).map_err(|e| std::io::Error::other(e.to_string()))?;
+        Ok(Some((text + "\n").into_bytes()))
+    });
+    if let Some(msg) = failure {
+        return Err(msg);
+    }
+    result.map(|_| path).map_err(|e| format!("{shown}: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +538,46 @@ mod tests {
         assert_eq!(project_config_path(dir.path()), dir.path().join(".ax.json"));
         let c = load_from(Some(&project_config_path(dir.path())), None).config;
         assert_eq!(c.retention_days, 1);
+    }
+
+    #[test]
+    fn saving_checks_every_value_and_keeps_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "ax.json", r#"{"budget": {"monthly": 5}, "offline": {"retention_days": 9}}"#);
+        let map = |v: Value| v.as_object().unwrap().clone();
+        // Nothing is written when one value is wrong.
+        assert!(save_project(dir.path(), &map(serde_json::json!({"retention_days": 30, "max_storage_mb": 0}))).is_err());
+        assert!(save_project(dir.path(), &map(serde_json::json!({"bogus": true}))).is_err());
+        assert!(save_project(dir.path(), &map(serde_json::json!({"auto_sync": "yes"}))).is_err());
+        assert_eq!(project_section(dir.path())["retention_days"], 9);
+        save_project(dir.path(), &map(serde_json::json!({"retention_days": 30, "sync_interval_seconds": 0}))).unwrap();
+        let loaded = load_from(Some(&dir.path().join("ax.json")), None);
+        assert_eq!((loaded.config.retention_days, loaded.config.sync_interval_seconds), (30, 0));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        let text = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        assert!(text.contains("\"monthly\": 5"));
+        // null removes a key; an empty section disappears.
+        save_project(dir.path(), &map(serde_json::json!({"retention_days": null, "sync_interval_seconds": null}))).unwrap();
+        assert_eq!(project_section(dir.path()), Value::Null);
+    }
+
+    #[test]
+    fn the_save_ranges_load_without_clamping() {
+        let dir = tempfile::tempdir().unwrap();
+        for (key, kind) in KEYS {
+            let values: Vec<Value> = match kind {
+                Kind::Bool => vec![Value::Bool(false)],
+                Kind::Num { min, max, .. } => vec![(*min).into(), (*max).into()],
+                Kind::Policy => vec!["defer".into()],
+            };
+            for value in values {
+                let file = write(dir.path(), "ax.json", "{}");
+                let mut m = serde_json::Map::new();
+                m.insert((*key).to_string(), value.clone());
+                save_project(dir.path(), &m).unwrap();
+                let loaded = load_from(Some(&file), None);
+                assert!(loaded.warnings.is_empty(), "{key}={value}: {:?}", loaded.warnings);
+            }
+        }
     }
 }

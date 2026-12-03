@@ -27,6 +27,28 @@ pub enum OfflineCommand {
         folder: String,
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        /// Only events of this project id
+        #[arg(long)]
+        project: Option<String>,
+        /// Only events of this agent
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        turn: Option<String>,
+        #[arg(long)]
+        spec: Option<String>,
+        #[arg(long)]
+        plan: Option<String>,
+        #[arg(long)]
+        step: Option<String>,
+        /// Event type, e.g. memory.deleted
+        #[arg(long = "type", value_name = "TYPE")]
+        event_type: Option<String>,
+        /// Receipt status, e.g. conflict or deferred
+        #[arg(long)]
+        status: Option<String>,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -101,6 +123,22 @@ pub enum OfflineCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
+    /// Last known state of the clients that uploaded to this project (server side)
+    Clients {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Show the offline settings in force, or change the project's
+    Config {
+        /// Set a key of the project's "offline" section, e.g. retention_days=30
+        #[arg(long, value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        /// Remove a key from the project's section (the user file or default applies)
+        #[arg(long, value_name = "KEY")]
+        unset: Vec<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
     /// Delete imported events past retention (only acknowledged ones)
     Prune {
         /// Show what would be deleted
@@ -147,13 +185,47 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
             let value = ax_usage::offline::status_json(&root, ax.as_ref().map(|a| a.db_pool())).await;
             print(json, &value, || status_text(&value));
         }
-        OfflineCommand::List { folder: name, limit, json } => {
+        OfflineCommand::List {
+            folder: name,
+            limit,
+            project,
+            agent,
+            session,
+            turn,
+            spec,
+            plan,
+            step,
+            event_type,
+            status,
+            json,
+        } => {
             let spool = open_spool(&root)?;
-            let listing = ops::list(&spool, folder(&name)?, limit, SystemTime::now())
+            let filter = ops::ListFilter {
+                project_id: project,
+                agent,
+                session_id: session,
+                turn_id: turn,
+                spec_id: spec,
+                plan_id: plan,
+                step_id: step,
+                event_type,
+                receipt_status: status,
+            };
+            let listing = ops::list_filtered(&spool, folder(&name)?, limit, SystemTime::now(), &filter)
                 .map_err(|e| e.to_string())?;
             let value = serde_json::to_value(&listing).unwrap_or_default();
             print(json, &value, || {
-                let mut out = format!("{}: {} events", listing.folder, listing.total);
+                let mut out = if filter.is_empty() {
+                    format!("{}: {} events", listing.folder, listing.total)
+                } else {
+                    format!(
+                        "{}: {} of {} events match{}",
+                        listing.folder,
+                        listing.matched,
+                        listing.total,
+                        if listing.scan_truncated { " (only the oldest 5000 were read)" } else { "" }
+                    )
+                };
                 for e in &listing.events {
                     out.push_str(&format!(
                         "\n  {}  {}  {}s old{}",
@@ -304,6 +376,50 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
             let value = serde_json::to_value(&resolved).unwrap_or_default();
             print(json, &value, || format!("{}: {} -> {}", resolved.event_id, resolved.from, resolved.to));
         }
+        OfflineCommand::Clients { json } => {
+            let spool = open_spool(&root)?;
+            let clients = ax_offline::clients::list(&spool, SystemTime::now());
+            let value = json!({ "clients": clients, "unlisted": "UNKNOWN" });
+            print(json, &value, || {
+                if clients.is_empty() {
+                    return "No client has uploaded to this project. Clients that never uploaded are UNKNOWN, not empty.".into();
+                }
+                let shown = |n: Option<u64>| n.map_or("UNKNOWN".to_string(), |n| n.to_string());
+                let mut out = format!("{} clients (last known state; others are UNKNOWN)", clients.len());
+                for c in &clients {
+                    out.push_str(&format!(
+                        "\n  {}  {}  {}  {}s ago  pending {}  conflicts {}  rejected {}",
+                        c.report.client_id,
+                        c.report.label.as_deref().unwrap_or("-"),
+                        c.state,
+                        c.age_seconds,
+                        shown(c.report.pending),
+                        shown(c.report.conflicts),
+                        shown(c.report.rejected),
+                    ));
+                }
+                out
+            });
+        }
+        OfflineCommand::Config { set, unset, json } => {
+            let mut changes = serde_json::Map::new();
+            for pair in &set {
+                let (key, raw) = pair
+                    .split_once('=')
+                    .ok_or_else(|| format!("--set {pair}: use KEY=VALUE"))?;
+                // true, false and numbers as JSON; anything else as text.
+                let value = serde_json::from_str::<Value>(raw.trim()).unwrap_or_else(|_| Value::String(raw.trim().into()));
+                changes.insert(key.trim().to_string(), value);
+            }
+            for key in &unset {
+                changes.insert(key.trim().to_string(), Value::Null);
+            }
+            if !changes.is_empty() {
+                ax_offline::config::save_project(&root, &changes)?;
+            }
+            let value = ax_usage::offline::settings_json(&root);
+            print(json, &value, || serde_json::to_string_pretty(&value).unwrap_or_default());
+        }
         OfflineCommand::Prune { dry_run, json } => {
             let spool = open_spool(&root)?;
             let config = ax_offline::config::load(&root).config;
@@ -355,6 +471,25 @@ fn status_text(value: &Value) -> String {
         } else {
             "\ncontext snapshot is current"
         });
+    }
+    let sync = &value["sync"];
+    match sync["last_attempt_at"].as_str() {
+        None => out.push_str("\nno import has run yet"),
+        Some(at) => {
+            out.push_str(&format!(
+                "\nlast import {at} ({}, {} ms, {}); last success {}",
+                sync["last_outcome"].as_str().unwrap_or("?"),
+                sync["last_duration_ms"].as_u64().unwrap_or(0),
+                sync["last_trigger"].as_str().unwrap_or("?"),
+                sync["last_success_at"].as_str().unwrap_or("never"),
+            ));
+            if let Some(error) = sync["last_error"].as_str() {
+                out.push_str(&format!(
+                    "\nfailing {} times in a row: {error}",
+                    sync["consecutive_failures"].as_u64().unwrap_or(0)
+                ));
+            }
+        }
     }
     for w in value["configWarnings"].as_array().into_iter().flatten() {
         out.push_str(&format!("\nwarning: {}", w.as_str().unwrap_or("")));
@@ -481,6 +616,23 @@ impl Remote {
     }
 }
 
+/// What this client tells the remote about its own spool (SPEC.md section
+/// 5.5): counts as they were before this upload, and a label only when
+/// `AX_CLIENT_NAME` sets one. No host name or path leaves the machine.
+fn client_report(spool: &Spool) -> Value {
+    let status = spool.status(SystemTime::now()).ok();
+    let label = std::env::var("AX_CLIENT_NAME").ok().filter(|l| !l.trim().is_empty());
+    json!({
+        "client_id": ax_offline::clients::client_id(spool),
+        "label": label,
+        "pending": status.as_ref().map(|s| s.pending),
+        "processing": status.as_ref().map(|s| s.processing),
+        "conflicts": status.as_ref().map(|s| s.conflicts),
+        "rejected": status.as_ref().map(|s| s.rejected),
+        "oldest_pending_age_seconds": status.as_ref().and_then(|s| s.oldest_pending_age_seconds),
+    })
+}
+
 async fn upload(root: &PathBuf, url: &str, key: &str, max: usize) -> Result<ops::UploadReport, String> {
     let spool = open_spool(root)?;
     let mut remote = Remote::connect(url, key).await?;
@@ -498,8 +650,10 @@ async fn upload(root: &PathBuf, url: &str, key: &str, max: usize) -> Result<ops:
         other => other.to_string(),
     })?;
     let remote = std::sync::Arc::new(tokio::sync::Mutex::new(remote));
+    let client = client_report(&spool);
     ops::upload(&spool, "cli-upload", max, |batch| {
         let remote = remote.clone();
+        let client = client.clone();
         async move {
             let events: Vec<Value> = batch
                 .into_iter()
@@ -508,7 +662,7 @@ async fn upload(root: &PathBuf, url: &str, key: &str, max: usize) -> Result<ops:
             let answer = remote
                 .lock()
                 .await
-                .call(json!({"action": "import", "events": events}))
+                .call(json!({"action": "import", "events": events, "client": client}))
                 .await?;
             serde_json::from_value::<Vec<Receipt>>(answer["receipts"].clone())
                 .map_err(|e| format!("remote receipts unreadable: {e}"))

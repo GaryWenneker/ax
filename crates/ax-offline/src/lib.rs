@@ -9,10 +9,12 @@
 //!
 //! Specification: `docs/specs/resilient-memory/SPEC.md`.
 
+pub mod clients;
 pub mod config;
 pub mod engine;
 pub mod ids;
 pub mod limits;
+pub mod metrics;
 pub mod model;
 pub mod ops;
 pub mod reconstruct;

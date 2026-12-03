@@ -48,13 +48,69 @@ pub struct ListedEvent {
     pub receipt_status: Option<ReceiptStatus>,
     pub reason: Option<String>,
     pub attempts: Option<u32>,
+    pub project_id: Option<String>,
+    pub agent: Option<String>,
+    pub session_id: Option<String>,
+    pub turn_id: Option<String>,
+    pub spec_id: Option<String>,
+    pub plan_id: Option<String>,
+    pub step_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Listing {
     pub folder: &'static str,
+    /// Event files in the folder.
     pub total: usize,
+    /// Events that match the filter among those scanned (`total` without one).
+    pub matched: usize,
+    /// True when the folder held more files than one filtered listing reads.
+    pub scan_truncated: bool,
     pub events: Vec<ListedEvent>,
+}
+
+/// Most files one filtered listing reads; a bigger folder is reported as
+/// `scan_truncated` instead of being read in full.
+pub const MAX_FILTER_SCAN: usize = 5_000;
+
+/// Narrow a listing to events with these exact values (admin page and
+/// `ax_offline list`). Empty fields match everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListFilter {
+    pub project_id: Option<String>,
+    pub agent: Option<String>,
+    pub session_id: Option<String>,
+    pub turn_id: Option<String>,
+    pub spec_id: Option<String>,
+    pub plan_id: Option<String>,
+    pub step_id: Option<String>,
+    pub event_type: Option<String>,
+    pub receipt_status: Option<String>,
+}
+
+impl ListFilter {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn matches(&self, e: &ListedEvent) -> bool {
+        fn eq(want: &Option<String>, have: &Option<String>) -> bool {
+            want.as_deref().is_none_or(|w| have.as_deref() == Some(w))
+        }
+        let status = e
+            .receipt_status
+            .and_then(|s| serde_json::to_value(s).ok())
+            .and_then(|v| v.as_str().map(str::to_string));
+        eq(&self.project_id, &e.project_id)
+            && eq(&self.agent, &e.agent)
+            && eq(&self.session_id, &e.session_id)
+            && eq(&self.turn_id, &e.turn_id)
+            && eq(&self.spec_id, &e.spec_id)
+            && eq(&self.plan_id, &e.plan_id)
+            && eq(&self.step_id, &e.step_id)
+            && eq(&self.event_type, &e.event_type)
+            && eq(&self.receipt_status, &status)
+    }
 }
 
 fn event_files(spool: &Spool, dir: SpoolDir) -> Vec<(String, fs::Metadata)> {
@@ -105,35 +161,83 @@ fn read_event(spool: &Spool, dir: SpoolDir, id: &str) -> Option<(Vec<u8>, Option
 /// The oldest `limit` events of `dir` (pending: in apply order is not
 /// knowable without reading all; oldest first is what an operator needs).
 pub fn list(spool: &Spool, dir: SpoolDir, limit: usize, now: SystemTime) -> Result<Listing> {
+    list_filtered(spool, dir, limit, now, &ListFilter::default())
+}
+
+fn listed(spool: &Spool, dir: SpoolDir, id: String, meta: &fs::Metadata, now: SystemTime) -> ListedEvent {
+    let event = read_event(spool, dir, &id).and_then(|(_, e)| e);
+    let receipt = spool.receipt(&id).ok().flatten();
+    let reason = spool
+        .reason(&id, dir)
+        .map(|(code, _)| code)
+        .or_else(|| receipt.as_ref().and_then(|r| r.reason.clone()));
+    let refs = event.as_ref().and_then(|e| e.references.clone()).unwrap_or_default();
+    ListedEvent {
+        event_id: id,
+        folder: dir.name(),
+        event_type: event.as_ref().map(|e| e.event_type.clone()),
+        stream_id: event.as_ref().map(|e| e.stream_id.clone()),
+        sequence: event.as_ref().map(|e| e.sequence),
+        created_at: event.as_ref().and_then(|e| e.created_at.clone()),
+        size_bytes: meta.len(),
+        age_seconds: age_of(meta, now),
+        receipt_status: receipt.as_ref().map(|r| r.status),
+        attempts: receipt.as_ref().map(|r| r.attempts),
+        reason,
+        project_id: event.as_ref().map(|e| e.project_id.clone()),
+        agent: event.as_ref().map(|e| e.source.agent.clone()),
+        session_id: event.as_ref().and_then(|e| e.session_id.clone()),
+        turn_id: event.as_ref().and_then(|e| e.turn_id.clone()),
+        spec_id: refs.spec_id,
+        plan_id: refs.plan_id,
+        step_id: refs.step_id,
+    }
+}
+
+/// [`list`] narrowed by `filter`. Without a filter only the shown events
+/// are read; with one at most [`MAX_FILTER_SCAN`] files, oldest first.
+pub fn list_filtered(
+    spool: &Spool,
+    dir: SpoolDir,
+    limit: usize,
+    now: SystemTime,
+    filter: &ListFilter,
+) -> Result<Listing> {
     let mut files = event_files(spool, dir);
     let total = files.len();
     files.sort_by(|a, b| age_of(&b.1, now).cmp(&age_of(&a.1, now)).then(a.0.cmp(&b.0)));
-    files.truncate(limit);
-    let mut events = Vec::with_capacity(files.len());
-    for (id, meta) in files {
-        let event = read_event(spool, dir, &id).and_then(|(_, e)| e);
-        let receipt = spool.receipt(&id).ok().flatten();
-        let reason = spool
-            .reason(&id, dir)
-            .map(|(code, _)| code)
-            .or_else(|| receipt.as_ref().and_then(|r| r.reason.clone()));
-        events.push(ListedEvent {
-            event_id: id,
+    if filter.is_empty() {
+        files.truncate(limit);
+        let events = files
+            .into_iter()
+            .map(|(id, meta)| listed(spool, dir, id, &meta, now))
+            .collect();
+        return Ok(Listing {
             folder: dir.name(),
-            event_type: event.as_ref().map(|e| e.event_type.clone()),
-            stream_id: event.as_ref().map(|e| e.stream_id.clone()),
-            sequence: event.as_ref().map(|e| e.sequence),
-            created_at: event.as_ref().and_then(|e| e.created_at.clone()),
-            size_bytes: meta.len(),
-            age_seconds: age_of(&meta, now),
-            receipt_status: receipt.as_ref().map(|r| r.status),
-            attempts: receipt.as_ref().map(|r| r.attempts),
-            reason,
+            total,
+            matched: total,
+            scan_truncated: false,
+            events,
         });
+    }
+    let scan_truncated = files.len() > MAX_FILTER_SCAN;
+    files.truncate(MAX_FILTER_SCAN);
+    let mut matched = 0;
+    let mut events = Vec::new();
+    for (id, meta) in files {
+        let row = listed(spool, dir, id, &meta, now);
+        if filter.matches(&row) {
+            matched += 1;
+            if events.len() < limit {
+                events.push(row);
+            }
+        }
     }
     Ok(Listing {
         folder: dir.name(),
         total,
+        matched,
+        scan_truncated,
         events,
     })
 }
@@ -658,6 +762,34 @@ mod tests {
         let text = serde_json::to_string(&listing).unwrap();
         assert!(!text.contains("secret plan"));
         assert_eq!(listing.events[0].event_type.as_deref(), Some("decision.recorded"));
+    }
+
+    #[test]
+    fn a_filter_narrows_the_listing_to_matching_events() {
+        let (_d, spool) = spool();
+        for n in 0..4 {
+            let mut e = event(n, json!({"body": "b"}));
+            e.session_id = Some(if n % 2 == 0 { "s-even" } else { "s-odd" }.into());
+            e.references = Some(crate::References {
+                plan_id: Some("plan-1".into()),
+                ..Default::default()
+            });
+            spool.publish(&e).unwrap();
+        }
+        let filter = ListFilter {
+            session_id: Some("s-even".into()),
+            plan_id: Some("plan-1".into()),
+            ..Default::default()
+        };
+        let listing = list_filtered(&spool, SpoolDir::Pending, 1, SystemTime::now(), &filter).unwrap();
+        assert_eq!((listing.total, listing.matched, listing.events.len()), (4, 2, 1));
+        assert_eq!(listing.events[0].session_id.as_deref(), Some("s-even"));
+        assert_eq!(listing.events[0].agent.as_deref(), Some("agent"));
+        let none = ListFilter {
+            event_type: Some("memory.deleted".into()),
+            ..Default::default()
+        };
+        assert_eq!(list_filtered(&spool, SpoolDir::Pending, 10, SystemTime::now(), &none).unwrap().matched, 0);
     }
 
     #[test]

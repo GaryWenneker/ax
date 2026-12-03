@@ -37,7 +37,13 @@ Nothing is written in `crates/ax-web` or `crates/ax-desktop-client`.
   receipts/            <event_id>.json, one durable receipt per decided event
   context/             snapshots (Phase E)
   implementation/      offline spec, plan and progress records
+  resolutions.jsonl    audit trail of manual decisions (Phase F)
+  sync-state.json      metrics of the imports on this machine (Phase G)
+  clients.json         server side: last report per uploading client (Phase G)
 ```
+
+`sync-state.json` and `clients.json` are observability only. Nothing reads
+them to decide what to import; losing them loses history, never events.
 
 `.ax/` is already excluded from Git (except `.ax/policy/`), so no runtime file
 can be committed by accident; `.gitignore` is not changed. Initialization
@@ -311,6 +317,41 @@ costs one directory read per round. Every trigger except preflight prunes
 acknowledged events past `retention_days` afterwards (right away when
 `archive_synced_events` is false).
 
+### 5.5 Observability and client visibility
+
+Every import that reaches a spool (not `disabled`, not `no_spool`) is folded
+into `sync-state.json`: runs, failures, failures in a row, last attempt, last
+success, last failure, duration, trigger, outcome (`done`, `partial`, `idle`,
+`store_unavailable`, `project_mismatch`, `error`), the last error (at most
+300 characters) and the counts of the last run. Logging is rate-limited on
+that state: a failure is logged the first time, when its text changes, and
+at 2, 4, 8, … repeats, each line saying how many were held back; the first
+success after failures is logged once (`ax::offline` target). Nothing is
+logged for a quiet success.
+
+A remote server cannot read a client's spool. `ax offline sync --remote`
+sends, with each `import` call, a `client` report: `client_id` (16 hex
+characters, a hash of the spool path and the manifest's creation time; no
+host name or path), an optional `label` (`AX_CLIENT_NAME`), and the
+client's own `pending`, `processing`, `conflicts`, `rejected` and
+`oldest_pending_age_seconds`. Unknown keys are refused; a missing count
+stays missing. The server keeps the last report per client (at most 256,
+oldest dropped) with its arrival time. `ax_offline clients` and
+`ax offline clients` show each as `RECENT` (within 15 minutes) or
+`LAST_KNOWN` with its age. A client that never reported is not listed and
+its state is UNKNOWN; ax-admin never sums a count that one client did not
+report (the total is UNKNOWN). `clients`, `settings` and `configure` are
+admin actions remotely; a write key keeps `status` and `import` only, so it
+cannot see other clients.
+
+`list` takes exact-match filters (project, agent, session, turn, spec, plan,
+step, event type, receipt status). A filtered listing reads at most the
+oldest 5,000 files of a folder and reports `scan_truncated` when there were
+more. `configure` (and `ax offline config --set/--unset`) writes keys of the
+project's `"offline"` section under a lock, after checking every value
+against the ranges of section 7; nothing is written when one is wrong, other
+keys of `ax.json` are kept, and the user file is never changed.
+
 ## 6. Validation and security
 
 Every event is untrusted. In this order, the first failure decides:
@@ -379,4 +420,6 @@ per turn when the mode changes.
 | Unsupported events kept "explicitly classified" | kept in `rejected/` with `unsupported_event_type`, retryable | `rejected/` is the inspected quarantine; `retry` moves them back |
 | MCP tools `ax_offline_status`, `_import`, `_validate`, `_receipts`, `_conflicts`, `_resolve` | One tool `ax_offline` with an `action`, hidden from the default list (`AX_MCP_TOOLS=offline`) | The request asks not to grow the default tool footprint; one grouped, opt-in tool costs one schema (under 3 KB). `receipts` is `inspect` |
 | CLI startup trigger | Not done; MCP server start, preflight (`ax preflight` too) and `ax offline sync` | A short-lived CLI command would pay for an import on every invocation |
+| UI "in the existing AX UI" | The Offline & recovery page in ax-admin | Rule `slim-ax-only`: new UI goes to the headless admin; the Command Center (`ax web`) is not changed |
+| MCP and CLI availability on the dashboard | MCP shown as connected (the page uses it); CLI shown as UNKNOWN | A server cannot tell whether a client machine has a working CLI; it is not assumed |
 | Full edition support | Slim and headless only | Rule `slim-ax-only` forbids writing old ax; Full links the same crates, so the shared code reaches it without changes there |

@@ -338,7 +338,21 @@ Besides preflight, a local MCP server imports waiting events once after it
 opens the project (an agent that reconnects starts a new server) and then
 every 30 seconds while it runs. `ax offline sync` imports on demand, and
 `ax offline sync --remote URL` uploads the events to a remote ax, which cannot
-read your files itself.
+read your files itself. With it, the client also reports its own counts
+(pending, conflicts, rejected, oldest pending) under an id derived from its
+spool; the server keeps the last report per client, shown by
+`ax offline clients` and the ax-admin page. Such a number is always shown as
+last known, with its age, and a client that never reported is unknown, never
+zero.
+
+Every import that reaches a spool leaves its metrics in
+`.ax/offline/sync-state.json`: when it ran, how long it took, its outcome and
+trigger, the last success and how many failed in a row. A failure is logged
+the first time, when its message changes, and after 2, 4, 8 and more repeats,
+so a stuck store does not flood the log; the first success after failures is
+logged once. The **Offline & recovery** page of
+[ax-admin](/guides/remote-admin/#pages) shows all of it, with filters per
+session, turn, spec, plan and step, and edits the settings below.
 
 All of it is set under `"offline"` in `ax.json` (or `~/.ax/config.json` for
 every project):

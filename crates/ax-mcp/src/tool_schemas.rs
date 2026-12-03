@@ -204,18 +204,21 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_offline",
-            "description": "Offline event spool (.ax/offline): status, list, inspect, validate, conflicts and doctor read; sync imports pending events now; import takes events a client uploads (a remote ax cannot read client files) and returns their receipts; retry and resolve (retry or dismiss) handle conflicts; prune deletes acknowledged events past retention. Applying a destructive event is CLI-only (ax offline resolve --apply --yes).",
+            "description": "Offline event spool (.ax/offline). Read: status, list (filters), inspect, validate, conflicts, doctor, clients (last known state of uploading clients), settings. sync imports pending events; import takes a client's uploaded events and returns receipts; retry, resolve (retry or dismiss) and prune handle the queue; configure changes the project's offline settings. Applying a destructive event is CLI-only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "list", "inspect", "validate", "conflicts", "doctor", "sync", "import", "retry", "resolve", "prune"], "description": "Default status" },
-                    "folder": { "type": "string", "enum": ["pending", "processing", "conflicts", "rejected", "synced"], "description": "list: folder (default pending)" },
-                    "eventId": { "type": "string", "description": "inspect, retry, resolve: the event" },
-                    "resolution": { "type": "string", "enum": ["retry", "dismiss"], "description": "resolve: retry queues it again; dismiss keeps ax as it is" },
-                    "note": { "type": "string", "description": "resolve: why, kept in the audit trail" },
-                    "events": { "type": "array", "items": { "type": "object", "properties": { "eventId": { "type": "string" }, "body": { "type": "string", "description": "The event file's exact JSON text" } }, "required": ["eventId", "body"] }, "description": "import: at most 100 events" },
+                    "action": { "type": "string", "enum": ["status", "list", "inspect", "validate", "conflicts", "doctor", "clients", "settings", "sync", "import", "retry", "resolve", "prune", "configure"], "description": "Default status" },
+                    "folder": { "type": "string", "enum": ["pending", "processing", "conflicts", "rejected", "synced"], "description": "list: default pending" },
+                    "filter": { "type": "object", "description": "list: exact values of projectId, agent, sessionId, turnId, specId, planId, stepId, eventType, receiptStatus" },
+                    "eventId": { "type": "string", "description": "inspect, retry, resolve" },
+                    "resolution": { "type": "string", "enum": ["retry", "dismiss"], "description": "resolve" },
+                    "note": { "type": "string", "description": "resolve: kept in the audit trail" },
+                    "events": { "type": "array", "items": { "type": "object", "properties": { "eventId": { "type": "string" }, "body": { "type": "string", "description": "Exact event JSON text" } }, "required": ["eventId", "body"] }, "description": "import: at most 100" },
+                    "client": { "type": "object", "description": "import: the client's own counts (client_id, label, pending, processing, conflicts, rejected, oldest_pending_age_seconds)" },
+                    "values": { "type": "object", "description": "configure: offline keys to set; null removes one" },
                     "dryRun": { "type": "boolean", "description": "prune: only list" },
-                    "limit": { "type": "number", "description": "list, validate, conflicts: at most this many (default 50, maximum 500)" }
+                    "limit": { "type": "number", "description": "list, validate, conflicts: default 50, maximum 500" }
                 }
             }
         }),

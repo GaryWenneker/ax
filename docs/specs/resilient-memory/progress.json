@@ -1,12 +1,12 @@
 {
  "spec_id": "AX-SPEC-RESILIENT-MEMORY",
  "registry_spec_id": "ax-spec-resilient-memory",
- "current_phase": "F",
- "current_step": "F.8",
+ "current_phase": "G",
+ "current_step": "G.8",
  "overall_status": "IN_PROGRESS",
  "counters": {
-  "implemented": 48,
-  "tested": 35,
+  "implemented": 56,
+  "tested": 42,
   "verified": 5,
   "blocked": 0,
   "failed": 0,
@@ -1332,81 +1332,141 @@
   {
    "id": "G.1",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "G.1: Offline & recovery is a System page of the memory pillar"
+   ],
+   "modified_files": [
+    "crates/ax-admin/web-ui/src/pages.ts",
+    "crates/ax-admin/web-ui/src/pages/index.tsx",
+    "crates/ax-admin/web-ui/src/pages/offline.tsx",
+    "crates/ax-admin/web-ui/src/styles/pages/environment.css"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "G.2",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "G.2 offlineModel tests (3)",
+    "an_import_leaves_its_metrics_for_the_status"
+   ],
+   "modified_files": [
+    "crates/ax-usage/src/offline.rs",
+    "crates/ax-admin/web-ui/src/offlineModel.ts"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "G.3",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "a_filter_narrows_the_listing_to_matching_events",
+    "a_list_filter_refuses_unknown_keys_and_skips_empty_ones",
+    "G.3: listings, filters and one event"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/ops.rs",
+    "crates/ax-mcp/src/offline_tool.rs",
+    "crates/ax-cli/src/commands/offline.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "G.4",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "G.4 and G.5 model test",
+    "G.7: exported diagnostics never carry payloads or credentials"
+   ],
+   "modified_files": [
+    "crates/ax-admin/web-ui/src/pages/offline.tsx"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "G.5",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "G.4 and G.5 model test",
+    "Phase F resolve tests"
+   ],
+   "modified_files": [
+    "crates/ax-admin/web-ui/src/pages/offline.tsx"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "G.6",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "clients::tests (2)",
+    "an_upload_keeps_the_clients_own_counts_as_last_known",
+    "G.6 model test"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/clients.rs",
+    "crates/ax-usage/src/offline.rs",
+    "crates/ax-cli/src/commands/offline.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "G.7",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "metrics::tests (2)",
+    "saving_checks_every_value_and_keeps_other_keys",
+    "the_save_ranges_load_without_clamping",
+    "settings_show_what_the_project_sets_and_a_save_takes_effect",
+    "G.7 model tests (2)"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/metrics.rs",
+    "crates/ax-offline/src/config.rs",
+    "crates/ax-mcp/src/offline_tool.rs",
+    "crates/ax-mcp/src/tool_schemas.rs",
+    "crates/ax-mcp/src/remote/server.rs",
+    "crates/ax-mcp/src/event_source.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "G.8",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
-   "status": "NOT_STARTED",
+   "status": "PARTIAL",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
-   "blockers": [],
+   "tests": [
+    "web-ui npm test 501/501",
+    "e2e/offline.spec.ts (written, not run)"
+   ],
+   "modified_files": [
+    "crates/ax-admin/web-ui/src/offlineModel.test.ts",
+    "crates/ax-admin/web-ui/e2e/offline.spec.ts"
+   ],
+   "blockers": [
+    "Playwright story needs a slim ax and ax-admin build"
+   ],
    "decisions": []
   },
   {

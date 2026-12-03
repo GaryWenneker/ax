@@ -95,7 +95,9 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
         "ax_budget" => matches!(action, None | Some("check")),
         "ax_offline" => matches!(
             action,
-            None | Some("status" | "list" | "inspect" | "validate" | "conflicts" | "doctor")
+            None | Some(
+                "status" | "list" | "inspect" | "validate" | "conflicts" | "doctor" | "clients" | "settings"
+            )
         ),
         "ax_policy_manage" => action == Some("get"),
         "ax_seeding" => {

@@ -347,13 +347,84 @@ pub struct SyncResult {
 /// within `budget`, refresh the snapshot when it is older than
 /// [`SNAPSHOT_INTERVAL`].
 pub async fn sync(root: &Path, pool: &SqlitePool, worker: &str, budget: SyncBudget) -> SyncResult {
+    let started = std::time::Instant::now();
+    let (result, engine_error) = sync_inner(root, pool, worker, budget).await;
+    record_run(root, worker, &result, engine_error, started.elapsed());
+    result
+}
+
+/// Keep the metrics of a run that reached a spool and log what is worth a
+/// line: a failure the first time, when it changes and at 2, 4, 8, …
+/// repeats, and the recovery after failures (Phase G).
+fn record_run(root: &Path, trigger: &str, result: &SyncResult, engine_error: Option<String>, took: Duration) {
+    use ax_offline::metrics::{LogLine, RunCounts, SyncRun};
+    let (outcome, error, counts) = match (&result.outcome, engine_error) {
+        (SyncOutcome::Disabled | SyncOutcome::NoSpool, _) => return,
+        (_, Some(e)) => ("error".to_string(), Some(e), None),
+        (SyncOutcome::Idle, None) => ("idle".to_string(), None, None),
+        (SyncOutcome::ProjectMismatch { manifest, database }, None) => (
+            "project_mismatch".to_string(),
+            Some(format!("the spool belongs to project {manifest}, the database is {database}")),
+            None,
+        ),
+        (SyncOutcome::Ran(r), None) => {
+            let counts = RunCounts {
+                accepted: r.accepted,
+                already_imported: r.already_imported,
+                deferred: r.deferred,
+                conflicts: r.conflicts,
+                rejected: r.rejected,
+            };
+            let outcome = if r.store_error.is_some() {
+                "store_unavailable"
+            } else if r.budget_exhausted {
+                "partial"
+            } else {
+                "done"
+            };
+            (outcome.to_string(), r.store_error.clone(), Some(counts))
+        }
+    };
+    let Ok(spool) = Spool::open(root, Limits::default()) else {
+        return;
+    };
+    let run = SyncRun {
+        trigger: trigger.to_string(),
+        outcome,
+        duration_ms: took.as_millis().min(u128::from(u64::MAX)) as u64,
+        error,
+        counts,
+    };
+    match ax_offline::metrics::record(&spool, &run, SystemTime::now()) {
+        Ok(LogLine::Failure { error, consecutive, repeats }) => tracing::warn!(
+            target: "ax::offline",
+            trigger, consecutive, held_back = repeats,
+            "offline import failed: {error}"
+        ),
+        Ok(LogLine::Recovered { failures }) => tracing::info!(
+            target: "ax::offline",
+            trigger, failures,
+            "offline import works again"
+        ),
+        Ok(LogLine::Quiet) => {}
+        Err(e) => tracing::debug!(target: "ax::offline", "sync metrics not written: {e}"),
+    }
+}
+
+async fn sync_inner(
+    root: &Path,
+    pool: &SqlitePool,
+    worker: &str,
+    budget: SyncBudget,
+) -> (SyncResult, Option<String>) {
     let config = ax_offline::config::load(root).config;
     if !config.enabled {
-        return SyncResult {
+        let result = SyncResult {
             outcome: SyncOutcome::Disabled,
             snapshot: None,
             snapshot_error: None,
         };
+        return (result, None);
     }
     let mut snapshot_error = None;
     if root.join(".ax").is_dir() && !Spool::root_for(root).is_dir() {
@@ -370,11 +441,12 @@ pub async fn sync(root: &Path, pool: &SqlitePool, worker: &str, budget: SyncBudg
     let outcome = match sync_offline_with(root, pool, worker, budget, &mut importer).await {
         Ok(outcome) => outcome,
         Err(e) => {
-            return SyncResult {
+            let result = SyncResult {
                 outcome: SyncOutcome::Idle,
                 snapshot: None,
                 snapshot_error: Some(e.to_string()),
-            }
+            };
+            return (result, Some(e.to_string()));
         }
     };
     let mut snapshot = None;
@@ -387,11 +459,12 @@ pub async fn sync(root: &Path, pool: &SqlitePool, worker: &str, budget: SyncBudg
             Err(e) => snapshot_error = Some(e),
         }
     }
-    SyncResult {
+    let result = SyncResult {
         outcome,
         snapshot,
         snapshot_error,
-    }
+    };
+    (result, None)
 }
 
 /// A sync started by `trigger`, as `ax.json` allows it: `None` when the
@@ -493,6 +566,17 @@ pub async fn import_submitted(
     pool: &SqlitePool,
     events: &[(String, String)],
 ) -> Result<Vec<ax_offline::Receipt>, String> {
+    import_submitted_from(root, pool, events, None).await
+}
+
+/// [`import_submitted`] plus what the uploading client says about its own
+/// spool; kept as that client's last known state (SPEC.md section 5.5).
+pub async fn import_submitted_from(
+    root: &Path,
+    pool: &SqlitePool,
+    events: &[(String, String)],
+    client: Option<ax_offline::clients::ClientReport>,
+) -> Result<Vec<ax_offline::Receipt>, String> {
     use ax_offline::{PublishOutcome, Receipt, ReceiptStatus, SpoolError};
     if events.len() > MAX_SUBMITTED_EVENTS {
         return Err(format!("at most {MAX_SUBMITTED_EVENTS} events per call"));
@@ -504,6 +588,12 @@ pub async fn import_submitted(
     let project = project_identity(pool).await.map_err(|e| e.to_string())?;
     let (spool, _) =
         Spool::init(root, Some(&project), config.limits()).map_err(|e| e.to_string())?;
+    if let Some(report) = client {
+        // Visibility only: a failure to keep it never blocks the upload.
+        if let Err(e) = ax_offline::clients::record(&spool, report, SystemTime::now()) {
+            tracing::debug!(target: "ax::offline", "client report not kept: {e}");
+        }
+    }
     let mut receipts: BTreeMap<String, Receipt> = BTreeMap::new();
     let mut queued = Vec::new();
     for (event_id, body) in events {
@@ -623,6 +713,34 @@ pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
             "validUntil": v.snapshot.as_ref().and_then(|s| s.data.get("valid_until").cloned()),
         })),
         "configWarnings": loaded.warnings,
+        "sync": ax_offline::metrics::load(&spool),
+        "snapshotAgeSeconds": snapshot_age_seconds(root),
+        "triggers": {
+            "autoSync": loaded.config.auto_sync,
+            "startup": loaded.config.trigger_allowed(Trigger::Startup),
+            "preflight": loaded.config.trigger_allowed(Trigger::Preflight),
+            "reconnect": loaded.config.trigger_allowed(Trigger::Reconnect),
+            "periodicSeconds": if loaded.config.trigger_allowed(Trigger::Periodic) { loaded.config.sync_interval_seconds } else { 0 },
+        },
+    })
+}
+
+/// Seconds since the context snapshot was written; `None` without one.
+fn snapshot_age_seconds(root: &Path) -> Option<u64> {
+    let modified = std::fs::metadata(snapshot_path(root)).and_then(|m| m.modified()).ok()?;
+    Some(SystemTime::now().duration_since(modified).unwrap_or_default().as_secs())
+}
+
+/// `ax_offline settings`: the settings in force, what the project file
+/// sets, and which keys the user file sets (names only).
+pub fn settings_json(root: &Path) -> Value {
+    let loaded = ax_offline::config::load(root);
+    json!({
+        "effective": loaded.config,
+        "project": ax_offline::config::project_section(root),
+        "projectFile": ax_offline::config::project_config_path(root).display().to_string(),
+        "userKeys": ax_offline::config::user_keys(),
+        "warnings": loaded.warnings,
     })
 }
 
