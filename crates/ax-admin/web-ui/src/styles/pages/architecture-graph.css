@@ -1541,3 +1541,5 @@
 .arch-toolbar-end { margin-left: auto; }
 .arch-graph .graph-toolbar-left .segmented { flex: none; }
 
+/* Node kind glyph: the same shape the canvas draws for that kind. */
+.arch-graph .graph-kind-glyph { flex-shrink: 0; display: inline-block; vertical-align: middle; }

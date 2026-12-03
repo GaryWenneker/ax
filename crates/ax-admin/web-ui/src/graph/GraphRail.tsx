@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
+import KindGlyph from './KindGlyph';
 import type { CommunityName } from './communityNames';
 
 export interface RailGod {
@@ -15,6 +16,8 @@ interface Props {
   activeCommunity: string;
   activeNode: string | null;
   palette: 'community' | 'project';
+  /** Node kinds on the map, each shown with its shape. */
+  kinds: string[];
   onSelectCommunity: (id: string) => void;
   onFocusGod: (id: string) => void;
 }
@@ -24,7 +27,7 @@ interface Props {
  * code lives, largest first, click to show one), the hubs everything runs
  * through, questions to ask an agent, and the key to the drawing.
  */
-export default function GraphRail({ communities, godNodes, questions, activeCommunity, activeNode, palette, onSelectCommunity, onFocusGod }: Props) {
+export default function GraphRail({ communities, godNodes, questions, activeCommunity, activeNode, palette, kinds, onSelectCommunity, onFocusGod }: Props) {
   const [copied, setCopied] = useState<string | null>(null);
   const largest = communities.reduce((m, c) => Math.max(m, c.size), 1);
   const active = communities.find((c) => String(c.id) === activeCommunity);
@@ -143,8 +146,11 @@ export default function GraphRail({ communities, godNodes, questions, activeComm
           <span className="graph-legend-line solid" /> <span>extracted link</span>
           <span className="graph-legend-line dashed" /> <span>inferred link</span>
           <span className="graph-legend-line dotted" /> <span>ambiguous link</span>
-          <span className="graph-rail-shape graph-rail-shape--code" /> <span>code</span>
-          <span className="graph-rail-shape graph-rail-shape--doc" /> <span>document</span>
+          {kinds.map((k) => (
+            <Fragment key={k}>
+              <KindGlyph kind={k} color={k === 'doc' ? '#e0b341' : 'var(--text-dim)'} /> <span>{k.replace('_', ' ')}</span>
+            </Fragment>
+          ))}
           {palette === 'project' && (
             <>
               <span className="graph-rail-shape graph-rail-shape--ring" /> <span>white ring: this workspace</span>

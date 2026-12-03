@@ -18,6 +18,8 @@ import {
 } from './graphApi';
 import NodeDetailPanel from './NodeDetail';
 import GraphRail, { suggestedQuestionsFromGraph } from './GraphRail';
+import { hollowWidth, isHollow, shapeFor, traceShape } from './nodeShapes';
+import KindGlyph from './KindGlyph';
 import { nameCommunities } from './communityNames';
 import { Spinner } from './Spinner';
 import { usePersistedNumber, usePersistedString } from './usePersistedState';
@@ -1105,21 +1107,17 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
       ctx.globalAlpha = dimmed ? 0.15 : 1;
       ctx.beginPath();
       const base = groupColor(n, s.groups) ?? (isDoc ? '#e0b341' : colorFor(n.community_id));
-      ctx.fillStyle = n === hoverRef.current ? accent : base;
-      if (n.kind === 'domain') {
-        const rw = 26;
-        const rh = 16;
-        if (typeof ctx.roundRect === 'function') {
-          ctx.roundRect(n.x - rw / 2, n.y - rh / 2, rw, rh, 3);
-        } else {
-          ctx.rect(n.x - rw / 2, n.y - rh / 2, rw, rh);
-        }
-      } else if (n.kind === 'flow' || isDoc) {
-        ctx.rect(n.x - r, n.y - r, r * 2, r * 2);
+      const fill = n === hoverRef.current ? accent : base;
+      const shape = shapeFor(n.kind);
+      traceShape(ctx, shape, n.x, n.y, r);
+      if (isHollow(shape)) {
+        ctx.lineWidth = hollowWidth(r);
+        ctx.strokeStyle = fill;
+        ctx.stroke();
       } else {
-        ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = fill;
+        ctx.fill();
       }
-      ctx.fill();
       if (!dimmed && n.shared) {
         ctx.lineWidth = 2.5 / scale;
         ctx.strokeStyle = '#e0b341';
@@ -1144,7 +1142,7 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
       if (alpha > 0.01) {
         // Domains and flows read as an outline: their label sits to the right.
         const beside = n.kind === 'domain' || n.kind === 'flow';
-        const half = n.kind === 'domain' ? 13 : r;
+        const half = n.kind === 'domain' ? 13 : r * 1.2;
         const sx = beside ? (n.x + half) * scale + offsetX + 8 : n.x * scale + offsetX;
         const sy = beside ? n.y * scale + offsetY - LABEL_PX * 0.62 : (n.y + r) * scale + offsetY + LABEL_PX * 0.2;
         if (sx > -200 && sx < w + 200 && sy > -20 && sy < h + 20) {
@@ -1723,6 +1721,7 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
             activeCommunity={communityFilter}
             activeNode={selected}
             palette={meta?.palette === 'project' ? 'project' : 'community'}
+            kinds={kindOptions}
             onSelectCommunity={(id) => setCommunityFilter(id)}
             onFocusGod={(id) => {
               setSelected(id);
@@ -1809,9 +1808,9 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
             <div className="graph-legend-title">{viewMode === 'domain' ? 'Domain kinds' : meta?.palette === 'project' ? 'Projects' : 'Communities'}</div>
             {viewMode === 'domain' ? (
               <>
-                <div className="graph-legend-row"><span className="graph-legend-swatch" style={{ borderRadius: 3, background: colorFor(0) }} /> domain</div>
-                <div className="graph-legend-row"><span className="graph-legend-swatch" style={{ borderRadius: 0, background: colorFor(0) }} /> flow</div>
-                <div className="graph-legend-row"><span className="graph-legend-swatch" style={{ background: colorFor(0) }} /> step</div>
+                {(['domain', 'flow', 'step'] as const).map((k) => (
+                  <div key={k} className="graph-legend-row"><KindGlyph kind={k} color={colorFor(0)} /> {k}</div>
+                ))}
                 {domainOverlay && loadedNodes > 0 && (
                   <div className="graph-domain-source" role="status">
                     {domainOverlay.generated ? (
@@ -1847,8 +1846,18 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
                 <div className="graph-legend-row"><span className="graph-legend-line dashed" /> inferred</div>
                 <div className="graph-legend-row"><span className="graph-legend-line dotted" /> ambiguous</div>
                 <div className="graph-legend-title" style={{ marginTop: 8 }}>Nodes</div>
-                <div className="graph-legend-row"><span className="graph-legend-swatch" style={{ borderRadius: '50%', background: '#888' }} /> code</div>
-                <div className="graph-legend-row"><span className="graph-legend-swatch" style={{ background: '#e0b341' }} /> doc</div>
+                {kindOptions.map((k) => (
+                  <div
+                    key={k}
+                    className={`graph-legend-row${kindFilter === k ? ' active' : ''}`}
+                    style={{ cursor: 'pointer' }}
+                    role="button"
+                    aria-pressed={kindFilter === k}
+                    {...clickableRowProps(() => setKindFilter((prev) => (prev === k ? '' : k)))}
+                  >
+                    <KindGlyph kind={k} color={k === 'doc' ? '#e0b341' : 'var(--text-dim)'} /> {k.replace('_', ' ')}
+                  </div>
+                ))}
                 {meta?.palette === 'project' && (
                   <>
                     <div className="graph-legend-row">white ring · this workspace</div>
