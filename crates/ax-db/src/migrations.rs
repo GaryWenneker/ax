@@ -4,7 +4,7 @@ use sqlx::{Connection, SqlitePool};
 
 use ax_utils::errors::{AxError, DatabaseError};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 49;
+pub const CURRENT_SCHEMA_VERSION: i32 = 50;
 
 struct Migration {
     version: i32,
@@ -710,6 +710,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 49,
         description: "Agent definitions: the hash of the policy file as Ax last wrote or read it",
         sql: include_str!("policy_agents_file_hash.sql"),
+    },
+    Migration {
+        version: 50,
+        description: "Agent definitions: a version that goes up when the content changes",
+        sql: include_str!("policy_agents_version.sql"),
     },
 ];
 

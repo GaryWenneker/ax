@@ -1883,6 +1883,7 @@ async fn a_stored_row_that_cannot_be_read_stops_the_registry() {
         .create(Scope::Global, agent("helper"), "gary")
         .await
         .unwrap();
+    ax_orchestrator::ensure_schema(&f.project).await.unwrap();
     sqlx::query(
         "INSERT INTO orch_agent_overrides VALUES ('helper', 1, '{\"skils\":[]}', 'h', 'x', 1)",
     )
@@ -1899,7 +1900,8 @@ async fn a_stored_row_that_cannot_be_read_stops_the_registry() {
 #[tokio::test]
 async fn an_agent_row_without_a_revision_still_blocks_its_id() {
     let f = fixture().await;
-    f.registry.list(false).await.unwrap();
+    // Reading creates no table (SPEC-04): create them as a write would.
+    ax_orchestrator::ensure_schema(&f.project).await.unwrap();
     sqlx::query(
         "INSERT INTO orch_agents (id, kind, current_version, created_at, updated_at)
          VALUES ('orphan', 'agent', 1, 1, 1)",

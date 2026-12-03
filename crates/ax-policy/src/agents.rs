@@ -317,6 +317,8 @@ async fn upsert(
          ON CONFLICT(name) DO UPDATE SET
            description=excluded.description, model=excluded.model, tools=excluded.tools,
            max_turns=excluded.max_turns, body=excluded.body, source_path=excluded.source_path,
+           version=CASE WHEN policy_agents.content_hash = excluded.content_hash
+                        THEN policy_agents.version ELSE policy_agents.version + 1 END,
            content_hash=excluded.content_hash, updated_at=excluded.updated_at,
            enabled=excluded.enabled, status=excluded.status, scope=excluded.scope,
            properties=excluded.properties",

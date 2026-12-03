@@ -33,7 +33,9 @@ pub const ORCHESTRATION_KEYS: &[&str] = &[
     "listMode",
     "tags",
     "owner",
+    "extra",
     "importedFrom",
+    "disallowedTools",
 ];
 
 /// Keys passed to the definition as they are written.
@@ -148,7 +150,7 @@ pub fn definition_from_policy(row: &PolicyRow) -> Result<AgentDefinition> {
         }
     }
     let mut metadata = Map::new();
-    for key in ["tags", "owner"] {
+    for key in ["tags", "owner", "extra"] {
         if let Some(value) = properties.get(key).filter(|v| !v.is_null()) {
             metadata.insert(key.into(), value.clone());
         }
@@ -161,6 +163,95 @@ pub fn definition_from_policy(row: &PolicyRow) -> Result<AgentDefinition> {
         Error::Invalid(why) => invalid(why),
         other => other,
     })
+}
+
+/// The policy frontmatter (as one JSON object) and body of a definition: the
+/// inverse of [`definition_from_policy`]. `enabled` is the stored switch.
+pub fn policy_from_definition(
+    definition: &AgentDefinition,
+    enabled: bool,
+) -> Result<(Value, String)> {
+    let full = serde_json::to_value(definition).map_err(|e| Error::Invalid(e.to_string()))?;
+    let full = full.as_object().cloned().unwrap_or_default();
+    let mut out = Map::new();
+    out.insert("name".into(), json!(definition.id));
+    // Policy requires a description; the display name stands in for none.
+    let description = if definition.description.trim().is_empty() {
+        definition.name.clone()
+    } else {
+        definition.description.clone()
+    };
+    out.insert("description".into(), json!(description));
+    if definition.name != definition.id {
+        out.insert("displayName".into(), json!(definition.name));
+    }
+    if let Some(model) = &definition.model {
+        out.insert("model".into(), json!(model));
+    }
+    if let Some(tools) = &definition.tools {
+        if let Some(allow) = &tools.allow {
+            out.insert("tools".into(), json!(allow));
+        }
+        if let Some(deny) = &tools.deny {
+            out.insert("disallowedTools".into(), json!(deny));
+        }
+    }
+    if let Some(Value::Object(mut budget)) = full.get("budget").cloned() {
+        // A set turn limit is the policy `maxTurns`; a cleared one stays in
+        // the budget map, where only the orchestrator reads it.
+        if let Some(turns) = budget.get("maxTurns").and_then(Value::as_u64) {
+            out.insert("maxTurns".into(), json!(turns));
+            budget.remove("maxTurns");
+        }
+        if !budget.is_empty() {
+            out.insert("budget".into(), Value::Object(budget));
+        }
+    }
+    for key in PASS_THROUGH {
+        if *key == "kind" && definition.kind == crate::model::AgentKind::Agent {
+            continue;
+        }
+        if let Some(value) = full.get(*key) {
+            out.insert((*key).into(), value.clone());
+        }
+    }
+    if !definition.metadata.tags.is_empty() {
+        out.insert("tags".into(), json!(definition.metadata.tags));
+    }
+    if let Some(owner) = &definition.metadata.owner {
+        out.insert("owner".into(), json!(owner));
+    }
+    if !definition.metadata.extra.is_empty() {
+        out.insert("extra".into(), json!(definition.metadata.extra));
+    }
+    out.insert("enabled".into(), json!(enabled));
+    Ok((
+        Value::Object(out),
+        definition.instructions.clone().unwrap_or_default(),
+    ))
+}
+
+/// Writes definitions to the one store: the host gives the registry a writer
+/// over `ax-policy` (SPEC-04 R1). The orchestrator never writes policy rows
+/// itself.
+pub trait DefinitionWriter: Send + Sync + std::fmt::Debug {
+    /// Create or replace the agent, with its stored switch.
+    fn save<'a>(
+        &'a self,
+        definition: &'a AgentDefinition,
+        enabled: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
+    /// Switch the agent on or off.
+    fn set_enabled<'a>(
+        &'a self,
+        id: &'a str,
+        enabled: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
+    /// Remove the agent, its policy file and the vendor file Ax owns.
+    fn delete<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
 }
 
 /// The stored state of a policy agent as a registry record. It runs only
@@ -302,6 +393,44 @@ mod tests {
             d.vendor_overrides["claude-code"].model.as_deref(),
             Some("opus")
         );
+    }
+
+    #[test]
+    fn a_definition_survives_the_round_trip_through_policy() {
+        let original = definition_from_policy(&row(json!({
+            "displayName": "Reviewer", "parent": "base", "vendor": "claude-code",
+            "disallowedTools": ["Bash"], "budget": {"maxCostUsd": 1.5, "maxTurns": null},
+            "permissions": {"filesystem": "read", "network": {"allowlist": ["a.example"]}},
+            "executionPolicy": {"timeoutSecs": 60}, "skills": ["tdd"], "tags": ["q"],
+            "owner": "team", "extra": {"k": "v"}, "listMode": {"skills": "append"},
+            "vendorOverrides": {"claude-code": {"model": "opus"}}
+        })))
+        .unwrap();
+        let (frontmatter, body) = policy_from_definition(&original, true).unwrap();
+        let map = frontmatter.as_object().unwrap();
+        let mut back = row(json!({}));
+        back.description = map["description"].as_str().unwrap().into();
+        back.model = map.get("model").and_then(Value::as_str).map(str::to_string);
+        back.tools = map.get("tools").map(Value::to_string);
+        back.max_turns = map.get("maxTurns").and_then(Value::as_i64);
+        back.body = body;
+        let rest: Map<String, Value> = map
+            .iter()
+            .filter(|(k, _)| {
+                ![
+                    "name",
+                    "description",
+                    "model",
+                    "tools",
+                    "maxTurns",
+                    "enabled",
+                ]
+                .contains(&k.as_str())
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        back.properties = Value::Object(rest).to_string();
+        assert_eq!(definition_from_policy(&back).unwrap(), original);
     }
 
     #[test]

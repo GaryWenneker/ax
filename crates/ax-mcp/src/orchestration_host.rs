@@ -42,6 +42,159 @@ impl ContextProvider for AxContext {
     }
 }
 
+/// Project agents are policy agents (agent-orchestration-overhaul SPEC-04):
+/// the registry writes them through `ax-policy`, which keeps the file
+/// `.agents/agents/<id>.md`, its row, its revisions and the vendor export.
+#[derive(Debug, Clone)]
+pub struct PolicyDefinitions {
+    pub pool: sqlx::SqlitePool,
+    pub root: PathBuf,
+}
+
+fn policy_error(error: String) -> ax_orchestrator::Error {
+    ax_orchestrator::Error::Invalid(error)
+}
+
+impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
+    fn save<'a>(
+        &'a self,
+        definition: &'a ax_orchestrator::AgentDefinition,
+        enabled: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let (frontmatter, body) =
+                ax_orchestrator::policy_view::policy_from_definition(definition, enabled)?;
+            let mut frontmatter = frontmatter;
+            // Keys the orchestrator does not know stay as they are, and so
+            // does the review status.
+            if let Some(existing) = ax_policy::get_agent(&self.pool, &self.root, &definition.id)
+                .await
+                .map_err(policy_error)?
+            {
+                let map = frontmatter.as_object_mut().expect("an object");
+                for (key, value) in &existing.frontmatter.properties {
+                    if !ax_orchestrator::policy_view::ORCHESTRATION_KEYS.contains(&key.as_str()) {
+                        map.entry(key.clone()).or_insert_with(|| value.clone());
+                    }
+                }
+                map.insert("status".into(), existing.frontmatter.status.clone().into());
+            }
+            let frontmatter =
+                ax_policy::AgentFrontmatter::from_json(&frontmatter).map_err(policy_error)?;
+            ax_policy::save_agent(&self.pool, &self.root, frontmatter, &body)
+                .await
+                .map_err(policy_error)?;
+            Ok(())
+        })
+    }
+
+    fn set_enabled<'a>(
+        &'a self,
+        id: &'a str,
+        enabled: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            ax_policy::set_agent_enabled(&self.pool, &self.root, id, enabled)
+                .await
+                .map_err(policy_error)?
+                .ok_or_else(|| ax_orchestrator::Error::NotFound(id.to_string()))?;
+            Ok(())
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            ax_policy::delete_agent(&self.pool, &self.root, id)
+                .await
+                .map_err(policy_error)?
+                .ok_or_else(|| ax_orchestrator::Error::NotFound(id.to_string()))?;
+            Ok(())
+        })
+    }
+}
+
+/// The policy writer for the project at `root`, over its store.
+pub fn policy_definitions(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+) -> Arc<dyn ax_orchestrator::policy_view::DefinitionWriter> {
+    Arc::new(PolicyDefinitions {
+        pool: pool.clone(),
+        root: root.to_path_buf(),
+    })
+}
+
+/// The canonical definition of a policy agent as it would be saved.
+pub fn definition_of(
+    frontmatter: &ax_policy::AgentFrontmatter,
+    body: &str,
+) -> ax_orchestrator::Result<ax_orchestrator::AgentDefinition> {
+    let row = ax_orchestrator::policy_view::PolicyRow {
+        name: frontmatter.name.clone(),
+        description: frontmatter.description.clone(),
+        model: frontmatter.model.clone(),
+        tools: frontmatter.tools.as_ref().map(ToString::to_string),
+        max_turns: frontmatter.max_turns.map(i64::from),
+        body: body.to_string(),
+        enabled: frontmatter.enabled,
+        status: frontmatter.status.clone(),
+        properties: serde_json::to_string(&frontmatter.properties).unwrap_or_else(|_| "{}".into()),
+        version: 1,
+        updated_at: 0,
+    };
+    ax_orchestrator::policy_view::definition_from_policy(&row)
+}
+
+async fn registry_over(pool: &sqlx::SqlitePool, root: &Path) -> Result<Registry, String> {
+    let global_path = ax_global_db::global_db_path().map_err(|e| e.to_string())?;
+    let global = ax_global_db::open_and_init(&global_path)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Registry::new(global, Some(pool.clone())).with_module(module_source(root)))
+}
+
+/// Before policy saves an agent: its orchestration keys must map, its
+/// references must exist, and it must not widen what its parent or the
+/// global agent allows (SPEC-04 R3). The same check the orchestration
+/// interfaces run.
+pub async fn check_policy_agent(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    frontmatter: &ax_policy::AgentFrontmatter,
+    body: &str,
+) -> Result<(), String> {
+    let definition = definition_of(frontmatter, body).map_err(|e| e.to_string())?;
+    registry_over(pool, root)
+        .await?
+        .check_definition(ax_orchestrator::Scope::Project, &definition)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Before policy deletes an agent: what still runs it (SPEC-04 R11).
+pub async fn agent_usages(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    id: &str,
+) -> Result<Vec<String>, String> {
+    let registry = registry_over(pool, root).await?;
+    let mut found = registry.usages(id).await.map_err(|e| e.to_string())?;
+    if let Ok(list) = registry.list(true).await {
+        found.extend(
+            list.into_iter()
+                .filter(|record| record.definition.parent.as_deref() == Some(id))
+                .map(|record| format!("agent {}", record.definition.id)),
+        );
+    }
+    Ok(found)
+}
+
 /// The machine config and the project's `ax.json`, read again for every check.
 pub fn module_source(root: &Path) -> Arc<dyn ModuleSource> {
     ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root)).shared()
@@ -63,7 +216,9 @@ pub async fn open_registry(root: &Path) -> Result<Option<Registry>, String> {
         .await
         .map_err(|e| e.to_string())?;
     Ok(Some(
-        Registry::new(global, Some(project.pool().clone())).with_module(module_source(root)),
+        Registry::new(global, Some(project.pool().clone()))
+            .with_module(module_source(root))
+            .with_definitions(policy_definitions(project.pool(), root)),
     ))
 }
 

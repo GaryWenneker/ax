@@ -2998,6 +2998,8 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             }
             let frontmatter = ax_policy::AgentFrontmatter::from_json(fm)?;
             let id = frontmatter.name.clone();
+            // The same rules as the orchestration interfaces (SPEC-04 R3).
+            crate::orchestration_host::check_policy_agent(&pool, &root, &frontmatter, body).await?;
             let saved = ax_policy::save_agent(&pool, &root, frontmatter, body).await?;
             let verb = if saved.created { "created" } else { "updated" };
             Ok(answer(format!("agent {id} {verb}"), &id, Some(&saved)))
@@ -3016,6 +3018,14 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
         }
         "delete" => {
             let id = id_param()?;
+            // Nothing may lose the agent it runs (SPEC-04 R11).
+            let usages = crate::orchestration_host::agent_usages(&pool, &root, &id).await?;
+            if !usages.is_empty() {
+                return Err(format!(
+                    "agent {id} is still used by {}; change or remove those first",
+                    usages.join(", ")
+                ));
+            }
             let deleted = ax_policy::delete_agent(&pool, &root, &id)
                 .await?
                 .ok_or_else(|| format!("agent not found: {id}"))?;

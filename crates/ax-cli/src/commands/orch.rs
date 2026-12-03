@@ -478,10 +478,13 @@ async fn open() -> Result<Session, String> {
         None
     };
     let module = module_source(&root);
-    Ok(Session {
-        root,
-        registry: Registry::new(global, project).with_module(module),
-    })
+    let mut registry = Registry::new(global, project.clone()).with_module(module);
+    if let Some(pool) = &project {
+        // Project agents are policy agents (SPEC-04).
+        registry =
+            registry.with_definitions(ax_mcp::orchestration_host::policy_definitions(pool, &root));
+    }
+    Ok(Session { root, registry })
 }
 
 /// The machine config and this project's `ax.json`, read again for every check.
