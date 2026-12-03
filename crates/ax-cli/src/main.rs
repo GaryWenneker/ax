@@ -395,6 +395,11 @@ enum Commands {
         #[command(subcommand)]
         action: SpecsCommands,
     },
+    /// Project and machine settings, optional modules included (same engine as ax_settings MCP)
+    Settings {
+        #[command(subcommand)]
+        action: SettingsCommands,
+    },
     /// Durable transcript and tasks (same engine as ax_durable MCP)
     Durable {
         #[command(subcommand)]
@@ -1502,6 +1507,22 @@ enum SessionsCommands {
     /// One session: its working context, memories and activity (same as ax_sessions get)
     Get {
         id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SettingsCommands {
+    /// Every setting with its value; machine settings are marked
+    Get {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change settings: KEY=VALUE pairs, e.g. orchestration.enabled=true. Nothing is saved when one value is refused
+    Set {
+        #[arg(required = true)]
+        values: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -2662,6 +2683,10 @@ async fn async_main() {
                 commands::memory_manage::run_forget(id, yes, json).await
             }
         },
+        Some(Commands::Settings { action }) => match action {
+            SettingsCommands::Get { json } => commands::settings_cmd::run_get(json),
+            SettingsCommands::Set { values, json } => commands::settings_cmd::run_set(&values, json),
+        },
         Some(Commands::Specs { action }) => match action {
             SpecsCommands::List { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "list"}), json).await,
             SpecsCommands::Get { id, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "get", "id": id}), json).await,
@@ -3669,6 +3694,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Session { .. }) => Some("session".into()),
         Some(Commands::Sessions { .. }) => Some("sessions".into()),
         Some(Commands::Specs { .. }) => Some("specs".into()),
+        Some(Commands::Settings { .. }) => Some("settings".into()),
         Some(Commands::Durable { .. }) => Some("durable".into()),
         Some(Commands::Turn { .. }) => Some("turn".into()),
         Some(Commands::Cache { .. }) => Some("cache".into()),

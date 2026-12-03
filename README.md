@@ -219,10 +219,11 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax spec-plan` | Adds another plan under an existing specification. |
 | `ax spec-import` | Stores a specification that has no plan yet. |
 | `ax spec-classify` | Records an owner decision that documents are specifications or plans; older decisions stay as history. |
-| `ax agent create/list/show/update/…` | Agent definitions: revisions, parents and overrides, YAML import and export. |
-| `ax agent sync` | Writes vendor agent files (Claude Code today); never overwrites a file ax does not own. |
+| `ax settings get`, `ax settings set KEY=VALUE` | Project settings and the optional modules; `ax settings set orchestration.enabled=true` switches agent orchestration on (it is off by default). |
+| `ax agent create/list/show/update/…` | Agent definitions, stored as policy agents in `.agents/agents/<id>.md`: revisions, parents and overrides, YAML import and export. `ax agent migrate [--dry-run|--rollback]` moves agents from an older build's tables into policy. |
+| `ax agent sync` | Writes vendor agent files (Claude Code today) through policy export, the one writer of `.claude/agents`; never overwrites a file ax does not own and never follows a symlink. |
 | `ax agent run`, `ax run …` | Starts an agent under enforced limits; lists runs, logs, cancel, retry, budget, kill switch. |
-| `ax schedule …` | Cron, interval and one-shot schedules; `ax schedule serve` is the scheduler and local worker. |
+| `ax schedule …` | Cron, interval and one-shot schedules. With orchestration on, the service runs inside `ax mcp remote serve` / `ax server run`; `ax schedule serve` is its diagnostic foreground mode. |
 | `ax workflow …` | Several agents in a validated graph with approval nodes. |
 | `ax vendor …`, `ax worker status` | The vendor capability matrix and what the local worker can run. |
 | `ax mcp remote init` | Writes a remote MCP configuration for a project, with the built-in sign-in and an API key it prints once; then `ax mcp remote serve --config …` starts the server ax-admin connects to. |

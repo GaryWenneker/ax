@@ -235,6 +235,12 @@
 .stg-banner--warn .codicon { color: var(--stg-warn); }
 .stg-banner--error { border-left-color: var(--stg-danger); }
 .stg-banner--error .codicon { color: var(--stg-danger); }
+.stg-banner--ok { border-left-color: var(--stg-ok); }
+.stg-banner--ok .codicon { color: var(--stg-ok); }
+.stg-banner--info { border-left-color: var(--stg-line-hi); }
+.stg-banner--info .codicon { color: var(--stg-dim); }
+.stg-banner-note { display: block; margin-top: 4px; color: var(--stg-dim); font-size: 0.92em; }
+.stg-panel .stg-banner + .stg-rows { margin-top: 12px; }
 .stg-empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 56px 16px; color: var(--stg-dim); text-align: center; }
 .stg-empty .codicon { font-size: 24px; }
 .stg-loading { display: flex; align-items: center; gap: 10px; padding: 32px 4px; color: var(--stg-dim); }

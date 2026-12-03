@@ -399,6 +399,7 @@ async fn fire(
 
 /// Run a schedule now, whatever its trigger. A paused schedule can be triggered.
 pub async fn trigger_now(registry: &Registry, id: &str, actor: &str) -> Result<Run> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     let record = get(pool, id).await?;
     let run = fire(registry, &record, now_ms(), "manual").await?;
@@ -408,11 +409,32 @@ pub async fn trigger_now(registry: &Registry, id: &str, actor: &str) -> Result<R
 
 /// Fire every `startup` schedule once. Called when the scheduler starts.
 pub async fn fire_startup(registry: &Registry) -> Result<Vec<Run>> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
+    ensure_schema(pool).await?;
+    let rows = sqlx::query("SELECT * FROM orch_schedules WHERE enabled = 1 ORDER BY id")
+        .fetch_all(pool)
+        .await?;
     let mut started = Vec::new();
-    for record in list(pool).await? {
-        if record.enabled && record.schedule.trigger == Trigger::Startup {
-            started.push(fire(registry, &record, now_ms(), "startup").await?);
+    // A schedule that cannot be read is left to `tick`, which pauses and names it;
+    // a startup run that cannot be made stops that schedule only.
+    for record in rows.iter().filter_map(|row| record(row).ok()) {
+        if record.schedule.trigger != Trigger::Startup {
+            continue;
+        }
+        match fire(registry, &record, now_ms(), "startup").await {
+            Ok(run) => started.push(run),
+            Err(error @ Error::Disabled(_)) => return Err(error),
+            Err(error) => {
+                runs::audit(
+                    pool,
+                    "scheduler",
+                    "schedule.error",
+                    &record.schedule.id,
+                    &error.to_string(),
+                )
+                .await?;
+            }
         }
     }
     Ok(started)
@@ -421,6 +443,7 @@ pub async fn fire_startup(registry: &Registry) -> Result<Vec<Run>> {
 /// Create the runs that are due at `now`. Safe to call from one scheduler
 /// only; a second call for the same fire time creates no second run.
 pub async fn tick(registry: &Registry, now: i64) -> Result<Vec<Run>> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     if runs::kill_switch(pool).await? {
@@ -434,69 +457,105 @@ pub async fn tick(registry: &Registry, now: i64) -> Result<Vec<Run>> {
     .await?;
     let mut created = Vec::new();
     for row in &due {
-        let record = record(row)?;
-        let schedule = &record.schedule;
-        let first = record.next_run_at.unwrap_or(now);
-        let late = now - first > GRACE_MS;
-        // The fire times this tick answers for, oldest first.
-        let mut times = vec![first];
-        let mut resume_after = first;
-        if late {
-            let mut passed = vec![first];
-            while let Some(next) = next_time(schedule, *passed.last().unwrap_or(&first))? {
-                if next > now || passed.len() > 10_000 {
-                    break;
-                }
-                passed.push(next);
-            }
-            resume_after = *passed.last().unwrap_or(&first);
-            times = match schedule.missed {
-                Missed::Skip => Vec::new(),
-                Missed::Reschedule => {
-                    resume_after = now;
-                    Vec::new()
-                }
-                Missed::RunOnce => vec![resume_after],
-                Missed::CatchUp => {
-                    let keep = schedule.catch_up_limit as usize;
-                    passed.split_off(passed.len().saturating_sub(keep))
-                }
-            };
-        }
-        let mut fired = false;
-        for time in times {
-            match fire(registry, &record, time, "schedule").await {
-                Ok(run) => {
-                    fired = true;
-                    created.push(run);
-                }
-                // A disabled or deleted agent stops this schedule's run, not the scheduler.
-                Err(error) => {
-                    runs::audit(
-                        pool,
-                        "scheduler",
-                        "schedule.error",
-                        &schedule.id,
-                        &error.to_string(),
-                    )
+        let id: String = row.try_get("id").unwrap_or_default();
+        match tick_one(registry, pool, row, now, &mut created).await {
+            Ok(()) => {}
+            // Switched off mid-tick, or a database error: stop here; the fire
+            // times stay due and the component tries again after its backoff.
+            Err(error @ (Error::Disabled(_) | Error::Storage(_))) => return Err(error),
+            // One schedule that cannot be read or planned is paused and named;
+            // the others still fire.
+            Err(error) => {
+                sqlx::query("UPDATE orch_schedules SET enabled = 0 WHERE id = ?1")
+                    .bind(&id)
+                    .execute(pool)
                     .await?;
-                }
+                runs::audit(
+                    pool,
+                    "scheduler",
+                    "schedule.invalid",
+                    &id,
+                    &error.to_string(),
+                )
+                .await?;
             }
         }
-        let next = next_time(
-            schedule,
-            resume_after.max(if late { now - 1 } else { resume_after }),
-        )?;
-        sqlx::query(
-            "UPDATE orch_schedules SET next_run_at = ?1,
-                last_run_at = CASE WHEN ?2 THEN ?3 ELSE last_run_at END WHERE id = ?4",
-        )
-        .bind(next)
-        .bind(fired)
-        .bind(now)
-        .bind(&schedule.id)
-        .execute(pool)
-        .await?;
     }
     Ok(created)
+}
+
+/// Fire one due schedule and plan its next time.
+async fn tick_one(
+    registry: &Registry,
+    pool: &SqlitePool,
+    row: &sqlx::sqlite::SqliteRow,
+    now: i64,
+    created: &mut Vec<Run>,
+) -> Result<()> {
+    let record = record(row)?;
+    let schedule = &record.schedule;
+    let first = record.next_run_at.unwrap_or(now);
+    let late = now - first > GRACE_MS;
+    // The fire times this tick answers for, oldest first.
+    let mut times = vec![first];
+    let mut resume_after = first;
+    if late {
+        let mut passed = vec![first];
+        while let Some(next) = next_time(schedule, *passed.last().unwrap_or(&first))? {
+            if next > now || passed.len() > 10_000 {
+                break;
+            }
+            passed.push(next);
+        }
+        resume_after = *passed.last().unwrap_or(&first);
+        times = match schedule.missed {
+            Missed::Skip => Vec::new(),
+            Missed::Reschedule => {
+                resume_after = now;
+                Vec::new()
+            }
+            Missed::RunOnce => vec![resume_after],
+            Missed::CatchUp => {
+                let keep = schedule.catch_up_limit as usize;
+                passed.split_off(passed.len().saturating_sub(keep))
+            }
+        };
+    }
+    let mut fired = false;
+    for time in times {
+        match fire(registry, &record, time, "schedule").await {
+            Ok(run) => {
+                fired = true;
+                created.push(run);
+            }
+            // Switched off, or a database error: the fire time stays due.
+            Err(error @ (Error::Disabled(_) | Error::Storage(_))) => return Err(error),
+            // A disabled or deleted agent stops this schedule's run, not the scheduler.
+            Err(error) => {
+                runs::audit(
+                    pool,
+                    "scheduler",
+                    "schedule.error",
+                    &schedule.id,
+                    &error.to_string(),
+                )
+                .await?;
+            }
+        }
+    }
+    let next = next_time(
+        schedule,
+        resume_after.max(if late { now - 1 } else { resume_after }),
+    )?;
+    sqlx::query(
+        "UPDATE orch_schedules SET next_run_at = ?1,
+            last_run_at = CASE WHEN ?2 THEN ?3 ELSE last_run_at END WHERE id = ?4",
+    )
+    .bind(next)
+    .bind(fired)
+    .bind(now)
+    .bind(&schedule.id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }

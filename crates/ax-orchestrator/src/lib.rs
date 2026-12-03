@@ -17,7 +17,8 @@ pub mod exec;
 mod model;
 /// Limits and the rule that a higher layer only narrows them.
 pub mod narrow;
-mod redact;
+/// Policy agents as the one definition store (SPEC-04).
+pub mod policy_view;
 /// Layers and how they merge into one agent.
 pub mod resolve;
 /// Runs: state machine, queue, leases, kill switch, audit.
@@ -25,7 +26,10 @@ pub mod runs;
 /// Schedules and the scheduler tick.
 pub mod schedule;
 mod schema;
-mod settings;
+/// The orchestration service: supervisor, lease, components, worker pool.
+pub mod service;
+/// The optional module: on or off, its settings, and its transitions.
+pub mod settings;
 /// Event sources ax watches itself: specs, plans, memory, Git.
 pub mod sources;
 mod store;
@@ -41,12 +45,17 @@ pub mod workflow;
 /// YAML import and export of definitions.
 pub mod yaml;
 
+/// The shared redactor (`ax_utils::redact`). Every free-text column the
+/// orchestrator stores passes it at the storage boundary (SPEC-05 X1).
+pub use ax_utils::redact::redact_text as redact;
 pub use error::{Error, Result};
 pub use model::*;
-pub use redact::redact;
 pub use resolve::{LayerKind, LayerRef, ResolvedAgent};
-pub use schema::ensure_schema;
-pub use settings::{orchestration_enabled, orchestration_enabled_from};
+pub use schema::{ensure_schema, has_tables, schema_version, SCHEMA_VERSION};
+pub use settings::{
+    orchestration_enabled, orchestration_enabled_from, Access, ConfigFiles, ModuleSource,
+    ModuleStatus, ModuleWatch, Transition,
+};
 pub use store::{AgentRecord, Dependent, RefKind, Registry};
 pub use validate::definition as validate_definition;
 pub use validate::{MAX_DESCRIPTION, MAX_INSTRUCTIONS, MAX_NAME, MAX_RETRIES};

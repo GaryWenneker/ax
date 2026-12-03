@@ -32,12 +32,14 @@ pub mod types;
 mod write_lock;
 pub mod zip_package;
 
-pub use agent_export::{AgentExport, UnmanagedAgent, IDE_AGENTS_DIR};
+pub use agent_export::{reached_through_link, AgentExport, UnmanagedAgent, IDE_AGENTS_DIR};
 pub use agents::{
-    agent_export_state, agents_folder, delete_agent, get_agent, import_agent, index_agents,
-    is_valid_agent_name, list_agents, parse_agent, save_agent, serialize_agent, set_agent_enabled,
-    AgentFrontmatter, AgentIndexResult, AgentList, DeletedAgent, PolicyAgent, SavedAgent,
-    AGENT_NAME_RULE,
+    adopt_export, agent_export_state, agents_folder, delete_agent, earlier_revisions,
+    export_agents, get_agent, import_agent, import_agent_with_history, index_agents,
+    is_valid_agent_name, list_agents, parse_agent, parse_version_conflict, save_agent,
+    save_agent_based_on, serialize_agent, set_agent_enabled, AgentFrontmatter, AgentIndexResult,
+    AgentList, DeletedAgent, ExportItem, ImportedRevision, PolicyAgent, SavedAgent,
+    AGENT_NAME_RULE, ORCHESTRATION_ONLY_KEYS,
 };
 pub use agents_share::{
     agents_dir, agents_share_violations, ensure_ax_share_gitignore, inactive_dir,
@@ -108,8 +110,8 @@ pub use review::{
     PendingQueue, ReviewActionResult,
 };
 pub use revisions::{
-    get_revision, list_revisions, record_if_changed, record_restore_writes, PolicyRevision,
-    SOURCE_RESTORE, SOURCE_SAVE,
+    agent_revisions, get_revision, list_revisions, record_agent_revision, record_if_changed,
+    record_restore_writes, AgentRevision, PolicyRevision, SOURCE_RESTORE, SOURCE_SAVE,
 };
 pub use seed::{
     check_cursor_rule_duplicates, global_db_seed_skills, restore_removed_item,

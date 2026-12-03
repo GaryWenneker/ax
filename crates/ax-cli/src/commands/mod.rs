@@ -55,6 +55,7 @@ pub mod report;
 pub mod savings;
 pub mod session_cmd;
 pub mod session_hook;
+pub mod settings_cmd;
 pub mod share;
 pub mod ship;
 pub mod skill_catalog;

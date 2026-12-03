@@ -738,20 +738,33 @@ pub async fn run(path: &Path, options: RunOptions) -> Result<(), String> {
         .iter()
         .map(|project| ax_core::Ax::spawn_background_watch(project.path.clone()))
         .collect();
+    // Agent orchestration runs on this node when the module is on: the
+    // service never leads on a Replica (it checks the role itself).
+    let roots: Vec<_> = state
+        .config
+        .projects
+        .iter()
+        .map(|p| p.path.clone())
+        .collect();
+    let orchestration = ax_mcp::orchestration_host::Services::start(&roots, "server").await;
+    let orchestration_stopper = orchestration.stopper();
     let result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
+        // Service managers stop with SIGTERM: it is a normal stop, as Ctrl-C is.
         if managed {
-            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = shutdown_rx.changed() => {} }
+            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate() => {}, _ = shutdown_rx.changed() => {} }
         } else {
-            let _ = tokio::signal::ctrl_c().await;
+            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate() => {} }
         }
+        orchestration_stopper.signal();
     })
     .await
     .map_err(|e| e.to_string());
     let _ = shutdown.send(true);
+    orchestration.stop().await;
     if let Some(task) = control_task {
         let _ = task.await;
     }
@@ -1669,4 +1682,18 @@ mod tests {
         let _ = shutdown.send(());
         server.await.unwrap();
     }
+}
+
+/// SIGTERM on Unix; never on other systems.
+async fn terminate() {
+    #[cfg(unix)]
+    {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
 }

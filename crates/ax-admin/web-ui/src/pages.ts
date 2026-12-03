@@ -1,6 +1,9 @@
 // Which pages exist, how they are grouped, and which tools each one needs. A
 // page is shown only when the connected server lists at least one of its
 // tools, so an older server or a weaker credential simply shows fewer pages.
+// A page of an optional module is shown only while that module is on.
+
+import type { ModuleId, Modules } from './modulesModel';
 // The groups follow the five things Ax gives every agent (website order).
 
 export type PageId =
@@ -101,6 +104,8 @@ export interface PageDef {
   tools: readonly string[];
   /** Short text for the command palette. */
   hint: string;
+  /** The optional module the page belongs to: hidden, with its route, while that module is off. */
+  module?: ModuleId;
 }
 
 export const PAGES: readonly PageDef[] = [
@@ -111,12 +116,12 @@ export const PAGES: readonly PageDef[] = [
   { id: 'shared-agents', mode: 'pro', label: 'Agents', icon: 'hubot', section: 'shared', group: 'policy', path: '/shared/agents', tools: ['ax_agents', 'ax_policy_manage'], hint: 'Agent definitions for the IDE' },
   { id: 'policy-specs', mode: 'novice', label: 'Specs & plans', icon: 'checklist', section: 'specs', group: 'policy', path: '/policy/specs', tools: ['ax_specs'], hint: 'Read, change and approve the agreements' },
   { id: 'shared-capture', mode: 'pro', label: 'Capture', icon: 'lightbulb', section: 'shared', group: 'policy', path: '/shared/capture', tools: ['ax_policy_capture'], hint: 'Turn a sentence into a rule' },
-  { id: 'agents', mode: 'pro', label: 'Agents', icon: 'hubot', section: 'independence', group: 'agents', path: '/agents/list', tools: ['ax_orchestration'], hint: 'Agents defined once, for every vendor' },
-  { id: 'agent-schedules', mode: 'pro', label: 'Schedules', icon: 'calendar', section: 'independence', group: 'agents', path: '/agents/schedules', tools: ['ax_orchestration'], hint: 'When agents run' },
-  { id: 'agent-workflows', mode: 'pro', label: 'Workflows', icon: 'type-hierarchy-sub', section: 'independence', group: 'agents', path: '/agents/workflows', tools: ['ax_orchestration'], hint: 'Several agents in a checked graph' },
-  { id: 'agent-runs', mode: 'pro', label: 'Runs', icon: 'play', section: 'independence', group: 'agents', path: '/agents/runs', tools: ['ax_orchestration'], hint: 'What ran, with state, output and cost' },
-  { id: 'agent-workers', mode: 'pro', label: 'Workers', icon: 'server', section: 'independence', group: 'agents', path: '/agents/workers', tools: ['ax_orchestration'], hint: 'What can execute runs' },
-  { id: 'agent-vendors', mode: 'pro', label: 'Vendors', icon: 'plug', section: 'independence', group: 'agents', path: '/agents/vendors', tools: ['ax_orchestration'], hint: 'What ax can do with each vendor' },
+  { id: 'agents', mode: 'pro', label: 'Agents', icon: 'hubot', section: 'independence', group: 'agents', path: '/agents/list', tools: ['ax_orchestration'], hint: 'Agents defined once, for every vendor', module: 'orchestration' },
+  { id: 'agent-schedules', mode: 'pro', label: 'Schedules', icon: 'calendar', section: 'independence', group: 'agents', path: '/agents/schedules', tools: ['ax_orchestration'], hint: 'When agents run', module: 'orchestration' },
+  { id: 'agent-workflows', mode: 'pro', label: 'Workflows', icon: 'type-hierarchy-sub', section: 'independence', group: 'agents', path: '/agents/workflows', tools: ['ax_orchestration'], hint: 'Several agents in a checked graph', module: 'orchestration' },
+  { id: 'agent-runs', mode: 'pro', label: 'Runs', icon: 'play', section: 'independence', group: 'agents', path: '/agents/runs', tools: ['ax_orchestration'], hint: 'What ran, with state, output and cost', module: 'orchestration' },
+  { id: 'agent-workers', mode: 'pro', label: 'Workers', icon: 'server', section: 'independence', group: 'agents', path: '/agents/workers', tools: ['ax_orchestration'], hint: 'What can execute runs', module: 'orchestration' },
+  { id: 'agent-vendors', mode: 'pro', label: 'Vendors', icon: 'plug', section: 'independence', group: 'agents', path: '/agents/vendors', tools: ['ax_orchestration'], hint: 'What ax can do with each vendor', module: 'orchestration' },
   { id: 'code-search', mode: 'novice', label: 'Search', icon: 'search', section: 'code', group: 'code', path: '/code/search', tools: ['ax_search'], hint: 'Find symbols' },
   { id: 'code-symbol', mode: 'pro', label: 'Symbol', icon: 'symbol-class', section: 'code', group: 'code', path: '/code/symbol', tools: ['ax_node', 'ax_callers', 'ax_callees', 'ax_impact'], hint: 'Source, callers, callees, impact' },
   { id: 'code-explore', mode: 'novice', label: 'Explore', icon: 'compass', section: 'code', group: 'code', path: '/code/explore', tools: ['ax_explore'], hint: 'Ask how something works' },
@@ -132,10 +137,15 @@ export const PAGES: readonly PageDef[] = [
   { id: 'tools', mode: 'hardcore', label: 'Tools', icon: 'tools', section: 'system', group: 'system', path: '/tools', tools: [], hint: 'Run any tool' },
 ];
 
-/** Pages the server has tools for and the mode shows (all of them without a mode). */
-export function visiblePages(toolNames: readonly string[], mode: Mode = 'hardcore'): PageDef[] {
+/**
+ * Pages the server has tools for and the mode shows (all of them without a
+ * mode). A module page needs its module on in `modules`; unknown is off.
+ */
+export function visiblePages(toolNames: readonly string[], mode: Mode = 'hardcore', modules: Modules = {}): PageDef[] {
   const offered = new Set(toolNames);
-  return PAGES.filter((page) => modeAllows(mode, page.mode) && (page.tools.length === 0 || page.tools.some((tool) => offered.has(tool))));
+  return PAGES.filter((page) => modeAllows(mode, page.mode)
+    && (page.tools.length === 0 || page.tools.some((tool) => offered.has(tool)))
+    && (page.module === undefined || modules[page.module] === true));
 }
 
 /** Sections that have at least one visible page, in order. */

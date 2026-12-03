@@ -129,6 +129,11 @@ fn inspect(project_root: &Path, name: &str, recorded_hash: Option<&str>) -> IdeF
     }
 }
 
+/// Whether `.claude`, `.claude/agents` or the file itself is a link.
+pub fn reached_through_link(project_root: &Path, name: &str) -> bool {
+    inspect(project_root, name, None) == IdeFile::Link
+}
+
 fn link_reason(name: &str) -> String {
     format!(
         "{} is reached through a symbolic link; Ax does not follow it",
@@ -193,7 +198,9 @@ pub(crate) fn sync_export(
             let dir = ide_dir(project_root);
             std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             let file = ide_file(project_root, name);
-            std::fs::write(&file, content.as_bytes())
+            // Whole or not at all: a write cut off half way (a full disk)
+            // must not leave a truncated copy that Ax no longer owns.
+            ax_utils::fs_safe::atomic_write(&file, content.as_bytes())
                 .map_err(|e| format!("{}: {e}", file.display()))?;
             SyncOutcome {
                 export: AgentExport::written(name),
