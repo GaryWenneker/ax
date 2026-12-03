@@ -97,7 +97,9 @@ async fn a_stale_worker_writes_nothing() {
         "transition",
     );
     refused(
-        runs::store_snapshot(&f.pool, &stale, "{}", "hash", "/tmp").await,
+        runs::store_snapshot(&f.pool, &stale, &serde_json::json!({}), "/tmp")
+            .await
+            .map(|_| ()),
         "snapshot",
     );
     refused(
@@ -160,7 +162,7 @@ async fn a_person_who_ends_a_claimed_run_fences_its_worker_out() {
         .unwrap();
     let fence = Fence::of(&claimed).unwrap();
     runs::cancel(&f.pool, &run.id, "gary").await.unwrap();
-    let result = runs::store_snapshot(&f.pool, &fence, "{}", "hash", "/tmp").await;
+    let result = runs::store_snapshot(&f.pool, &fence, &serde_json::json!({}), "/tmp").await;
     assert!(matches!(result, Err(Error::StaleWorker(_))), "{result:?}");
 }
 
@@ -253,11 +255,21 @@ async fn a_renewed_lease_is_not_taken() {
     let run = queue(&f).await;
     let claimed = runs::claim(&f.pool, &run.id, "w", 1).await.unwrap();
     tokio::time::sleep(Duration::from_millis(20)).await;
-    // The lease has run out, and the worker renews it before recovery runs.
-    runs::heartbeat(&f.pool, &run.id, "w", claimed.fencing, 60_000)
-        .await
-        .unwrap();
-    assert!(runs::recover_expired(&f.pool).await.unwrap().is_empty());
+    // The lease has run out when recovery reads the runs; the worker renews
+    // it after that read and before recovery's update.
+    let pool = f.pool.clone();
+    let fencing = claimed.fencing;
+    let recovered = runs::recover_expired_pausing(&f.pool, |id| {
+        let pool = pool.clone();
+        async move {
+            runs::heartbeat(&pool, &id, "w", fencing, 60_000)
+                .await
+                .unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(recovered.is_empty(), "{recovered:?}");
     let kept = runs::get_run(&f.pool, &run.id).await.unwrap();
     assert_eq!(kept.state, RunState::Preparing);
     assert_eq!(kept.fencing, claimed.fencing);
@@ -305,6 +317,25 @@ async fn a_stranded_pending_run_is_gated_again() {
     assert_eq!(
         last.last().unwrap().message,
         "blocked: the kill switch is on"
+    );
+
+    // A run whose vendor lost its runtime is blocked too, naming it.
+    runs::set_kill_switch(&f.pool, false, "gary").await.unwrap();
+    let orphan = queue(&f).await;
+    strand(&f, &orphan.id).await;
+    let global = SqlitePoolOptions::new()
+        .connect_with(SqliteConnectOptions::new().filename(f.dir.path().join("global.db")))
+        .await
+        .unwrap();
+    let without_runtime = Registry::new(global, Some(f.pool.clone()))
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+    runs::recover_stranded(&without_runtime).await.unwrap();
+    let run = runs::get_run(&f.pool, &orphan.id).await.unwrap();
+    assert_eq!(run.state, RunState::Cancelled, "{run:?}");
+    let last = runs::events(&f.pool, &orphan.id).await.unwrap();
+    assert_eq!(
+        last.last().unwrap().message,
+        "blocked: no runtime for vendor 'mock'"
     );
 }
 

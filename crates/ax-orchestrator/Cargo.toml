@@ -17,6 +17,7 @@ chrono-tz = "0.10"
 serde_yaml = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
+getrandom = "0.3"
 
 [dev-dependencies]
 ax-db = { workspace = true }

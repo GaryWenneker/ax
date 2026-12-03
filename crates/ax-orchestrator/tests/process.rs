@@ -311,8 +311,8 @@ async fn wait_running(f: &Fixture, id: &str) {
     panic!("the run never started its grandchild");
 }
 
-/// Scenario 10: after a cancel, a timeout and an error return (the future is
-/// dropped half way), no process of the run is left.
+/// Scenario 10: after a cancel, a timeout, a dropped executor future and an
+/// error inside the executor, no process of the run is left.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_process_group_goes_on_every_way_out() {
@@ -347,6 +347,42 @@ async fn the_process_group_goes_on_every_way_out() {
     assert_eq!(done.state, RunState::TimedOut, "{done:?}");
     assert_eq!(until_gone(&run.id).await, Vec::<String>::new(), "timeout");
 
+    // An error inside the executor while the runtime runs: the log store
+    // starts refusing rows, and the run ends on that error.
+    let run = queue(&f, "w", "task").await;
+    let chatty = "trap '' TERM; (trap '' TERM; sleep 300) & \
+                  while true; do echo tick; sleep 0.1; done";
+    let worker = {
+        let (registry, options) = (f.registry.clone(), options(&f));
+        tokio::spawn(
+            async move { exec::work_once(&registry, &options, Some(&shell(chatty))).await },
+        )
+    };
+    wait_running(&f, &run.id).await;
+    sqlx::query(
+        "CREATE TRIGGER no_logs BEFORE INSERT ON orch_run_logs
+         BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let ended = worker.await.unwrap();
+    let state = runs::get_run(&f.pool, &run.id).await.unwrap();
+    assert!(
+        state
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("log store failed"),
+        "{ended:?} {state:?}"
+    );
+    assert_eq!(until_gone(&run.id).await, Vec::<String>::new(), "error");
+    sqlx::query("DROP TRIGGER no_logs")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+
+    // Last, because the dropped run stays active and holds the agent's slot.
     // The executor's future is dropped while the runtime runs: the drop guard
     // stops the group.
     let run = queue(&f, "w", "task").await;

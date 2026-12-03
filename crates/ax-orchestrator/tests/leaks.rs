@@ -30,8 +30,16 @@ const SECRETS: [(&str, &str); 10] = [
         "abcDEF123456ghiJKL789",
     ),
     (
-        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAx3k9keymaterialQ\n-----END RSA PRIVATE KEY-----",
-        "MIIEowIBAAKCAQEAx3k9keymaterialQ",
+        // A key body in lines of base64 with `+` and `/`, as a real key is.
+        concat!(
+            "-----BEGIN RSA PRIV",
+            "ATE KEY-----\n",
+            "MIIEpAIBAAKCAQEA3Tz2mr7SZiAMfQyuvBjM2O3Dpw/aLKRj+ucHL3w7r0cT/5fF\n",
+            "q8Zz4mN+0yQ1x/9KbY3wP2hR7tLs6vUe4cXoA1dGfJ8kBnM5pQ2rS3tV4uW6xY7z\n",
+            "-----END RSA PRIV",
+            "ATE KEY-----"
+        ),
+        "Dpw/aLKRj+ucHL3w7r0cT",
     ),
     ("password=hunter2hunter2", "hunter2hunter2"),
     (
@@ -125,6 +133,10 @@ async fn no_secret_reaches_the_orchestrator_store() {
     // A run: the secrets are in its prompt, its output, its stderr and the
     // failure message made from the last stderr line.
     let secrets = all_secrets();
+    // The vendor prints them from a file of its own: what an agent reads
+    // and prints never passed the redactor before.
+    let secrets_file = dir.path().join("secrets.txt");
+    std::fs::write(&secrets_file, format!("{secrets}\n")).unwrap();
     runs::create_run(
         &registry,
         NewRun {
@@ -138,9 +150,11 @@ async fn no_secret_reaches_the_orchestrator_store() {
     .unwrap();
     let runtime = ShellRuntime {
         vendor: "mock".into(),
-        script: "p=$(cat); printf '%s\\n' \"$p\"; printf '%s\\n' \"$p\" >&2; \
-                 echo 'failed with password=hunter2hunter2' >&2; exit 1"
-            .into(),
+        script: format!(
+            "cat > /dev/null; cat '{file}'; cat '{file}' >&2; \
+             echo 'failed with password=hunter2hunter2' >&2; exit 1",
+            file = secrets_file.display()
+        ),
         enforced: Enforced::all(),
     };
     let options = ExecOptions {

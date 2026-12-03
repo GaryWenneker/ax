@@ -353,3 +353,66 @@ async fn an_event_payload_cannot_grant() {
         Some("blocked: this runtime cannot enforce the network restriction")
     );
 }
+
+/// A replay is given none of the agent's variables, and an `original` replay
+/// of an agent with an `env:` grant runs: the sealed agent keeps its grant
+/// names readable (review round 1, findings 4 and 5).
+#[tokio::test]
+async fn a_replay_gets_no_variables_and_reads_its_sealed_grants() {
+    std::env::set_var("REPLAY_KEY", "replay-value-5");
+    let f = fixture(
+        serde_json::from_value(json!({
+            "id": "fetcher", "name": "fetcher", "vendor": "mock",
+            "permissions": { "filesystem": "write", "network": "any" },
+            "executionPolicy": { "env": ["REPLAY_KEY"] },
+            "grants": { "env:REPLAY_KEY": "unenforced-accepted" } }))
+        .unwrap(),
+    )
+    .await;
+    let seen = f.dir.path().join("env");
+    let enforcing = ShellRuntime {
+        vendor: "mock".into(),
+        script: format!("env > '{}'", seen.display()),
+        enforced: Enforced::all(),
+    };
+    runs::create_run(
+        &f.registry,
+        NewRun {
+            agent_id: "fetcher".into(),
+            prompt: "task".into(),
+            trigger_kind: "manual".into(),
+            ..NewRun::default()
+        },
+    )
+    .await
+    .unwrap();
+    let first = exec::work_once(&f.registry, &options(&f), Some(&enforcing))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.state, RunState::Completed, "{first:?}");
+    assert!(std::fs::read_to_string(&seen)
+        .unwrap()
+        .contains("REPLAY_KEY=replay-value-5"));
+    let sealed = snapshot_of(&f, &first.id).await;
+    assert_eq!(
+        sealed["agent"]["grants"],
+        json!({ "env:REPLAY_KEY": "unenforced-accepted" })
+    );
+    for mode in ["original", "latest"] {
+        std::fs::remove_file(&seen).unwrap();
+        runs::replay(&f.registry, &first.id, mode, None, "gary")
+            .await
+            .unwrap();
+        let replay = exec::work_once(&f.registry, &options(&f), Some(&enforcing))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(replay.state, RunState::Completed, "{mode}: {replay:?}");
+        let env = std::fs::read_to_string(&seen).unwrap();
+        assert!(!env.contains("replay-value-5"), "{mode}: {env}");
+        let snapshot = snapshot_of(&f, &replay.id).await;
+        assert_eq!(snapshot["envPassed"], json!([]), "{mode}");
+        assert_eq!(snapshot["envWithheld"], json!(["REPLAY_KEY"]), "{mode}");
+    }
+}

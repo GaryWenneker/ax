@@ -1334,6 +1334,23 @@ async fn set_enabled(path: Option<String>, id: &str, enabled: bool) -> Result<()
     }
     // No rule or skill of that name: an agent, when the id may name one.
     if kind.is_none() || kind == Some(ax_policy::PolicyItemKind::Agent) {
+        // The orchestration gate (SPEC-05 X13): a run enables or disables no
+        // agent, whichever command it uses.
+        if ax_policy::get_agent(ax.db_pool(), &root, bare_id)
+            .await?
+            .is_some()
+        {
+            use ax_orchestrator::gate::{self, Operation};
+            let operation = if enabled {
+                Operation::EnableAgent
+            } else {
+                Operation::DisableAgent
+            };
+            let identity = gate::detect_local(Some(ax.db_pool())).await;
+            gate::check(Some(ax.db_pool()), &identity, operation)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
         if let Some(saved) =
             ax_policy::set_agent_enabled(ax.db_pool(), &root, bare_id, enabled).await?
         {

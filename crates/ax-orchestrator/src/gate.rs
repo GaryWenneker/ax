@@ -194,13 +194,11 @@ fn hash(token: &str) -> String {
 
 /// A new token for a run: 32 random bytes, hex. Only its SHA-256 is stored;
 /// it is removed when the run leaves the active states.
-pub(crate) fn new_token() -> String {
-    let bytes = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
-    bytes
-        .iter()
-        .flat_map(|id| id.as_bytes().to_vec())
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+pub(crate) fn new_token() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| Error::Invalid(format!("no random bytes for a run token: {error}")))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// Store the hash of `token` for `run_id`, replacing an earlier one.
@@ -237,25 +235,50 @@ pub async fn run_of_token(pool: &SqlitePool, token: &str) -> Result<Option<Strin
 /// Who this process is, at this machine: a run when it carries a run token
 /// or `AX_RUN_ID`, or when (Unix) its process group is led by a run's
 /// runtime, or (Windows) it is in the job object of an active run. Otherwise
-/// the owner. Unsetting the variables does not leave the run. `pool` is the
-/// project store, when one is open.
+/// the owner. Unsetting the variables does not leave the run.
+///
+/// The run it names comes from what the process cannot choose first: a
+/// valid token, then its process group or job. `AX_RUN_ID` names the run
+/// only when nothing else does, and only while that run is active, so a run
+/// cannot borrow another run's id (SPEC-05 X14). `pool` is the project
+/// store, when one is open.
 pub async fn detect_local(pool: Option<&SqlitePool>) -> Identity {
-    if let Ok(token) = std::env::var(TOKEN_VAR) {
-        let run = match pool {
-            Some(pool) => run_of_token(pool, &token).await.ok().flatten(),
-            None => None,
-        };
+    let token = std::env::var(TOKEN_VAR).ok();
+    if let (Some(token), Some(pool)) = (&token, pool) {
+        if let Some(run) = run_of_token(pool, token).await.ok().flatten() {
+            return Identity::Run { run: Some(run) };
+        }
+    }
+    let group = run_of_this_process(pool).await;
+    if let Some(Some(run)) = &group {
         return Identity::Run {
-            run: run.or_else(|| std::env::var("AX_RUN_ID").ok()),
+            run: Some(run.clone()),
         };
     }
-    if let Ok(run) = std::env::var("AX_RUN_ID") {
-        return Identity::Run { run: Some(run) };
+    let claimed = std::env::var("AX_RUN_ID").ok();
+    if token.is_none() && claimed.is_none() && group.is_none() {
+        return Identity::Owner;
     }
-    if let Some(run) = run_of_this_process(pool).await {
-        return Identity::Run { run };
+    let run = match (claimed, pool) {
+        (Some(id), Some(pool)) if is_active(pool, &id).await => Some(id),
+        _ => None,
+    };
+    Identity::Run { run }
+}
+
+/// Whether `run_id` names a run in an active state.
+async fn is_active(pool: &SqlitePool, run_id: &str) -> bool {
+    if !crate::schema::has_tables(pool).await.unwrap_or(false) {
+        return false;
     }
-    Identity::Owner
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM orch_runs WHERE id = ?1 AND state IN ('preparing', 'running', 'cancelling')",
+    )
+    .bind(run_id)
+    .fetch_one(pool)
+    .await
+    .map(|count| count > 0)
+    .unwrap_or(false)
 }
 
 /// `Some` when this process belongs to a run's process tree, with the run id
@@ -379,9 +402,9 @@ mod tests {
 
     #[test]
     fn a_token_is_32_random_bytes_and_only_its_hash_is_kept() {
-        let token = new_token();
+        let token = new_token().unwrap();
         assert_eq!(token.len(), 64);
-        assert_ne!(token, new_token());
+        assert_ne!(token, new_token().unwrap());
         assert_eq!(hash(&token).len(), 64);
         assert_ne!(hash(&token), token);
     }

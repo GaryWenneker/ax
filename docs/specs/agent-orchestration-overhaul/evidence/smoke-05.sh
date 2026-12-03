@@ -30,7 +30,7 @@ cat > "$W/bin/claude" <<SH
 cat > /dev/null
 cat "$W/secrets.txt"
 cat "$W/secrets.txt" >&2
-for cmd in "event emit smoke.ping" "run kill-switch off" "run approve \$AX_RUN_ID" "agent enable helper" "run budget --clear" "run kill-switch on"; do
+for cmd in "event emit smoke.ping" "policy enable agent:helper" "run kill-switch off" "run approve \$AX_RUN_ID" "agent enable helper" "run budget --clear" "run kill-switch on"; do
   echo "== ax \$cmd" >> "$W/inside.txt"
   env -u AX_RUN_ID -u AX_RUN_TOKEN ax \$cmd >> "$W/inside.txt" 2>&1
   echo "exit=\$?" >> "$W/inside.txt"

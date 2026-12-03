@@ -254,6 +254,31 @@ fn redact_key_blocks(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// Redacts a private key block that arrives one line at a time, as a
+/// process's output does: each line from a `-----BEGIN … PRIVATE KEY-----`
+/// line up to its `-----END` line is replaced. Keep one per stream.
+#[derive(Debug, Default)]
+pub struct KeyBlockLines {
+    inside: bool,
+}
+
+impl KeyBlockLines {
+    /// `line` as it may be stored: `[redacted]` inside a key block, else
+    /// the line itself (other secrets are left to [`redact_text`]).
+    pub fn line(&mut self, line: &str) -> String {
+        if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
+            self.inside = true;
+        }
+        if !self.inside {
+            return line.to_string();
+        }
+        if line.contains("-----END") {
+            self.inside = false;
+        }
+        REDACTED.to_string()
+    }
+}
+
 /// Replace secrets in `text` with `[redacted]`. Every separator between
 /// tokens (spaces, tabs, line breaks) is kept as it was.
 pub fn redact_text(text: &str) -> String {

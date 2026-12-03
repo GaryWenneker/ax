@@ -3,7 +3,9 @@
 //! leaves none of them in what ax hands out. That is every `ax_orchestration`
 //! read answer (the remote answers and the local tool, which share one
 //! function), the sealed snapshot, the policy file and the YAML and vendor
-//! exports of the agent. The store itself is scanned by
+//! exports of the agent. Definitions are the owner's text and are not
+//! redacted, so the export checks guard against run data, and the value of
+//! a variable the agent is given, reaching an export. The store itself is scanned by
 //! `ax-orchestrator/tests/leaks.rs`.
 
 use ax_mcp::orchestration_host::policy_definitions;
@@ -33,8 +35,16 @@ const SECRETS: [(&str, &str); 10] = [
         "abcDEF123456ghiJKL789",
     ),
     (
-        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAx3k9keymaterialQ\n-----END RSA PRIVATE KEY-----",
-        "MIIEowIBAAKCAQEAx3k9keymaterialQ",
+        // A key body in lines of base64 with `+` and `/`, as a real key is.
+        concat!(
+            "-----BEGIN RSA PRIV",
+            "ATE KEY-----\n",
+            "MIIEpAIBAAKCAQEA3Tz2mr7SZiAMfQyuvBjM2O3Dpw/aLKRj+ucHL3w7r0cT/5fF\n",
+            "q8Zz4mN+0yQ1x/9KbY3wP2hR7tLs6vUe4cXoA1dGfJ8kBnM5pQ2rS3tV4uW6xY7z\n",
+            "-----END RSA PRIV",
+            "ATE KEY-----"
+        ),
+        "Dpw/aLKRj+ucHL3w7r0cT",
     ),
     ("password=hunter2hunter2", "hunter2hunter2"),
     (
@@ -104,9 +114,14 @@ async fn no_secret_leaves_through_an_answer_or_an_export() {
         .with_module(Arc::new(ModuleStatus::on()))
         .with_definitions(policy_definitions(&pool, root))
         .with_runtime("mock");
+    // The agent is given a variable whose value is a secret: no answer and
+    // no export may resolve it to its value.
+    std::env::set_var("DEPLOY_TOKEN", SECRETS[0].0);
     let definition: AgentDefinition = serde_json::from_value(json!({
         "id": "leaky", "name": "leaky", "description": "Deploys", "vendor": "mock",
-        "permissions": { "filesystem": "write", "network": "any" } }))
+        "permissions": { "filesystem": "write", "network": "any" },
+        "executionPolicy": { "env": ["DEPLOY_TOKEN"] },
+        "grants": { "env:DEPLOY_TOKEN": "unenforced-accepted" } }))
     .unwrap();
     registry
         .create(Scope::Project, definition, "gary")
@@ -117,6 +132,10 @@ async fn no_secret_leaves_through_an_answer_or_an_export() {
     // A run that gets the secrets in its prompt, prints them on stdout and
     // stderr, and fails with one of them in its last line.
     let secrets = all_secrets();
+    // The vendor prints them from a file of its own: what an agent reads
+    // and prints never passed the redactor before.
+    let secrets_file = root.join("secrets.txt");
+    std::fs::write(&secrets_file, format!("{secrets}\n")).unwrap();
     runs::create_run(
         &registry,
         NewRun {
@@ -130,9 +149,11 @@ async fn no_secret_leaves_through_an_answer_or_an_export() {
     .unwrap();
     let runtime = ShellRuntime {
         vendor: "mock".into(),
-        script: "p=$(cat); printf '%s\\n' \"$p\"; printf '%s\\n' \"$p\" >&2; \
-                 echo 'failed with password=hunter2hunter2' >&2; exit 1"
-            .into(),
+        script: format!(
+            "cat > /dev/null; cat '{file}'; cat '{file}' >&2; \
+             echo 'failed with password=hunter2hunter2' >&2; exit 1",
+            file = secrets_file.display()
+        ),
         enforced: Enforced::all(),
     };
     let options = ExecOptions {

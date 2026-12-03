@@ -3110,6 +3110,20 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
 async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value, String> {
     let root = ax.project_root().to_path_buf();
     let pool = ax.db_pool().clone();
+    // The orchestration gate holds here too (SPEC-05 X13): an MCP server an
+    // agent run started is part of that run, and a run changes no agent.
+    if action != "get" {
+        use ax_orchestrator::gate::{self, Operation};
+        let operation = match (action, params.get("enabled").and_then(Value::as_bool)) {
+            ("set_enabled", Some(true)) => Operation::EnableAgent,
+            ("set_enabled", _) => Operation::DisableAgent,
+            _ => Operation::ChangeAgent,
+        };
+        let identity = gate::detect_local(Some(&pool)).await;
+        gate::check(Some(&pool), &identity, operation)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     let id_param = || -> Result<String, String> {
         let id = params
             .get("id")

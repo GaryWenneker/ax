@@ -690,17 +690,40 @@ pub async fn transition_fenced(
     get_run(pool, &fence.run_id).await
 }
 
+/// The snapshot as it may be stored: every value redacted, except the
+/// agent's grants. A grant's name (`env:GITHUB_TOKEN`) looks like a secret
+/// key, but its value is always `unenforced-accepted`; a replay reads it back.
+fn redact_snapshot(snapshot: &serde_json::Value) -> serde_json::Value {
+    let mut out = ax_utils::redact::redact_json(snapshot);
+    if let (Some(grants), Some(slot)) = (
+        snapshot.pointer("/agent/grants"),
+        out.pointer_mut("/agent/grants"),
+    ) {
+        let only_grants = grants.as_object().is_some_and(|map| {
+            map.values()
+                .all(|value| value.as_str() == Some("unenforced-accepted"))
+        });
+        if only_grants {
+            *slot = grants.clone();
+        }
+    }
+    out
+}
+
 /// A worker stores what its run was given: the sealed snapshot and the
-/// working directory. The snapshot is JSON its caller redacted value by value
-/// (`ax_utils::redact::redact_json`) before hashing it; redacting the text
-/// again here would break the seal.
+/// working directory. The snapshot is redacted value by value here, then
+/// sealed: its canonical JSON is stored with its SHA-256, which is returned.
+/// No caller can store it unredacted (SPEC-05 X1).
 pub async fn store_snapshot(
     pool: &SqlitePool,
     fence: &Fence,
-    snapshot: &str,
-    hash: &str,
+    snapshot: &serde_json::Value,
     workdir: &str,
-) -> Result<()> {
+) -> Result<String> {
+    let snapshot = crate::canonical_json(&redact_snapshot(snapshot))?;
+    let hash = crate::content_hash(&snapshot);
+    let snapshot = snapshot.as_str();
+    let hash = hash.as_str();
     let mut tx = pool.begin().await?;
     hold(&mut tx, fence).await?;
     // The manifest is the sealed record (SPEC-05 X20); `snapshot` keeps the
@@ -729,7 +752,7 @@ pub async fn store_snapshot(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(hash.to_string())
 }
 
 /// A worker writes a note to its run's history without changing its state,
@@ -802,7 +825,7 @@ pub async fn record_group(pool: &SqlitePool, fence: &Fence, pid: u32) -> Result<
 /// A worker gives its run process a new run token (SPEC-05 X12) and gets it
 /// back to pass on. Only the token's hash is stored.
 pub async fn issue_token(pool: &SqlitePool, fence: &Fence) -> Result<String> {
-    let token = crate::gate::new_token();
+    let token = crate::gate::new_token()?;
     let mut tx = pool.begin().await?;
     hold(&mut tx, fence).await?;
     crate::gate::store_token(&mut tx, &fence.run_id, &token).await?;
@@ -1390,6 +1413,18 @@ pub async fn heartbeat(
 /// a run that was started has an unknown outcome. The fencing token is raised
 /// so the lost worker can no longer write.
 pub async fn recover_expired(pool: &SqlitePool) -> Result<Vec<Run>> {
+    recover_expired_pausing(pool, |_| async {}).await
+}
+
+/// [`recover_expired`] with `pause` awaited for each run between the read
+/// and the update, so a test can renew a lease in that window. Not for
+/// other use.
+#[doc(hidden)]
+pub async fn recover_expired_pausing<F, Fut>(pool: &SqlitePool, mut pause: F) -> Result<Vec<Run>>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     ensure_schema(pool).await?;
     let rows = sqlx::query(
         "SELECT id, state FROM orch_runs
@@ -1408,6 +1443,7 @@ pub async fn recover_expired(pool: &SqlitePool) -> Result<Vec<Run>> {
             Preparing => Interrupted,
             _ => UnknownOutcome,
         };
+        pause(id.clone()).await;
         // One transaction, and the lease is checked again in the statement:
         // a worker that renewed meanwhile keeps its run.
         let mut tx = pool.begin().await?;
@@ -1496,10 +1532,17 @@ async fn refusal(
     if !record.enabled {
         return Ok(Err(format!("agent {agent_id} is disabled")));
     }
-    Ok(registry
-        .resolve(agent_id, vendor)
-        .await
-        .map_err(|error| error.to_string()))
+    let resolved = match registry.resolve(agent_id, vendor).await {
+        Ok(resolved) => resolved,
+        Err(error) => return Ok(Err(error.to_string())),
+    };
+    // The runtime gate of queue time (SPEC-05 X4, X5).
+    if let Some(name) = vendor.or(resolved.merged.vendor.as_deref()) {
+        if !registry.has_runtime(name) {
+            return Ok(Err(format!("no runtime for vendor '{name}'")));
+        }
+    }
+    Ok(Ok(resolved))
 }
 
 async fn regate(

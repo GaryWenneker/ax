@@ -906,7 +906,15 @@ async fn execute_claimed(
         let message = Error::Blocked(blocked).to_string();
         return fail(registry, &run, &message).await;
     }
-    let (passed_env, withheld_env) = granted_env(&agent);
+    // A replay uses none of the agent's grants, its variables included.
+    let (passed_env, withheld_env) = if replay {
+        (
+            Vec::new(),
+            agent.merged.execution_policy.env.iter().cloned().collect(),
+        )
+    } else {
+        granted_env(&agent)
+    };
     // `original` gives the replay the context its first run was given;
     // otherwise the preflight engine builds it now (SPEC-05 X19, X21).
     let built = if run.replay_mode.as_deref() == Some("original") {
@@ -953,7 +961,7 @@ async fn execute_claimed(
     };
     leftovers.temporary = std::mem::take(&mut command.temporary);
     // The snapshot: what this run was given, sealed by its hash.
-    let snapshot = canonical_json(&ax_utils::redact::redact_json(&serde_json::json!({
+    let snapshot = serde_json::json!({
         "runId": run.id,
         "agent": agent,
         "agentVersion": run.agent_version,
@@ -974,15 +982,8 @@ async fn execute_claimed(
         "matchedRules": built.as_ref().map(|b| b.matched_rules.clone()).unwrap_or_default(),
         "matchedSkills": built.as_ref().map(|b| b.matched_skills.clone()).unwrap_or_default(),
         "contextBudget": built.as_ref().map(|b| b.budget.clone()).unwrap_or(serde_json::Value::Null),
-    })))?;
-    runs::store_snapshot(
-        pool,
-        &fence,
-        &snapshot,
-        &content_hash(&snapshot),
-        workdir.to_string_lossy().as_ref(),
-    )
-    .await?;
+    });
+    runs::store_snapshot(pool, &fence, &snapshot, workdir.to_string_lossy().as_ref()).await?;
     if beat.lost() {
         // A newer claim owns the run: start nothing.
         return Err(Error::StaleWorker(run.id.clone()));
@@ -1074,7 +1075,11 @@ async fn execute_claimed(
                 return collected;
             };
             let mut lines = BufReader::new(source).lines();
+            // A private key printed over many lines is redacted whole; each
+            // line on its own does not show it is part of one (SPEC-05 X1).
+            let mut key_block = ax_utils::redact::KeyBlockLines::default();
             while let Ok(Some(line)) = lines.next_line().await {
+                let line = key_block.line(&line);
                 if collected.len() < MAX_OUTPUT {
                     collected.push_str(&line);
                     collected.push('\n');

@@ -239,11 +239,33 @@ async fn probe_identity_inside_a_run() {
     let identity = gate::detect_local(Some(&pool)).await;
     let without = gate::detect_without_store();
     let lifted = gate::check(Some(&pool), &identity, Operation::KillSwitchOff).await;
+    let approve = gate::check(Some(&pool), &identity, Operation::Approve).await;
+    let enable = gate::check(Some(&pool), &identity, Operation::EnableAgent).await;
+    let pause = gate::check(Some(&pool), &identity, Operation::ChangeSchedule).await;
+    let stop = gate::check(Some(&pool), &identity, Operation::KillSwitchOn).await;
+    // An event it emits, as `ax event emit` does: its cause is the identity.
+    let event = ax_orchestrator::events::emit(
+        &pool,
+        ax_orchestrator::events::NewEvent {
+            r#type: "probe.ping".into(),
+            source: "cli".into(),
+            causation_run: identity.run_id().map(str::to_string),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let report = json!({
         "run": identity.run_id(),
         "isRun": matches!(identity, Identity::Run { .. }),
         "withoutStoreIsRun": matches!(without, Identity::Run { .. }),
         "lift": lifted.map_err(|e| e.to_string()).err(),
+        "approve": approve.map_err(|e| e.to_string()).err(),
+        "enable": enable.map_err(|e| e.to_string()).err(),
+        "pause": pause.map_err(|e| e.to_string()).err(),
+        "stopAllowed": stop.is_ok(),
+        "eventCause": event.causation_run,
+        "eventDepth": event.depth,
     });
     std::fs::write(out, report.to_string()).unwrap();
 }
@@ -283,15 +305,65 @@ async fn a_run_with_its_variables_unset_is_still_a_run() {
         json!("a run cannot turn the kill switch off; ask an operator"),
         "{report}"
     );
+    for key in ["approve", "enable", "pause"] {
+        assert!(
+            report[key]
+                .as_str()
+                .is_some_and(|text| text.starts_with("a run cannot")),
+            "{key}: {report}"
+        );
+    }
+    assert_eq!(report["stopAllowed"], json!(true), "{report}");
+    // Scenario 17: the event names the run as its cause, one level deeper.
+    assert_eq!(report["eventCause"], json!(queued.id), "{report}");
+    assert_eq!(report["eventDepth"], json!(1), "{report}");
     let audited: Vec<(String, String)> =
         sqlx::query_as("SELECT actor, detail FROM orch_audit WHERE action = 'gate.refused'")
             .fetch_all(&f.pool)
             .await
             .unwrap();
-    assert_eq!(
-        audited,
-        vec![(format!("run:{}", queued.id), queued.id.clone())]
-    );
+    assert_eq!(audited.len(), 4, "{audited:?}");
+    assert!(audited
+        .iter()
+        .all(|row| row == &(format!("run:{}", queued.id), queued.id.clone())));
+}
+
+/// Scenario 17, the other way round: a process that is in no run cannot
+/// borrow the id of a finished run through `AX_RUN_ID` to reset the depth of
+/// the events it emits. It is still treated as a run.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_borrowed_run_id_names_no_run() {
+    let f = fixture().await;
+    let queued = queue(&f).await;
+    let done = exec::work_once(&f.registry, &options(&f), Some(&shell("true")))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.state, RunState::Completed, "{done:?}");
+    let out = f.dir.path().join("borrowed.json");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "probe_identity_inside_a_run",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env_remove(gate::TOKEN_VAR)
+        .env("AX_RUN_ID", &queued.id)
+        .env(PROBE_OUT, &out)
+        .env(PROBE_DB, f.dir.path().join("ax.db"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(report["isRun"], json!(true), "{report}");
+    assert_eq!(report["run"], json!(null), "{report}");
+    assert_eq!(report["eventCause"], json!(null), "{report}");
+    assert_eq!(report["eventDepth"], json!(0), "{report}");
 }
 
 /// Outside a run, without the variables, the owner is the owner.
