@@ -341,29 +341,36 @@ async fn a_borrowed_run_id_names_no_run() {
         .unwrap()
         .unwrap();
     assert_eq!(done.state, RunState::Completed, "{done:?}");
-    let out = f.dir.path().join("borrowed.json");
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "probe_identity_inside_a_run",
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env_remove(gate::TOKEN_VAR)
-        .env("AX_RUN_ID", &queued.id)
-        .env(PROBE_OUT, &out)
-        .env(PROBE_DB, f.dir.path().join("ax.db"))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let report: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
-    assert_eq!(report["isRun"], json!(true), "{report}");
-    assert_eq!(report["run"], json!(null), "{report}");
-    assert_eq!(report["eventCause"], json!(null), "{report}");
-    assert_eq!(report["eventDepth"], json!(0), "{report}");
+    // Once as a plain child, once leading a process group of its own, whose
+    // leader's environment then names the finished run.
+    for own_group in [false, true] {
+        use std::os::unix::process::CommandExt;
+        let out = f.dir.path().join(format!("borrowed-{own_group}.json"));
+        let mut probe = std::process::Command::new(std::env::current_exe().unwrap());
+        probe
+            .args([
+                "probe_identity_inside_a_run",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env_remove(gate::TOKEN_VAR)
+            .env("AX_RUN_ID", &queued.id)
+            .env(PROBE_OUT, &out)
+            .env(PROBE_DB, f.dir.path().join("ax.db"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if own_group {
+            probe.process_group(0);
+        }
+        assert!(probe.status().unwrap().success());
+        let report: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(report["isRun"], json!(true), "{own_group}: {report}");
+        assert_eq!(report["run"], json!(null), "{own_group}: {report}");
+        assert_eq!(report["eventCause"], json!(null), "{own_group}: {report}");
+        assert_eq!(report["eventDepth"], json!(0), "{own_group}: {report}");
+    }
 }
 
 /// Outside a run, without the variables, the owner is the owner.

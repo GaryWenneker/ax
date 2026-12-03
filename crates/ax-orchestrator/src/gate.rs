@@ -305,9 +305,16 @@ async fn run_of_this_process(pool: Option<&SqlitePool>) -> Option<Option<String>
                 }
             }
         }
-        // Without the store: the leader of this group is a run's runtime when
-        // it was started with a run id (its environment as it started).
-        run_of_group(group).map(Some)
+        // The leader of this group is a run's runtime when it was started
+        // with a run id (its environment as it started). With the store open,
+        // that id names the run only while the run is active.
+        let run = run_of_group(group)?;
+        match pool {
+            Some(pool) if crate::schema::has_tables(pool).await.unwrap_or(false) => {
+                Some(is_active(pool, &run).await.then_some(run))
+            }
+            _ => Some(Some(run)),
+        }
     }
     #[cfg(windows)]
     {

@@ -3,7 +3,7 @@
 //! start when a restriction cannot be enforced.
 
 use crate::error::{Error, Result};
-use crate::model::{canonical_json, content_hash, Filesystem, Network};
+use crate::model::{content_hash, Filesystem, Network};
 use crate::resolve::ResolvedAgent;
 use crate::runs::{self, Run, RunState};
 use crate::store::Registry;
@@ -1079,14 +1079,16 @@ async fn execute_claimed(
             // line on its own does not show it is part of one (SPEC-05 X1).
             let mut key_block = ax_utils::redact::KeyBlockLines::default();
             while let Ok(Some(line)) = lines.next_line().await {
-                let line = key_block.line(&line);
+                // The collected text stays as printed, in memory only: the
+                // runtime's cost is read from it, and it is redacted whole
+                // before it is stored or shown.
                 if collected.len() < MAX_OUTPUT {
                     collected.push_str(&line);
                     collected.push('\n');
                 }
                 // When the writer has stopped, the run is failing already; the
                 // pipe is still read so the runtime is not blocked.
-                let _ = sink.send((stream.to_string(), line)).await;
+                let _ = sink.send((stream.to_string(), key_block.line(&line))).await;
             }
             collected
         })
@@ -1191,6 +1193,9 @@ async fn execute_claimed(
         ),
     };
     let cost = runtime.reported_cost_usd(&output);
+    // The failure detail is a line of stderr: redacted as a whole first, so a
+    // line of a key block is never shown on its own.
+    let errors = ax_utils::redact::redact_text(&errors);
     let detail = if state == RunState::Failed
         && !message.starts_with("log store failed")
         && !errors.trim().is_empty()
