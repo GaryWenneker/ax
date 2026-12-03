@@ -13,6 +13,7 @@ pub mod engine;
 pub mod ids;
 pub mod limits;
 pub mod model;
+pub mod reconstruct;
 pub mod spool;
 pub mod transport;
 pub mod validate;
@@ -20,6 +21,7 @@ pub mod writer;
 
 pub use engine::{run, AppliedRecord, ONLINE_CONTENT_HASH, Decision, ImportError, Importer, RunOptions, RunReport};
 pub use limits::Limits;
+pub use reconstruct::{reconstruct, Reconstruction};
 pub use model::{
     Event, EventType, Manifest, Publication, ReadyMarker, Receipt, ReceiptStatus, References,
     Snapshot, Source,

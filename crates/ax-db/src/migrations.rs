@@ -4,7 +4,7 @@ use sqlx::{Connection, SqlitePool};
 
 use ax_utils::errors::{AxError, DatabaseError};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 55;
+pub const CURRENT_SCHEMA_VERSION: i32 = 56;
 
 struct Migration {
     version: i32,
@@ -746,6 +746,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 55,
         description: "Offline events: which spool events were applied, for idempotent import",
         sql: include_str!("offline_applied.sql"),
+    },
+    Migration {
+        version: 56,
+        description: "Offline events: canonical ids for provisional offline ids",
+        sql: include_str!("offline_id_map.sql"),
     },
 ];
 

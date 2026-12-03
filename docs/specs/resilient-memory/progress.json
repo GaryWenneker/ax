@@ -1,12 +1,12 @@
 {
  "spec_id": "AX-SPEC-RESILIENT-MEMORY",
  "registry_spec_id": "ax-spec-resilient-memory",
- "current_phase": "D",
- "current_step": "D.8",
+ "current_phase": "E",
+ "current_step": "E.8",
  "overall_status": "IN_PROGRESS",
  "counters": {
-  "implemented": 32,
-  "tested": 21,
+  "implemented": 40,
+  "tested": 28,
   "verified": 5,
   "blocked": 0,
   "failed": 0,
@@ -1058,80 +1058,132 @@
   {
    "id": "E.1",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "sync_creates_the_spool_and_a_snapshot_an_offline_agent_can_read"
+   ],
+   "modified_files": [
+    "crates/ax-usage/src/offline.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "E.2",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "sync_creates_the_spool_and_a_snapshot_an_offline_agent_can_read"
+   ],
+   "modified_files": [
+    "crates/ax-usage/src/offline.rs",
+    "crates/ax-offline/src/validate.rs",
+    "crates/ax-mcp/src/tools.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "E.3",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "snapshot_plus_pending_events_in_order",
+    "no_snapshot_is_reported_as_stale_not_as_empty_context"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/reconstruct.rs",
+    "crates/ax-offline/src/lib.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "E.4",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "an_offline_session_with_turns_becomes_one_canonical_session",
+    "a_session_without_an_objective_is_kept"
+   ],
+   "modified_files": [
+    "crates/ax-memory/src/offline.rs",
+    "crates/ax-offline/templates/protocol.md"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "E.5",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "an_offline_session_with_turns_becomes_one_canonical_session",
+    "offline_specs_and_plans_enter_the_registry_with_revision_checks"
+   ],
+   "modified_files": [
+    "crates/ax-db/src/offline_id_map.sql",
+    "crates/ax-db/src/migrations.rs",
+    "crates/ax-memory/src/offline.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "E.6",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
-   "status": "NOT_STARTED",
+   "status": "PARTIAL",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
-   "blockers": [],
+   "tests": [
+    "working_context_updates_reach_the_canonical_session",
+    "progress_and_checkpoints_become_tagged_memories",
+    "offline_specs_and_plans_enter_the_registry_with_revision_checks"
+   ],
+   "modified_files": [
+    "crates/ax-usage/src/offline.rs",
+    "crates/ax-memory/src/offline.rs"
+   ],
+   "blockers": [
+    "graph and replication have no specific test"
+   ],
    "decisions": []
   },
   {
    "id": "E.7",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "an_offline_session_with_turns_becomes_one_canonical_session",
+    "working_context_updates_reach_the_canonical_session"
+   ],
+   "modified_files": [
+    "crates/ax-memory/src/offline.rs",
+    "crates/ax-usage/src/offline.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "E.8",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "sync_creates_the_spool_and_a_snapshot_an_offline_agent_can_read",
+    "a_session_without_an_objective_is_kept",
+    "no_snapshot_is_reported_as_stale_not_as_empty_context",
+    "spec_events_wait_for_the_registry_importer"
+   ],
+   "modified_files": [
+    "crates/ax-usage/tests/offline_continuity.rs",
+    "crates/ax-memory/tests/offline_import.rs"
+   ],
    "blockers": [],
    "decisions": []
   },

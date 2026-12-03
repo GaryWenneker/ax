@@ -1,0 +1,530 @@
+//! Offline continuity (resilient memory, Phase E): the full importer, the
+//! automatic sync, and the context snapshot agents read when ax is
+//! unreachable.
+//!
+//! [`FullImporter`] wraps `ax_memory::offline::DbImporter` (memories,
+//! sessions, turns, progress, checkpoints) and adds the event types whose
+//! domain lives here: `spec.created`, `spec.updated`, `plan.created`,
+//! `plan.updated` (the spec registry) and `context.updated` (the working
+//! context). Those domain operations run their own transactions, so the
+//! `offline_applied` row is written right after them; a crash in between is
+//! recognised on replay by comparing the stored revision with the event
+//! (same body: already imported).
+//!
+//! [`sync`] is what preflight calls: it creates the spool when the project
+//! has an `.ax` folder, imports within a budget, and refreshes the snapshot
+//! at most every [`SNAPSHOT_INTERVAL`].
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use ax_memory::offline::{
+    project_identity, record_applied_pool, resolve_offline_id, sync_offline_with, DbImporter,
+    IdKind, SyncBudget, SyncOutcome,
+};
+use ax_offline::{
+    AppliedRecord, Decision, EventType, ImportError, Importer, Limits, Snapshot, Spool, SpoolDir,
+    Validated,
+};
+use serde_json::{json, Value};
+use sqlx::SqlitePool;
+
+/// Snapshot file agents read: `.ax/offline/context/latest.json`.
+pub const SNAPSHOT_FILE: &str = "latest.json";
+/// How often [`sync`] rewrites the snapshot.
+pub const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(300);
+/// After this, an agent must treat the snapshot as stale (`valid_until`).
+pub const SNAPSHOT_VALIDITY: Duration = Duration::from_secs(24 * 3600);
+/// Spec project id when the registry is empty; the CLI and MCP default too.
+const DEFAULT_SPEC_PROJECT: &str = "local";
+
+fn store_error(e: impl std::fmt::Display) -> ImportError {
+    ImportError::new(e.to_string())
+}
+
+fn text(payload: &Value, key: &str) -> Option<String> {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn conflict(reason: &str) -> Decision {
+    Decision::Conflict {
+        reason: reason.into(),
+    }
+}
+
+/// Imports every event type ax knows.
+pub struct FullImporter<'a> {
+    pool: &'a SqlitePool,
+    root: PathBuf,
+    inner: DbImporter<'a>,
+}
+
+impl<'a> FullImporter<'a> {
+    pub fn new(pool: &'a SqlitePool, root: &Path) -> Self {
+        Self {
+            pool,
+            root: root.to_path_buf(),
+            inner: DbImporter::new(pool).with_root(root),
+        }
+    }
+
+    async fn record(
+        &self,
+        event: &Validated,
+        ids: BTreeMap<String, String>,
+    ) -> Result<Decision, ImportError> {
+        record_applied_pool(self.pool, event, &ids)
+            .await
+            .map_err(store_error)?;
+        Ok(Decision::Accepted { canonical_ids: ids })
+    }
+
+    async fn resolve(&self, kind: IdKind, id: &str, event: &Validated) -> Result<String, ImportError> {
+        resolve_offline_id(self.pool, kind, id, &event.event.event_id)
+            .await
+            .map_err(store_error)
+    }
+
+    /// Session and turn ids for registry rows; empty when the event has none.
+    async fn session_and_turn(&self, event: &Validated) -> Result<(String, String), ImportError> {
+        let session = match event.event.session_id.as_deref() {
+            Some(s) => self.resolve(IdKind::Session, s, event).await?,
+            None => String::new(),
+        };
+        let turn = match event.event.turn_id.as_deref() {
+            Some(t) => self.resolve(IdKind::Turn, t, event).await?,
+            None => String::new(),
+        };
+        Ok((session, turn))
+    }
+
+    async fn spec_project(&self, spec_id: Option<&str>) -> Result<String, ImportError> {
+        crate::spec_hierarchy::ensure_hierarchy_schema(self.pool)
+            .await
+            .map_err(store_error)?;
+        let project: Option<String> = match spec_id {
+            Some(id) => sqlx::query_scalar("SELECT project_id FROM specs WHERE id = ?")
+                .bind(id)
+                .fetch_optional(self.pool)
+                .await
+                .map_err(store_error)?,
+            None => sqlx::query_scalar(
+                "SELECT project_id FROM specs ORDER BY created_at DESC LIMIT 1",
+            )
+            .fetch_optional(self.pool)
+            .await
+            .map_err(store_error)?,
+        };
+        Ok(project.unwrap_or_else(|| DEFAULT_SPEC_PROJECT.into()))
+    }
+
+    /// Latest body of a spec or plan, to recognise a replay.
+    async fn latest_body(&self, table: &str, key: &str, id: &str) -> Result<Option<String>, ImportError> {
+        let sql = format!("SELECT body FROM {table} WHERE {key} = ?1 ORDER BY version DESC LIMIT 1");
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(self.pool)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn spec_created(&self, event: &Validated) -> Result<Decision, ImportError> {
+        let payload = &event.event.payload;
+        let (Some(title), Some(body)) = (text(payload, "title"), text(payload, "body")) else {
+            return Ok(conflict("missing_title_or_body"));
+        };
+        let wanted = event
+            .event
+            .references
+            .as_ref()
+            .and_then(|r| r.spec_id.clone())
+            .unwrap_or_else(|| format!("offline:{title}"));
+        let spec_id = self.resolve(IdKind::Spec, &wanted, event).await?;
+        let (session, turn) = self.session_and_turn(event).await?;
+        let project = self.spec_project(None).await?;
+        let ids = BTreeMap::from([("spec_id".to_string(), spec_id.clone())]);
+        match self.latest_body("spec_revisions", "spec_id", &spec_id).await? {
+            Some(existing) if existing.trim() == body.trim() => return self.record(event, ids).await,
+            Some(_) => return Ok(conflict("spec_exists")),
+            None => {}
+        }
+        crate::spec_hierarchy::import_spec_without_plan(
+            self.pool,
+            crate::spec_hierarchy::NewSpecWithoutPlan {
+                project_id: project,
+                spec_id: spec_id.clone(),
+                spec_title: title,
+                spec_body: body,
+                session_id: session,
+                turn_id: turn,
+            },
+        )
+        .await
+        .map_err(store_error)?;
+        self.record(event, ids).await
+    }
+
+    async fn plan_created(&self, event: &Validated) -> Result<Decision, ImportError> {
+        let payload = &event.event.payload;
+        let (Some(title), Some(body)) = (text(payload, "title"), text(payload, "body")) else {
+            return Ok(conflict("missing_title_or_body"));
+        };
+        let refs = event.event.references.clone().unwrap_or_default();
+        let Some(spec_ref) = refs.spec_id else {
+            return Ok(conflict("missing_spec_id"));
+        };
+        let spec_id = self.resolve(IdKind::Spec, &spec_ref, event).await?;
+        let wanted = refs.plan_id.unwrap_or_else(|| format!("offline:{title}"));
+        let plan_id = self.resolve(IdKind::Plan, &wanted, event).await?;
+        let (session, turn) = self.session_and_turn(event).await?;
+        let project = self.spec_project(Some(&spec_id)).await?;
+        let ids = BTreeMap::from([
+            ("spec_id".to_string(), spec_id.clone()),
+            ("plan_id".to_string(), plan_id.clone()),
+        ]);
+        match self.latest_body("plan_revisions", "plan_id", &plan_id).await? {
+            Some(existing) if existing.trim() == body.trim() => return self.record(event, ids).await,
+            Some(_) => return Ok(conflict("plan_exists")),
+            None => {}
+        }
+        match crate::spec_hierarchy::create_alternative_plan(
+            self.pool,
+            crate::spec_hierarchy::NewAlternativePlan {
+                project_id: project,
+                spec_id,
+                plan_id,
+                plan_title: title,
+                plan_body: body,
+                session_id: session,
+                turn_id: turn,
+                agent_id: Some(event.event.source.agent.clone()),
+            },
+        )
+        .await
+        {
+            Ok(_) => self.record(event, ids).await,
+            // The spec may still be on its way in another event.
+            Err(e) if e == "missing spec" => Ok(Decision::Deferred {
+                reason: "dependency_pending: spec".into(),
+            }),
+            Err(e) => Ok(conflict(&format!("plan_rejected: {e}"))),
+        }
+    }
+
+    async fn revised(&self, event: &Validated, spec: bool) -> Result<Decision, ImportError> {
+        let payload = &event.event.payload;
+        let Some(body) = text(payload, "body") else {
+            return Ok(conflict("missing_body"));
+        };
+        let Some(based_on) = payload.get("based_on_revision").and_then(Value::as_i64) else {
+            return Ok(conflict("missing_based_on_revision"));
+        };
+        let refs = event.event.references.clone().unwrap_or_default();
+        let (kind, wanted, table, key) = if spec {
+            (IdKind::Spec, refs.spec_id, "spec_revisions", "spec_id")
+        } else {
+            (IdKind::Plan, refs.plan_id, "plan_revisions", "plan_id")
+        };
+        let Some(wanted) = wanted else {
+            return Ok(conflict(if spec { "missing_spec_id" } else { "missing_plan_id" }));
+        };
+        let id = self.resolve(kind, &wanted, event).await?;
+        let (session, turn) = self.session_and_turn(event).await?;
+        let ids = BTreeMap::from([(key.to_string(), id.clone())]);
+        let result = if spec {
+            crate::spec_hierarchy::revise_spec(
+                self.pool,
+                crate::spec_hierarchy::SpecEdit {
+                    spec_id: id.clone(),
+                    based_on,
+                    body: body.clone(),
+                    session_id: session,
+                    turn_id: turn,
+                },
+            )
+            .await
+        } else {
+            crate::spec_hierarchy::revise_plan(
+                self.pool,
+                crate::spec_hierarchy::PlanEdit {
+                    plan_id: id.clone(),
+                    based_on,
+                    body: body.clone(),
+                    session_id: session,
+                    turn_id: turn,
+                    agent_id: Some(event.event.source.agent.clone()),
+                },
+            )
+            .await
+        };
+        match result {
+            Ok(version) => {
+                let mut ids = ids;
+                ids.insert("version".into(), version.to_string());
+                self.record(event, ids).await
+            }
+            // A replay after a crash finds its own revision on top.
+            Err(_) if self.latest_body(table, key, &id).await?.is_some_and(|b| b.trim() == body.trim()) => {
+                self.record(event, ids).await
+            }
+            Err(e) if e == crate::spec_hierarchy::CONFLICT => Ok(conflict("stale_revision")),
+            Err(e) if e.starts_with("missing") => Ok(Decision::Deferred {
+                reason: format!("dependency_pending: {e}"),
+            }),
+            Err(e) => Ok(conflict(&format!("revision_rejected: {e}"))),
+        }
+    }
+
+    async fn context_updated(&self, event: &Validated) -> Result<Decision, ImportError> {
+        let Some(session) = event.event.session_id.as_deref() else {
+            return Ok(conflict("missing_session_id"));
+        };
+        let session = self.resolve(IdKind::Session, session, event).await?;
+        let index = match crate::IndexView::of_project(self.pool).await {
+            Ok(index) => index,
+            Err(_) => {
+                return Ok(Decision::Deferred {
+                    reason: "index_unavailable".into(),
+                })
+            }
+        };
+        let payload = &event.event.payload;
+        let mut request = json!({ "action": "add" });
+        for key in ["facts", "decisions", "files", "symbols", "open_questions", "objective"] {
+            if let Some(value) = payload.get(key) {
+                request[key] = value.clone();
+            }
+        }
+        match crate::working_context_apply(&self.root, &session, &request, index.fingerprint()).await {
+            Ok(_) => {
+                self.record(event, BTreeMap::from([("session_id".to_string(), session)]))
+                    .await
+            }
+            Err(e) if e.contains("is off") => Ok(Decision::Deferred {
+                reason: "working_context_disabled".into(),
+            }),
+            Err(e) if e.contains("index unavailable") => Ok(Decision::Deferred {
+                reason: "index_unavailable".into(),
+            }),
+            Err(e) => Ok(conflict(&format!("context_rejected: {e}"))),
+        }
+    }
+}
+
+impl Importer for FullImporter<'_> {
+    async fn applied(&mut self, event_id: &str) -> Result<Option<AppliedRecord>, ImportError> {
+        self.inner.applied(event_id).await
+    }
+
+    async fn apply(&mut self, event: &Validated) -> Result<Decision, ImportError> {
+        match event.event_type {
+            EventType::SpecCreated => self.spec_created(event).await,
+            EventType::SpecUpdated => self.revised(event, true).await,
+            EventType::PlanCreated => self.plan_created(event).await,
+            EventType::PlanUpdated => self.revised(event, false).await,
+            EventType::ContextUpdated => self.context_updated(event).await,
+            _ => self.inner.apply(event).await,
+        }
+    }
+}
+
+/// What one automatic sync did, including the snapshot refresh.
+#[derive(Debug)]
+pub struct SyncResult {
+    pub outcome: SyncOutcome,
+    /// The snapshot written in this sync, if it was due.
+    pub snapshot: Option<PathBuf>,
+    pub snapshot_error: Option<String>,
+}
+
+/// Preflight's sync: create the spool if the project has `.ax`, import
+/// within `budget`, refresh the snapshot when it is older than
+/// [`SNAPSHOT_INTERVAL`].
+pub async fn sync(root: &Path, pool: &SqlitePool, worker: &str, budget: SyncBudget) -> SyncResult {
+    let mut snapshot_error = None;
+    if root.join(".ax").is_dir() && !Spool::root_for(root).is_dir() {
+        match project_identity(pool).await {
+            Ok(project) => {
+                if let Err(e) = Spool::init(root, Some(&project), Limits::default()) {
+                    snapshot_error = Some(format!("spool: {e}"));
+                }
+            }
+            Err(e) => snapshot_error = Some(e.to_string()),
+        }
+    }
+    let mut importer = FullImporter::new(pool, root);
+    let outcome = match sync_offline_with(root, pool, worker, budget, &mut importer).await {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            return SyncResult {
+                outcome: SyncOutcome::Idle,
+                snapshot: None,
+                snapshot_error: Some(e.to_string()),
+            }
+        }
+    };
+    let mut snapshot = None;
+    if snapshot_due(root) && !matches!(outcome, SyncOutcome::ProjectMismatch { .. }) {
+        match export_snapshot(root, pool).await {
+            Ok(path) => snapshot = Some(path),
+            Err(e) => snapshot_error = Some(e),
+        }
+    }
+    SyncResult {
+        outcome,
+        snapshot,
+        snapshot_error,
+    }
+}
+
+fn snapshot_path(root: &Path) -> PathBuf {
+    Spool::root_for(root)
+        .join(SpoolDir::Context.name())
+        .join(SNAPSHOT_FILE)
+}
+
+fn snapshot_due(root: &Path) -> bool {
+    if !Spool::root_for(root).is_dir() {
+        return false;
+    }
+    std::fs::metadata(snapshot_path(root))
+        .and_then(|m| m.modified())
+        .map(|t| {
+            SystemTime::now()
+                .duration_since(t)
+                .map_or(true, |age| age >= SNAPSHOT_INTERVAL)
+        })
+        .unwrap_or(true)
+}
+
+fn rfc3339(t: SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Write `.ax/offline/context/latest.json`: what an agent needs to keep
+/// working without ax. Never the database itself: titles, statuses,
+/// objectives and recent decisions, no turn prompts, no rule bodies.
+pub async fn export_snapshot(root: &Path, pool: &SqlitePool) -> Result<PathBuf, String> {
+    let spool = Spool::open(root, Limits::default()).map_err(|e| e.to_string())?;
+    let project = project_identity(pool).await.map_err(|e| e.to_string())?;
+    let mut limitations = vec![
+        "turn prompts and outcomes are not included".to_string(),
+        "rule and skill bodies are not included; read .agents/ for them".to_string(),
+        "authorization is not cached: a refused action stays refused offline".to_string(),
+    ];
+
+    let sessions: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT id, updated_at FROM agent_sessions ORDER BY updated_at DESC LIMIT 5",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_else(|e| {
+        limitations.push(format!("sessions unavailable: {e}"));
+        Vec::new()
+    });
+    let mut session_items = Vec::new();
+    for (id, updated_at) in sessions {
+        let turns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_turns WHERE session_id = ?")
+            .bind(&id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+        session_items.push(json!({ "session_id": id, "updated_at_ms": updated_at, "turns": turns }));
+    }
+    let contexts = match crate::list_project_working_contexts(root, 5, 0).await {
+        Ok((list, _total)) => list
+            .into_iter()
+            .take(5)
+            .map(|c| {
+                json!({
+                    "session_id": c.chat,
+                    "objective": c.context.objective,
+                    "decisions": c.context.decisions,
+                    "open_questions": c.context.open_questions,
+                    "files": c.context.files,
+                })
+            })
+            .collect::<Vec<_>>(),
+        Err(e) => {
+            limitations.push(format!("working context unavailable: {e}"));
+            Vec::new()
+        }
+    };
+    let specs = match crate::list_specs(pool).await {
+        Ok(list) => list
+            .into_iter()
+            .take(20)
+            .map(|s| {
+                json!({
+                    "spec_id": s.id,
+                    "title": s.title,
+                    "latest_status": s.latest_status,
+                    "approved_version": s.approved_version,
+                    "revisions": s.revision_count,
+                })
+            })
+            .collect::<Vec<_>>(),
+        Err(e) => {
+            limitations.push(format!("specs unavailable: {e}"));
+            Vec::new()
+        }
+    };
+    let decisions: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT id, title, updated_at FROM memories
+         WHERE kind IN ('decision', 'convention', 'lesson') AND enabled = 1 AND status = 'active'
+         ORDER BY updated_at DESC LIMIT 20",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_else(|e| {
+        limitations.push(format!("decisions unavailable: {e}"));
+        Vec::new()
+    });
+    let rules: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, level FROM policy_rules WHERE status = 'approved' OR status = 'active' ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_else(|_| Vec::new());
+    let pending = spool.status(SystemTime::now()).ok();
+
+    let now = SystemTime::now();
+    let partial = limitations.iter().any(|l| l.contains("unavailable"));
+    let mut snapshot = Snapshot::new(
+        "context",
+        project.clone(),
+        "local",
+        json!({
+            "valid_until": rfc3339(now + SNAPSHOT_VALIDITY),
+            "project": { "project_id": project },
+            "sessions": session_items,
+            "working_context": contexts,
+            "specs": specs,
+            "recent_decisions": decisions
+                .into_iter()
+                .map(|(id, title, at)| json!({ "memory_id": id, "title": title, "updated_at_ms": at }))
+                .collect::<Vec<_>>(),
+            "rules": rules
+                .into_iter()
+                .map(|(name, level)| json!({ "name": name, "level": level }))
+                .collect::<Vec<_>>(),
+            "spool": pending.map(|s| serde_json::to_value(s).unwrap_or(Value::Null)),
+        }),
+    );
+    snapshot.completeness = if partial { "partial" } else { "complete" }.into();
+    snapshot.classification = "internal".into();
+    snapshot.limitations = limitations;
+    let bytes = serde_json::to_vec_pretty(&snapshot).map_err(|e| e.to_string())?;
+    if let Some(field) = ax_offline::validate::find_credential(&serde_json::to_value(&snapshot).unwrap_or(Value::Null)) {
+        return Err(format!("snapshot not written: {field}"));
+    }
+    let path = snapshot_path(root);
+    spool.write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}

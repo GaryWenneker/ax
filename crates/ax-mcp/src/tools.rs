@@ -1484,23 +1484,26 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
 /// to report (no spool, or nothing pending); otherwise the counts, so an
 /// agent sees that offline work arrived or is waiting.
 async fn offline_sync_report(ax: &Ax) -> Option<Value> {
-    use ax_memory::offline::{sync_offline, SyncBudget, SyncOutcome};
-    match sync_offline(
+    use ax_memory::offline::{SyncBudget, SyncOutcome};
+    let result = ax_usage::offline::sync(
         ax.project_root(),
         ax.db_pool(),
         "preflight",
         SyncBudget::PREFLIGHT,
     )
-    .await
-    {
-        Ok(SyncOutcome::NoSpool | SyncOutcome::Idle) => None,
-        Ok(SyncOutcome::ProjectMismatch { manifest, database }) => {
+    .await;
+    if let Some(error) = &result.snapshot_error {
+        crate::verbose::push_line(format!("offline snapshot: {error}"));
+    }
+    match result.outcome {
+        SyncOutcome::NoSpool | SyncOutcome::Idle => None,
+        SyncOutcome::ProjectMismatch { manifest, database } => {
             crate::verbose::push_line(format!(
                 "offline sync skipped: manifest project {manifest} is not this database ({database})"
             ));
             Some(json!({ "status": "project_mismatch" }))
         }
-        Ok(SyncOutcome::Ran(r)) => {
+        SyncOutcome::Ran(r) => {
             crate::verbose::push_line(format!("offline sync {r:?}"));
             Some(json!({
                 "status": if r.store_error.is_some() { "store_unavailable" } else if r.budget_exhausted { "partial" } else { "done" },
@@ -1510,10 +1513,6 @@ async fn offline_sync_report(ax: &Ax) -> Option<Value> {
                 "conflicts": r.conflicts,
                 "rejected": r.rejected,
             }))
-        }
-        Err(e) => {
-            crate::verbose::push_line(format!("offline sync failed: {e}"));
-            Some(json!({ "status": "error" }))
         }
     }
 }

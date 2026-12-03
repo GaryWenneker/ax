@@ -1290,6 +1290,8 @@ name = "ax-usage"
 version = "2026.3.0"
 dependencies = [
  "ax-db",
+ "ax-memory",
+ "ax-offline",
  "ax-utils",
  "chrono",
  "chrono-tz",

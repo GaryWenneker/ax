@@ -211,9 +211,10 @@ async fn test_results_and_errors_become_tagged_notes() {
 }
 
 #[tokio::test]
-async fn session_events_wait_until_their_importer_exists() {
+async fn spec_events_wait_for_the_registry_importer() {
+    // The memory importer alone does not apply specs; ax_usage::offline does.
     let (tmp, db, spool, project) = open().await;
-    let e = event(&project, EventType::SessionStarted, 0, json!({}));
+    let e = event(&project, EventType::SpecCreated, 0, json!({"title": "T", "body": "B"}));
     spool.publish(&e).unwrap();
     let report = sync(tmp.path(), &db).await;
     assert_eq!(report.deferred, 1);

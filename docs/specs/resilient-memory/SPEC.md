@@ -116,8 +116,8 @@ Unknown top-level fields are rejected (a typo must not pass silently).
 | `memory.created`, `decision.recorded`, `lesson.learned` | `body` (string); optional `title`, `kind`, `tags[]`, `files[]`, `triggers[]` | `remember_with_id` with the event-derived id |
 | `memory.updated` | `memory_id`, `body` or `title`; optional `expected_updated_at` | memory update with revision check |
 | `memory.deleted` | `memory_id` | destructive: conflict record, applied only after authorized resolution |
-| `session.started`, `session.updated`, `session.completed` | none; optional `objective`, `summary` | working context / session listing |
-| `turn.started`, `turn.completed`, `turn.failed` | none; optional `prompt`, `outcome`, `error`, `files[]` | turn memory |
+| `session.started`, `session.updated`, `session.completed` | none; optional `objective`, `summary` | session row (Phase E) |
+| `turn.started`, `turn.completed`, `turn.failed` | none; optional `prompt`, `outcome`, `error`, `files[]` | turn row of the session (Phase E) |
 | `spec.created` | `title`, `body` | spec draft |
 | `spec.updated` | `body`, `based_on_revision` (integer), `references.spec_id` | spec draft revision; stale parent is a conflict |
 | `plan.created` | `title`, `body`, `references.spec_id` | plan draft |
@@ -196,13 +196,52 @@ Import (Phase D, `ax_offline::run` with `ax_memory::offline::DbImporter`):
   `test.result`, `error.recorded` (a new memory whose id is the event id,
   source `offline`, tag `offline`), and `memory.updated` (a stale
   `expected_updated_at` is a `stale_revision` conflict). `memory.deleted` is
-  always a conflict (`destructive_change_needs_review`). Other types are
-  deferred with `importer_unavailable` until Phase E.
+  always a conflict (`destructive_change_needs_review`).
 - A memory id that already exists or was purged is a `memory_id_taken`
   conflict; nothing is overwritten.
 - A store failure (locked, full) defers the event and stops the run.
 - Trigger: every preflight imports at most 25 events in 250 ms and reports
   the counts under `offline` in its reply when there was work.
+
+Import (Phase E, `ax_usage::offline::FullImporter` over `DbImporter`):
+
+- Provisional ids: a session, turn, spec or plan id that starts with
+  `offline:` is mapped once to a canonical id in `offline_id_map`
+  (migration 56): session `axs_<16 hex>`, turn `turn_<16 hex>`, spec and
+  plan `<slug>-<8 hex>`. The first mapping wins; the offline id is kept.
+  Any other id is used as given.
+- `session.*` creates or updates the session row; `turn.*` creates or
+  finishes a turn of that session (prompt at most 8,000 characters, outcome,
+  files; `turn.failed` stores `failed: <error>`). A turn of another session
+  is a `turn_belongs_to_another_session` conflict. A `summary` or
+  `objective` also becomes a memory of the session.
+- Every memory of an event with a `session_id` belongs to the canonical
+  session.
+- `spec.created`, `plan.created`, `spec.updated`, `plan.updated` go through
+  the existing registry as drafts. A missing spec defers the plan
+  (`dependency_pending`); an id that already exists with another body is a
+  `spec_exists` or `plan_exists` conflict; a stale `based_on_revision` is
+  `stale_revision`. A replay with the same body is `already_imported`.
+- `plan.step.*` and `plan.completed` become memories tagged `plan-progress`,
+  `plan:<id>`, `step:<id>`; `context.checkpoint` a memory tagged
+  `checkpoint`.
+- `context.updated` adds its fields to the working context of the canonical
+  session; it is deferred while the index or the working context is off.
+
+### 5.2 Context snapshot
+
+Preflight writes `context/latest.json` (a snapshot with `kind` `context`) at
+most every 300 s. `data` holds `generated_at`, `valid_until` (24 hours
+later), the project, recent sessions, working contexts, specs and plans (ids,
+titles, latest revisions), recent decisions, rule names and levels (never
+bodies), the spool status, `completeness` and `limitations`. A snapshot in
+which the credential check finds a secret is not written.
+
+An agent without ax reconstructs its context as that snapshot plus the
+events in `pending/` and `processing/` in `(stream_id, sequence)` order
+(`ax_offline::reconstruct`). A missing snapshot, or one past `valid_until`,
+is stale: rules, plans and authorization in it are checked again before they
+are relied on. `protocol.md` section 6 tells agents this.
 
 ### 5.1 Receipt v1
 

@@ -4,6 +4,7 @@ Use this only when **both** the ax MCP tools **and** the `ax` command are
 unavailable (or the command fails to start). If either works, use it instead.
 You need nothing but the ability to create files. ax imports what you write
 the next time it runs, exactly once.
+Read section 6 first to know what ax last knew.
 
 ## 1. Find the values
 
@@ -98,3 +99,20 @@ optional. Unknown top-level fields make the event invalid.
   either, say `AX: UNPERSISTED`.
 - Writing an event does not give you permission for anything. Rules, plans and
   approvals you read earlier may be stale while ax is offline.
+
+## 6. What ax last knew
+
+`context/latest.json` in this folder is the last context ax wrote: recent
+sessions with their objectives, decisions and open questions, specs and their
+status, recent decisions, and the names of the project rules. Read it when you
+start or resume work offline, together with the events still in `pending/`
+(yours and other agents'): together they are the current state.
+
+- Treat it as stale after `data.valid_until`, and when `completeness` is
+  `partial` read `limitations` for what is missing. Stale rules, plans and
+  approvals must be checked again before you rely on them.
+- It never contains rule bodies; read `.agents/` for those.
+- To continue a session, reuse its `session_id`. To start one, invent an
+  `offline:` session id and write `session.started` (an `objective` is
+  optional). ax gives offline ids a permanent id on import and keeps your id
+  as their origin, so keep using your offline id until then.

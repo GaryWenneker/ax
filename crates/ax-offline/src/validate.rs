@@ -462,6 +462,12 @@ fn opt_text_list(payload: &Map<String, Value>, keys: &[&str]) -> Result<(), Reje
 }
 
 /// Credentials never enter the spool's import path (SPEC.md section 6, item 10).
+/// The field path of the first value that looks like a credential, for
+/// writers outside the spool (snapshots). Never returns the value itself.
+pub fn find_credential(value: &Value) -> Option<String> {
+    check_credentials(value, "").err().map(|r| r.detail)
+}
+
 fn check_credentials(value: &Value, path: &str) -> Result<(), Rejection> {
     match value {
         Value::Object(map) => {

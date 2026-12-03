@@ -307,8 +307,21 @@ and reports the counts under `offline` in its reply:
 - Events that are not valid wait in `.ax/offline/rejected/`, conflicts in
   `.ax/offline/conflicts/`, each with a receipt in `.ax/offline/receipts/`.
   Nothing is deleted.
-- Session, turn, spec, plan and context events wait in `pending/` until ax
-  can import them.
+- Session and turn events become a normal ax session with its turns. An
+  agent that starts a chat offline names it `offline:<something>`; ax maps
+  that name once to a real session id (`axs_…`) and keeps the mapping, so
+  later events of the same chat land in the same session. Turn, spec and
+  plan ids work the same way.
+- Spec and plan events become drafts in the spec registry, with the same
+  revision check as `ax spec-revise`. Plan progress and checkpoints become
+  memories tagged `plan-progress` or `checkpoint`. Working-context events
+  add their notes to the session's working context.
+
+Preflight also writes `.ax/offline/context/latest.json` at most every five
+minutes: what ax knew (recent sessions, working contexts, specs and plans,
+recent decisions, rule names) and until when that is valid (24 hours). An
+agent that cannot reach ax reads it, then the events still in `pending/`.
+Rule bodies and secrets are never in it.
 
 `ax_remember` `operationId` and `ax remember --operation-id` make a write
 idempotent: the same id stores one memory, and an offline copy of the same
