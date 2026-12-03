@@ -250,14 +250,19 @@ pub enum CancelMethod {
     ProcessGroup,
 }
 
-/// What a vendor's output says, besides its usage.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+/// What a vendor's output says (SPEC-06 V5). Every field is optional: `None`
+/// is unknown, never empty or zero.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NormalizedOutput {
     /// The answer of the run, without the vendor's wrapping.
     pub result: Option<String>,
     /// The vendor's session id, to continue the session.
     pub session_id: Option<String>,
+    /// The cost the vendor reported.
+    pub cost_usd: Option<f64>,
+    /// The turns the vendor reported.
+    pub turns: Option<u64>,
 }
 
 /// What a run used, as the vendor reports it.
@@ -663,15 +668,34 @@ impl VendorAdapter for ClaudeCode {
         Ok(CancelMethod::ProcessGroup)
     }
 
-    fn usage(&self, stdout: &str) -> Result<Usage> {
-        let cost_usd = serde_json::from_str::<serde_json::Value>(stdout.trim())
-            .ok()
-            .and_then(|value| value.get("total_cost_usd")?.as_f64());
-        Ok(Usage {
-            cost_usd,
-            turns: None,
+    fn normalize_output(&self, stdout: &str) -> Result<NormalizedOutput> {
+        // `claude -p --output-format json` prints one result object
+        // (`SDKResultMessage`: `result`, `session_id`, `total_cost_usd`,
+        // `num_turns`; the error arm has no `result`). `type` is not
+        // required, so a cost read before is still read. A stdout that is not
+        // a JSON object says nothing, and a field of another type is unknown.
+        let Ok(serde_json::Value::Object(object)) =
+            serde_json::from_str::<serde_json::Value>(stdout.trim())
+        else {
+            return Ok(NormalizedOutput::default());
+        };
+        let text = |key: &str| object.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        Ok(NormalizedOutput {
+            result: text("result"),
+            session_id: text("session_id"),
+            cost_usd: object.get("total_cost_usd").and_then(|v| v.as_f64()),
+            turns: object.get("num_turns").and_then(|v| v.as_u64()),
         })
     }
+
+    fn usage(&self, stdout: &str) -> Result<Usage> {
+        let normalized = self.normalize_output(stdout)?;
+        Ok(Usage {
+            cost_usd: normalized.cost_usd,
+            turns: normalized.turns,
+        })
+    }
+
 
     fn export(&self, agent: &ResolvedAgent) -> Result<ExportFile> {
         if !valid_id(&agent.id) {

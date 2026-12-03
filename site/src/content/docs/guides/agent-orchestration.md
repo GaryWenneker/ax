@@ -234,7 +234,7 @@ An agent that allowed pushing or deployment before grants existed now needs the 
 
 ### Cost
 
-A run's cost is `reported` when the runtime printed one, otherwise `unknown`. Unknown is never shown or counted as zero.
+A run's cost is `reported` when the runtime printed one, otherwise `unknown`. Unknown is never shown or counted as zero. For Claude Code, ax reads the JSON result Claude Code prints (`--output-format json`): the run's stored output is its `result` text, and `total_cost_usd`, `num_turns` and `session_id` go to the run's cost (`reported`), `turns` and `vendorSession` (`ax run show` prints the last two). The raw JSON stays in the run's logs. When there is no `result` (a run that hit its turn limit, for example) the output is the printed text, as for any other runtime, and when the text is not JSON, cost, turns and session are unknown. Claude Code's documentation calls `total_cost_usd` a client-side estimate, not billing data. Budgets keep summing the runs' cost; there is no separate ledger. This reading follows Claude Code's documented result shape and is not yet checked against a recorded run.
 
 ```bash
 ax run budget --max-cost-per-day 10 --max-runs-per-day 50

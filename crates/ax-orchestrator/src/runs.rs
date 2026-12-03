@@ -168,6 +168,10 @@ pub struct Run {
     pub cost_usd: Option<f64>,
     /// `reported`, `estimated` or `unknown`.
     pub cost_kind: String,
+    /// The turns the vendor reported; `None` is unknown.
+    pub turns: Option<i64>,
+    /// The vendor's session id, from its output; `None` is unknown.
+    pub vendor_session: Option<String>,
     pub created_at: i64,
     pub started_at: Option<i64>,
     pub ended_at: Option<i64>,
@@ -203,6 +207,8 @@ fn run_from(row: &SqliteRow) -> Result<Run> {
         output: row.try_get("output")?,
         cost_usd: row.try_get("cost_usd")?,
         cost_kind: row.try_get("cost_kind")?,
+        turns: row.try_get("turns")?,
+        vendor_session: row.try_get("vendor_session")?,
         created_at: row.try_get("created_at")?,
         started_at: row.try_get("started_at")?,
         ended_at: row.try_get("ended_at")?,
@@ -853,6 +859,8 @@ pub struct Outcome {
     pub exit_code: Option<i64>,
     pub output: Option<String>,
     pub cost_usd: Option<f64>,
+    pub turns: Option<i64>,
+    pub vendor_session: Option<String>,
 }
 
 /// A worker stores how its run ended, in one transaction. When a person
@@ -873,14 +881,17 @@ pub async fn finish(pool: &SqlitePool, fence: &Fence, outcome: Outcome) -> Resul
         (outcome.state, outcome.message.clone())
     };
     sqlx::query(
-        "UPDATE orch_runs SET exit_code = ?1, output = ?2, cost_usd = ?3, cost_kind = ?4, error = ?5
-         WHERE id = ?6",
+        "UPDATE orch_runs SET exit_code = ?1, output = ?2, cost_usd = ?3, cost_kind = ?4, error = ?5,
+            turns = ?6, vendor_session = ?7
+         WHERE id = ?8",
     )
     .bind(outcome.exit_code)
     .bind(outcome.output.as_deref().map(crate::redact))
     .bind(outcome.cost_usd)
     .bind(if outcome.cost_usd.is_some() { "reported" } else { "unknown" })
     .bind((state != Completed).then(|| crate::redact(&message)))
+    .bind(outcome.turns)
+    .bind(outcome.vendor_session.as_deref().map(crate::redact))
     .bind(&fence.run_id)
     .execute(&mut *tx)
     .await?;

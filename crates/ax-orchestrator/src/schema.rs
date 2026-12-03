@@ -119,6 +119,8 @@ CREATE TABLE IF NOT EXISTS orch_runs (
     cost_usd REAL,
     reserved_usd REAL,
     cost_kind TEXT NOT NULL DEFAULT 'unknown',
+    turns INTEGER,
+    vendor_session TEXT,
     created_at INTEGER NOT NULL,
     started_at INTEGER,
     ended_at INTEGER
@@ -250,7 +252,11 @@ CREATE TABLE IF NOT EXISTS orch_events (
 /// - Step 2 adds the columns an older store lacks, then the indexes.
 /// - Step 3 moves runs in the removed state `paused` to `interrupted`, with
 ///   an event that says why (SPEC-05 X11). Nothing ever set that state.
-pub const SCHEMA_VERSION: i64 = 5;
+/// - Step 4 adds the run tokens (SPEC-05 X12).
+/// - Step 5 adds the sealed context manifests (SPEC-05 X20).
+/// - Step 6 adds a run's `turns` and `vendor_session`, from its normalized
+///   output (SPEC-06 V5). Old runs keep them unknown.
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -357,6 +363,12 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         }
         repair(&mut tx, &reference).await?;
         record(&mut tx, 5, now).await?;
+    }
+    if done < 6 {
+        // The run's turns and vendor session (SPEC-06 V5). A store made by
+        // step 1 of this version already has them.
+        repair(&mut tx, &reference).await?;
+        record(&mut tx, 6, now).await?;
     }
     tx.commit().await?;
     Ok(())

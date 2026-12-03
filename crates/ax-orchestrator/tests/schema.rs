@@ -248,3 +248,35 @@ async fn s6_after_the_repair_create_run_works_and_rows_are_kept() {
             .unwrap();
     assert_eq!(replay_of, None);
 }
+
+/// SPEC-06 V5: step 6 adds the run's turns and vendor session to a store
+/// that recorded step 5.
+#[tokio::test]
+async fn s7_step_six_adds_turns_and_the_vendor_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("a.db"), false).await;
+    ensure_schema(&pool).await.unwrap();
+    // A store as step 5 left it.
+    script(
+        &pool,
+        "INSERT INTO orch_runs (id, agent_id, state, trigger_kind, created_at)
+             VALUES ('old', 'a', 'completed', 'manual', 1);
+         ALTER TABLE orch_runs DROP COLUMN turns;
+         ALTER TABLE orch_runs DROP COLUMN vendor_session;
+         DELETE FROM orch_schema_version WHERE step >= 6",
+    )
+    .await;
+    assert_eq!(schema_version(&pool).await.unwrap(), 5);
+    ensure_schema(&pool).await.unwrap();
+    assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
+    let have = columns(&pool, "orch_runs").await;
+    for wanted in ["turns", "vendor_session"] {
+        assert!(have.iter().any(|c| c == wanted), "{wanted} added: {have:?}");
+    }
+    let (turns, session): (Option<i64>, Option<String>) =
+        sqlx::query_as("SELECT turns, vendor_session FROM orch_runs WHERE id = 'old'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((turns, session), (None, None), "an old run's are unknown");
+}

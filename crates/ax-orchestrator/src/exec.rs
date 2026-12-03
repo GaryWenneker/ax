@@ -263,6 +263,8 @@ async fn fail(registry: &Registry, run: &Run, message: &str) -> Result<Run> {
             exit_code: None,
             output: None,
             cost_usd: None,
+            turns: None,
+            vendor_session: None,
         },
     )
     .await
@@ -957,8 +959,7 @@ async fn execute_claimed(
                 RunState::Failed,
                 &message,
                 None,
-                None,
-                None,
+                Produced::default(),
             )
             .await;
         }
@@ -1115,7 +1116,19 @@ async fn execute_claimed(
             "log store failed: the log writer did not finish".to_string(),
         ),
     };
-    let cost = runtime.usage(&output).ok().and_then(|usage| usage.cost_usd);
+    // The vendor's output, read for its answer, cost, turns and session
+    // (SPEC-06 V5). The raw stdout is already in the logs; the stored output
+    // is the answer when there is one, else the stdout as before.
+    let normalized = runtime.normalize_output(&output).unwrap_or_default();
+    let cost = normalized
+        .cost_usd
+        .or_else(|| runtime.usage(&output).ok().and_then(|usage| usage.cost_usd));
+    let produced = Produced {
+        output: Some(normalized.result.unwrap_or(output)),
+        cost_usd: cost,
+        turns: normalized.turns.and_then(|turns| i64::try_from(turns).ok()),
+        vendor_session: normalized.session_id,
+    };
     // The failure detail is a line of stderr: redacted as a whole first, so a
     // line of a key block is never shown on its own.
     let errors = ax_utils::redact::redact_text(&errors);
@@ -1137,10 +1150,18 @@ async fn execute_claimed(
         state,
         &detail,
         exit_code.map(i64::from),
-        Some(output),
-        cost,
+        produced,
     )
     .await
+}
+
+/// What a finished process produced, as the run stores it.
+#[derive(Default)]
+struct Produced {
+    output: Option<String>,
+    cost_usd: Option<f64>,
+    turns: Option<i64>,
+    vendor_session: Option<String>,
 }
 
 /// Store a run's log lines in batches of up to 200 lines, or whatever came
@@ -1192,9 +1213,9 @@ async fn finish(
     state: RunState,
     message: &str,
     exit_code: Option<i64>,
-    output: Option<String>,
-    cost: Option<f64>,
+    produced: Produced,
 ) -> Result<Run> {
+    let cost = produced.cost_usd;
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store".into()))?;
@@ -1216,8 +1237,10 @@ async fn finish(
             state,
             message: message.to_string(),
             exit_code,
-            output,
+            output: produced.output,
             cost_usd: cost,
+            turns: produced.turns,
+            vendor_session: produced.vendor_session,
         },
     )
     .await?;

@@ -116,6 +116,8 @@ async fn a_stale_worker_writes_nothing() {
                 exit_code: Some(0),
                 output: Some("stale output".into()),
                 cost_usd: None,
+                turns: None,
+                vendor_session: None,
             },
         )
         .await
@@ -361,6 +363,8 @@ async fn cancel_wins_when_it_came_first() {
             exit_code: Some(0),
             output: Some("all done".into()),
             cost_usd: None,
+            turns: None,
+            vendor_session: None,
         },
     )
     .await

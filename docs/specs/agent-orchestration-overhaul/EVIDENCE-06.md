@@ -2,7 +2,7 @@
 
 Spec: [SPEC-06.md](SPEC-06.md) · Plan: [PLAN-06.md](PLAN-06.md)
 
-Status: **in progress.** Slices 06-A, 06-B and 06-C are built. 06-D and 06-E, the review loop and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
+Status: **in progress.** Slices 06-A to 06-D are built. 06-E, the review loop and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
 
 ## Slices
 
@@ -10,7 +10,8 @@ Status: **in progress.** Slices 06-A, 06-B and 06-C are built. 06-D and 06-E, th
 |---|---|---|---|---|
 | 06-A one trait, twelve operations | `8d9fd771` | The new tests did not compile (no `OPERATIONS`, no `VendorAdapter::execute`). Mutant: the `usage` default returns `Ok` → `the_adapter_has_twelve_operations_and_a_bare_one_supports_none` fails. | Both scenario 1 and 2 tests pass. | ax-orchestrator + ax-mcp: 780 passed, 0 failed. The `--doc` target failed once in that run while a release build ran next to it; the stderr was not kept. Rerun alone: 0 doctests, ok. |
 | 06-B catalog detection | `6ac5b9c2` | The test was written after the first version of the code, so RED was shown in three ways: two mutants (matrix vendors left out → panic at `find`; a failing version command not marked `unknown` → assertion at the `kiro` check), and a real defect found by a live run (below), which the extended test reproduced RED before the fix. | `detection_lists_the_catalog_with_versions_and_names_what_it_lacks` passes. | ax-orchestrator, ax-mcp, ax-utils, ax-usage, ax-policy, ax-installer: 1976 passed, 1 failed (the known `a_policy_file_that_cannot_be_removed_is_named`: the container runs as root). Clippy `-D warnings` clean on ax-orchestrator and ax-installer. Slim build ok. |
-| 06-C matrix schema, claimed tools, recording script | see git log | `tests/vendor_claims.rs` did not compile (no `check_matrix`, `CLAIMED`, `claims`). Mutants: the matrix of `6ac5b9c2` (free-text sources) → all 4 tests fail; the snapshot without `enforcement` → the run test fails. | 4 tests pass: scenarios 4, 5 and 9. | ax-orchestrator, ax-mcp, ax-utils, ax-usage, ax-policy, ax-installer: 1979 passed, 2 failed — the known root-only `a_policy_file_that_cannot_be_removed_is_named`, and `the_manifest_is_sealed_and_pruned_with_the_snapshot`, which pins the snapshot keys and now lists `enforcement` (rerun: 4 passed), so 1980 passed and 1 known failure. Clippy `-D warnings` clean on ax-orchestrator. Slim build ok. |
+| 06-C matrix schema, claimed tools, recording script | `683b3b12` | `tests/vendor_claims.rs` did not compile (no `check_matrix`, `CLAIMED`, `claims`). Mutants: the matrix of `6ac5b9c2` (free-text sources) → all 4 tests fail; the snapshot without `enforcement` → the run test fails. | 4 tests pass: scenarios 4, 5 and 9. | ax-orchestrator, ax-mcp, ax-utils, ax-usage, ax-policy, ax-installer: 1979 passed, 2 failed — the known root-only `a_policy_file_that_cannot_be_removed_is_named`, and `the_manifest_is_sealed_and_pruned_with_the_snapshot`, which pins the snapshot keys and now lists `enforcement` (rerun: 4 passed), so 1980 passed and 1 known failure. Clippy `-D warnings` clean on ax-orchestrator. Slim build ok. |
+| 06-D output normalization, schema step 6 | see git log | `tests/normalize.rs` did not compile (no `cost_usd`/`turns` on `NormalizedOutput`, no `turns`/`vendor_session` on `Run`); `s7_step_six_adds_turns_and_the_vendor_session` failed (no such columns). Mutants: the stored output ignores the result → the result-text run test fails; step 6 without its repair → `s7` fails. | 3 normalize tests and `s7` pass. | First full run: 1983 passed, 2 failed. The known root-only `a_policy_file_that_cannot_be_removed_is_named`, and the 06-A test `claude_code_and_the_shell_runtime_are_one_trait`, whose cost-only JSON `{"total_cost_usd": 0.25}` my first parser refused for lacking `type: "result"` (fixed: `type` is not required, so a cost read before is still read). Clippy flagged a constant assertion in `s7` (removed). Final run on the committed tree: 1984 passed, 1 failed (the known one). Clippy `-D warnings` clean on ax-orchestrator. Slim build ok. |
 
 ## 06-B: what was checked
 
@@ -29,6 +30,21 @@ Status: **in progress.** Slices 06-A, 06-B and 06-C are built. 06-D and 06-E, th
   - Without `--yes`, it refuses (exit 2).
   - With `--yes`, it made three calls. The prompt never appeared in argv. The home path, an email and a key-shaped string were redacted in the saved JSON, and the summary listed every check.
   - It has not been run against the real Claude Code. That is the owner's step (Q6-1), and AOO-06-04 stays open until the owner sends the files back.
+
+## 06-D: what was checked
+
+- **The JSON shape, from Claude Code's documentation** (read 2026-12-03):
+  - https://code.claude.com/docs/en/headless: the CLI's JSON has the answer in `result` and the session in `session_id`. A run that fails prints the failure as the result on stdout and exits non-zero.
+  - https://code.claude.com/docs/en/agent-sdk/typescript: the result message `SDKResultMessage` has `type: "result"`, `subtype`, `is_error`, `num_turns`, `result`, `session_id` and `total_cost_usd`. Its error arm (`error_max_turns`, `error_during_execution`, `error_max_budget_usd`, …) has no `result` and carries `errors` instead.
+  - https://code.claude.com/docs/en/agent-sdk/cost-tracking: `total_cost_usd` is "a client-side estimate, not authoritative billing data". It is still stored as `reported` (Q6-3: `orch_runs` is the ledger, and its `cost_kind` says who gave the number).
+  - That the CLI prints exactly the SDK's shape is not shown by any page. The fixtures `tests/fixtures/claude/{success,max-turns}.json` follow it, use made-up values, and say so in their README. The recorded run (V4) replaces them.
+- **Behaviour:**
+  - The stored output is the `result` text. Without a `result` (the error arm), or when stdout is not JSON or is JSON of another shape, the output is the stdout, as before.
+  - `cost_usd`, `turns` and `vendor_session` are stored when present; `None` means unknown.
+  - The raw stdout is in the logs.
+  - The run's state still comes from the exit code; `is_error` is not used, and the docs say not to rely on it alone.
+  - `ax run show` prints turns and the vendor session when known; `--json` and the remote run views gain `turns` and `vendorSession`.
+- **Schema step 6** adds the two nullable columns through the existing repair. An old run keeps them `NULL`.
 
 ## Rebuild of headless and admin (approved by the owner)
 

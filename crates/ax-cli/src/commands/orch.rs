@@ -1477,6 +1477,13 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
                 run.agent_id,
                 run.state.as_str()
             );
+            // What the vendor reported in its output (SPEC-06 V5).
+            if let Some(turns) = run.turns {
+                println!("  turns: {turns}");
+            }
+            if let Some(session) = &run.vendor_session {
+                println!("  vendor session: {session}");
+            }
             for event in events {
                 println!("  {} {:<20} {}", event.at, event.to, event.message);
             }
