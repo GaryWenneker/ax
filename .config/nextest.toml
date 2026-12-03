@@ -1,0 +1,8 @@
+# cargo-nextest settings. CI runs `cargo nextest run --profile ci`.
+
+[profile.ci]
+# Run every test and report all failures, like `cargo test --no-fail-fast`.
+fail-fast = false
+# Show which tests are slow, and stop one that hangs instead of the whole job.
+slow-timeout = { period = "60s", terminate-after = 10 }
+failure-output = "immediate-final"

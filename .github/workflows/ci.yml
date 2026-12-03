@@ -11,6 +11,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # File and line numbers in backtraces, without full debug info: much faster
+  # linking (Windows most of all) and a smaller cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -38,6 +41,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/ci-changes.py
 
+  # Tests the shipped programs: headless ax (with replication, all grammars) and
+  # ax-admin, plus every library crate. The old full ax (ax-web, ax-desktop-client and
+  # ax-cli's web/desktop/self-update code) is frozen; clippy below still compiles it,
+  # tests included, so a shared crate that breaks it fails CI.
   test:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
@@ -52,20 +59,30 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
       - uses: Swatinem/rust-cache@v2
         with:
           # Release builds use a separate cache; CI only compiles dev profile.
-          shared-key: ci-test
+          shared-key: ci-test-slim
 
-      - name: Build workspace
-        run: cargo build --workspace --locked
-
-      - name: Run tests
+      - name: Run tests (nextest, test binaries in parallel)
         env:
           AX_TEST_UNIX_SOCKETS: "1"
         shell: bash
         run: |
-          cargo test --workspace --locked --no-fail-fast
+          cargo nextest run --locked --workspace --profile ci \
+            --exclude ax-web --exclude ax-desktop-client \
+            --no-default-features --features ax-cli/replication
+
+      - name: Doc tests
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo test --doc --locked --workspace \
+            --exclude ax-web --exclude ax-desktop-client \
+            --no-default-features --features ax-cli/replication
 
   lint:
     needs: changes
