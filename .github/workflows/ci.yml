@@ -68,14 +68,12 @@ jobs:
           # Release builds use a separate cache; CI only compiles dev profile.
           shared-key: ci-test-slim
 
+      # The default shell (PowerShell on Windows): under Git Bash, Git's own Perl comes
+      # first on PATH and cannot configure the vendored OpenSSL build.
       - name: Run tests (nextest, test binaries in parallel)
         env:
           AX_TEST_UNIX_SOCKETS: "1"
-        shell: bash
-        run: |
-          cargo nextest run --locked --workspace --profile ci \
-            --exclude ax-web --exclude ax-desktop-client \
-            --no-default-features --features ax-cli/replication
+        run: cargo nextest run --locked --workspace --profile ci --exclude ax-web --exclude ax-desktop-client --no-default-features --features ax-cli/replication
 
       - name: Doc tests
         if: matrix.os == 'ubuntu-latest'
