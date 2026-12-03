@@ -587,11 +587,40 @@ fn l13_the_backoff_doubles_and_is_bounded() {
 // Review round 1 of phase 03 (EVIDENCE-03)
 // ---------------------------------------------------------------------------
 
+/// The shell that leads a leaked group. macOS hides the environment of its
+/// own (platform) binaries from other processes, so a group of only
+/// `/bin/sh` and `sleep` could never be confirmed as the run's own. A real
+/// run is led by the vendor CLI, which is not such a binary; an ad-hoc signed
+/// copy of bash stands in for it here.
+fn group_shell() -> PathBuf {
+    if !cfg!(target_os = "macos") {
+        return PathBuf::from("sh");
+    }
+    static SHELL: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    SHELL
+        .get_or_init(|| {
+            let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("leaked-group-shell-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let shell = dir.join("bash");
+            std::fs::copy("/bin/bash", &shell).unwrap();
+            let signed = std::process::Command::new("codesign")
+                .args(["--force", "-s", "-"])
+                .arg(&shell)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(signed.success(), "ad-hoc signing the test shell");
+            shell
+        })
+        .clone()
+}
+
 /// Start a real process group that outlives its starter, as an agent does
 /// when the ax process that ran it crashes.
 fn leaked_group(marker: &str, run_id: &str) -> u32 {
     use std::os::unix::process::CommandExt;
-    let child = std::process::Command::new("sh")
+    let child = std::process::Command::new(group_shell())
         .args(["-c", &format!("sleep {marker} & sleep {marker}; wait")])
         .env("AX_RUN_ID", run_id)
         .process_group(0)
