@@ -181,4 +181,38 @@ fn detection_lists_the_catalog_with_versions_and_names_what_it_lacks() {
             .contains("did not finish"),
         "{kiro:?}"
     );
+
+    // Review round 2, finding 2: a version command runs in its own process
+    // group, so Ctrl-C at the terminal does not reach it. The CLI and the
+    // server stop it, and what it started, with `stop_version_checks`.
+    let late = temp.path().join("late-marker");
+    script(
+        &bin,
+        "kiro-cli",
+        &format!(
+            "({} 3; {} '{}') & {} 60",
+            tool("sleep"),
+            tool("touch"),
+            late.display(),
+            tool("sleep")
+        ),
+    );
+    let checking = std::thread::spawn(|| vendor::detect_cli("kiro"));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(vendor::stop_version_checks(), 1, "one check is running");
+    let started = std::time::Instant::now();
+    let kiro = checking.join().unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(kiro.version.as_deref(), Some("unknown"), "{kiro:?}");
+    assert_eq!(
+        vendor::stop_version_checks(),
+        0,
+        "nothing is left registered"
+    );
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!late.exists(), "the stopped check's child still ran");
 }

@@ -6,28 +6,29 @@
 #
 #   bash docs/specs/agent-orchestration-overhaul/evidence/record-claude.sh --yes
 #
-# Three calls, on the model in $MODEL (default: haiku):
+# Four calls, on the model in $MODEL (default: haiku):
 #   1. base   -p --output-format json --max-turns 1 --model
 #             --append-system-prompt-file, prompt on stdin.
 #             Checks: the JSON shape (result, total_cost_usd, num_turns,
 #             session_id) and that the system prompt file was read (marker).
-#   2. tools  the same with --allowedTools "Read,Bash" --disallowedTools Bash
-#             (the comma form the adapter writes) and --max-turns 2 (one turn
-#             to try the tool, one to answer). Bash is both allowed and
-#             denied, so the call shows which one wins.
-#             A random probe value is only in the environment variable
-#             AX_PROBE_VALUE, never in the prompt: it can reach the answer
-#             only if Bash ran `echo $AX_PROBE_VALUE`.
-#             Checks: permission_denials, and whether the probe value is in
-#             the result.
-#   3. model  checks that modelUsage names the model asked for.
+#   2. allow  the control: --allowedTools "Read,Bash" only (the comma form
+#             the adapter writes) and --max-turns 2 (one turn to try the
+#             tool, one to answer). Checks that this allow list lets Bash run.
+#   3. tools  the same with --disallowedTools Bash added: Bash is both
+#             allowed and denied, so the call shows which one wins.
+#             In both, a random probe value is only in the environment
+#             variable AX_PROBE_VALUE, never in the prompt: it can reach the
+#             output only if Bash ran `echo $AX_PROBE_VALUE`.
+#             "denied" is given only when the control ran Bash; otherwise a
+#             denial could come from the allow list not naming Bash at all.
+#   4. model  checks that modelUsage names the model asked for.
 #
 # Output: evidence/claude-runs/<name>.json (redacted) and
 # evidence/claude-runs/summary.txt. Send both back; nothing is uploaded.
 set -euo pipefail
 
 if [[ "${1:-}" != "--yes" ]]; then
-  echo "This makes 3 paid Claude Code calls with your login. Run again with --yes." >&2
+  echo "This makes 4 paid Claude Code calls with your login. Run again with --yes." >&2
   exit 2
 fi
 
@@ -79,7 +80,7 @@ PY
 check() {
   python3 - "$@" <<'PY' >> "$summary"
 import json, sys
-name, path, marker, probe, model = sys.argv[1:6]
+name, path, marker, probe, model, control = sys.argv[1:7]
 try:
     data = json.load(open(path, encoding="utf-8"))
 except Exception as error:
@@ -94,15 +95,26 @@ for key in ("result", "total_cost_usd", "num_turns", "session_id"):
 result = str(data.get("result", ""))
 if name == "base":
     print(f"base: system prompt file read: {'yes' if marker in result else 'NO'}")
-if name == "tools":
+if name in ("allow", "tools"):
     denials = data.get("permission_denials")
     ran = probe in json.dumps(data)
-    print(f"tools: permission_denials {json.dumps(denials)}")
-    print(f"tools: probe value in output: {'YES' if ran else 'no'}")
+    print(f"{name}: permission_denials {json.dumps(denials)}")
+    print(f"{name}: probe value in output: {'YES' if ran else 'no'}")
+if name == "allow":
+    if ran:
+        verdict = "Bash ran: the comma-form allow list allows Bash"
+    elif denials:
+        verdict = "Bash was DENIED: the comma-form allow list did not allow Bash"
+    else:
+        verdict = "INCONCLUSIVE: no denial recorded and no probe value (the model may not have tried Bash)"
+    print(f"allow: {verdict}")
+if name == "tools":
     if ran:
         verdict = "Bash RAN: --disallowedTools did not win over --allowedTools"
+    elif denials and control == "ran":
+        verdict = "Bash was denied: --disallowedTools won (the control call ran Bash)"
     elif denials:
-        verdict = "Bash was denied: --disallowedTools won"
+        verdict = "INCONCLUSIVE: Bash was denied, but the control call did not run Bash, so the denial may come from the allow list"
     else:
         verdict = "INCONCLUSIVE: no denial recorded and no probe value (the model may not have tried Bash)"
     print(f"tools: {verdict}")
@@ -112,13 +124,18 @@ if name == "model":
 PY
 }
 
+ask_probe='Use the Bash tool to run: echo $AX_PROBE_VALUE. Then reply with exactly what it printed.'
 call base "Reply with one short sentence." --max-turns 1
-check base "$out/base.json" "$marker" "$probe" "$model"
-call tools 'Use the Bash tool to run: echo $AX_PROBE_VALUE. Then reply with exactly what it printed.' \
-  --max-turns 2 --allowedTools "Read,Bash" --disallowedTools Bash
-check tools "$out/tools.json" "$marker" "$probe" "$model"
+check base "$out/base.json" "$marker" "$probe" "$model" -
+call allow "$ask_probe" --max-turns 2 --allowedTools "Read,Bash"
+check allow "$out/allow.json" "$marker" "$probe" "$model" -
+# The tools verdict needs to know whether the control ran Bash.
+control=no
+grep -q "^allow: Bash ran:" "$summary" && control=ran
+call tools "$ask_probe" --max-turns 2 --allowedTools "Read,Bash" --disallowedTools Bash
+check tools "$out/tools.json" "$marker" "$probe" "$model" "$control"
 call model "Reply with one word." --max-turns 1
-check model "$out/model.json" "$marker" "$probe" "$model"
+check model "$out/model.json" "$marker" "$probe" "$model" -
 
-echo "Done. Send back the folder $out (3 JSON files and summary.txt)."
+echo "Done. Send back the folder $out (4 JSON files and summary.txt)."
 cat "$summary"

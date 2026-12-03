@@ -687,7 +687,13 @@ async fn tool_as(
         }
         "vendors" => {
             let matrix = vendor::matrix().map_err(err)?;
-            let detected = vendor::detect_all(root).map_err(err)?;
+            // Detection runs version commands (up to 10 s each): off the
+            // async workers.
+            let folder = root.to_path_buf();
+            let detected = tokio::task::spawn_blocking(move || vendor::detect_all(&folder))
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(err)?;
             (
                 "Vendor capability matrix".to_string(),
                 json!({ "matrix": matrix, "detected": value(&detected)? }),

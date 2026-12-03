@@ -568,6 +568,12 @@ fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
     ax_mcp::orchestration_host::module_source(root)
 }
 
+/// Stops the version commands detection is running and says so.
+fn interrupted_detection() -> String {
+    let stopped = vendor::stop_version_checks();
+    format!("interrupted; {stopped} version command(s) still running were stopped")
+}
+
 /// SIGTERM on Unix (service managers stop with it); never on other systems.
 async fn terminate() {
     #[cfg(unix)]
@@ -1711,7 +1717,14 @@ pub async fn run_vendor(command: VendorCommand) -> Result<(), String> {
             Ok(())
         }
         VendorCommand::Detect { json } => {
-            let found = vendor::detect_all(&root).map_err(err)?;
+            // Version commands run in their own process groups, out of reach
+            // of Ctrl-C: on a signal they are stopped here, then ax exits.
+            let detecting = tokio::task::spawn_blocking(move || vendor::detect_all(&root));
+            let found = tokio::select! {
+                joined = detecting => joined.map_err(|error| error.to_string())?.map_err(err)?,
+                _ = tokio::signal::ctrl_c() => return Err(interrupted_detection()),
+                _ = terminate() => return Err(interrupted_detection()),
+            };
             if json {
                 return print_json(&found);
             }

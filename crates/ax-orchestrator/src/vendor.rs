@@ -483,6 +483,53 @@ pub fn detect_all(project_root: &Path) -> Result<Vec<Detection>> {
 /// ends, anything it left behind that still holds its output gets a moment to
 /// finish and is then stopped with the group, as is the whole group at the
 /// limit. On Windows only the command itself is stopped (not tested there).
+/// The process groups of the version commands running now. On Unix a group's
+/// id is its leader's pid.
+static LIVE_CHECKS: std::sync::Mutex<std::collections::BTreeSet<u32>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// A version command in [`LIVE_CHECKS`] for as long as `run_version` runs it.
+struct LiveCheck(u32);
+
+impl LiveCheck {
+    fn new(leader: u32) -> Self {
+        LIVE_CHECKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(leader);
+        Self(leader)
+    }
+}
+
+impl Drop for LiveCheck {
+    fn drop(&mut self) {
+        LIVE_CHECKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.0);
+    }
+}
+
+/// Kills every version command still running, with all it started, and
+/// returns how many there were.
+///
+/// A version command runs in its own process group, so a Ctrl-C at the
+/// terminal does not reach it: whoever stops on a signal while detection runs
+/// (`ax vendor detect`, the server) calls this. On other systems than Unix it
+/// kills nothing (there are no process groups) and still returns the count.
+pub fn stop_version_checks() -> usize {
+    let leaders: Vec<u32> = LIVE_CHECKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .copied()
+        .collect();
+    for leader in &leaders {
+        ax_utils::group::kill_group(*leader);
+    }
+    leaders.len()
+}
+
 fn run_version(
     spawn: &ax_installer::cli_catalog::CliSpawn,
     version_args: &[&str],
@@ -506,6 +553,7 @@ fn run_version(
     let mut child = command
         .spawn()
         .map_err(|error| format!("the version command could not start: {error}"))?;
+    let _live = LiveCheck::new(child.id());
     // Each pipe is read on its own thread, so a full pipe never blocks the
     // command and an open one never blocks this function.
     let (sender, receiver) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();

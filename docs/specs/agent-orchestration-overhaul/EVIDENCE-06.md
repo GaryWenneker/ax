@@ -2,7 +2,7 @@
 
 Spec: [SPEC-06.md](SPEC-06.md) · Plan: [PLAN-06.md](PLAN-06.md)
 
-Status: **in progress.** Slices 06-A to 06-E are built. Review round 1 is fixed; the review loop continues, and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
+Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 and 2 are fixed; the review loop continues, and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
 
 ## Slices
 
@@ -29,7 +29,7 @@ Status: **in progress.** Slices 06-A to 06-E are built. Review round 1 is fixed;
 - **Scenario 5.** `ax vendor capabilities claude`, the remote `vendors` matrix and every run snapshot (`enforcement`) carry `tools: claimed, not verified`. The label is written once, in the matrix. `ClaudeCode.enforced().tools` stays `true`, so the gate blocks no run that it let through before.
 - **Recording script.** `evidence/record-claude.sh` was run here only against a fake `claude`, which costs nothing:
   - Without `--yes`, it refuses (exit 2).
-  - With `--yes`, it made three calls. The prompt never appeared in argv. The home path, an email and a key-shaped string were redacted in the saved JSON, and the summary listed every check.
+  - With `--yes`, it made three calls (four since review round 2, D6-6). The prompt never appeared in argv. The home path, an email and a key-shaped string were redacted in the saved JSON, and the summary listed every check.
   - It has not been run against the real Claude Code. That is the owner's step (Q6-1), and AOO-06-04 stays open until the owner sends the files back.
 
 ## 06-D: what was checked
@@ -63,6 +63,7 @@ Status: **in progress.** Slices 06-A to 06-E are built. Review round 1 is fixed;
 | Round | Reviewer | Findings | Fixed |
 |---|---|---|---|
 | 1 | independent read-only subagent, slices 06-A to 06-E | 5 | 5 |
+| 2 | independent read-only subagent, the whole phase 06 diff and the round-1 fixes | 2 (1 major, 1 minor) | 2 |
 
 Round 1 fixes:
 1. **A version command could hang detection.** `run_version` waited for the pipes to close, so a CLI that left a child holding stdout blocked it, and the 10 s limit stopped only the direct child. The command now runs in its own process group. After the deadline, or when the pipes stay open more than 0.5 s after exit, the whole group is killed with `kill(2)` (`ax_utils::group::kill_group`, not a `kill` program on PATH). `tests/detect.rs` adds two cases: a CLI that prints its version and leaves a background child (answered in under 3 s; the child never writes its marker) and one that hangs (answered in under 15 s, version "unknown", error "did not finish").
@@ -70,6 +71,10 @@ Round 1 fixes:
 3. **The recording script stopped on JSON that is not an object.** It now writes `NOT A JSON OBJECT (<type>)` and goes on with the next call.
 4. **`cargo fmt --check` failed** on six phase-06 files. `cargo fmt --all` changed only those files.
 5. **An export dropped another vendor silently.** An agent whose vendor is `codex`, exported to Claude Code, now reports `vendor` with the reason naming `codex`. `tests/export_report.rs` checks it (RED before the fix).
+
+Round 2 fixes:
+1. **Major: the recording script's "denied" verdict claimed more than it saw.** A denial does not say why; if Claude Code does not read the comma form `Read,Bash` as two tools, Bash is denied by the allow list alone and "`--disallowedTools` won" would be false. A control call now allows Bash with `--allowedTools "Read,Bash"` only. "Denied" is given only when that control ran Bash; otherwise the verdict is `INCONCLUSIVE` and names the allow list. Checked with five fake `claude` programs: deny wins (allow ran, tools denied), the allow list broken (allow DENIED, tools INCONCLUSIVE), the deny ignored (tools RAN), prompt quoting (both INCONCLUSIVE) and an array (NOT A JSON OBJECT). The script now makes four calls (D6-6).
+2. **Minor: Ctrl-C left a hung version command running.** Its own process group is out of reach of the terminal's SIGINT. `vendor::stop_version_checks()` kills every version command still running, with what it started; `run_version` registers each one for as long as it runs. `ax vendor detect` runs detection off the async thread and, on Ctrl-C or SIGTERM, calls it and exits with an error naming how many were stopped. The server calls it when it shuts down. The remote `vendors` action now runs detection on a blocking thread instead of an async worker. `tests/detect.rs` stops a hanging check that started a child: the check returns in under 3 s, the child never writes its marker, and the registry is empty afterwards. With `stop_version_checks` killing nothing (mutant), the test fails ("took 9.0s"). End to end, with the slim debug build on Linux: `ax vendor detect` with a fake `kiro-cli` that hangs and starts a child, SIGINT to ax after 2 s. ax exited 1 with `interrupted; 1 version command(s) still running were stopped`, no `sleep` of the fake was left, and its child never wrote its marker.
 
 ## Deviations
 
@@ -80,6 +85,7 @@ Round 1 fixes:
 | D6-3 | — | On Windows, the run program is looked up as `claude.exe` only. | Rust's `Command` appends `.exe` to a bare name and does not try PATHEXT, so a `.cmd` shim is not what a run starts. This is not tested on Windows. |
 | D6-4 | Q6-2 names the six cells. | Claude's vendor-level `configuration` and `locationVerified` were lowered too. | Both rested on the same free-text observation. The schema test now refuses a vendor-level `supported`/`partial` that no cell backs. |
 | D6-5 | V4: "with `--max-turns 1`". | The tool call of the recording script uses `--max-turns 2`. | One turn to try the Bash tool and one to answer; with 1 turn the denial could not be told from running out of turns. The other two calls use 1. |
+| D6-6 | V4: "runs Claude Code once with each flag"; Q6-1: "one call". | The script makes four calls: base, an allow-only control, allow plus deny, and model. | Without the control, a Bash denial could not be told apart from an allow list that does not name Bash (review round 2). |
 
 ## Open
 
