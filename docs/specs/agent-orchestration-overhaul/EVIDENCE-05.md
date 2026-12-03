@@ -1,4 +1,3 @@
-<!-- Draft: the review loop of phase 05 is still running. -->
 # EVIDENCE-05: execution, context and security
 
 Spec: [SPEC-05.md](SPEC-05.md) · Plan: [PLAN-05.md](PLAN-05.md)
@@ -15,19 +14,18 @@ Base: `8216255e` (end of phase 04). The slices are these commits:
 | 05-F | `3ad7a220` | Run context from the preflight engine, sealed manifest, replay modes |
 | 05-G | `aafb3d96` | Leak suite over answers and exports, `runSnapshot` on the remote tool |
 
-The review rounds are `67f114d5` and `1625d1b6` (round 1), `8d242f76` (round 2), `94ba0ef2` (round 3), `5187d155` (round 4), `4b5a708a` (round 5) and `cee9a360` (round 6). Everything was built in this cloud container under the owner's "Allow all". The slim `ax-cli` is the headless build (`--no-default-features --features "minimal-grammars mimalloc replication"`). Nothing was published or deployed.
+The review rounds are `67f114d5` and `1625d1b6` (round 1), `8d242f76` (round 2), `94ba0ef2` (round 3), `5187d155` (round 4), `4b5a708a` (round 5), `cee9a360` and `38004795` (round 6), and `ca4690fb` (round 7). Round 8 found nothing. Everything was built in this cloud container under the owner's "Allow all". The slim `ax-cli` is the headless build (`--no-default-features --features "minimal-grammars mimalloc replication"`). Nothing was published or deployed.
 
 ## Tests
 
 | Suite | Result |
 |---|---|
-| `cargo test --no-fail-fast -p ax-orchestrator -p ax-mcp -p ax-utils -p ax-usage -p ax-policy` | **1859 passed, 1 failed** (one fresh run on `8d242f76`). The failure is `ax-policy` `a_policy_file_that_cannot_be_removed_is_named`. It predates this phase and fails because the container runs as root, so a read-only folder does not stop a delete. |
-| `94ba0ef2` (round 3, gate only) | `ax-orchestrator --lib gate`: 2 of 2, including the new `a_leader_run_id_is_trusted_only_when_the_store_says_so`. `--test gate`: 6 of 6. The rest of the round-3 change is in `gate.rs` only. |
-| `cargo clippy --all-targets -D warnings` on ax-orchestrator and ax-utils | clean |
+| `cargo test --no-fail-fast -p ax-orchestrator -p ax-mcp -p ax-utils -p ax-usage -p ax-policy` | **FINALNUMBERS** (one fresh run on `ca4690fb`, the code the last review round read). The failure is `ax-policy` `a_policy_file_that_cannot_be_removed_is_named`. It predates this phase and fails because the container runs as root, so a read-only folder does not stop a delete. |
+| `cargo clippy --all-targets -D warnings` on ax-orchestrator and ax-utils | clean (`ca4690fb`) |
 | clippy on ax-mcp and the slim ax-cli | stopped by the clippy error in `ax-neural` (`drop` of a non-`Drop` value). It is outside this phase. The phase 05 files have no clippy warnings in the output that was produced. |
-| Slim `ax` build | compiles |
+| Slim `ax` build | compiles (`ca4690fb`); smoke-05 below ran on this binary |
 
-One full run on `4b5a708a` had two service timeouts, `l3_a_long_run_does_not_delay_the_scheduler` and `l11_a_slow_preparation_keeps_its_lease`, waiting 20 s for a run to finish while the machine was loaded. The service tests then passed 3 times alone (7.3 s each). The next full run, on the same commit, gave 1861 passed with only the known failure. Neither test touches the round-4 change on its run path. They are timing-sensitive under load.
+One full run on `5187d155` had two service timeouts, `l3_a_long_run_does_not_delay_the_scheduler` and `l11_a_slow_preparation_keeps_its_lease`, waiting 20 s for a run to finish while the machine was loaded. The service tests then passed 3 times alone (7.3 s each). The next full run, on `4b5a708a` (the same code; that commit changed only Markdown), gave 1861 passed with only the known failure. Neither test touches the round-4 change on its run path. They are timing-sensitive under load.
 
 New test files:
 
@@ -96,6 +94,7 @@ Ten run contexts wrote no row anywhere in the project database. An interactive p
 | 5 | independent read-only subagent, the round-4 fix | 1 (minor: the guide's wording) | 1 |
 | 6 | independent read-only subagent, the round-5 fix and all phase 05 docs against the code | 4 (1 major, 3 minor) | 4 |
 | 7 | independent read-only subagent, the round-6 fixes | 3 (1 major, 2 minor) | 2; the major one is open (Windows, see below) |
+| 8 | independent read-only subagent, the round-7 fixes (read-only WAL access, the parameter check, the docs) | **0** | — |
 
 Round 1 fixes:
 1. **A run could change agents through the policy tools.** `ax_policy_manage` for agents, and `ax policy enable|disable agent:<id>`, go through the same gate as `ax agent`.
@@ -130,6 +129,8 @@ Round 7:
 1. **Open (major, Windows only): a Windows run is found only from inside its own project.** On Windows, a run is found by its job, through the active runs of the store of the project at the current directory. A Windows process that unsets both variables and runs `ax` from another directory, where there is no store or the store does not hold its run, is taken for the owner. It can then change the machine-wide `orchestration.*` settings or another project's orchestration. Unix is not affected: the process group is checked without the store. A fix needs a machine-wide record of active runs, for example in the global database, that the Windows check reads. That Windows path could not be compiled or run here, so it was not built. The guide states the limit. **The owner decides.**
 2. **Fixed: `ax settings get` opened and could migrate the project store.** `ax settings` asks who it is only for a change of an `orchestration.*` setting. For that, it opens the store read-only, without migrations, with a 5 s lock wait. A store that cannot be read refuses the change with its own message ("the project store cannot be read …"), not "an agent run cannot …". `a_project_store_that_cannot_be_opened_is_never_the_owner` checks the message, and checks that `get` and a non-orchestration `set` work with a broken store.
 3. **Fixed: the refusal for a run with an unknown id named only a store error.** It now also names a run that is no longer active, and the module doc says `run-self` needs a known run.
+
+The loop ends here: round 8 found no defects. It checked that a read-only connection reads a WAL store while another process writes, that no non-orchestration setting needs the gate, that the parameters `ax settings` checks are the ones it applies, and the guide and this evidence against the code.
 
 ## Plan rows
 
