@@ -76,8 +76,15 @@ pub struct ResolvedAgent {
     /// The grants of the agent itself, not of its parents (SPEC-05 X15).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub grants: BTreeMap<String, crate::model::Grant>,
+    /// The context settings of the agent itself.
+    #[serde(default, skip_serializing_if = "crate::resolve::no_context")]
+    pub context: crate::model::ContextSettings,
     #[serde(flatten)]
     pub merged: Merged,
+}
+
+pub(crate) fn no_context(settings: &crate::model::ContextSettings) -> bool {
+    *settings == crate::model::ContextSettings::default()
 }
 
 fn merge_list<T: Clone + PartialEq>(base: &mut Vec<T>, items: &[T], mode: ListMode) {

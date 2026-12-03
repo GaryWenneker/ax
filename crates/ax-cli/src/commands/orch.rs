@@ -2,9 +2,9 @@
 //! Every command calls `ax-orchestrator`; nothing is decided here.
 
 use crate::commands::resolve_project_root;
-use ax_orchestrator::gate::{Identity, Operation};
 use ax_orchestrator::events::{self, NewEvent};
 use ax_orchestrator::exec::{self, ExecOptions};
+use ax_orchestrator::gate::{Identity, Operation};
 use ax_orchestrator::runs::{self, NewRun};
 use ax_orchestrator::schedule::{self, Schedule};
 use ax_orchestrator::sync::{self, SyncOptions};
@@ -1520,16 +1520,14 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             Ok(())
         }
         RunCommand::Snapshot { id } => {
-            let snapshot: Option<String> =
-                sqlx::query_scalar("SELECT snapshot FROM orch_runs WHERE id = ?1")
-                    .bind(&id)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(err)?
-                    .flatten();
+            // The sealed context manifest (SPEC-05 X20); a run from before
+            // manifests prints its snapshot.
+            let body = runs::sealed_body(pool, &id)
+                .await
+                .map_err(|_| format!("run {id} has no snapshot"))?;
             println!(
                 "{}",
-                snapshot.ok_or_else(|| format!("run {id} has no snapshot"))?
+                serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?
             );
             Ok(())
         }
@@ -1576,7 +1574,11 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             if json {
                 return print_json(&replay);
             }
-            println!("replay {} of {id} is {}", replay.id, replay.state.as_str());
+            println!(
+                "replay {} of {id} is {} (context reproducible; the output may differ)",
+                replay.id,
+                replay.state.as_str()
+            );
             if let Some(error) = &replay.error {
                 println!("{error}");
             }

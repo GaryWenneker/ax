@@ -37,6 +37,7 @@ pub const ORCHESTRATION_KEYS: &[&str] = &[
     "importedFrom",
     "disallowedTools",
     "grants",
+    "context",
 ];
 
 /// Keys passed to the definition as they are written.
@@ -55,6 +56,7 @@ const PASS_THROUGH: &[&str] = &[
     "vendorOverrides",
     "listMode",
     "grants",
+    "context",
 ];
 
 /// One `policy_agents` row, as far as the orchestrator reads it.

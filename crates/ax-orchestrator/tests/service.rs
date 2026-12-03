@@ -512,10 +512,17 @@ impl ContextProvider for Slow {
         &'a self,
         _agent: &'a ax_orchestrator::ResolvedAgent,
         _prompt: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Option<ax_orchestrator::exec::BuiltContext>, String>,
+                > + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
             tokio::time::sleep(self.0).await;
-            Some("context".into())
+            Ok(Some(String::from("context").into()))
         })
     }
 }

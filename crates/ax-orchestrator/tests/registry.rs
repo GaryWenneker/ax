@@ -1494,7 +1494,7 @@ async fn ensure_schema_is_idempotent_and_writes_nothing_when_complete() {
     .await
     .unwrap();
     // 18 tables, plus the service lease (SPEC-03) and the schema steps (SPEC-04 R14).
-    assert_eq!(tables.len(), 21);
+    assert_eq!(tables.len(), 22);
     assert!(tables.contains(&"orch_schema_version".to_string()));
     assert!(
         tables.contains(&"orch_agents".to_string()) && tables.contains(&"orch_runs".to_string())
@@ -2113,7 +2113,7 @@ async fn a_partly_created_schema_is_completed() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(tables, 21);
+    assert_eq!(tables, 22);
 }
 
 #[tokio::test]

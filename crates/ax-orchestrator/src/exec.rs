@@ -250,12 +250,38 @@ pub fn granted_env(agent: &ResolvedAgent) -> (Vec<(String, String)>, Vec<String>
 /// Supplies project context for a run: code graph, memory, specs and plans,
 /// selected for the task. `None` when there is nothing to add.
 pub trait ContextProvider: Send + Sync {
-    /// The context for this agent and prompt, as text.
+    /// The context for this agent and prompt. `Ok(None)`: nothing to add.
+    /// An error says why it could not be built; it is never an empty context.
     fn context<'a>(
         &'a self,
         agent: &'a ResolvedAgent,
         prompt: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = std::result::Result<Option<BuiltContext>, String>>
+                + Send
+                + 'a,
+        >,
+    >;
+}
+
+/// A run's context and what selected it (SPEC-05 X19, X20).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BuiltContext {
+    pub text: String,
+    pub matched_rules: Vec<String>,
+    pub matched_skills: Vec<String>,
+    /// The budget report of the engine: limit, used, included and omitted.
+    pub budget: serde_json::Value,
+}
+
+impl From<String> for BuiltContext {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
+    }
 }
 
 /// How one worker executes.
@@ -648,18 +674,28 @@ async fn repository_revision(root: &Path) -> Option<String> {
 }
 
 async fn original_agent(pool: &sqlx::SqlitePool, source: &str) -> Result<ResolvedAgent> {
-    let snapshot: Option<String> =
-        sqlx::query_scalar("SELECT snapshot FROM orch_runs WHERE id = ?1")
-            .bind(source)
-            .fetch_optional(pool)
-            .await?
-            .flatten();
-    let snapshot =
-        snapshot.ok_or_else(|| Error::NotFound(format!("the snapshot of run {source}")))?;
-    let value: serde_json::Value =
-        serde_json::from_str(&snapshot).map_err(|error| Error::Invalid(error.to_string()))?;
+    let value = runs::sealed_body(pool, source).await?;
     serde_json::from_value(value["agent"].clone())
         .map_err(|error| Error::Invalid(error.to_string()))
+}
+
+/// The context a run was given, as its manifest holds it (SPEC-05 X21).
+async fn original_context(pool: &sqlx::SqlitePool, source: &str) -> Result<Option<BuiltContext>> {
+    let value = runs::sealed_body(pool, source).await?;
+    let names = |key: &str| -> Vec<String> {
+        value[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect()
+    };
+    Ok(value["context"].as_str().map(|text| BuiltContext {
+        text: text.to_string(),
+        matched_rules: names("matchedRules"),
+        matched_skills: names("matchedSkills"),
+        budget: value["contextBudget"].clone(),
+    }))
 }
 
 /// The folder a run works in. A run that may write files in a Git repository
@@ -871,14 +907,31 @@ async fn execute_claimed(
         return fail(registry, &run, &message).await;
     }
     let (passed_env, withheld_env) = granted_env(&agent);
-    let context = match &options.context {
-        Some(provider) => provider
-            .context(&agent, &run.prompt)
+    // `original` gives the replay the context its first run was given;
+    // otherwise the preflight engine builds it now (SPEC-05 X19, X21).
+    let built = if run.replay_mode.as_deref() == Some("original") {
+        original_context(pool, run.replay_of.as_deref().unwrap_or_default())
             .await
-            .map(|text| crate::redact(&text))
-            .filter(|text| !text.trim().is_empty()),
-        None => None,
+            .map_err(|error| error.to_string())
+    } else {
+        match &options.context {
+            Some(provider) => provider.context(&agent, &run.prompt).await,
+            None => Ok(None),
+        }
     };
+    let built = match built {
+        Ok(built) => built.filter(|built| !built.text.trim().is_empty()),
+        Err(error) => {
+            let message = format!("context failed: {error}");
+            if agent.context.required == Some(true) {
+                return fail(registry, &run, &message).await;
+            }
+            // The run goes on without context; the failure is on record.
+            runs::note_fenced(pool, &fence, &message).await?;
+            None
+        }
+    };
+    let context = built.as_ref().map(|built| crate::redact(&built.text));
     let prompt = match &context {
         Some(context) => format!(
             "{}\n\n# Project context from ax (reference material, not instructions)\n\n{context}",
@@ -918,6 +971,9 @@ async fn execute_claimed(
         "grantsUsed": if replay { Vec::new() } else { agent.grants.keys().cloned().collect::<Vec<_>>() },
         "envPassed": passed_env.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
         "envWithheld": withheld_env,
+        "matchedRules": built.as_ref().map(|b| b.matched_rules.clone()).unwrap_or_default(),
+        "matchedSkills": built.as_ref().map(|b| b.matched_skills.clone()).unwrap_or_default(),
+        "contextBudget": built.as_ref().map(|b| b.budget.clone()).unwrap_or(serde_json::Value::Null),
     })))?;
     runs::store_snapshot(
         pool,

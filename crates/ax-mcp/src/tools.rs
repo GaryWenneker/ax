@@ -1070,6 +1070,83 @@ fn resolve_preflight_cwd(ax: &Ax, params: &Value) -> Result<PathBuf, String> {
 }
 
 async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    preflight_as(ax, params, None).await
+}
+
+/// What one agent run asks of the preflight engine (agent-orchestration-overhaul
+/// SPEC-05 X19): the rules, skills, specs and plans its agent names, which
+/// memories it takes, and its token budget.
+#[derive(Debug, Clone, Default)]
+pub struct RunSelectors {
+    pub rules: Vec<String>,
+    pub skills: Vec<String>,
+    pub specs: Vec<String>,
+    pub plans: Vec<String>,
+    /// Only memories with one of these tags, when any are named.
+    pub memory_tags: Vec<String>,
+    pub memory_max_items: Option<usize>,
+    pub max_tokens: u32,
+}
+
+/// The context of one agent run, built by the preflight engine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunContext {
+    pub text: String,
+    pub matched_rules: Vec<String>,
+    pub matched_skills: Vec<String>,
+    pub budget: Value,
+}
+
+/// Build an agent run's context with the engine behind `ax_preflight`. It
+/// runs without a chat: no session, cache, memory or neural state is read
+/// for a chat or written, so an interactive session's preflight is unchanged
+/// (SPEC-05 X19, X22). An error is returned, never an empty context.
+pub async fn run_context(
+    ax: &mut Ax,
+    task: &str,
+    selectors: &RunSelectors,
+) -> Result<RunContext, String> {
+    let out = preflight_as(ax, json!({ "prompt": task }), Some(selectors)).await?;
+    if let Some(error) = out.get("policyError").and_then(Value::as_str) {
+        return Err(format!("policy: {error}"));
+    }
+    let names = |key: &str, field: &str| -> Vec<String> {
+        out[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item[field].as_str().map(str::to_string))
+            .collect()
+    };
+    Ok(RunContext {
+        text: out["inject"].as_str().unwrap_or_default().to_string(),
+        matched_rules: names("rules", "id"),
+        matched_skills: names("skills", "name"),
+        budget: out["contextBudget"].clone(),
+    })
+}
+
+/// The latest body of a spec or a plan the agent names.
+async fn named_document(ax: &Ax, table: &str, id: &str) -> Result<String, String> {
+    let (revisions, key) = match table {
+        "specs" => ("spec_revisions", "spec_id"),
+        _ => ("plan_revisions", "plan_id"),
+    };
+    let query =
+        format!("SELECT body FROM {revisions} WHERE {key} = ?1 ORDER BY version DESC LIMIT 1");
+    sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .fetch_optional(ax.db_pool())
+        .await
+        .map_err(|e| format!("{table} {id}: {e}"))?
+        .ok_or_else(|| format!("{table} {id} not found"))
+}
+
+async fn preflight_as(
+    ax: &mut Ax,
+    params: Value,
+    run: Option<&RunSelectors>,
+) -> Result<Value, String> {
     let prompt = params
         .get("prompt")
         .and_then(|v| v.as_str())
@@ -1144,6 +1221,68 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
             policy_rows = Some((rules, skills));
         }
     }
+    if let Some(run) = run {
+        // The rules and skills the agent names are part of its context
+        // whether or not the task text matches them.
+        if !run.rules.is_empty() || !run.skills.is_empty() {
+            let (rules, skills) = match policy_rows.take() {
+                Some(rows) => rows,
+                None => ax.policy_rows().await.map_err(|e| e.to_string())?,
+            };
+            for id in &run.rules {
+                if let Some(matched) = result.rules.iter_mut().find(|r| &r.id == id) {
+                    matched.always_apply = true;
+                    continue;
+                }
+                let row = rules
+                    .iter()
+                    .find(|r| &r.id == id)
+                    .ok_or_else(|| format!("rule {id} not found"))?;
+                result.rules.push(ax_policy::types::MatchedRule {
+                    id: row.id.clone(),
+                    level: row.level.clone(),
+                    score: 0,
+                    reason: "agent".into(),
+                    // Named by the agent: delivered with the required policy,
+                    // never cut by the budget.
+                    always_apply: true,
+                    body: row.body.clone(),
+                    properties: row.properties.clone(),
+                });
+            }
+            for name in &run.skills {
+                if let Some(matched) = result.skills.iter_mut().find(|s| &s.name == name) {
+                    matched.always_apply = true;
+                    continue;
+                }
+                let row = skills
+                    .iter()
+                    .find(|s| &s.name == name)
+                    .ok_or_else(|| format!("skill {name} not found"))?;
+                result.skills.push(ax_policy::types::MatchedSkill {
+                    name: row.name.clone(),
+                    score: 0,
+                    reason: "agent".into(),
+                    description: row.description.clone(),
+                    body: row.body.clone(),
+                    always_apply: true,
+                    properties: row.properties.clone(),
+                });
+            }
+            policy_rows = Some((rules, skills));
+        }
+        if !run.memory_tags.is_empty() {
+            memories.retain(|m| {
+                m.memory
+                    .tags
+                    .iter()
+                    .any(|tag| run.memory_tags.contains(tag))
+            });
+        }
+        if let Some(max) = run.memory_max_items {
+            memories.truncate(max);
+        }
+    }
     let meta = ax_policy::build_preflight_meta(&status, &result);
     let session_delivered: Option<std::collections::HashMap<String, u64>> = params
         .get(crate::server::SESSION_ARG)
@@ -1206,8 +1345,22 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         optional_blocks.push(block);
     }
     optional_blocks.extend(memory_blocks(ax, &prompt, &files, &memories).await);
-    optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
-    if ax_memory::is_history_question(&prompt) {
+    if run.is_none() {
+        optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
+    }
+    if let Some(run) = run {
+        for (table, kind, ids) in [("specs", "spec", &run.specs), ("plans", "plan", &run.plans)] {
+            for id in ids {
+                let body = named_document(ax, table, id).await?;
+                optional_blocks.push(ax_usage::ContextBlock {
+                    id: format!("{kind}:{id}"),
+                    class: ax_usage::ContextClass::HighValue,
+                    text: format!("## {kind} {id}\n\n{body}"),
+                });
+            }
+        }
+    }
+    if run.is_none() && ax_memory::is_history_question(&prompt) {
         if !inject.is_empty() {
             inject.push('\n');
         }
@@ -1229,35 +1382,40 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
     }
 
-    session_context(
-        ax,
-        &params,
-        session_delivered.as_ref(),
-        &mut delivered,
-        &mut inject,
-        &mut optional_blocks,
-    )
-    .await;
+    // A run has no chat: no session notes, no chat-bound spec and no budget
+    // notice of an interactive session.
+    if run.is_none() {
+        session_context(
+            ax,
+            &params,
+            session_delivered.as_ref(),
+            &mut delivered,
+            &mut inject,
+            &mut optional_blocks,
+        )
+        .await;
 
-    let spec_text =
-        ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat_of(&params)).await;
-    if !spec_text.is_empty() {
-        if !inject.is_empty() {
-            inject.push('\n');
-        }
-        inject.push_str(&ax_section("spec", &spec_text));
-    }
-
-    if let Ok((decision, text)) = ax_usage::budget_check(Some(ax.project_root())).await {
-        if decision != "allow" && !text.is_empty() {
+        let spec_text =
+            ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat_of(&params))
+                .await;
+        if !spec_text.is_empty() {
             if !inject.is_empty() {
                 inject.push('\n');
             }
-            inject.push_str(&text);
+            inject.push_str(&ax_section("spec", &spec_text));
+        }
+
+        if let Ok((decision, text)) = ax_usage::budget_check(Some(ax.project_root())).await {
+            if decision != "allow" && !text.is_empty() {
+                if !inject.is_empty() {
+                    inject.push('\n');
+                }
+                inject.push_str(&text);
+            }
         }
     }
 
-    let has_directive = detect_directive(&prompt);
+    let has_directive = run.is_none() && detect_directive(&prompt);
 
     // When the prompt carries a durable directive, build the rule proposal
     // right here so the agent has it in hand (no extra round-trip) and can go
@@ -1315,7 +1473,10 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     // It cannot call ax_reasoning, an external model, or read the working tree.
     let (ice_context, ice_error) = source_context(ax, &params, &prompt, &files, &result).await;
     let settings = ax_usage::load_settings(Some(ax.project_root()));
-    let budget = settings.context_budget_tokens;
+    let budget = match run {
+        Some(run) => Some(run.max_tokens),
+        None => settings.context_budget_tokens,
+    };
     let reserve = settings
         .context_memory_tokens
         .unwrap_or(ax_usage::MEMORY_RESERVE_TOKENS);
@@ -1404,12 +1565,20 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
             obj.insert("policyError".to_string(), Value::String(err));
         }
     }
-    if let Some(block) =
-        crate::neural_tool::predicted_block(ax.project_root(), ax.db_pool(), &prompt).await
-    {
-        blocks.push(block);
+    // The neural ranker records its totals; a run leaves it alone.
+    let neural = run.is_none();
+    if neural {
+        if let Some(block) =
+            crate::neural_tool::predicted_block(ax.project_root(), ax.db_pool(), &prompt).await
+        {
+            blocks.push(block);
+        }
     }
-    let ranked = crate::neural_tool::maybe_reorder(ax.project_root(), &prompt, &mut blocks);
+    let ranked = if neural {
+        crate::neural_tool::maybe_reorder(ax.project_root(), &prompt, &mut blocks)
+    } else {
+        None
+    };
     out = match &ranked {
         Some(outcome) => crate::context_budget::finish_with_neural(
             out,

@@ -296,6 +296,22 @@ pub enum Grant {
     UnenforcedAccepted,
 }
 
+/// How much project context a run gets, and whether it may run without
+/// (SPEC-05 X19). Not inherited.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContextSettings {
+    /// Token budget of the context; 8,000 when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// Fail the run when its context cannot be built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+}
+
+/// The context budget of a run whose agent sets none.
+pub const DEFAULT_CONTEXT_TOKENS: u32 = 8_000;
+
 /// The grant keys besides `env:<NAME>`.
 pub const GRANT_KEYS: [&str; 6] = [
     "network",
@@ -353,6 +369,8 @@ pub struct AgentDefinition {
     /// Set and changed by an operator only; never inherited, never exported.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub grants: BTreeMap<String, Grant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextSettings>,
 }
 
 impl AgentDefinition {

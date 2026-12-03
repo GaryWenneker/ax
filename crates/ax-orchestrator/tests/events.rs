@@ -253,8 +253,18 @@ impl ContextProvider for Notes {
         &'a self,
         agent: &'a ResolvedAgent,
         _prompt: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
-        Box::pin(async move { Some(format!("notes for {}\nAPI_KEY=supersecretvalue1", agent.id)) })
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<exec::BuiltContext>, String>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            Ok(Some(
+                format!("notes for {}\nAPI_KEY=supersecretvalue1", agent.id).into(),
+            ))
+        })
     }
 }
 

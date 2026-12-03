@@ -703,17 +703,84 @@ pub async fn store_snapshot(
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
     hold(&mut tx, fence).await?;
+    // The manifest is the sealed record (SPEC-05 X20); `snapshot` keeps the
+    // same body for readers of older runs.
+    let manifest = uuid::Uuid::new_v4().simple().to_string();
     sqlx::query(
-        "UPDATE orch_runs SET snapshot = ?1, snapshot_hash = ?2, workdir = ?3 WHERE id = ?4",
+        "INSERT INTO orch_context_manifests (id, run_id, hash, body, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(&manifest)
+    .bind(&fence.run_id)
+    .bind(hash)
+    .bind(snapshot)
+    .bind(now_ms())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE orch_runs SET snapshot = ?1, snapshot_hash = ?2, workdir = ?3, manifest_id = ?4
+         WHERE id = ?5",
     )
     .bind(snapshot)
     .bind(hash)
     .bind(workdir)
+    .bind(&manifest)
     .bind(&fence.run_id)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// A worker writes a note to its run's history without changing its state,
+/// such as a context that could not be built.
+pub async fn note_fenced(pool: &SqlitePool, fence: &Fence, message: &str) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    hold(&mut tx, fence).await?;
+    let state: String = sqlx::query_scalar("SELECT state FROM orch_runs WHERE id = ?1")
+        .bind(&fence.run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let state = RunState::parse(&state)?;
+    add_event(&mut tx, &fence.run_id, Some(state), state, message).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The sealed body of a run: its context manifest (SPEC-05 X20), or the
+/// snapshot of a run from before manifests.
+pub async fn sealed_body(pool: &SqlitePool, id: &str) -> Result<serde_json::Value> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT m.body, r.snapshot FROM orch_runs r
+         LEFT JOIN orch_context_manifests m ON m.id = r.manifest_id WHERE r.id = ?1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let text = row
+        .and_then(|(manifest, snapshot)| manifest.or(snapshot))
+        .ok_or_else(|| Error::NotFound(format!("the snapshot of run {id}")))?;
+    serde_json::from_str(&text).map_err(|error| Error::Invalid(error.to_string()))
+}
+
+/// A run's context manifest: its id, hash and body.
+pub async fn manifest(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Option<(String, String, serde_json::Value)>> {
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT m.id, m.hash, m.body FROM orch_runs r
+         JOIN orch_context_manifests m ON m.id = r.manifest_id WHERE r.id = ?1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(|(id, hash, body)| {
+        serde_json::from_str(&body)
+            .map(|body| (id, hash, body))
+            .map_err(|error| Error::Invalid(error.to_string()))
+    })
+    .transpose()
 }
 
 /// A worker records the process group of its run, so recovery after a crash
@@ -1599,6 +1666,9 @@ pub async fn logs(pool: &SqlitePool, id: &str, after_seq: i64) -> Result<Vec<Log
         .collect()
 }
 
+/// The vendor matrix cell a cross-vendor replay needs to be `supported`.
+pub const REPLAY_CELL: &str = "nonInteractiveExecution";
+
 /// Start a replay of a finished run. `original` reuses the agent exactly as
 /// the first run was given it; `latest` resolves the agent again. A replay
 /// never has push or deployment permission.
@@ -1624,6 +1694,25 @@ pub async fn replay(
         } else {
             format!("run {id} has no snapshot to replay")
         }));
+    }
+    // Another vendor replays only where the vendor matrix says it runs
+    // without a person (SPEC-05 X21).
+    if let Some(target) = vendor.as_deref() {
+        if source.vendor.as_deref() != Some(target) {
+            let cell = crate::vendor::matrix_entry(target)
+                .map(|entry| {
+                    entry["capabilities"][REPLAY_CELL]["state"]
+                        .as_str()
+                        .unwrap_or("not_verified")
+                        .to_string()
+                })
+                .unwrap_or_else(|_| "unknown".to_string());
+            if cell != "supported" {
+                return Err(Error::Refused(format!(
+                    "a replay with vendor {target} is refused: its matrix cell {REPLAY_CELL} is {cell}, not supported"
+                )));
+            }
+        }
     }
     let run = create_run(
         registry,
@@ -1669,15 +1758,27 @@ pub async fn prune(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
     .execute(pool)
     .await?
     .rows_affected();
-    let snapshots = sqlx::query(
-        "UPDATE orch_runs SET snapshot = NULL, snapshot_hash = NULL, output = NULL
-         WHERE ended_at IS NOT NULL AND ended_at < ?1
-           AND (snapshot IS NOT NULL OR snapshot_hash IS NOT NULL OR output IS NOT NULL)",
+    // The manifest goes with the snapshot it seals (SPEC-05 X10, X20).
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "DELETE FROM orch_context_manifests WHERE run_id IN
+            (SELECT id FROM orch_runs WHERE ended_at IS NOT NULL AND ended_at < ?1)",
     )
     .bind(before_ms)
-    .execute(pool)
+    .execute(&mut *tx)
+    .await?;
+    let snapshots = sqlx::query(
+        "UPDATE orch_runs SET snapshot = NULL, snapshot_hash = NULL, output = NULL,
+                manifest_id = NULL
+         WHERE ended_at IS NOT NULL AND ended_at < ?1
+           AND (snapshot IS NOT NULL OR snapshot_hash IS NOT NULL OR output IS NOT NULL
+                OR manifest_id IS NOT NULL)",
+    )
+    .bind(before_ms)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
+    tx.commit().await?;
     let events = sqlx::query("DELETE FROM orch_events WHERE processed_at IS NOT NULL AND at < ?1")
         .bind(before_ms)
         .execute(pool)

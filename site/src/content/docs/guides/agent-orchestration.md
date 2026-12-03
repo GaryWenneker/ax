@@ -378,7 +378,17 @@ Every ignored event is written to the audit trail with the reason. When an agent
 
 ## What a run is given
 
-When ax starts a run it builds project context for the task from the code graph, memory and policy (the same context `ax context` prints) and adds it to the prompt as reference material. The snapshot stores that context with its hash, next to the resolved agent, the prompt, the trigger and the repository revision. Text that looks like a credential is replaced by `[redacted]` before it is stored: the prompt, the output, the error, the snapshot, every log line, run and workflow messages, workflow input, event payloads and audit detail. The redactor is the one ax uses for its own logs. It knows provider keys (GitHub, GitLab, Slack, AWS, OpenAI and Anthropic `sk-` keys and others), bearer tokens, `password=`-style pairs, JSON Web Tokens, private key blocks and passwords in URLs; ids and commit hashes stay. A prompt is stored redacted too, and the run is given the stored prompt, so a token typed into a prompt never reaches the agent.
+When ax starts a run it builds project context for the task with the same engine as `ax preflight` and `ax_preflight`, and adds it to the prompt as reference material. The engine gets the agent's description and the prompt, plus what the agent names: its `rules` and `skills` (always delivered, whatever the task says), the bodies of its `specs` and `plans`, and its `memory` selector (`tags`, `maxItems`). The context has a token budget:
+
+```yaml
+context:
+  maxTokens: 8000   # the default
+  required: false   # true: a run whose context cannot be built fails
+```
+
+A run has no chat, so building its context writes nothing to the session notes, caches or memory of an interactive session; your own preflight answers stay the same. When the context cannot be built (a broken index, a rule the agent names that no longer exists), the run's history records `context failed: <reason>` and the run goes on without it. With `required: true` the run fails with that message instead.
+
+Each run's context is sealed in a manifest: the resolved agent, the prompt, the trigger, the repository revision, the context with its hash, the rules and skills it matched, the budget report, the grants used and the variables passed. `ax run snapshot <run-id>` prints it. Its SHA-256 is stored with it and computes again from the body. Text that looks like a credential is replaced by `[redacted]` before it is stored: the prompt, the output, the error, the snapshot, every log line, run and workflow messages, workflow input, event payloads and audit detail. The redactor is the one ax uses for its own logs. It knows provider keys (GitHub, GitLab, Slack, AWS, OpenAI and Anthropic `sk-` keys and others), bearer tokens, `password=`-style pairs, JSON Web Tokens, private key blocks and passwords in URLs; ids and commit hashes stay. A prompt is stored redacted too, and the run is given the stored prompt, so a token typed into a prompt never reaches the agent.
 
 A run that may write files in a Git repository works in its own worktree under `.ax/runs/<run-id>`, so two runs cannot damage each other's files. Your working tree is not touched. When the run ends its worktree is removed (`git worktree remove --force`, then `git worktree prune`). It is kept when the agent sets `executionPolicy.keepWorktree: true`, or when the run did not complete and left changes, so you can look at them; the run's `workdir` names it. Prune removes kept worktrees of runs that ended before its cutoff.
 
@@ -395,7 +405,7 @@ ax run prune --auto-days 30
 
 `--auto-days` lets the scheduler prune by itself, at most once an hour; `--auto-days 0` turns that off.
 
-`replay` runs a finished run again: `original` uses the agent exactly as that run was given it, `latest` the agent as it is now. A replay never has push or deployment permission, and a runtime that cannot enforce that may not replay. The context is reproduced; a model may still answer differently. `prune` removes logs, snapshots (with their hash) and output of runs that ended long ago, and their kept worktrees, and keeps the run rows and their state changes. A replay of a pruned run is refused when you ask for it: `run <id> has no snapshot (pruned)`.
+`replay` runs a finished run again: `original` uses the agent and the context exactly as that run's manifest holds them, without building the context again; `latest` uses the agent as it is now and builds the context again. A replay never has push or deployment permission, uses none of the agent's grants, and a runtime that cannot enforce that may not replay. `--vendor <v>` replays with another vendor only when the vendor matrix says that vendor runs without a person (`nonInteractiveExecution` is `supported`); otherwise it is refused and the cell is named. The context is reproducible; the output is not, because a model may answer differently. `prune` removes logs, snapshots (with their hash) and output of runs that ended long ago, and their kept worktrees, and keeps the run rows and their state changes. A replay of a pruned run is refused when you ask for it: `run <id> has no snapshot (pruned)`.
 
 ## What a run may change
 

@@ -131,10 +131,16 @@ impl ContextProvider for Slow {
         &'a self,
         _agent: &'a ResolvedAgent,
         _prompt: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<exec::BuiltContext>, String>>
+                + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
             tokio::time::sleep(self.0).await;
-            None
+            Ok(None)
         })
     }
 }
@@ -178,8 +184,14 @@ impl ContextProvider for Big {
         &'a self,
         _agent: &'a ResolvedAgent,
         _prompt: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
-        Box::pin(async move { Some(self.0.clone()) })
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<exec::BuiltContext>, String>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move { Ok(Some(self.0.clone().into())) })
     }
 }
 

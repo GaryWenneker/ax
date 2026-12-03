@@ -12,10 +12,29 @@ use ax_orchestrator::exec::ContextProvider;
 use ax_orchestrator::service::{ServiceOptions, Supervisor};
 use ax_orchestrator::{ConfigFiles, ModuleSource, Registry, ResolvedAgent};
 
-/// Project context from the ax graph, memory and policy, built for the task
-/// of one run. The same provider serves the service and `ax agent run`.
+/// Project context for one run, built by the preflight engine (the function
+/// behind `ax_preflight`) with the agent's rules, skills, specs, plans and
+/// memory selector, without a chat (agent-orchestration-overhaul SPEC-05
+/// X19). The same provider serves the service and `ax agent run`.
 pub struct AxContext {
     pub root: PathBuf,
+}
+
+/// What an agent asks of the preflight engine.
+pub fn selectors(agent: &ResolvedAgent) -> crate::tools::RunSelectors {
+    let merged = &agent.merged;
+    crate::tools::RunSelectors {
+        rules: merged.rules.clone(),
+        skills: merged.skills.clone(),
+        specs: merged.specs.clone(),
+        plans: merged.plans.clone(),
+        memory_tags: merged.memory.tags.clone(),
+        memory_max_items: merged.memory.max_items.map(|max| max as usize),
+        max_tokens: agent
+            .context
+            .max_tokens
+            .unwrap_or(ax_orchestrator::DEFAULT_CONTEXT_TOKENS),
+    }
 }
 
 impl ContextProvider for AxContext {
@@ -23,21 +42,29 @@ impl ContextProvider for AxContext {
         &'a self,
         agent: &'a ResolvedAgent,
         prompt: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Option<ax_orchestrator::exec::BuiltContext>, String>,
+                > + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
             let task = format!("{}\n{}", agent.description, prompt);
             if task.trim().is_empty() {
-                return None;
+                return Ok(None);
             }
-            let mut ax = ax_core::Ax::open(&self.root).await.ok()?;
-            let built = ax
-                .build_context(
-                    ax_types::TaskInput::Text(task),
-                    ax_types::BuildContextOptions::default(),
-                )
+            let mut ax = ax_core::Ax::open(&self.root)
                 .await
-                .ok()?;
-            Some(ax_context::format_context_as_markdown(&built))
+                .map_err(|e| format!("the project index cannot be opened: {e}"))?;
+            let built = crate::tools::run_context(&mut ax, &task, &selectors(agent)).await?;
+            Ok(Some(ax_orchestrator::exec::BuiltContext {
+                text: built.text,
+                matched_rules: built.matched_rules,
+                matched_skills: built.matched_skills,
+                budget: built.budget,
+            }))
         })
     }
 }

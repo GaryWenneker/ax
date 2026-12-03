@@ -4,7 +4,7 @@
 use crate::error::Result;
 use sqlx::SqlitePool;
 
-const TABLES: [&str; 20] = [
+const TABLES: [&str; 21] = [
     "orch_agents",
     "orch_agent_revisions",
     "orch_agent_overrides",
@@ -25,6 +25,7 @@ const TABLES: [&str; 20] = [
     "orch_events",
     "orch_service_lease",
     "orch_run_tokens",
+    "orch_context_manifests",
 ];
 
 const SCHEMA: &str = "
@@ -110,6 +111,7 @@ CREATE TABLE IF NOT EXISTS orch_runs (
     fencing INTEGER NOT NULL DEFAULT 0,
     snapshot TEXT,
     snapshot_hash TEXT,
+    manifest_id TEXT,
     workdir TEXT,
     exit_code INTEGER,
     error TEXT,
@@ -156,6 +158,13 @@ CREATE TABLE IF NOT EXISTS orch_schedule_revisions (
     actor TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     PRIMARY KEY (schedule_id, version)
+);
+CREATE TABLE IF NOT EXISTS orch_context_manifests (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS orch_run_tokens (
     run_id TEXT PRIMARY KEY,
@@ -241,7 +250,7 @@ CREATE TABLE IF NOT EXISTS orch_events (
 /// - Step 2 adds the columns an older store lacks, then the indexes.
 /// - Step 3 moves runs in the removed state `paused` to `interrupted`, with
 ///   an event that says why (SPEC-05 X11). Nothing ever set that state.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -337,6 +346,17 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
                 .await?;
         }
         record(&mut tx, 4, now).await?;
+    }
+    if done < 5 {
+        // The sealed context manifests (SPEC-05 X20) and the run's link to
+        // its manifest. Old runs keep their `snapshot`.
+        for statement in statements().filter(|s| s.starts_with("CREATE TABLE")) {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        repair(&mut tx, &reference).await?;
+        record(&mut tx, 5, now).await?;
     }
     tx.commit().await?;
     Ok(())
