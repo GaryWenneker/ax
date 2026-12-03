@@ -635,11 +635,10 @@ fn a_choice_made_elsewhere_lands_in_the_selection() {
     assert_eq!(selection.profile, "custom");
     // Ids outside the catalog are not the selection's business.
     note_user_choice(dir.path(), ComponentKind::Rule, "our-own", false);
-    assert!(read_selection(&target)
+    assert!(!read_selection(&target)
         .unwrap()
         .rules
-        .get("our-own")
-        .is_none());
+        .contains_key("our-own"));
 }
 
 #[test]
