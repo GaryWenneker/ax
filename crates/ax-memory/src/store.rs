@@ -720,14 +720,24 @@ async fn retain_filtered(
     Ok(())
 }
 
-async fn hot_memory_count(pool: &SqlitePool) -> Result<i64, AxError> {
+/// Above this many hot memories recall expands the query with PMI terms.
+const PMI_MIN_HOT: i64 = 64;
+
+/// The number of active hot memories, counted up to `cap` (enough to compare
+/// with a threshold). Counting all of them read every hot row: 40k rows and
+/// 25 ms per recall at 428k memories, to answer "more than 64?".
+async fn hot_memory_count(pool: &SqlitePool, cap: i64) -> Result<i64, AxError> {
     // `tier IN (...)` keeps idx_memories_tier usable; COALESCE(tier, …) != 't3' does not.
     sqlx::query_scalar(
-        "SELECT COUNT(*) FROM memories
-         WHERE enabled = 1
-           AND tier IN ('t1', 't2')
-           AND COALESCE(status, 'active') = 'active'",
+        "SELECT COUNT(*) FROM (
+             SELECT 1 FROM memories
+             WHERE enabled = 1
+               AND tier IN ('t1', 't2')
+               AND COALESCE(status, 'active') = 'active'
+             LIMIT ?
+         )",
     )
+    .bind(cap)
     .fetch_one(pool)
     .await
     .map_err(|e| db_err(pool, e))
@@ -1057,8 +1067,10 @@ async fn recall_scoped_in(
         query.to_string()
     } else {
         // PMI samples up to 2000 durable rows; skip it when the hot set is already tiny.
-        let hot = hot_memory_count(pool).await.unwrap_or(0);
-        if hot <= 64 {
+        let hot = hot_memory_count(pool, PMI_MIN_HOT + 1)
+            .await
+            .unwrap_or(0);
+        if hot <= PMI_MIN_HOT {
             query.to_string()
         } else {
             let pmi_extra = crate::pmi::expand_with_pmi(pool, query, 3)

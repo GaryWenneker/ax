@@ -119,3 +119,22 @@ async fn turn_history_finds_the_turn_among_change_records() {
         "only the turn is related; change records never are"
     );
 }
+
+#[tokio::test]
+async fn the_hot_kind_filter_reads_the_tier_kind_index() {
+    let (_dir, db, _durable) = store_with_change_records().await;
+    // The filter preflight's injectable recall, vector scan and PMI sample use.
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        "EXPLAIN QUERY PLAN
+         SELECT id FROM memories
+         WHERE tier = 't2' AND enabled = 1
+           AND kind NOT IN ('turn', 'doc', 'graph_diff', 'activity', 'file_change')",
+    )
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert!(
+        plan.iter().any(|row| row.3.contains("idx_memories_tier_kind")),
+        "change records are skipped in the index, not read row by row: {plan:?}"
+    );
+}

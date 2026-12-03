@@ -2956,6 +2956,8 @@ async fn serve_with_launch(
         None => verifier,
     };
     let listener = bind_on(host, port).await?;
+    // Every preflight counts tokens: build the encoder now, not in the first one.
+    ax_usage::warm_tokenizer();
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let bridge = start_socket_bridge(socket.as_deref(), addr).await?;
     let instance =

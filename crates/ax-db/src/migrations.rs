@@ -4,7 +4,7 @@ use sqlx::{Connection, SqlitePool};
 
 use ax_utils::errors::{AxError, DatabaseError};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 51;
+pub const CURRENT_SCHEMA_VERSION: i32 = 52;
 
 struct Migration {
     version: i32,
@@ -720,6 +720,17 @@ const MIGRATIONS: &[Migration] = &[
         version: 51,
         description: "Turn full-text index: memories_turns_fts kept in step with turn memories",
         sql: include_str!("memories_turns_fts.sql"),
+    },
+    Migration {
+        version: 52,
+        description: "Hot kind filter: idx_memories_tier_kind",
+        // The hot recall queries (preflight's injectable set, its vector scan,
+        // the PMI sample) select one tier and leave out change-record kinds.
+        // With idx_memories_tier alone SQLite read every hot row to check its
+        // kind: 37k file changes for 57 durable memories, ~25 ms per query
+        // at 428k memories. With the kind in the index it checks the index
+        // entry and reads only the rows it keeps: ~3 ms.
+        sql: "CREATE INDEX IF NOT EXISTS idx_memories_tier_kind ON memories(tier, kind);",
     },
 ];
 

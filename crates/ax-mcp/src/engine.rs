@@ -273,6 +273,7 @@ impl McpEngine {
             "mcp",
         ));
         ax_usage::spawn_ensure_daily_pricing_sync();
+        ax_usage::warm_tokenizer();
     }
 
     pub fn policy_sessions(&mut self) -> &mut PolicySessions {
