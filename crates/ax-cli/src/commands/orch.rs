@@ -116,6 +116,16 @@ pub enum AgentCommand {
     Unarchive { id: String },
     /// Set this project's override of a global agent from a JSON/YAML file
     Override { id: String, file: String },
+    /// Move the agents stored by the orchestrator into policy, the one
+    /// definition store; with a backup that `--rollback` restores
+    Migrate {
+        #[arg(long, help = "Show what would happen; write nothing")]
+        dry_run: bool,
+        #[arg(long, help = "Undo the last migration from its backup")]
+        rollback: bool,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
     /// Generate vendor agent files; never overwrites a file ax does not own
     Sync {
         #[arg(long, default_value = "claude")]
@@ -598,6 +608,11 @@ fn agent_access(command: &AgentCommand) -> Option<Access> {
         // These read no store.
         C::Templates { .. } | C::Validate { .. } => return None,
         C::List { .. } | C::Show { .. } | C::Export { .. } | C::History { .. } => Access::Read,
+        C::Migrate {
+            dry_run: true,
+            rollback: false,
+            ..
+        } => Access::Read,
         // Disabling an agent stops it from running.
         C::Disable { .. } | C::Archive { .. } => Access::Shutdown,
         C::Run { .. } => Access::Execute,
@@ -947,6 +962,52 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
                 .await
                 .map_err(err)?;
             println!("This project's override of {id} is at v{version}.");
+            Ok(())
+        }
+        AgentCommand::Migrate {
+            dry_run,
+            rollback,
+            json,
+        } => {
+            let pool = registry
+                .project()
+                .ok_or("no ax database in this project; run `ax init` first")?
+                .clone();
+            if rollback {
+                let restored =
+                    ax_mcp::agent_migration::rollback(&pool, &session.root, None).await?;
+                if json {
+                    return print_json(&serde_json::json!({ "restored": restored }));
+                }
+                println!("Rolled back: {} agents.", restored.len());
+                return Ok(());
+            }
+            let report =
+                ax_mcp::agent_migration::migrate(registry, &pool, &session.root, dry_run).await?;
+            if json {
+                return print_json(&report);
+            }
+            for item in &report.items {
+                println!(
+                    "{:<9} {:<8} {} v{}{}",
+                    item.outcome,
+                    item.kind,
+                    item.agent,
+                    item.version,
+                    item.reason
+                        .as_deref()
+                        .map(|r| format!(" ({r})"))
+                        .unwrap_or_default()
+                );
+            }
+            if report.items.is_empty() {
+                println!("Nothing to migrate: every agent is a policy agent.");
+            }
+            if let Some(backup) = &report.backup {
+                println!("Backup: {backup} (undo with `ax agent migrate --rollback`)");
+            } else if dry_run {
+                println!("Dry run: nothing was written.");
+            }
             Ok(())
         }
         AgentCommand::Sync {

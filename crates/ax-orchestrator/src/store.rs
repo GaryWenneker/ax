@@ -338,6 +338,64 @@ impl Registry {
         check(&view, &definition.id)
     }
 
+    /// The agents the orchestrator's own project tables hold, current
+    /// revision each: what `ax agent migrate` moves into policy (SPEC-04 R12).
+    pub async fn stored_project_agents(&self) -> Result<Vec<AgentRecord>> {
+        match &self.project {
+            Some(project) => load(project, Scope::Project).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Every revision of one agent in the orchestrator's project tables,
+    /// oldest first.
+    pub async fn stored_history(&self, id: &str) -> Result<Vec<AgentRecord>> {
+        let Some(project) = &self.project else {
+            return Ok(Vec::new());
+        };
+        if !crate::schema::has_tables(project).await? {
+            return Ok(Vec::new());
+        }
+        sqlx::query(
+            "SELECT a.enabled, a.archived_at, a.cloned_from, r.version, r.body, r.content_hash,
+                    r.based_on, r.source, r.actor, r.created_at
+             FROM orch_agent_revisions r JOIN orch_agents a ON a.id = r.agent_id
+             WHERE r.agent_id = ?1 ORDER BY r.version",
+        )
+        .bind(id)
+        .fetch_all(project)
+        .await?
+        .iter()
+        .map(|row| record(row, Scope::Project))
+        .collect()
+    }
+
+    /// This project's newest override of each global agent in the
+    /// orchestrator's tables: `(agent id, version, patch)`.
+    pub async fn stored_overrides(&self) -> Result<Vec<(String, i64, Patch)>> {
+        let Some(project) = &self.project else {
+            return Ok(Vec::new());
+        };
+        if !crate::schema::has_tables(project).await? {
+            return Ok(Vec::new());
+        }
+        sqlx::query(
+            "SELECT o.agent_id, o.version, o.body FROM orch_agent_overrides o
+             WHERE o.version = (SELECT MAX(version) FROM orch_agent_overrides
+                                WHERE agent_id = o.agent_id)",
+        )
+        .fetch_all(project)
+        .await?
+        .iter()
+        .map(|row| {
+            let body: String = row.try_get("body")?;
+            let patch: Patch =
+                serde_json::from_str(&body).map_err(|error| Error::Invalid(error.to_string()))?;
+            Ok((row.try_get("agent_id")?, row.try_get("version")?, patch))
+        })
+        .collect()
+    }
+
     /// Check this project's override of the global agent `id` as if it were
     /// saved, without saving it (policy saves an override file through here).
     pub async fn check_override(&self, id: &str, patch: &Patch) -> Result<()> {

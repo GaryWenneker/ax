@@ -20,6 +20,7 @@ const ACTIONS: &[&str] = &[
     "agentEnable",
     "agentDisable",
     "agentHistory",
+    "agentMigrate",
     "schedules",
     "scheduleSave",
     "schedulePause",
@@ -118,8 +119,11 @@ fn access(action: &str, args: &Value) -> Access {
         "killSwitch" if args.get("state").and_then(Value::as_str) == Some("on") => Access::Shutdown,
         "runStart" | "runApprove" | "runRetry" | "scheduleTrigger" | "workflowStart"
         | "workflowApprove" => Access::Execute,
-        "agentSave" | "agentEnable" | "scheduleSave" | "scheduleResume" | "limitsSet"
-        | "templateInstall" | "workflowSave" | "killSwitch" => Access::Author,
+        "agentMigrate" if args.get("state").and_then(Value::as_str) == Some("dryRun") => {
+            Access::Read
+        }
+        "agentSave" | "agentEnable" | "agentMigrate" | "scheduleSave" | "scheduleResume"
+        | "limitsSet" | "templateInstall" | "workflowSave" | "killSwitch" => Access::Author,
         _ => Access::Read,
     }
 }
@@ -274,6 +278,36 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
                 format!("{} is at v{}", saved.definition.id, saved.version),
                 value(&saved)?,
             )
+        }
+        "agentMigrate" => {
+            // `state`: `dryRun` (report only), `run`, or `rollback`.
+            let state = args
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("dryRun");
+            let report = match state {
+                "dryRun" | "run" => {
+                    let report =
+                        crate::agent_migration::migrate(&registry, &pool, root, state == "dryRun")
+                            .await?;
+                    value(&report)?
+                }
+                "rollback" => {
+                    let restored = crate::agent_migration::rollback(&pool, root, None).await?;
+                    json!({ "restored": restored })
+                }
+                other => {
+                    return Err(format!(
+                        "unknown state {other}: use dryRun, run or rollback"
+                    ))
+                }
+            };
+            if state != "dryRun" {
+                runs::audit(&pool, actor, action, state, "")
+                    .await
+                    .map_err(err)?;
+            }
+            (format!("agent migration: {state}"), report)
         }
         "agentEnable" | "agentDisable" => {
             let id = text(args, "id")?;

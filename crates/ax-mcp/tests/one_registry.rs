@@ -305,3 +305,209 @@ async fn a_project_override_of_a_global_agent_is_a_policy_file() {
     let error = registry.get(&id).await.unwrap_err().to_string();
     assert!(error.contains("overrides: global"), "{error}");
 }
+
+#[tokio::test]
+async fn migrate_moves_stored_agents_into_policy_and_rollback_puts_them_back() {
+    isolate();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let global_pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    // The orchestrator's own store, as a build before the one registry wrote it.
+    let old = Registry::new(global_pool, Some(p.db.pool().clone()))
+        .with_module(Arc::new(ModuleStatus::on()));
+    let base = definition(json!({"id": "m-base", "name": "base", "kind": "template",
+                                 "permissions": {"filesystem": "write"}}));
+    old.create(Scope::Project, base, "gary").await.unwrap();
+    let mut worker = definition(
+        json!({"id": "m-worker", "name": "Worker", "parent": "m-base",
+                                       "vendor": "mock", "instructions": "v1"}),
+    );
+    old.create(Scope::Project, worker.clone(), "gary")
+        .await
+        .unwrap();
+    for (version, text) in [(1, "v2"), (2, "v3")] {
+        worker.instructions = Some(text.into());
+        old.save("m-worker", worker.clone(), version, "gary")
+            .await
+            .unwrap();
+    }
+    old.set_enabled("m-worker", true).await.unwrap();
+    old.create(
+        Scope::Project,
+        definition(json!({"id": "m-retired", "name": "retired"})),
+        "gary",
+    )
+    .await
+    .unwrap();
+    old.archive("m-retired").await.unwrap();
+    let global_id = format!("m-global-{}", std::process::id());
+    old.create(
+        Scope::Global,
+        definition(json!({"id": global_id, "name": "g", "permissions": {"filesystem": "write"}})),
+        "gary",
+    )
+    .await
+    .unwrap();
+    let patch: ax_orchestrator::Patch =
+        serde_json::from_value(json!({"permissions": {"filesystem": "read"}})).unwrap();
+    old.set_project_override(&global_id, patch, "gary")
+        .await
+        .unwrap();
+    // Its Claude Code file, written by the old writer.
+    std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
+    let options = ax_orchestrator::sync::SyncOptions {
+        dry_run: false,
+        force: false,
+        agents: vec!["m-worker".into()],
+    };
+    ax_orchestrator::sync::sync(&old, root, "claude", &options)
+        .await
+        .unwrap();
+    let ide = root.join(".claude/agents/m-worker.md");
+    let old_ide = std::fs::read_to_string(&ide).unwrap();
+    let job: Schedule = serde_json::from_value(json!({
+        "id": "m-nightly", "agent": "m-worker",
+        "trigger": { "kind": "once", "at": 4_102_444_800_000_i64 } }))
+    .unwrap();
+    schedule::save(&old, job, "gary").await.unwrap();
+
+    let registry = p.registry().await;
+    // Before the migration the one registry refuses to write a stored agent.
+    let refused = registry.set_enabled("m-worker", false).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("ax agent migrate"),
+        "{refused}"
+    );
+
+    // Dry run: every agent with its outcome, nothing written.
+    let dry = ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, true)
+        .await
+        .unwrap();
+    let outcome = |report: &ax_mcp::agent_migration::MigrationReport, id: &str| {
+        report
+            .items
+            .iter()
+            .find(|item| item.agent == id)
+            .map(|item| item.outcome.clone())
+            .unwrap()
+    };
+    for id in ["m-base", "m-worker", "m-retired", global_id.as_str()] {
+        assert_eq!(outcome(&dry, id), "imported", "{id}");
+    }
+    assert!(p.file("m-worker").is_none() && dry.backup.is_none());
+
+    // The run.
+    let report = ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, false)
+        .await
+        .unwrap();
+    let backup = report.backup.clone().expect("a backup");
+    let text = p.file("m-worker").unwrap();
+    assert!(
+        text.contains("importedFrom: orch:m-worker@3") && text.contains("v3"),
+        "{text}"
+    );
+    assert!(text.contains("parent: m-base"), "{text}");
+    let record = registry.get("m-worker").await.unwrap();
+    assert_eq!(
+        (record.source.as_str(), record.version, record.enabled),
+        ("policy", 3, true)
+    );
+    assert!(
+        !registry.get("m-retired").await.unwrap().enabled,
+        "archived becomes off"
+    );
+    assert!(p.file(&global_id).unwrap().contains("overrides: global"));
+    let resolved = registry.resolve(&global_id, None).await.unwrap();
+    assert_eq!(
+        resolved.merged.permissions.filesystem,
+        ax_orchestrator::Filesystem::Read
+    );
+    let revisions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM policy_revisions WHERE kind = 'agent' AND item_id = 'm-worker'",
+    )
+    .fetch_one(p.db.pool())
+    .await
+    .unwrap();
+    assert!(revisions >= 3, "the history is kept: {revisions}");
+    assert_eq!(report.adopted, vec!["m-worker".to_string()]);
+    assert!(std::fs::read_to_string(&ide)
+        .unwrap()
+        .contains("name: m-worker"));
+    // The schedule still names an agent that exists.
+    assert!(registry
+        .usages("m-worker")
+        .await
+        .unwrap()
+        .contains(&"schedule m-nightly".to_string()));
+    // Now the registry writes it, through policy.
+    registry.set_enabled("m-worker", false).await.unwrap();
+    registry.set_enabled("m-worker", true).await.unwrap();
+
+    // A second run changes nothing.
+    let again = ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, false)
+        .await
+        .unwrap();
+    assert!(again.backup.is_none());
+    assert!(
+        again.items.iter().all(|item| item.outcome != "imported"),
+        "{again:?}"
+    );
+
+    // Rollback: the policy agents go, the old file and ownership return.
+    let restored = ax_mcp::agent_migration::rollback(p.db.pool(), root, None)
+        .await
+        .unwrap();
+    assert_eq!(restored.len(), 4, "{restored:?}");
+    assert!(p.file("m-worker").is_none());
+    assert_eq!(std::fs::read_to_string(&ide).unwrap(), old_ide);
+    let back = registry.get("m-worker").await.unwrap();
+    assert_ne!(back.source, "policy");
+    assert_eq!(back.version, 3);
+    let owned: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM orch_vendor_files WHERE vendor = 'claude' AND agent_id = 'm-worker'",
+    )
+    .fetch_one(p.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(owned, 1);
+    assert!(
+        !std::path::Path::new(&backup).exists(),
+        "the backup is marked rolled back"
+    );
+}
+
+#[tokio::test]
+async fn migrate_reports_a_conflict_and_leaves_both_alone() {
+    isolate();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let global_pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let old = Registry::new(global_pool, Some(p.db.pool().clone()))
+        .with_module(Arc::new(ModuleStatus::on()));
+    old.create(
+        Scope::Project,
+        definition(json!({"id": "c-agent", "name": "c", "instructions": "stored"})),
+        "gary",
+    )
+    .await
+    .unwrap();
+    let mine = ax_policy::AgentFrontmatter::from_json(
+        &json!({"name": "c-agent", "description": "Hand written"}),
+    )
+    .unwrap();
+    ax_policy::save_agent(p.db.pool(), root, mine, "policy words")
+        .await
+        .unwrap();
+    let before = p.file("c-agent").unwrap();
+    let registry = p.registry().await;
+    let report = ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, false)
+        .await
+        .unwrap();
+    assert_eq!(report.items[0].outcome, "conflict");
+    assert!(report.backup.is_none());
+    assert_eq!(p.file("c-agent").unwrap(), before);
+}
