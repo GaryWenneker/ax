@@ -19,6 +19,8 @@ import {
 import NodeDetailPanel from './NodeDetail';
 import GraphRail, { suggestedQuestionsFromGraph } from './GraphRail';
 import { hollowWidth, isHollow, shapeFor, traceShape } from './nodeShapes';
+import { FILE_KINDS, badgeInk, fileTypeOfNode, type FileType } from './fileTypes';
+import FileTypeGlyph from './FileTypeGlyph';
 import KindGlyph from './KindGlyph';
 import { nameCommunities } from './communityNames';
 import { Spinner } from './Spinner';
@@ -116,6 +118,8 @@ function visualRadius(n: { kind: string; degree: number }): number {
   if (n.kind === 'domain') return 12;
   if (n.kind === 'flow') return 8;
   if (n.kind === 'step') return 5.5;
+  // File badges need room for their two- to four-letter label.
+  if (FILE_KINDS.has(n.kind)) return Math.max(nodeRadius(n.degree), 6);
   return nodeRadius(n.degree);
 }
 
@@ -765,6 +769,16 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
     [legendNodes, theme.id],
   );
 
+  /** File types present among the file and doc nodes, for the legend. */
+  const fileTypeOptions = useMemo(() => {
+    const seen = new Map<string, FileType>();
+    for (const n of legendNodes) {
+      const ft = fileTypeOfNode(n);
+      if (ft && !seen.has(ft.id)) seen.set(ft.id, ft);
+    }
+    return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [legendNodes]);
+
   const kindOptions = useMemo(() => {
     return Array.from(new Set(legendNodes.map((n) => n.kind))).sort();
   }, [legendNodes]);
@@ -987,19 +1001,22 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
   }
 
   /**
-   * The selected node, in its own shape: a glowing outline that breathes
-   * slowly just outside the node, and a dotted outline further out whose dots
-   * orbit counter-clockwise. On selection the dotted outline closes in from
-   * wide (the lock-on). Sizes are screen pixels, whatever the zoom.
+   * The selected node, in its own shape: a breathing accent halo, a glowing
+   * outline just outside the node, a dashed outline turning clockwise and a
+   * dotted outline further out turning counter-clockwise. On selection the
+   * outer outlines close in from wide (the lock-on). Sizes are screen pixels,
+   * whatever the zoom.
    */
   function drawSelection(
     ctx: CanvasRenderingContext2D,
     n: SimNode,
     scale: number,
     accent: string,
+    ink: string,
     look: { lock: number; orbit: number; glow: number },
   ) {
-    const shape = shapeFor(n.kind);
+    // A file with a known type is drawn as its page badge, not its kind shape.
+    const shape = fileTypeOfNode(n) ? 'page' : shapeFor(n.kind);
     const r = worldRadius(n);
     // Half the shape's width in world units; the domain plate has a fixed size.
     const extent = shape === 'roundRect' ? 13 : r * 1.2;
@@ -1021,20 +1038,92 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
       ctx.stroke();
       ctx.restore();
     };
+    // Halo: the node's shape, grown and filled with a breathing accent wash.
+    {
+      const f = (extent + (7 + look.glow * 3) / scale) / extent;
+      ctx.save();
+      ctx.translate(n.x, n.y);
+      ctx.scale(f, f);
+      ctx.beginPath();
+      traceShape(ctx, shape, 0, 0, r);
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.14 + look.glow * 0.14;
+      ctx.fill();
+      ctx.restore();
+    }
     ctx.strokeStyle = accent;
-    // Inner outline with a breathing glow.
+    // Inner outline with a strong breathing glow, stroked twice so it burns.
     ctx.save();
-    ctx.globalAlpha = 0.95;
     ctx.shadowColor = accent;
-    ctx.shadowBlur = 4 + look.glow * 12;
-    outline(3.5, 2, null);
+    ctx.shadowBlur = 10 + look.glow * 24;
+    outline(3.5, 2.5, null);
+    ctx.globalAlpha = 0.6 + look.glow * 0.4;
+    outline(3.5, 2.5, null);
     ctx.restore();
-    // Outer dotted outline: dots of 2 px every 7 px, 12 dot lengths per lap.
-    const period = 7;
+    // Middle outline: long dashes that turn clockwise.
     ctx.save();
-    ctx.globalAlpha = 0.85 * (1 - look.lock * 0.7);
-    outline(9 + look.lock * 26, 2, [0.01, period], look.orbit * period * 12);
+    ctx.globalAlpha = 0.9 * (1 - look.lock * 0.6);
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 6;
+    outline(10 + look.lock * 18, 2.5, [14, 9], -look.orbit * 23 * 8);
     ctx.restore();
+    // Outer dotted outline in the highlight ink: dots of 3.5 px every 9 px,
+    // turning counter-clockwise; it closes in from wide on selection.
+    const period = 9;
+    ctx.save();
+    ctx.strokeStyle = ink;
+    ctx.globalAlpha = 0.95 * (1 - look.lock * 0.7);
+    outline(18 + look.lock * 34, 3.5, [0.01, period], look.orbit * period * 16);
+    ctx.restore();
+  }
+
+  /**
+   * A file or doc node: a page with a folded corner in its file type's colour,
+   * with the type's short label (TS, RS, MD, …) once the badge is big enough
+   * on screen to read it. Leaves the page path traced for the ring strokes.
+   */
+  function drawFileBadge(
+    ctx: CanvasRenderingContext2D,
+    n: SimNode,
+    r: number,
+    ft: FileType,
+    hoverInk: string | null,
+    scale: number,
+    mono: string,
+  ) {
+    ctx.beginPath();
+    traceShape(ctx, 'page', n.x, n.y, r);
+    ctx.fillStyle = ft.color;
+    ctx.fill();
+    if (hoverInk) {
+      ctx.lineWidth = 2 / scale;
+      ctx.strokeStyle = hoverInk;
+      ctx.stroke();
+    }
+    // The fold: a darker triangle in the top-right corner (matches 'page').
+    const hw = r * 0.8;
+    const hh = r * 1.05;
+    const f = r * 0.55;
+    const a = ctx.globalAlpha;
+    ctx.beginPath();
+    ctx.moveTo(n.x + hw - f, n.y - hh);
+    ctx.lineTo(n.x + hw - f, n.y - hh + f);
+    ctx.lineTo(n.x + hw, n.y - hh + f);
+    ctx.closePath();
+    ctx.fillStyle = '#000000';
+    ctx.globalAlpha = a * 0.3;
+    ctx.fill();
+    ctx.globalAlpha = a;
+    const chars = ft.label.length;
+    const px = r * (chars <= 2 ? 0.78 : chars === 3 ? 0.6 : 0.47);
+    if (px * scale < 5) return;
+    ctx.font = `700 ${px}px ${mono}`;
+    ctx.fillStyle = badgeInk(ft.color);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(ft.label, n.x, n.y + r * 0.2);
+    ctx.textAlign = 'start';
+    ctx.textBaseline = 'alphabetic';
   }
 
   function drawArrow(ctx: CanvasRenderingContext2D, a: SimNode, b: SimNode, size: number) {
@@ -1166,15 +1255,21 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
       ctx.beginPath();
       const base = groupColor(n, s.groups) ?? (isDoc ? '#e0b341' : colorFor(n.community_id));
       const fill = n === hoverRef.current ? accent : base;
-      const shape = shapeFor(n.kind);
-      traceShape(ctx, shape, n.x, n.y, r);
-      if (isHollow(shape)) {
-        ctx.lineWidth = hollowWidth(r);
-        ctx.strokeStyle = fill;
-        ctx.stroke();
+      const ft = fileTypeOfNode(n);
+      if (ft) {
+        drawFileBadge(ctx, n, r, ft, n === hoverRef.current ? accent : null, scale, palette.mono);
+        traceShape(ctx, 'page', n.x, n.y, r);
       } else {
-        ctx.fillStyle = fill;
-        ctx.fill();
+        const shape = shapeFor(n.kind);
+        traceShape(ctx, shape, n.x, n.y, r);
+        if (isHollow(shape)) {
+          ctx.lineWidth = hollowWidth(r);
+          ctx.strokeStyle = fill;
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = fill;
+          ctx.fill();
+        }
       }
       if (!dimmed && n.shared) {
         ctx.lineWidth = 2.5 / scale;
@@ -1202,7 +1297,9 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
         const beside = n.kind === 'domain' || n.kind === 'flow';
         const half = n.kind === 'domain' ? 13 : r * 1.2;
         const sx = beside ? (n.x + half) * scale + offsetX + 8 : n.x * scale + offsetX;
-        const sy = beside ? n.y * scale + offsetY - LABEL_PX * 0.62 : (n.y + r) * scale + offsetY + LABEL_PX * 0.2;
+        // The selected node's label clears its selection rings.
+        const ringGap = n.id === selectedRef.current ? 22 : 0;
+        const sy = beside ? n.y * scale + offsetY - LABEL_PX * 0.62 : (n.y + r) * scale + offsetY + LABEL_PX * 0.2 + ringGap;
         if (sx > -200 && sx < w + 200 && sy > -20 && sy < h + 20) {
           const tw = labelWidths.width(n.name, LABEL_PX);
           labels.push({ n, alpha, x: beside ? sx : sx - tw / 2, y: sy, w: tw, h: LABEL_PX * 1.3, priority: (labelFocus ? 1e6 : 0) + n.degree });
@@ -1213,7 +1310,7 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
     const sel = selectedRef.current == null ? undefined : idIndexRef.current.get(selectedRef.current);
     const selNode = sel == null ? null : nodes[sel];
     if (selNode && (!vis || vis.nodes.has(sel!))) {
-      drawSelection(ctx, selNode, scale, accent, selectionLook(performance.now() - selectedAtRef.current, reduceMotion));
+      drawSelection(ctx, selNode, scale, accent, highlightInk, selectionLook(performance.now() - selectedAtRef.current, reduceMotion));
     }
 
     const now = performance.now();
@@ -1956,6 +2053,14 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
                     <KindGlyph kind={k} color={k === 'doc' ? '#e0b341' : 'var(--text-dim)'} /> {k.replace('_', ' ')}
                   </div>
                 ))}
+                {fileTypeOptions.length > 0 && (
+                  <>
+                    <div className="graph-legend-title" style={{ marginTop: 8 }}>File types</div>
+                    {fileTypeOptions.map((ft) => (
+                      <div key={ft.id} className="graph-legend-row"><FileTypeGlyph type={ft} /> {ft.name}</div>
+                    ))}
+                  </>
+                )}
                 {meta?.palette === 'project' && (
                   <>
                     <div className="graph-legend-row">white ring · this workspace</div>
