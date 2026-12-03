@@ -134,7 +134,8 @@ async fn the_hot_kind_filter_reads_the_tier_kind_index() {
     .await
     .unwrap();
     assert!(
-        plan.iter().any(|row| row.3.contains("idx_memories_tier_kind")),
+        plan.iter()
+            .any(|row| row.3.contains("idx_memories_tier_kind")),
         "change records are skipped in the index, not read row by row: {plan:?}"
     );
 }

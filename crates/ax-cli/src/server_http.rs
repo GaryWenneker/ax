@@ -783,6 +783,20 @@ pub async fn run(path: &Path, options: RunOptions) -> Result<(), String> {
     result
 }
 
+/// SIGTERM on Unix; never on other systems.
+async fn terminate() {
+    #[cfg(unix)]
+    {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1682,18 +1696,4 @@ mod tests {
         let _ = shutdown.send(());
         server.await.unwrap();
     }
-}
-
-/// SIGTERM on Unix; never on other systems.
-async fn terminate() {
-    #[cfg(unix)]
-    {
-        if let Ok(mut signal) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            signal.recv().await;
-            return;
-        }
-    }
-    std::future::pending::<()>().await;
 }

@@ -96,7 +96,10 @@ async fn migration_51_backfills_turns_written_before_it() {
     db.close().await;
 
     let db = Database::open(&path).await.unwrap();
-    assert_eq!(indexed(&db, "turn-old").await, ["restart the remote server"]);
+    assert_eq!(
+        indexed(&db, "turn-old").await,
+        ["restart the remote server"]
+    );
     let turns = related_turns(db.pool(), "how does the remote server restart work", &[], 3)
         .await
         .unwrap();

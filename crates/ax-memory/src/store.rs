@@ -1067,9 +1067,7 @@ async fn recall_scoped_in(
         query.to_string()
     } else {
         // PMI samples up to 2000 durable rows; skip it when the hot set is already tiny.
-        let hot = hot_memory_count(pool, PMI_MIN_HOT + 1)
-            .await
-            .unwrap_or(0);
+        let hot = hot_memory_count(pool, PMI_MIN_HOT + 1).await.unwrap_or(0);
         if hot <= PMI_MIN_HOT {
             query.to_string()
         } else {

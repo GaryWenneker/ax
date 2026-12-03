@@ -955,7 +955,9 @@ fn global_skill_payload(doc: &ax_policy::PolicySkillDoc) -> serde_json::Value {
 }
 
 /// Store the seeded machine skills (`ax_policy::global_db_seed_skills`) in `db_path`
-/// under the `machine_root` project. Returns the stored skill names.
+/// under the `machine_root` project. Returns the stored skill names. Only the
+/// tests use it; `ax install` goes through the blocking wrapper.
+#[cfg(test)]
 pub(crate) async fn store_seeded_skills_in_global_db(
     db_path: &std::path::Path,
     machine_root: &std::path::Path,
