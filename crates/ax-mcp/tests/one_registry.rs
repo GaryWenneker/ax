@@ -722,3 +722,45 @@ async fn rollback_leaves_edited_files_and_links_alone() {
     assert!(refused.contains("not valid"), "{refused}");
     assert!(!root.join("evil").exists() && !root.join("../evil").exists());
 }
+
+/// Review round 2, finding 4: two migrations at once (say the CLI and the
+/// server) import each agent and its history once.
+#[tokio::test]
+async fn two_migrations_at_once_import_once() {
+    isolate();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let global_pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let old = Registry::new(global_pool, Some(p.db.pool().clone()))
+        .with_module(Arc::new(ModuleStatus::on()));
+    let mut agent = definition(json!({"id": "t-agent", "name": "T", "description": "d",
+                                      "instructions": "v1"}));
+    old.create(Scope::Project, agent.clone(), "gary")
+        .await
+        .unwrap();
+    for (version, text) in [(1, "v2"), (2, "v3")] {
+        agent.instructions = Some(text.into());
+        old.save("t-agent", agent.clone(), version, "gary")
+            .await
+            .unwrap();
+    }
+    let first = p.registry().await;
+    let second = p.registry().await;
+    let (a, b) = tokio::join!(
+        ax_mcp::agent_migration::migrate(&first, p.db.pool(), root, false),
+        ax_mcp::agent_migration::migrate(&second, p.db.pool(), root, false),
+    );
+    // One run imports; the other reports merged, or stops at the conflict.
+    assert!(a.is_ok() || b.is_ok(), "{a:?} {b:?}");
+    let versions: Vec<i64> = sqlx::query_scalar(
+        "SELECT version FROM policy_revisions WHERE kind = 'agent' AND item_id = 't-agent'
+         ORDER BY version",
+    )
+    .fetch_all(p.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(versions, vec![1, 2, 3]);
+    assert_eq!(first.get("t-agent").await.unwrap().version, 3);
+}

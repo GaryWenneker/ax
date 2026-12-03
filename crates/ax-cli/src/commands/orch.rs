@@ -494,7 +494,9 @@ async fn open() -> Result<Session, String> {
     let module = module_source(&root);
     let mut registry = Registry::new(global, project.clone()).with_module(module);
     if let Some(pool) = &project {
-        // Project agents are policy agents (SPEC-04).
+        // Project agents are policy agents (SPEC-04): files changed by hand
+        // are read in first.
+        ax_mcp::orchestration_host::refresh_policy_agents(pool, &root).await?;
         registry =
             registry.with_definitions(ax_mcp::orchestration_host::policy_definitions(pool, &root));
     }
@@ -718,7 +720,22 @@ async fn run_to_end(session: &Session, run: runs::Run) -> Result<runs::Run, Stri
 
 pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
     let session = open().await?;
-    if let Gate::Nothing = gate(&session, agent_access(&command)).await? {
+    // Agent definitions are policy agents: reading them goes on whatever the
+    // module state, and creates no orchestration table (SPEC-04 R8).
+    let reads_policy = matches!(
+        command,
+        AgentCommand::List { .. }
+            | AgentCommand::Show { .. }
+            | AgentCommand::History { .. }
+            | AgentCommand::Export { .. }
+    );
+    if reads_policy {
+        session
+            .registry
+            .module()
+            .require(Access::Read)
+            .map_err(err)?;
+    } else if let Gate::Nothing = gate(&session, agent_access(&command)).await? {
         return Ok(());
     }
     let registry = &session.registry;

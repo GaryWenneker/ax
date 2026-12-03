@@ -110,7 +110,7 @@ ax agent restore reviewer 1
 ax agent enable reviewer
 ```
 
-Every change to the file, through ax or by hand, is a new revision and raises the agent's version; agent history is not capped, because runs record the version they ran. `ax agent history` and `ax agent restore` read that history. A save based on an older version than the current one is refused as a conflict, also when another process saved in between. A new agent made with `ax agent create` is disabled; a hand-written file without `enabled` is enabled. A run needs the agent enabled and its policy status `approved`.
+Every change to the file, through ax or by hand, is a new revision and raises the agent's version; agent history is not capped, because runs record the version they ran. `ax agent history` and `ax agent restore` read that history. A deleted agent that is created again goes on from its last version number. `ax agent` and `ax_orchestration` read `.agents/agents` first, so a file added or changed by hand is the agent they see; listing and showing agents works while orchestration is off and creates no orchestration table. A save based on an older version than the current one is refused as a conflict, also when another process saved in between. A new agent made with `ax agent create` is disabled; a hand-written file without `enabled` is enabled. A run needs the agent enabled and its policy status `approved`.
 
 `--global` stores an agent in the machine store (`~/.ax/global.db`), where every project sees it. A global agent is not written to `.claude/agents`; clone it into the project for that. A project's override of a global agent is a policy file with `overrides: global` that holds only the narrowing fields.
 

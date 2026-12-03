@@ -68,3 +68,13 @@ pub(crate) async fn agent_file_lock(project_root: &Path) -> Result<AgentFileLock
     .await
     .map_err(|e| e.to_string())?
 }
+
+/// The agent file lock for a read that indexes. Reads never fail for want of
+/// it: without an `.ax` folder, or where the file cannot be opened (a
+/// read-only checkout), they go on under the in-process lock alone.
+pub(crate) async fn agent_file_lock_for_read(project_root: &Path) -> Option<AgentFileLock> {
+    if !project_root.join(".ax").is_dir() {
+        return None;
+    }
+    agent_file_lock(project_root).await.ok()
+}

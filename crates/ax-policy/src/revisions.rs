@@ -345,8 +345,8 @@ pub struct AgentRevision {
     pub created_at: i64,
 }
 
-/// Record `raw` as revision `version` of agent `name` when its content
-/// differs from the newest revision. Agent revisions are never pruned.
+/// Record `raw` as revision `version` of agent `name`, unless that version
+/// already holds this text. Agent revisions are never pruned.
 pub async fn record_agent_revision(
     pool: &SqlitePool,
     name: &str,
@@ -355,17 +355,19 @@ pub async fn record_agent_revision(
     source: &str,
 ) -> Result<bool, AxError> {
     let hash = content_hash(raw);
-    let latest: Option<String> = sqlx::query_scalar(
-        "SELECT content_hash FROM policy_revisions
-         WHERE kind = 'agent' AND item_id = ?
-         ORDER BY created_at DESC, id DESC
-         LIMIT 1",
+    // One revision per version: the same version with the same text is
+    // already there.
+    let known: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM policy_revisions
+         WHERE kind = 'agent' AND item_id = ? AND version = ? AND content_hash = ?",
     )
     .bind(name)
+    .bind(version)
+    .bind(&hash)
     .fetch_optional(pool)
     .await
     .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
-    if latest.as_deref() == Some(hash.as_str()) {
+    if known.is_some() {
         return Ok(false);
     }
     sqlx::query(

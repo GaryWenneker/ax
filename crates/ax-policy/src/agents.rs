@@ -348,13 +348,16 @@ async fn upsert(
     source_path: &str,
 ) -> Result<i64, String> {
     sqlx::query_scalar(
-        "INSERT INTO policy_agents (name, description, model, tools, max_turns, body, source_path, content_hash, updated_at, enabled, status, scope, properties)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO policy_agents (name, description, model, tools, max_turns, body, source_path, content_hash, updated_at, enabled, status, scope, properties, version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                 (SELECT COALESCE(MAX(version), 0) + 1 FROM policy_revisions
+                  WHERE kind = 'agent' AND item_id = ?1))
          ON CONFLICT(name) DO UPDATE SET
            description=excluded.description, model=excluded.model, tools=excluded.tools,
            max_turns=excluded.max_turns, body=excluded.body, source_path=excluded.source_path,
            version=CASE WHEN policy_agents.content_hash = excluded.content_hash
-                        THEN policy_agents.version ELSE policy_agents.version + 1 END,
+                        THEN policy_agents.version
+                        ELSE MAX(policy_agents.version, excluded.version - 1) + 1 END,
            content_hash=excluded.content_hash, updated_at=excluded.updated_at,
            enabled=excluded.enabled, status=excluded.status, scope=excluded.scope,
            properties=excluded.properties
@@ -690,12 +693,70 @@ async fn index_agents_locked(
             delete_row(pool, name).await?;
         }
     }
+    heal_revisions(pool).await?;
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM policy_agents")
         .fetch_one(pool)
         .await
         .map_err(db_err)?;
     result.agents_indexed = count as u32;
     Ok(result)
+}
+
+/// Give every agent's current version its revision (SPEC-04 R6). A row
+/// indexed before revisions held versions, or whose text no revision holds,
+/// gets one now; when its version number is already taken by other text, the
+/// row moves to the next free number first. A row whose file no longer has
+/// the indexed text is left for the next index pass.
+async fn heal_revisions(pool: &SqlitePool) -> Result<(), String> {
+    let missing: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT a.name, a.content_hash, a.version FROM policy_agents a
+         WHERE NOT EXISTS (
+             SELECT 1 FROM policy_revisions r
+             WHERE r.kind = 'agent' AND r.item_id = a.name
+               AND r.version = a.version AND r.content_hash = a.content_hash)",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    for (name, hash, version) in missing {
+        let Some(agent) = select_one(pool, &name).await? else {
+            continue;
+        };
+        let raw = match std::fs::read(&agent.source_path) {
+            Ok(bytes) if !agent.source_path.is_empty() => String::from_utf8(bytes).ok(),
+            _ => Some(serialize_agent(&agent.frontmatter, &agent.body, true)),
+        };
+        let Some(raw) = raw.filter(|raw| crate::revisions::content_hash(raw) == hash) else {
+            continue;
+        };
+        let taken: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM policy_revisions WHERE kind = 'agent' AND item_id = ? AND version = ?",
+        )
+        .bind(&name)
+        .bind(version)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
+        let version = if taken.is_some() {
+            let next: i64 = sqlx::query_scalar(
+                "UPDATE policy_agents SET version = (
+                     SELECT COALESCE(MAX(version), 0) + 1 FROM policy_revisions
+                     WHERE kind = 'agent' AND item_id = ?1)
+                 WHERE name = ?1 RETURNING version",
+            )
+            .bind(&name)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+            next
+        } else {
+            version
+        };
+        crate::revisions::record_agent_revision(pool, &name, &raw, version, "index")
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// The path of `path` inside the project, for messages.
@@ -710,7 +771,7 @@ fn shown_path(project_root: &Path, path: &Path) -> String {
 /// belong to no agent, and the policy files Ax could not use.
 pub async fn list_agents(pool: &SqlitePool, project_root: &Path) -> Result<AgentList, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
-    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
+    let _agents = crate::write_lock::agent_file_lock_for_read(project_root).await;
     let index = index_agents_locked(pool, project_root, false).await?;
     let agents = select_all(pool).await?;
     let names: Vec<String> = agents.iter().map(|a| a.frontmatter.name.clone()).collect();
@@ -736,7 +797,7 @@ pub async fn get_agent(
     name: &str,
 ) -> Result<Option<PolicyAgent>, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
-    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
+    let _agents = crate::write_lock::agent_file_lock_for_read(project_root).await;
     index_agents_locked(pool, project_root, false).await?;
     select_one(pool, name).await
 }
@@ -1092,6 +1153,91 @@ pub async fn save_agent_based_on(
     save_locked(pool, project_root, frontmatter, body, Some(based_on)).await
 }
 
+/// One earlier revision of an agent that is moved into policy.
+#[derive(Debug, Clone)]
+pub struct ImportedRevision {
+    pub version: i64,
+    /// The whole policy file text of that revision.
+    pub raw: String,
+    pub created_at: i64,
+}
+
+/// Create a new agent together with its earlier revisions and its current
+/// version number, under the same locks as every agent writer: a second
+/// writer (another migration, a save) waits, and a second creation of the
+/// same name is a version conflict. Used by `ax agent migrate`.
+pub async fn import_agent_with_history(
+    pool: &SqlitePool,
+    project_root: &Path,
+    frontmatter: AgentFrontmatter,
+    body: &str,
+    history: &[ImportedRevision],
+    version: i64,
+) -> Result<SavedAgent, String> {
+    let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
+    index_agents_locked(pool, project_root, false).await?;
+    let name = frontmatter.name.clone();
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM policy_agents WHERE name = ?")
+            .bind(&name)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+    if let Some(current) = exists {
+        return Err(version_conflict(current, 0));
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+    for old in history.iter().filter(|old| old.version < version) {
+        sqlx::query(
+            "INSERT INTO policy_revisions (kind, item_id, content_hash, body, source, created_at, version)
+             VALUES ('agent', ?, ?, ?, 'import', ?, ?)",
+        )
+        .bind(&name)
+        .bind(crate::revisions::content_hash(&old.raw))
+        .bind(&old.raw)
+        .bind(old.created_at)
+        .bind(old.version)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+    tx.commit().await.map_err(db_err)?;
+    let mut saved = save_locked(pool, project_root, frontmatter, body, Some(0)).await?;
+    // The new row took the number after the imported history; the agent
+    // keeps the number it had.
+    if saved_version(pool, &name).await? != version {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+        sqlx::query(
+            "UPDATE policy_revisions SET version = ?1
+             WHERE id = (SELECT MAX(id) FROM policy_revisions
+                         WHERE kind = 'agent' AND item_id = ?2 AND source = 'save')",
+        )
+        .bind(version)
+        .bind(&name)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query("UPDATE policy_agents SET version = ?1 WHERE name = ?2")
+            .bind(version)
+            .bind(&name)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+    }
+    saved.created = true;
+    Ok(saved)
+}
+
+async fn saved_version(pool: &SqlitePool, name: &str) -> Result<i64, String> {
+    sqlx::query_scalar("SELECT version FROM policy_agents WHERE name = ?")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)
+}
+
 const CONFLICT_PREFIX: &str = "version conflict: the agent is at version ";
 
 fn version_conflict(current: i64, based_on: i64) -> String {
@@ -1308,6 +1454,95 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(rules, crate::revisions::POLICY_REVISION_CAP);
+    }
+
+    async fn versions(pool: &SqlitePool, name: &str) -> Vec<(i64, String)> {
+        crate::revisions::agent_revisions(pool, name)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.version, parse_agent(&r.body).unwrap().1))
+            .collect()
+    }
+
+    /// Review round 2: a deleted and re-created agent goes on counting, so a
+    /// version number always names one text.
+    #[tokio::test]
+    async fn r2_versions_continue_after_a_delete() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        for body in ["one", "two", "three"] {
+            save_agent(&pool, dir.path(), validator(), body).await.unwrap();
+        }
+        delete_agent(&pool, dir.path(), "spec-validator").await.unwrap();
+        save_agent(&pool, dir.path(), validator(), "three").await.unwrap();
+        assert_eq!(saved_version(&pool, "spec-validator").await.unwrap(), 4);
+        let seen = versions(&pool, "spec-validator").await;
+        assert_eq!(
+            seen,
+            vec![
+                (1, "one".to_string()),
+                (2, "two".to_string()),
+                (3, "three".to_string()),
+                (4, "three".to_string())
+            ]
+        );
+    }
+
+    /// Review round 2: every current version has its revision, also for rows
+    /// from before revisions held versions, and a number that other text
+    /// holds is not reused.
+    #[tokio::test]
+    async fn r2_the_current_version_always_has_its_revision() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        save_agent(&pool, dir.path(), validator(), "A").await.unwrap();
+        save_agent(&pool, dir.path(), validator(), "B").await.unwrap();
+        // As migration 51 leaves a project whose file changed by hand before:
+        // the newest saved revision is "A" as version 1, the row holds "B".
+        sqlx::query("DELETE FROM policy_revisions WHERE kind = 'agent' AND version = 2")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE policy_agents SET version = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let agent = get_agent(&pool, dir.path(), "spec-validator")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(agent.body, "B");
+        assert_eq!(saved_version(&pool, "spec-validator").await.unwrap(), 2);
+        assert_eq!(
+            versions(&pool, "spec-validator").await,
+            vec![(1, "A".to_string()), (2, "B".to_string())]
+        );
+        // A row with no revision at all gets one at its own number.
+        sqlx::query("DELETE FROM policy_revisions WHERE kind = 'agent'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        list_agents(&pool, dir.path()).await.unwrap();
+        assert_eq!(
+            versions(&pool, "spec-validator").await,
+            vec![(2, "B".to_string())]
+        );
+        // A file changed outside Ax is the next version.
+        let file = dir.path().join(".agents/agents/spec-validator.md");
+        let text = std::fs::read_to_string(&file).unwrap().replace("\nB", "\nC");
+        std::fs::write(&file, text).unwrap();
+        list_agents(&pool, dir.path()).await.unwrap();
+        assert_eq!(saved_version(&pool, "spec-validator").await.unwrap(), 3);
+        assert_eq!(versions(&pool, "spec-validator").await.last().unwrap().0, 3);
+    }
+
+    /// Review round 2: a read does not need to create the lock file.
+    #[tokio::test]
+    async fn r2_a_read_needs_no_lock_file() {
+        let dir = TempDir::new().unwrap();
+        assert!(crate::write_lock::agent_file_lock_for_read(dir.path())
+            .await
+            .is_none());
+        assert!(!dir.path().join(".ax").exists());
     }
 
     /// SPEC-04 R9: the IDE copy holds what the vendor reads, never what only

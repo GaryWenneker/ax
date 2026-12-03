@@ -146,7 +146,9 @@ async fn plan(registry: &Registry, pool: &SqlitePool) -> Result<Vec<MigrationIte
     Ok(items)
 }
 
-async fn save_policy(
+/// Write one override as a new policy file: refused when a policy agent with
+/// that name appeared since the plan.
+async fn save_override(
     pool: &SqlitePool,
     root: &Path,
     mut frontmatter: Value,
@@ -155,59 +157,44 @@ async fn save_policy(
 ) -> Result<(), String> {
     frontmatter["importedFrom"] = json!(from);
     let frontmatter = ax_policy::AgentFrontmatter::from_json(&frontmatter)?;
-    ax_policy::save_agent(pool, root, frontmatter, body).await?;
+    ax_policy::save_agent_based_on(pool, root, frontmatter, body, 0).await?;
     Ok(())
 }
 
-/// Keep the revision history: each older stored revision becomes a policy
-/// revision, oldest first, and the agent keeps its version number.
-async fn import_history(
+/// Move one stored agent with every stored revision into policy, keeping its
+/// version number. Policy does it under its writer locks, so a second
+/// migration or a save in between cannot interleave.
+async fn import_agent(
     pool: &SqlitePool,
+    root: &Path,
     registry: &Registry,
-    current: &AgentRecord,
+    record: &AgentRecord,
+    enabled: bool,
 ) -> Result<(), String> {
-    let id = &current.definition.id;
-    // The save just recorded the current revision as version 1 of a new
-    // agent; it is the stored current version.
-    sqlx::query(
-        "UPDATE policy_revisions SET version = ?1
-         WHERE id = (SELECT MAX(id) FROM policy_revisions WHERE kind = 'agent' AND item_id = ?2)",
-    )
-    .bind(current.version)
-    .bind(id)
-    .execute(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    let id = &record.definition.id;
+    let (mut frontmatter, body) =
+        policy_from_definition(&record.definition, enabled).map_err(|e| e.to_string())?;
+    frontmatter["importedFrom"] = json!(imported_from(id, record.version));
+    let frontmatter = ax_policy::AgentFrontmatter::from_json(&frontmatter)?;
+    let mut history = Vec::new();
     for old in registry
         .stored_history(id)
         .await
         .map_err(|e| e.to_string())?
         .into_iter()
-        .filter(|old| old.version < current.version)
+        .filter(|old| old.version < record.version)
     {
-        let (frontmatter, body) =
+        let (old_frontmatter, old_body) =
             policy_from_definition(&old.definition, old.enabled).map_err(|e| e.to_string())?;
-        let frontmatter = ax_policy::AgentFrontmatter::from_json(&frontmatter)?;
-        let text = ax_policy::serialize_agent(&frontmatter, &body, true);
-        sqlx::query(
-            "INSERT INTO policy_revisions (kind, item_id, content_hash, body, source, created_at, version)
-             VALUES ('agent', ?1, ?2, ?3, 'import', ?4, ?5)",
-        )
-        .bind(id)
-        .bind(blake3::hash(text.as_bytes()).to_hex().to_string())
-        .bind(&text)
-        .bind(old.created_at)
-        .bind(old.version)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+        let old_frontmatter = ax_policy::AgentFrontmatter::from_json(&old_frontmatter)?;
+        history.push(ax_policy::ImportedRevision {
+            version: old.version,
+            raw: ax_policy::serialize_agent(&old_frontmatter, &old_body, true),
+            created_at: old.created_at,
+        });
     }
-    sqlx::query("UPDATE policy_agents SET version = ?1 WHERE name = ?2")
-        .bind(current.version)
-        .bind(id)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    ax_policy::import_agent_with_history(pool, root, frontmatter, &body, &history, record.version)
+        .await?;
     Ok(())
 }
 
@@ -286,22 +273,12 @@ pub async fn migrate(
                 .ok_or_else(|| format!("agent {} went away during the migration", item.agent))?;
             // An archived agent has no archived state in policy: it is off.
             let enabled = record.enabled && !record.archived;
-            let (frontmatter, body) =
-                policy_from_definition(&record.definition, enabled).map_err(|e| e.to_string())?;
-            save_policy(
-                pool,
-                root,
-                frontmatter,
-                &body,
-                imported_from(&item.agent, record.version),
-            )
-            .await?;
-            import_history(pool, registry, record).await?;
+            import_agent(pool, root, registry, record, enabled).await?;
         } else if let Some((id, version, patch)) =
             overrides.iter().find(|(id, _, _)| id == &item.agent)
         {
             let (frontmatter, body) = policy_from_override(id, patch).map_err(|e| e.to_string())?;
-            save_policy(pool, root, frontmatter, &body, imported_from(id, *version)).await?;
+            save_override(pool, root, frontmatter, &body, imported_from(id, *version)).await?;
         }
     }
     let adopted = crate::orchestration_host::adopt_orchestrator_files(pool, root).await?;
