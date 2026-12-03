@@ -97,7 +97,11 @@ pub use ax_remote_client::https_url;
 /// relative path is taken from the current folder. Drive letters, UNC paths,
 /// spaces and non-ASCII names are kept as given.
 pub fn resolve_config_path(raw: &Path) -> PathBuf {
-    resolve_config_path_with(raw, dirs::home_dir(), std::env::current_dir().ok())
+    resolve_config_path_with(
+        raw,
+        ax_utils::paths::home_dir(),
+        std::env::current_dir().ok(),
+    )
 }
 
 fn resolve_config_path_with(raw: &Path, home: Option<PathBuf>, cwd: Option<PathBuf>) -> PathBuf {
