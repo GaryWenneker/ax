@@ -170,3 +170,23 @@ Validation of this revision:
 | e2e R10 updated (built map or "No entry points found") | not run yet |
 | The `ax init` seed's self-loop itself | not changed: the seed is skipped with a note, not repaired |
 
+
+## 9. One header with the views in the toolbar, an outline Domain view (2026-12-03, draft revision)
+
+Asked by the owner on 2026-12-03: two headers still showed; the top bar stays, and Map, Insights and Report move in with the other filters. The Domain view looked odd.
+
+| # | Decision | Reason |
+|---|---|---|
+| D19 | The Architecture page has no page hero on any view. The top bar names the page. Map, Insights and Report are a segmented switch at the start of the map toolbar; on Insights and Report a one-row toolbar holds the switch, a one-line hint and Refresh. Supersedes D8's "title and view switch share one row" and D16. | "The top one stays; the other puts Map, Insights and Report in with the filters." |
+| D20 | The Domain view is an outline: a domain on its own row with its label to the right, its flows indented on the rows below, joined by an elbow line, and each flow's steps on its row as a chain (flow → step 1 → step 2) in columns as wide as their longest label. It opens at zoom 1 from the top left and pans. Cross-domain links are not drawn on it. Kind, Density, As of and Export are hidden in this view; More keeps Reload overlay. The "Built by ax" note moves to the foot of the legend. Supersedes D18's layout. | Labels overlapped, a fan of lines ran through every step, the cross-domain links drew a line down the whole map, and the note covered the map. |
+| D21 | Canvas labels use the resolved `--font-mono` stack. A canvas cannot read `var(...)`, so labels fell back to the default font and measured widths did not match the drawn text. | Labels sat over the nodes they belonged to. |
+| D22 | The map toolbar may wrap to a second row when the map is narrower than its controls; the right group then starts the new row. | The search field slid over the Structure/Domain switch beside the sidebar at 1100 px. |
+
+Validation of this revision:
+
+| Check | State |
+|---|---|
+| `domainLayout.test.ts` (3), whole `npm test` | 477 passing |
+| `tsc --noEmit` | clean |
+| Browser (Vite dev against the owner's admin on 58784), 1600×900 and 1100×700 | one header on Map, Insights and Report; Domain view reads as an outline; toolbar wraps without overlap; no console errors |
+| Rebuilt ax-admin binary | not built yet: waits for the owner's yes |

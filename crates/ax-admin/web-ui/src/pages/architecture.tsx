@@ -27,7 +27,7 @@ import { useModeAllows, useNavigation, usePersistentState, useQuery, useToast } 
 import { Segmented } from '../ui/Controls';
 import CountUp from '../ui/CountUp';
 import Icon from '../ui/Icon';
-import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import { PageCard, PageEmpty, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/insight.css';
 import '../styles/pages/architecture-graph.css';
 
@@ -95,30 +95,32 @@ export function ArchitecturePage({ tools }: { tools: readonly Tool[] }) {
     }
   };
 
+  // Map, Insights and Report sit in the toolbar: the top bar is the page's only header.
+  const viewSwitch =
+    tabs.length > 1 ? (
+      <Segmented label="View" value={tab} options={tabs} onChange={setTab} render={(v) => (v === 'map' ? 'Map' : v === 'insights' ? 'Insights' : 'Report')} />
+    ) : null;
+
   return (
     <PageShell className={tab === 'map' ? 'page--fill arch-page arch-page--map' : 'page--wide arch-page'}>
-      <PageHero
-        eyebrow="Code"
-        title="Architecture"
-        {...(tab === 'map' ? {} : { subtitle: 'How the code base falls apart into subsystems, which symbols everything runs through, and which links cross the lines.' })}
-        actions={
-          <div className="arch-hero-actions">
-            {tabs.length > 1 && (
-              <Segmented label="View" value={tab} options={tabs} onChange={setTab} render={(v) => (v === 'map' ? 'Map' : v === 'insights' ? 'Insights' : 'Report')} />
-            )}
-            {tab !== 'map' && (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void active.refetch()} disabled={active.loading || active.refreshing}>
-                <Icon name="refresh" className={active.refreshing ? 'ex-spin' : ''} /> Refresh
-              </button>
-            )}
-          </div>
-        }
-      />
+      {tab !== 'map' && (
+        <div className="arch-toolbar" role="toolbar" aria-label="Architecture view">
+          {viewSwitch}
+          <span className="arch-toolbar-hint">
+            {tab === 'insights'
+              ? 'Subsystems, the symbols everything runs through, and the links that cross the lines.'
+              : 'The architecture report, written from the current index.'}
+          </span>
+          <button type="button" className="btn btn-secondary btn-sm arch-toolbar-end" onClick={() => void active.refetch()} disabled={active.loading || active.refreshing}>
+            <Icon name="refresh" className={active.refreshing ? 'ex-spin' : ''} /> Refresh
+          </button>
+        </div>
+      )}
 
       {tab === 'map' ? (
         hasGraph ? (
           <div className="arch-graph" data-testid="arch-graph">
-            <GraphView key={connection.id} />
+            <GraphView key={connection.id} toolbarStart={viewSwitch} />
           </div>
         ) : (
           <PageCard title="Map">

@@ -1,6 +1,6 @@
 import MobileControls from './MobileControls';
 import { clickableRowProps } from './clickableRow';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   streamGraph,
   fetchGraph,
@@ -22,7 +22,7 @@ import { nameCommunities } from './communityNames';
 import { Spinner } from './Spinner';
 import { usePersistedNumber, usePersistedString } from './usePersistedState';
 import { loadString, saveString } from './uiStorage';
-import { layoutDomainGraph } from './domainLayout';
+import { domainDisplayEdges, layoutDomainGraph } from './domainLayout';
 import {
   forceCollide,
   forceLink,
@@ -121,7 +121,7 @@ function clusterRadius(n: number): number {
 }
 
 /** Theme colours and the motion preference the canvas draws with. */
-type CanvasPalette = { accent: string; highlightInk: string; text: string; reduceMotion: boolean };
+type CanvasPalette = { accent: string; highlightInk: string; text: string; mono: string; reduceMotion: boolean };
 
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
@@ -131,6 +131,9 @@ function readCanvasPalette(): CanvasPalette {
     accent: style.getPropertyValue('--accent').trim() || '#7c4dff',
     highlightInk: style.getPropertyValue('--text-hi').trim() || '#fff',
     text: style.getPropertyValue('--text').trim() || '#e6e6e6',
+    // Canvas fonts cannot read CSS variables: resolve the stack here, or the
+    // label font silently falls back and measured widths no longer match.
+    mono: style.getPropertyValue('--font-mono').trim() || 'monospace',
     reduceMotion: window.matchMedia?.(REDUCED_MOTION_QUERY).matches ?? false,
   };
 }
@@ -185,7 +188,7 @@ const LIVE_SINCE_SLACK_MS = 2000;
  * source changed: graphApi.ts serves the original calls from `ax_graph`.
  * See docs/specs/architecture-restore/SPEC.md before changing behaviour.
  */
-export default function GraphView() {
+export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode } = {}) {
   const theme = useTheme();
   useEffect(() => { requestDraw(); }, [theme.id]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -630,13 +633,9 @@ export default function GraphView() {
     const gw = Math.max(120, maxX - minX + 160);
     const gh = Math.max(80, maxY - minY + 120);
     if (fromTop) {
-      const scale = Math.min(1.1, Math.max(0.5, w / gw));
-      const fits = gw * scale <= w;
-      transformRef.current = {
-        scale,
-        offsetX: fits ? w / 2 - ((minX + maxX) / 2) * scale : 16 - (minX - 80) * scale,
-        offsetY: 24 - (minY - 40) * scale,
-      };
+      // Labels are drawn at a fixed screen size and the layout spaces them for
+      // zoom 1, so the outline opens at zoom 1 from the top left; it pans.
+      transformRef.current = { scale: 1, offsetX: 24 - minX, offsetY: 24 - minY };
       return;
     }
     const scale = Math.min(1.6, Math.max(0.35, Math.min(w / gw, h / gh)));
@@ -690,7 +689,7 @@ export default function GraphView() {
       nodes.forEach((n, i) => idIndex.set(n.id, i));
       idIndexRef.current = idIndex;
       const edges: SimEdge[] = [];
-      for (const e of overlay.edges) {
+      for (const e of domainDisplayEdges(overlay)) {
         const s = idIndex.get(e.source);
         const t = idIndex.get(e.target);
         if (s != null && t != null && s !== t) {
@@ -1029,6 +1028,14 @@ export default function GraphView() {
     // frame instead of one per edge. Highlighted edges go last, on top.
     const EDGE = 'rgba(140,140,160,0.35)';
     const EDGE_DIM = 'rgba(140,140,160,0.06)';
+    const labelWidths = (labelWidthsRef.current ??= new LabelWidths((text, px) => {
+      ctx.save();
+      ctx.font = `${px}px ${palette.mono}`;
+      const w = ctx.measureText(text).width;
+      ctx.restore();
+      return w;
+    }));
+    const LABEL_PX = labelPx(scale);
     const batches = new Map<string, { color: string; dash: number[]; lines: number[]; arrows: SimNode[] }>();
     const arrows = s.arrows && motion < 2;
     for (let ei = 0; ei < edges.length; ei++) {
@@ -1049,8 +1056,18 @@ export default function GraphView() {
       const key = `${highlight ? 2 : dimmed ? 0 : 1}|${dash.join(',')}`;
       let batch = batches.get(key);
       if (!batch) batches.set(key, (batch = { color, dash, lines: [], arrows: [] }));
-      batch.lines.push(a.x, a.y, b.x, b.y);
-      if (arrows) batch.arrows.push(a, b);
+      if (e.kind === 'contains_flow') {
+        // Domain view outline: down the domain's spine, then across to the flow.
+        batch.lines.push(a.x, a.y, a.x, b.y, a.x, b.y, b.x, b.y);
+      } else if (e.kind === 'flow_step' && a.kind === 'flow') {
+        // From the end of the flow's label, which sits on the same row.
+        const from = a.x + worldRadius(a) + (14 + labelWidths.width(a.name, LABEL_PX)) / scale;
+        batch.lines.push(Math.min(from, b.x - worldRadius(b)), a.y, b.x, b.y);
+        batch.arrows.push(a, b);
+      } else {
+        batch.lines.push(a.x, a.y, b.x, b.y);
+        if (arrows || e.kind === 'flow_step') batch.arrows.push(a, b);
+      }
     }
     ctx.lineWidth = (s.linkThickness * 0.7) / scale;
     for (const key of [...batches.keys()].sort()) {
@@ -1073,15 +1090,7 @@ export default function GraphView() {
     ctx.setLineDash([]);
 
     const fadeAlpha = labelAlpha(scale, s.textFadeThreshold);
-    const labelWidths = (labelWidthsRef.current ??= new LabelWidths((text, px) => {
-      ctx.save();
-      ctx.font = `${px}px var(--font-mono, monospace)`;
-      const w = ctx.measureText(text).width;
-      ctx.restore();
-      return w;
-    }));
-    const LABEL_PX = labelPx(scale);
-    ctx.font = '10px var(--font-mono, monospace)';
+    ctx.font = `10px ${palette.mono}`;
     const labels: (LabelBox & { n: SimNode; alpha: number })[] = [];
     for (let i = 0; i < nodes.length; i++) {
       if (vis && !vis.nodes.has(i)) continue;
@@ -1133,11 +1142,14 @@ export default function GraphView() {
       if (motion > 0 && !labelFocus && !domainKind) alpha = 0;
       if (dimmed) alpha = labelFocus ? alpha : 0;
       if (alpha > 0.01) {
-        const sx = n.x * scale + offsetX;
-        const sy = (n.y + r) * scale + offsetY + LABEL_PX * 0.2;
+        // Domains and flows read as an outline: their label sits to the right.
+        const beside = n.kind === 'domain' || n.kind === 'flow';
+        const half = n.kind === 'domain' ? 13 : r;
+        const sx = beside ? (n.x + half) * scale + offsetX + 8 : n.x * scale + offsetX;
+        const sy = beside ? n.y * scale + offsetY - LABEL_PX * 0.62 : (n.y + r) * scale + offsetY + LABEL_PX * 0.2;
         if (sx > -200 && sx < w + 200 && sy > -20 && sy < h + 20) {
           const tw = labelWidths.width(n.name, LABEL_PX);
-          labels.push({ n, alpha, x: sx - tw / 2, y: sy, w: tw, h: LABEL_PX * 1.3, priority: (labelFocus ? 1e6 : 0) + n.degree });
+          labels.push({ n, alpha, x: beside ? sx : sx - tw / 2, y: sy, w: tw, h: LABEL_PX * 1.3, priority: (labelFocus ? 1e6 : 0) + n.degree });
         }
       }
     }
@@ -1190,7 +1202,7 @@ export default function GraphView() {
 
     // Labels in screen space at a fixed size; overlapping ones are skipped.
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.font = `${LABEL_PX}px var(--font-mono, monospace)`;
+    ctx.font = `${LABEL_PX}px ${palette.mono}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     ctx.fillStyle = palette.text;
@@ -1521,7 +1533,7 @@ export default function GraphView() {
     <div className="graph-page">
       <div className="graph-toolbar">
         <div className="graph-toolbar-left">
-          <strong>Graph</strong>
+          {toolbarStart ?? <strong>Graph</strong>}
           <div className="graph-mode-toggle" role="tablist" aria-label="Graph view">
             <button
               type="button"
@@ -1577,6 +1589,7 @@ export default function GraphView() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
+          {viewMode === 'structure' && (
           <label className="graph-limit">
             Kind:
             <SettingsSelect value={kindFilter} onChange={(e) => setKindFilter(e.target.value)}>
@@ -1586,6 +1599,7 @@ export default function GraphView() {
               ))}
             </SettingsSelect>
           </label>
+          )}
           {isMobile && (
             <label className="graph-limit">
               {meta?.palette === 'project' ? 'Project:' : 'Community:'}
@@ -1600,6 +1614,7 @@ export default function GraphView() {
           {matchCount != null && (
             <span className="graph-meta">{matchCount} match{matchCount === 1 ? '' : 'es'}</span>
           )}
+          {viewMode === 'structure' && (
           <label className="graph-density" title="Lower density loads fewer nodes and edges for smoother interaction">
             <span className="graph-density-label">Density</span>
             <input
@@ -1613,9 +1628,12 @@ export default function GraphView() {
             />
             <span className="graph-density-value">{limit} nodes</span>
           </label>
+          )}
           <details className="graph-more" ref={moreRef}>
             <summary className="btn-secondary" title="Time travel, export and recompute">More</summary>
             <div className="graph-more-panel">
+          {viewMode === 'structure' && (
+          <>
           <label
             className="graph-density"
             title={
@@ -1678,6 +1696,8 @@ export default function GraphView() {
           >
             {exportBusy ? 'Exporting…' : 'Download'}
           </button>
+          </>
+          )}
           <button type="button" className="btn-secondary" onClick={() => (viewMode === 'domain' ? void loadDomain() : load(true))}>
             {viewMode === 'domain' ? 'Reload overlay' : 'Recompute communities'}
           </button>
@@ -1747,22 +1767,6 @@ export default function GraphView() {
               No entry points found yet. ax builds this map from the call graph; run <code>ax index</code> first.
             </div>
           )}
-          {!loading && !error && viewMode === 'domain' && domainOverlay && loadedNodes > 0 && (
-            <div className="graph-domain-source" role="status">
-              {domainOverlay.generated ? (
-                <>
-                  <strong>Built by ax</strong> from the call graph: areas of the code, their entry points and
-                  what those call first. Updates with the index.
-                </>
-              ) : (
-                <>
-                  <strong>Saved map</strong> from <code>.ax/domain-graph.json</code>.
-                </>
-              )}
-              {domainOverlay.note && <span className="graph-domain-note">{domainOverlay.note}</span>}
-            </div>
-          )}
-
           {viewMode === 'structure' && (
             <div className="graph-canvas-tools" onPointerDown={(e) => e.stopPropagation()}>
               {!isMobile && (
@@ -1808,6 +1812,18 @@ export default function GraphView() {
                 <div className="graph-legend-row"><span className="graph-legend-swatch" style={{ borderRadius: 3, background: colorFor(0) }} /> domain</div>
                 <div className="graph-legend-row"><span className="graph-legend-swatch" style={{ borderRadius: 0, background: colorFor(0) }} /> flow</div>
                 <div className="graph-legend-row"><span className="graph-legend-swatch" style={{ background: colorFor(0) }} /> step</div>
+                {domainOverlay && loadedNodes > 0 && (
+                  <div className="graph-domain-source" role="status">
+                    {domainOverlay.generated ? (
+                      <span title="Areas of the code, their entry points and what those call first, in call order. Updates with the index.">
+                        <strong>Built by ax</strong> from the call graph
+                      </span>
+                    ) : (
+                      <span><strong>Saved map</strong> · <code>.ax/domain-graph.json</code></span>
+                    )}
+                    {domainOverlay.note && <span className="graph-domain-note">{domainOverlay.note}</span>}
+                  </div>
+                )}
               </>
             ) : (
               communityLegend.map((c) => (

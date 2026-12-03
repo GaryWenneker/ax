@@ -1349,10 +1349,6 @@
 
 /* Page: full width, title and view switch on one row, the map takes the rest. */
 .arch-page--map { max-width: none; gap: 12px; padding-top: 16px; padding-bottom: 16px; }
-.arch-page--map .page-hero { flex-direction: row; align-items: center; flex-wrap: wrap; column-gap: 14px; row-gap: 6px; }
-.arch-page--map .page-hero .eyebrow { order: 0; }
-.arch-page--map .page-hero-title { font-size: var(--fs-xl, 22px); }
-.arch-page--map .page-hero-actions { margin: 0 0 0 auto; }
 .arch-page--map .arch-graph {
   border: 1px solid var(--border);
   border-radius: var(--radius, 8px);
@@ -1509,22 +1505,15 @@
 .arch-graph .graph-more-panel .graph-density-slider { flex: 1 1 auto; width: auto; }
 .arch-graph .graph-more-panel .btn-secondary { justify-content: center; }
 
-/* On a desktop the toolbar stays one row: the node count gives way first. */
+/* On a desktop the toolbar is one row while it fits; when the map is narrower
+   than the controls (a narrow window beside the sidebar) the search and More
+   move to a second row instead of sliding over the view switches. */
 @media (min-width: 901px) {
-  .arch-graph .graph-toolbar { flex-wrap: nowrap; }
+  .arch-graph .graph-toolbar { flex-wrap: wrap; }
   .arch-graph .graph-toolbar-left { flex: 1 1 auto; flex-wrap: nowrap; }
-  .arch-graph .graph-toolbar-right { flex: 0 0 auto; flex-wrap: nowrap; }
+  .arch-graph .graph-toolbar-right { flex: 0 0 auto; flex-wrap: nowrap; margin-left: auto; }
 }
 
-/* The top bar already says "Code · Architecture"; on the Map the page's own
-   title would repeat it. It stays for screen readers, and the view switch
-   keeps its row. */
-.arch-page--map .page-hero .eyebrow,
-.arch-page--map .page-hero-title {
-  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
-  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
-}
-.arch-page--map .page-hero { justify-content: flex-end; min-height: 0; }
 
 /* Smaller windows: the view switch never squeezes, and the rail gives room. */
 .arch-graph .graph-mode-toggle { flex: none; }
@@ -1532,13 +1521,23 @@
   .arch-graph .graph-rail { flex-basis: 240px; }
 }
 
-/* Domain view: where the map came from. */
+/* Domain view: where the map came from, at the foot of the legend. */
 .arch-graph .graph-domain-source {
-  position: absolute; left: 12px; bottom: 12px; z-index: 5; max-width: min(560px, calc(100% - 24px));
-  display: flex; flex-direction: column; gap: 4px;
-  padding: 8px 12px; font-size: 12px; line-height: 1.45; color: var(--text-dim);
-  background: color-mix(in srgb, var(--bg-panel) 92%, transparent); border: 1px solid var(--border); border-radius: var(--radius-sm, 4px);
-  pointer-events: none;
+  display: flex; flex-direction: column; gap: 2px; margin-top: 8px; padding-top: 6px;
+  border-top: 1px solid var(--border); font-size: 11px; line-height: 1.4; color: var(--text-dim);
+  max-width: 220px;
 }
 .arch-graph .graph-domain-source strong { color: var(--text); font-weight: 600; }
 .arch-graph .graph-domain-note { color: var(--warn-text, #e0b341); }
+
+/* One header: the top bar names the page. Map, Insights and Report sit in the
+   toolbar, on the map's own toolbar or, for Insights and Report, this row. */
+.arch-toolbar {
+  display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap;
+  padding: 8px 12px; background: var(--bg-panel);
+  border: 1px solid var(--border); border-radius: var(--radius, 8px);
+}
+.arch-toolbar-hint { color: var(--text-dim); font-size: var(--fs-sm, 13px); min-width: 0; }
+.arch-toolbar-end { margin-left: auto; }
+.arch-graph .graph-toolbar-left .segmented { flex: none; }
+
