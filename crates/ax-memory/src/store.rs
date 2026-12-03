@@ -743,6 +743,8 @@ const RECALL_ONLY_KIND_GATE: &str = concat!(
 
 /// Turns only, for the turn history block.
 const TURN_KIND_GATE: &str = "AND kind = 'turn' AND title NOT LIKE 'Candidate:%'";
+/// [`TURN_KIND_GATE`] for a query that names the memories table `m`.
+const TURN_KIND_GATE_M: &str = "AND m.kind = 'turn' AND m.title NOT LIKE 'Candidate:%'";
 
 /// Which hot rows a recall ranks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -786,18 +788,18 @@ fn hot_rows_sql(columns: &str, gate: &str) -> String {
 }
 
 /// A query term found in more than this share of all memories is left out of
-/// the hot searches, once the store is big enough for that share to mean
+/// preflight's injectable search, once the store is big enough for that share to mean
 /// "nearly everywhere" ([`COMMON_TERM_MIN_DOCS`]).
 const COMMON_TERM_SHARE: f64 = 0.05;
 /// Below this many matching memories a term is never dropped.
 const COMMON_TERM_MIN_DOCS: i64 = 2000;
 
 /// The terms of `terms` (each with how many memories contain it) that stay in
-/// a hot search over a store of `total` memories, in their original order.
-/// Very common terms carry almost no BM25 weight, but the hot searches look
-/// each candidate up in FTS5 and pay for the whole posting list of every
-/// term: on the 428k-memory store "changed" (133k memories, nearly all change
-/// records) made a turn search 1.1 s instead of 0.3 s. When every term is
+/// preflight's injectable search over a store of `total` memories, in their
+/// original order. Very common terms carry almost no BM25 weight, but that
+/// search looks each candidate up in FTS5 and pays for the whole posting list
+/// of every term: on the 428k-memory store "changed" (133k memories, nearly
+/// all change records) made a search 1.1 s instead of 0.3 s. When every term is
 /// common, the rarest one stays so the search still has something to match.
 fn informative_terms(terms: &[(String, i64)], total: i64) -> Vec<String> {
     let cutoff = ((total as f64 * COMMON_TERM_SHARE) as i64).max(COMMON_TERM_MIN_DOCS);
@@ -864,7 +866,9 @@ async fn fts_ranking(
     let Some(fts_query) = fts_query_from_text_mode(query, archive) else {
         return Ok(Vec::new());
     };
-    let fts_query = if !archive && set.narrow_gate().is_some() {
+    // Turns have an index of their own (`memories_turns_fts`), where a term
+    // is only as common as it is among turns, so nothing is dropped there.
+    let fts_query = if !archive && set == HotSet::Injectable {
         drop_common_terms(pool, &fts_query).await
     } else {
         fts_query
@@ -883,6 +887,22 @@ async fn fts_ranking(
            ORDER BY bm25(memories_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
            LIMIT ?"#
             .to_string()
+    } else if set == HotSet::Turns {
+        // Turn history: the turn-only index. Looking each hot turn up in
+        // memories_fts paid for the posting lists of every memory (0.44 s
+        // in SQLite, 1.3 s in preflight, at 428k memories); this is ~1 ms.
+        // The join re-checks the kind, so a stale index row never surfaces.
+        format!(
+            r#"SELECT m.id
+           FROM memories_turns_fts
+           JOIN memories m ON m.rowid = memories_turns_fts.rowid
+           WHERE memories_turns_fts MATCH ?
+             AND m.tier IN ('t1', 't2') AND m.enabled = 1
+             AND COALESCE(m.status, 'active') IN ('active', 'foreign')
+             {TURN_KIND_GATE_M}
+           ORDER BY bm25(memories_turns_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
+           LIMIT ?"#
+        )
     } else if let Some(gate) = set.narrow_gate() {
         // Preflight and turn history: start from the few hot rows they may
         // use and look each one up in FTS5. Starting from MATCH instead scores every
@@ -1011,7 +1031,7 @@ pub(crate) async fn recall_scoped(
 
 /// Hot recall over turns only. The turn history block used to run explicit
 /// recall over every hot kind and keep the turns: with 40k hot file-change
-/// rows that took 30 s; the 709 turns alone take about 1 s.
+/// rows that took 30 s. Its full-text side reads `memories_turns_fts`.
 pub(crate) async fn recall_turns(
     pool: &SqlitePool,
     query: &str,

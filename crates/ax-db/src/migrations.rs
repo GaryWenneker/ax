@@ -4,7 +4,7 @@ use sqlx::{Connection, SqlitePool};
 
 use ax_utils::errors::{AxError, DatabaseError};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 50;
+pub const CURRENT_SCHEMA_VERSION: i32 = 51;
 
 struct Migration {
     version: i32,
@@ -715,6 +715,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 50,
         description: "Indexed memory paths: memory_files kept in step with memories.files",
         sql: include_str!("memory_files.sql"),
+    },
+    Migration {
+        version: 51,
+        description: "Turn full-text index: memories_turns_fts kept in step with turn memories",
+        sql: include_str!("memories_turns_fts.sql"),
     },
 ];
 
