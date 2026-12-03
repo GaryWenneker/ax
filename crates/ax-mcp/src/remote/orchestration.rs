@@ -30,6 +30,7 @@ const ACTIONS: &[&str] = &[
     "scheduleNext",
     "runs",
     "run",
+    "runSnapshot",
     "runStart",
     "runCancel",
     "runApprove",
@@ -58,7 +59,7 @@ const ACTIONS: &[&str] = &[
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run, workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowStart, workflowApprove, workflowCancel. The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run, runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowStart, workflowApprove, workflowCancel. The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -466,6 +467,27 @@ async fn tool_as(
                 "logs": value(&runs::logs(&pool, id, 0).await.map_err(err)?)?,
             });
             (format!("run {id} is {}", run.state.as_str()), data)
+        }
+        "runSnapshot" => {
+            // The sealed context manifest (SPEC-05 X20), as `ax run snapshot`
+            // prints it; a run from before manifests has its snapshot.
+            let id = text(args, "id")?;
+            let body = runs::sealed_body(&pool, id)
+                .await
+                .map_err(|error| match error {
+                    ax_orchestrator::Error::NotFound(_) => format!("run {id} has no snapshot"),
+                    other => other.to_string(),
+                })?;
+            let manifest = runs::manifest(&pool, id).await.map_err(err)?;
+            (
+                format!("context snapshot of run {id} (context reproducible)"),
+                json!({
+                    "runId": id,
+                    "manifestId": manifest.as_ref().map(|(m, _, _)| m.clone()),
+                    "hash": manifest.as_ref().map(|(_, h, _)| h.clone()),
+                    "snapshot": body,
+                }),
+            )
         }
         "runStart" => {
             let run = runs::create_run(

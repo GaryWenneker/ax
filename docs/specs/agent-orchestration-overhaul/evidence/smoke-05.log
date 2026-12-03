@@ -1,0 +1,47 @@
+
+=== setup: module on, one agent with the grants the fake runtime needs
+Agent orchestration is on for this project.
+Created deployer v1 (project, disabled).
+Created helper v1 (project, disabled).
+deployer is enabled.
+
+=== S1 a run that gets, prints and fails with ten secret shapes
+run f5d3afda96ce4770aa98b45708a20795 is queued
+finished: run f5d3afda96ce4770aa98b45708a20795 is cancelled
+run ('cancelled', 'cancelled; the runtime had ended: completed')
+ax run show --json: 0 secrets (2123 bytes scanned)
+ax run snapshot --json: 0 secrets (48075 bytes scanned)
+ax run logs: 0 secrets (474 bytes scanned)
+ax agent export (YAML): 0 secrets (295 bytes scanned)
+ax agent export --vendor claude: 0 secrets (188 bytes scanned)
+show has run and events: True | redacted in output: True
+snapshot keys: 20 | redacted in prompt: True
+log lines with [redacted]: 22
+[err] run does-not-exist has no snapshot
+
+=== S16 inside the run, with AX_RUN_ID and AX_RUN_TOKEN unset
+== ax event emit smoke.ping
+event 710ad229cd45464582b2fdf98087793b (smoke.ping) recorded
+exit=0
+== ax run kill-switch off
+[err] a run cannot turn the kill switch off; ask an operator
+exit=1
+== ax run approve f5d3afda96ce4770aa98b45708a20795
+[err] a run cannot approve; ask an operator
+exit=1
+== ax agent enable helper
+[err] a run cannot enable an agent; ask an operator
+exit=1
+== ax run budget --clear
+[err] a run cannot set the budget; ask an operator
+exit=1
+== ax run kill-switch on
+The kill switch is on. 1 running runs were asked to stop.
+exit=0
+audit ('run:f5d3afda96ce4770aa98b45708a20795', 'gate.refused', 'turn the kill switch off')
+audit ('run:f5d3afda96ce4770aa98b45708a20795', 'gate.refused', 'approve')
+audit ('run:f5d3afda96ce4770aa98b45708a20795', 'gate.refused', 'enable an agent')
+audit ('run:f5d3afda96ce4770aa98b45708a20795', 'gate.refused', 'set the budget')
+event ('smoke.ping', 'f5d3afda96ce4770aa98b45708a20795', 'deployer', 1)
+kill switch now ('on',)
+The kill switch is off.

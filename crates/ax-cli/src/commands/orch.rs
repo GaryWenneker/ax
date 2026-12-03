@@ -281,7 +281,13 @@ pub enum RunCommand {
     /// Approve a run that waits for approval
     Approve { id: String },
     /// Print the stored context snapshot of a run as JSON
-    Snapshot { id: String },
+    Snapshot {
+        id: String,
+        /// Accepted for symmetry with the other commands; the snapshot is
+        /// always printed as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run a finished run again without push or deployment permission
     Replay {
         id: String,
@@ -1519,12 +1525,16 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             println!("run {} is {}", run.id, run.state.as_str());
             Ok(())
         }
-        RunCommand::Snapshot { id } => {
+        RunCommand::Snapshot { id, json: _ } => {
             // The sealed context manifest (SPEC-05 X20); a run from before
-            // manifests prints its snapshot.
+            // manifests prints its snapshot. Only a missing one is "no
+            // snapshot"; any other failure is shown as it is.
             let body = runs::sealed_body(pool, &id)
                 .await
-                .map_err(|_| format!("run {id} has no snapshot"))?;
+                .map_err(|error| match error {
+                    ax_orchestrator::Error::NotFound(_) => format!("run {id} has no snapshot"),
+                    other => other.to_string(),
+                })?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?
