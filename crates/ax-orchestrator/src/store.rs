@@ -76,6 +76,10 @@ pub struct Registry {
 struct View {
     agents: BTreeMap<String, AgentRecord>,
     overrides: BTreeMap<String, (i64, Patch)>,
+    /// Policy agents whose frontmatter does not map to a definition, with
+    /// the reason. They are left out of every list; asking for one by id
+    /// returns the reason.
+    problems: BTreeMap<String, Error>,
 }
 
 /// How a revision reaches the store.
@@ -326,6 +330,21 @@ impl Registry {
         }
         for record in records {
             view.agents.insert(record.definition.id.clone(), record);
+        }
+        if let Some(project) = &self.project {
+            // Policy agents are the definitions (SPEC-04 R1): one with the id
+            // of a stored orchestrator agent hides it.
+            for row in crate::policy_view::load_rows(project).await? {
+                match crate::policy_view::record_from_policy(&row) {
+                    Ok(record) => {
+                        view.agents.insert(row.name.clone(), record);
+                    }
+                    Err(error) => {
+                        view.agents.remove(&row.name);
+                        view.problems.insert(row.name.clone(), error);
+                    }
+                }
+            }
         }
         Ok(view)
     }
@@ -635,9 +654,11 @@ impl Registry {
 
     /// The current revision of one agent.
     pub async fn get(&self, id: &str) -> Result<AgentRecord> {
-        self.view()
-            .await?
-            .agents
+        let mut view = self.view().await?;
+        if let Some(problem) = view.problems.remove(id) {
+            return Err(problem);
+        }
+        view.agents
             .remove(id)
             .ok_or_else(|| Error::NotFound(id.to_string()))
     }

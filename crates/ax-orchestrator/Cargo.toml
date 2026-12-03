@@ -19,5 +19,6 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 ax-db = { workspace = true }
+ax-policy = { workspace = true }
 proptest = "1"
 tempfile = "3"

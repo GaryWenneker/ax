@@ -1,0 +1,327 @@
+//! Policy agents as the one definition store (SPEC-04 R1, R2).
+//!
+//! A project agent is a policy agent: the file `.agents/agents/<id>.md` and
+//! its `policy_agents` row, written by `ax-policy`. The orchestrator reads that
+//! row and maps its frontmatter to the canonical [`AgentDefinition`]. The
+//! policy `name` is the agent id.
+
+use crate::error::{Error, Result};
+use crate::model::{canonical_json, content_hash, parse_definition, AgentDefinition, Scope};
+use crate::store::AgentRecord;
+use serde_json::{json, Map, Value};
+use sqlx::{Row, SqlitePool};
+
+/// The frontmatter keys the orchestrator reads beyond the ones policy knows
+/// (`name`, `description`, `model`, `tools`, `maxTurns`). They are stored as
+/// policy properties and are never exported to a vendor file (SPEC-04 R9).
+pub const ORCHESTRATION_KEYS: &[&str] = &[
+    "displayName",
+    "kind",
+    "parent",
+    "overrides",
+    "vendor",
+    "fallbacks",
+    "budget",
+    "permissions",
+    "executionPolicy",
+    "skills",
+    "rules",
+    "specs",
+    "plans",
+    "memory",
+    "vendorOverrides",
+    "listMode",
+    "tags",
+    "owner",
+    "importedFrom",
+];
+
+/// Keys passed to the definition as they are written.
+const PASS_THROUGH: &[&str] = &[
+    "kind",
+    "parent",
+    "vendor",
+    "fallbacks",
+    "permissions",
+    "executionPolicy",
+    "skills",
+    "rules",
+    "specs",
+    "plans",
+    "memory",
+    "vendorOverrides",
+    "listMode",
+];
+
+/// One `policy_agents` row, as far as the orchestrator reads it.
+#[derive(Debug, Clone, Default)]
+pub struct PolicyRow {
+    pub name: String,
+    pub description: String,
+    pub model: Option<String>,
+    /// The `tools` column: the JSON of what was written (text or a list).
+    pub tools: Option<String>,
+    pub max_turns: Option<i64>,
+    pub body: String,
+    pub enabled: bool,
+    pub status: String,
+    /// The JSON object of every other frontmatter key.
+    pub properties: String,
+    pub version: i64,
+    pub updated_at: i64,
+}
+
+/// A tool list as written: `Read, Grep` or `[Read, Grep]`.
+fn tool_names(value: &Value) -> Option<Vec<String>> {
+    let names: Vec<String> = match value {
+        Value::String(text) => text
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => return None,
+    };
+    Some(names)
+}
+
+/// The canonical definition of a policy agent. An orchestration key with a
+/// wrong shape is an error that names the agent and the key.
+pub fn definition_from_policy(row: &PolicyRow) -> Result<AgentDefinition> {
+    let invalid = |what: String| Error::Invalid(format!("policy agent {}: {what}", row.name));
+    let properties: Map<String, Value> = if row.properties.trim().is_empty() {
+        Map::new()
+    } else {
+        serde_json::from_str(&row.properties).map_err(|e| invalid(format!("properties: {e}")))?
+    };
+    let mut out = Map::new();
+    out.insert("id".into(), json!(row.name));
+    let name = match properties.get("displayName") {
+        None | Some(Value::Null) => row.name.clone(),
+        Some(Value::String(text)) if !text.trim().is_empty() => text.clone(),
+        Some(_) => return Err(invalid("displayName must be text".into())),
+    };
+    out.insert("name".into(), json!(name));
+    out.insert("description".into(), json!(row.description));
+    if !row.body.trim().is_empty() {
+        out.insert("instructions".into(), json!(row.body.trim()));
+    }
+    if let Some(model) = row.model.as_deref().filter(|m| !m.trim().is_empty()) {
+        out.insert("model".into(), json!(model));
+    }
+    let mut tools = Map::new();
+    if let Some(written) = &row.tools {
+        let value: Value = serde_json::from_str(written).unwrap_or(Value::String(written.clone()));
+        let names =
+            tool_names(&value).ok_or_else(|| invalid("tools must be text or a list".into()))?;
+        tools.insert("allow".into(), json!(names));
+    }
+    if let Some(deny) = properties.get("disallowedTools").filter(|v| !v.is_null()) {
+        let names = tool_names(deny)
+            .ok_or_else(|| invalid("disallowedTools must be text or a list".into()))?;
+        tools.insert("deny".into(), json!(names));
+    }
+    if !tools.is_empty() {
+        out.insert("tools".into(), Value::Object(tools));
+    }
+    let mut budget = match properties.get("budget") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => return Err(invalid("budget must be a map".into())),
+    };
+    if let Some(turns) = row.max_turns {
+        budget.insert("maxTurns".into(), json!(turns));
+    }
+    if !budget.is_empty() {
+        out.insert("budget".into(), Value::Object(budget));
+    }
+    for key in PASS_THROUGH {
+        if let Some(value) = properties.get(*key).filter(|v| !v.is_null()) {
+            out.insert((*key).into(), value.clone());
+        }
+    }
+    let mut metadata = Map::new();
+    for key in ["tags", "owner"] {
+        if let Some(value) = properties.get(key).filter(|v| !v.is_null()) {
+            metadata.insert(key.into(), value.clone());
+        }
+    }
+    if !metadata.is_empty() {
+        out.insert("metadata".into(), Value::Object(metadata));
+    }
+    let text = serde_json::to_string(&Value::Object(out)).map_err(|e| invalid(e.to_string()))?;
+    parse_definition(&text).map_err(|error| match error {
+        Error::Invalid(why) => invalid(why),
+        other => other,
+    })
+}
+
+/// The stored state of a policy agent as a registry record. It runs only
+/// when it is enabled **and** approved.
+pub fn record_from_policy(row: &PolicyRow) -> Result<AgentRecord> {
+    let definition = definition_from_policy(row)?;
+    let hash = content_hash(&canonical_json(&definition)?);
+    Ok(AgentRecord {
+        scope: Scope::Project,
+        definition,
+        version: row.version.max(1),
+        content_hash: hash,
+        based_on: None,
+        source: "policy".into(),
+        actor: String::new(),
+        created_at: row.updated_at,
+        enabled: row.enabled && row.status == "approved",
+        archived: false,
+        cloned_from: None,
+    })
+}
+
+async fn has_column(pool: &SqlitePool, table: &str, column: &str) -> Result<bool> {
+    let found: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")
+            .bind(table)
+            .bind(column)
+            .fetch_optional(pool)
+            .await?;
+    Ok(found.is_some())
+}
+
+/// Every policy agent of a project store, each mapped or with the reason it
+/// cannot be. Nothing when the store has no policy agents table.
+pub async fn load_rows(pool: &SqlitePool) -> Result<Vec<PolicyRow>> {
+    if !has_column(pool, "policy_agents", "name").await? {
+        return Ok(Vec::new());
+    }
+    let sql = if has_column(pool, "policy_agents", "version").await? {
+        "SELECT name, description, model, tools, max_turns, body, enabled, status, properties,
+                version, updated_at FROM policy_agents ORDER BY name"
+    } else {
+        "SELECT name, description, model, tools, max_turns, body, enabled, status, properties,
+                1 AS version, updated_at FROM policy_agents ORDER BY name"
+    };
+    sqlx::query(sql)
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(PolicyRow {
+                name: row.try_get("name")?,
+                description: row.try_get("description")?,
+                model: row.try_get("model")?,
+                tools: row.try_get("tools")?,
+                max_turns: row.try_get("max_turns")?,
+                body: row.try_get("body")?,
+                enabled: row.try_get::<i64, _>("enabled")? != 0,
+                status: row.try_get("status")?,
+                properties: row.try_get("properties")?,
+                version: row.try_get("version")?,
+                updated_at: row.try_get("updated_at")?,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{AgentKind, Filesystem};
+
+    fn row(properties: Value) -> PolicyRow {
+        PolicyRow {
+            name: "reviewer".into(),
+            description: "Reviews diffs".into(),
+            model: Some("sonnet".into()),
+            tools: Some(json!("Read, Grep").to_string()),
+            max_turns: Some(12),
+            body: "Review the diff.\n".into(),
+            enabled: true,
+            status: "approved".into(),
+            properties: properties.to_string(),
+            version: 3,
+            updated_at: 7,
+        }
+    }
+
+    #[test]
+    fn a_plain_policy_agent_maps_to_a_definition() {
+        let d = definition_from_policy(&row(json!({}))).unwrap();
+        assert_eq!(d.id, "reviewer");
+        assert_eq!(d.name, "reviewer");
+        assert_eq!(d.instructions.as_deref(), Some("Review the diff."));
+        assert_eq!(d.model.as_deref(), Some("sonnet"));
+        let allow = d.tools.unwrap().allow.unwrap();
+        assert!(allow.contains("Read") && allow.contains("Grep"));
+        assert_eq!(d.budget.unwrap().max_turns, Some(Some(12)));
+        assert_eq!(d.kind, AgentKind::Agent);
+    }
+
+    #[test]
+    fn orchestration_keys_map_to_their_fields() {
+        let d = definition_from_policy(&row(json!({
+            "displayName": "Reviewer",
+            "kind": "template",
+            "parent": "base",
+            "vendor": "claude-code",
+            "disallowedTools": ["Bash"],
+            "budget": {"maxCostUsd": 1.5},
+            "permissions": {"filesystem": "read"},
+            "executionPolicy": {"timeoutSecs": 60},
+            "skills": ["tdd"],
+            "tags": ["quality"],
+            "owner": "team",
+            "vendorOverrides": {"claude-code": {"model": "opus"}},
+            "someoneElsesKey": 1
+        })))
+        .unwrap();
+        assert_eq!(d.name, "Reviewer");
+        assert_eq!(d.kind, AgentKind::Template);
+        assert_eq!(d.parent.as_deref(), Some("base"));
+        assert_eq!(d.vendor.as_deref(), Some("claude-code"));
+        assert!(d
+            .tools
+            .as_ref()
+            .unwrap()
+            .deny
+            .as_ref()
+            .unwrap()
+            .contains("Bash"));
+        let budget = d.budget.unwrap();
+        assert_eq!(budget.max_turns, Some(Some(12)));
+        assert_eq!(budget.max_cost_usd, Some(Some(1.5)));
+        assert_eq!(d.permissions.unwrap().filesystem, Some(Filesystem::Read));
+        assert_eq!(d.skills, Some(vec!["tdd".to_string()]));
+        assert_eq!(d.metadata.tags, vec!["quality".to_string()]);
+        assert_eq!(
+            d.vendor_overrides["claude-code"].model.as_deref(),
+            Some("opus")
+        );
+    }
+
+    #[test]
+    fn a_wrong_shape_names_the_agent() {
+        let error = definition_from_policy(&row(json!({"permissions": {"filesystem": "all"}})))
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("policy agent reviewer"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_agent_runs_only_when_enabled_and_approved() {
+        let mut pending = row(json!({}));
+        pending.status = "pending".into();
+        assert!(!record_from_policy(&pending).unwrap().enabled);
+        let record = record_from_policy(&row(json!({}))).unwrap();
+        assert!(record.enabled);
+        assert_eq!(record.version, 3);
+        assert_eq!(record.source, "policy");
+    }
+}

@@ -17,6 +17,8 @@ pub mod exec;
 mod model;
 /// Limits and the rule that a higher layer only narrows them.
 pub mod narrow;
+/// Policy agents as the one definition store (SPEC-04).
+pub mod policy_view;
 mod redact;
 /// Layers and how they merge into one agent.
 pub mod resolve;
