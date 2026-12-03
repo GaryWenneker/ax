@@ -2,7 +2,7 @@
 
 Master spec: [SPEC.md](SPEC.md) (N16) · Plan: [PLAN-06.md](PLAN-06.md) · Previous: [SPEC-05.md](SPEC-05.md)
 
-Status: **draft, waiting for the owner's approval.** Scope: the owner's instruction "do that and continue" (2026-12-03) after phase 05, which follows PLAN-06.
+Status: **approved by the owner on 2026-12-03** ("Approve SPEC-06 and build"), with the answers Q6-1 "Your machine", Q6-2 "Set not_verified" and Q6-3 "orch_runs is the ledger": V3, V4 and V5 stand as written. Scope: the owner's instruction "do that and continue" (2026-12-03) after phase 05, which follows PLAN-06.
 
 ## Audit (base `b0e3f289`)
 
