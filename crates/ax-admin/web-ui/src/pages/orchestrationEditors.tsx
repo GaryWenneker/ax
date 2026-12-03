@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
+import { ErrorState, QueryView } from '../components/QueryView';
 import {
   AGENT_TABS, calendar, CRON_PRESETS, describeCron, EMPTY_SCHEDULE, parseSource, runRows, scheduleBody, scheduleProblems,
   scheduleRows, show, stateTone, when, workflowGraph, type AgentTab, type ScheduleForm,
@@ -9,6 +10,8 @@ import {
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import { PageCard, Skeleton } from '../ui/Layout';
+import { useOnce } from '../useOnce';
+import { failureOf } from '../viewState';
 
 const TOOL = 'ax_orchestration';
 type Fields = Record<string, unknown>;
@@ -24,11 +27,13 @@ function useCall() {
   }, [connection.id]);
 }
 
+/** Saves once at a time: `busy` while the call is in flight, and success only when it was not refused. */
 function useSave(done: () => void) {
   const call = useCall();
   const store = useStore();
   const toast = useToast();
-  return useCallback(async (args: Fields, said: string) => {
+  const once = useOnce();
+  const save = useCallback((args: Fields, said: string) => once.run(async () => {
     try {
       await call(args);
       toast('ok', said);
@@ -37,7 +42,8 @@ function useSave(done: () => void) {
     } catch (e) {
       toast('err', e instanceof Error ? e.message : 'The change was refused');
     }
-  }, [call, store, toast, done]);
+  }), [call, store, toast, done, once.run]);
+  return { save, busy: once.busy };
 }
 
 const NEW_AGENT = JSON.stringify({ id: 'my-agent', name: 'My agent', description: '', instructions: '', vendor: 'claude' }, null, 2);
@@ -50,11 +56,12 @@ export function AgentEditor({ id, onClose }: { id: string | null; onClose: () =>
   const [draft, setDraft] = useState<string | null>(null);
   const source = draft ?? (id ? (stored ? JSON.stringify(stored, null, 2) : '') : NEW_AGENT);
   const parsed = parseSource(source);
-  const save = useSave(onClose);
+  const { save, busy } = useSave(onClose);
   const list = fields(templates.result?.structuredContent).templates;
+  const failed = id ? failureOf(existing) : null;
   return (
     <PageCard title={id ? `Edit ${id}` : 'New agent'} description="The definition as JSON. Saving stores a new revision; nothing runs. Permissions that are not written here are not granted.">
-      {id && existing.loading ? <Skeleton lines={8} /> : (
+      {failed ? <ErrorState title={`${id} could not be read`} message={failed} onRetry={existing.refetch} /> : id && !existing.result ? <Skeleton lines={8} /> : (
         <>
           <label className="admin-field">
             <span className="admin-field-label">Definition</span>
@@ -62,9 +69,10 @@ export function AgentEditor({ id, onClose }: { id: string | null; onClose: () =>
             <span className="admin-field-hint">{parsed.error ?? 'Valid JSON. The environment checks the fields, the references and that no layer widens a permission.'}</span>
           </label>
           <div className="orch-facts">
-            <button type="button" className="btn btn-sm" disabled={!parsed.value} onClick={() => void save({ action: 'agentSave', body: parsed.value }, 'The agent was saved.')}>Save</button>
+            <button type="button" className="btn btn-sm" disabled={!parsed.value || busy} aria-busy={busy} onClick={() => void save({ action: 'agentSave', body: parsed.value }, 'The agent was saved.')}>{busy ? 'Saving…' : 'Save'}</button>
             <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
           </div>
+          {!id && failureOf(templates) && <ErrorState title="The templates could not be read" message={failureOf(templates)} onRetry={templates.refetch} />}
           {!id && Array.isArray(list) && (
             <section aria-label="Templates">
               <h3>Or start from a template</h3>
@@ -75,7 +83,7 @@ export function AgentEditor({ id, onClose }: { id: string | null; onClose: () =>
                   return (
                     <li key={String(template.id)}>
                       <span><strong>{String(template.name)}</strong> <span className="hint">{String(template.description)}</span></span>
-                      <button type="button" className="btn btn-subtle btn-sm" onClick={() => void save({ action: 'templateInstall', id: template.id }, `${String(template.name)} was installed, disabled.`)}>Install</button>
+                      <button type="button" className="btn btn-subtle btn-sm" disabled={busy} aria-label={`Install ${String(template.name)}`} onClick={() => void save({ action: 'templateInstall', id: template.id }, `${String(template.name)} was installed, disabled.`)}>Install</button>
                     </li>
                   );
                 })}
@@ -120,7 +128,7 @@ export function AgentDetail({ id, onClose, onEdit }: { id: string; onClose: () =
     <PageCard title={String(definition.name ?? id)} description={String(definition.description ?? '')}
       actions={<><button type="button" className="btn btn-subtle btn-sm" onClick={onEdit}>Edit</button><button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button></>}>
       <Segmented label="Agent" value={tab} options={AGENT_TABS} onChange={setTab} />
-      {query.loading ? <Skeleton lines={6} /> : (
+      {failureOf(query) ? <ErrorState title={`${id} could not be read`} message={failureOf(query)} onRetry={query.refetch} /> : !query.result ? <Skeleton lines={6} /> : (
         <div className="orch-tab">
           {typeof data.resolveError === 'string' && <p className="hint" role="alert">This agent cannot be resolved: {data.resolveError}</p>}
           {tab === 'Overview' && <Facts rows={[['Id', id], ['Scope', record.scope], ['Version', record.version], ['Enabled', record.enabled], ['Vendor', resolved.vendor], ['Model', resolved.model], ['Fallbacks', resolved.fallbacks], ['Parent', definition.parent], ['Cloned from', record.clonedFrom], ['Layers', Array.isArray(resolved.layers) ? resolved.layers.map((layer) => `${String(fields(layer).kind)} ${String(fields(layer).id)} v${String(fields(layer).version)}`) : null]]} />}
@@ -128,11 +136,16 @@ export function AgentDetail({ id, onClose, onEdit }: { id: string; onClose: () =
           {tab === 'Context' && <Facts rows={[['Memory scopes', memory.scopes], ['Memory tags', memory.tags], ['Most memories', memory.maxItems], ['Specs', resolved.specs], ['Plans', resolved.plans]]} />}
           {tab === 'Skills & Rules' && <Facts rows={[['Skills', resolved.skills], ['Rules', resolved.rules], ['Tools allowed', tools.allow ?? 'no allowlist'], ['Tools denied', tools.deny]]} />}
           {tab === 'Scheduling' && (
-            <ul className="orch-caps">
-              {scheduleRows(schedules.result?.structuredContent ?? null).filter((row) => row.agent === id).map((row) => (
-                <li key={String(row.id)}><span>{String(row.id)}: {String(row.trigger)}</span> <span>{String(row.status)}, next {when(row.nextRun ?? null)}</span></li>
-              ))}
-            </ul>
+            <QueryView query={schedules} what="the schedules" lines={3} empty="No schedules for this agent."
+              options={{ isEmpty: (value) => scheduleRows(value).filter((row) => row.agent === id).length === 0 }}>
+              {(value) => (
+                <ul className="orch-caps">
+                  {scheduleRows(value).filter((row) => row.agent === id).map((row) => (
+                    <li key={String(row.id)}><span>{String(row.id)}: {String(row.trigger)}</span> <span>{String(row.status)}, next {when(row.nextRun ?? null)}</span></li>
+                  ))}
+                </ul>
+              )}
+            </QueryView>
           )}
           {tab === 'Permissions' && <Facts rows={[['Filesystem', permissions.filesystem], ['Network', permissions.network], ['Git commit', permissions.gitCommit], ['Git push', permissions.gitPush], ['Git branches', permissions.gitBranches], ['Deployment', permissions.deploy], ['Requires approval', policy.requiresApproval]]} />}
           {tab === 'Budget' && <Facts rows={[['Most cost per run (USD)', budget.maxCostUsd ?? 'no limit'], ['Most turns', budget.maxTurns ?? 'no limit'], ['Most input tokens', budget.maxInputTokens ?? 'no limit'], ['Most output tokens', budget.maxOutputTokens ?? 'no limit'], ['Most seconds', budget.maxDurationSecs ?? 'no limit'], ['Timeout (seconds)', policy.timeoutSecs ?? 'default'], ['Retries', policy.maxRetries ?? 0]]} />}
@@ -143,13 +156,25 @@ export function AgentDetail({ id, onClose, onEdit }: { id: string; onClose: () =
               ))}
             </ul>
           )}
-          {tab === 'Logs' && <pre className="orch-log">{lastRun ? (Array.isArray(fields(log.result?.structuredContent).logs) ? (fields(log.result?.structuredContent).logs as Fields[]).map((line) => String(line.text)).join('\n') || 'The last run wrote no output.' : 'Loading the last run.') : 'No runs yet.'}</pre>}
+          {tab === 'Logs' && (lastRun ? (
+            <QueryView query={log} what="the last run" lines={4} empty="">
+              {(value) => {
+                const lines = Array.isArray(fields(value).logs) ? (fields(value).logs as Fields[]) : [];
+                return <pre className="orch-log">{lines.map((line) => String(line.text)).join('\n') || 'The last run wrote no output.'}</pre>;
+              }}
+            </QueryView>
+          ) : <p className="hint">No runs yet.</p>)}
           {tab === 'Versions' && (
-            <ul className="orch-caps">
-              {(Array.isArray(fields(versions.result?.structuredContent).revisions) ? (fields(versions.result?.structuredContent).revisions as Fields[]) : []).map((revision) => (
-                <li key={String(revision.version)}><span>v{String(revision.version)} ({String(revision.source)}) by {String(revision.actor)}</span> <span>{when(typeof revision.createdAt === 'number' ? revision.createdAt : null)}</span></li>
-              ))}
-            </ul>
+            <QueryView query={versions} what="the versions" lines={3} empty="No versions recorded."
+              options={{ isEmpty: (value) => !Array.isArray(fields(value).revisions) || (fields(value).revisions as unknown[]).length === 0 }}>
+              {(value) => (
+                <ul className="orch-caps">
+                  {(fields(value).revisions as Fields[]).map((revision) => (
+                    <li key={String(revision.version)}><span>v{String(revision.version)} ({String(revision.source)}) by {String(revision.actor)}</span> <span>{when(typeof revision.createdAt === 'number' ? revision.createdAt : null)}</span></li>
+                  ))}
+                </ul>
+              )}
+            </QueryView>
           )}
         </div>
       )}
@@ -168,17 +193,18 @@ export function ScheduleEditor({ agents, onClose }: { agents: readonly string[];
   const [form, setForm] = useState<ScheduleForm>({ ...EMPTY_SCHEDULE, agent: agents[0] ?? '' });
   const [preview, setPreview] = useState<{ times: number[]; error: string | null } | null>(null);
   const call = useCall();
-  const save = useSave(onClose);
+  const { save, busy } = useSave(onClose);
+  const checking = useOnce();
   const set = <K extends keyof ScheduleForm>(key: K, value: ScheduleForm[K]) => { setForm((old) => ({ ...old, [key]: value })); setPreview(null); };
   const problems = scheduleProblems(form);
-  const check = async () => {
+  const check = () => checking.run(async () => {
     try {
       const answer = await call({ action: 'schedulePreview', body: scheduleBody(form) });
       setPreview({ times: Array.isArray(answer.times) ? answer.times.filter((t): t is number => typeof t === 'number') : [], error: null });
     } catch (e) {
       setPreview({ times: [], error: e instanceof Error ? e.message : 'The schedule was refused' });
     }
-  };
+  });
   return (
     <PageCard title="New schedule" description="A schedule is stored paused. Resume it when it is right.">
       <div className="admin-form orch-form">
@@ -216,8 +242,8 @@ export function ScheduleEditor({ agents, onClose }: { agents: readonly string[];
       </div>
       {problems.length > 0 && <ul className="hint">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
       <div className="orch-facts">
-        <button type="button" className="btn btn-secondary btn-sm" disabled={problems.length > 0} onClick={() => void check()}>Check and preview</button>
-        <button type="button" className="btn btn-sm" disabled={problems.length > 0 || preview === null || preview.error !== null} onClick={() => void save({ action: 'scheduleSave', body: scheduleBody(form) }, 'The schedule was stored, paused.')}>Save</button>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={problems.length > 0 || checking.busy} aria-busy={checking.busy} onClick={() => void check()}>{checking.busy ? 'Checking…' : 'Check and preview'}</button>
+        <button type="button" className="btn btn-sm" disabled={problems.length > 0 || preview === null || preview.error !== null || busy} aria-busy={busy} onClick={() => void save({ action: 'scheduleSave', body: scheduleBody(form) }, 'The schedule was stored, paused.')}>{busy ? 'Saving…' : 'Save'}</button>
         <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
       </div>
       {preview?.error && <p className="hint" role="alert">{preview.error}</p>}
@@ -246,15 +272,16 @@ export function WorkflowEditor({ source: initial, onClose }: { source: string | 
   const parsed = parseSource(source);
   const graph = workflowGraph(parsed.value);
   const call = useCall();
-  const save = useSave(onClose);
-  const check = async () => {
+  const { save, busy } = useSave(onClose);
+  const checking = useOnce();
+  const check = () => checking.run(async () => {
     try {
       const answer = await call({ action: 'workflowValidate', body: parsed.value });
       setVerdict(`Valid. Order: ${Array.isArray(answer.order) ? answer.order.join(', ') : ''}`);
     } catch (e) {
       setVerdict(e instanceof Error ? e.message : 'The workflow was refused');
     }
-  };
+  });
   const W = 150; const H = 44; const GX = 50; const GY = 18;
   const x = (column: number) => column * (W + GX) + 4;
   const y = (row: number) => row * (H + GY) + 4;
@@ -287,8 +314,8 @@ export function WorkflowEditor({ source: initial, onClose }: { source: string | 
       </div>
       {verdict && <p className="hint" role="status">{verdict}</p>}
       <div className="orch-facts">
-        <button type="button" className="btn btn-secondary btn-sm" disabled={!parsed.value || graph.error !== null} onClick={() => void check()}>Validate</button>
-        <button type="button" className="btn btn-sm" disabled={!parsed.value || graph.error !== null} onClick={() => void save({ action: 'workflowSave', body: parsed.value }, 'The workflow was stored as a new version.')}>Save</button>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={!parsed.value || graph.error !== null || checking.busy} aria-busy={checking.busy} onClick={() => void check()}>{checking.busy ? 'Validating…' : 'Validate'}</button>
+        <button type="button" className="btn btn-sm" disabled={!parsed.value || graph.error !== null || busy} aria-busy={busy} onClick={() => void save({ action: 'workflowSave', body: parsed.value }, 'The workflow was stored as a new version.')}>{busy ? 'Saving…' : 'Save'}</button>
         <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
       </div>
     </PageCard>

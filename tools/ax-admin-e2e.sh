@@ -24,6 +24,11 @@ MODE="${3:-test}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ADMIN_PORT="${AX_E2E_ADMIN_PORT:-7099}"
 [[ -x "$AX_BIN" && -x "$ADMIN_BIN" ]] || { echo "binaries not found" >&2; exit 1; }
+# A random id; Linux without uuidgen (minimal containers) reads the kernel's.
+new_id() {
+  if command -v uuidgen >/dev/null 2>&1; then uuidgen | tr 'A-Z' 'a-z'
+  else cat /proc/sys/kernel/random/uuid; fi
+}
 if lsof -nP -iTCP:"$ADMIN_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   echo "port $ADMIN_PORT is in use (a test ax-admin still running?); stop it first:" >&2
   lsof -nP -iTCP:"$ADMIN_PORT" -sTCP:LISTEN >&2
@@ -48,9 +53,9 @@ export AX_TELEMETRY=0
 unset AX_MCP_TOOLS
 mkdir -p "$HOME"
 
-CONTEXT_KEY="e2e-context-$(uuidgen | tr 'A-Z' 'a-z')"
-ADMIN_KEY="e2e-admin-$(uuidgen | tr 'A-Z' 'a-z')"
-BETA_KEY="e2e-beta-$(uuidgen | tr 'A-Z' 'a-z')"
+CONTEXT_KEY="e2e-context-$(new_id)"
+ADMIN_KEY="e2e-admin-$(new_id)"
+BETA_KEY="e2e-beta-$(new_id)"
 sha() { printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1; }
 
 for project in alpha beta; do
@@ -97,8 +102,8 @@ wait_for() { # file pattern
 
 # Replication (a build with the `replication` feature): its credentials come from the environment, so
 # the story never touches the credential store of this computer.
-REPLICATION_TOKEN="e2e-replication-$(uuidgen | tr 'A-Z' 'a-z')"
-REPLICATION_CONTROL="e2e-control-$(uuidgen | tr 'A-Z' 'a-z')"
+REPLICATION_TOKEN="e2e-replication-$(new_id)"
+REPLICATION_CONTROL="e2e-control-$(new_id)"
 REPLICATION=0
 # The `ax server` commands exist when the build has replication: the headless
 # build by default, and not one built without that feature.
@@ -117,6 +122,8 @@ export AX_ADMIN_URL="$ADMIN"
 export AX_E2E_ALPHA_URL="$REMOTE/projects/alpha/mcp"
 export AX_E2E_BETA_URL="$REMOTE/projects/beta/mcp"
 export AX_E2E_ALPHA_DIR="$WORK/alpha"
+# The headless ax itself, for stories that seed a project through its CLI.
+export AX_E2E_AX_BIN="$AX_BIN"
 # For the leak checks of the API keys story: a new key must reach none of these.
 export AX_E2E_REMOTE_CONFIG="$WORK/remote-mcp.json" AX_E2E_REMOTE_LOG="$WORK/remote.log" AX_E2E_ADMIN_LOG="$WORK/admin.log"
 export AX_E2E_REPLICATION="$REPLICATION" AX_E2E_REPLICATION_TOKEN="$REPLICATION_TOKEN" AX_E2E_REPLICATION_CONTROL="$REPLICATION_CONTROL"

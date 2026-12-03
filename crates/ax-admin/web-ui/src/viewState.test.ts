@@ -1,0 +1,80 @@
+// SPEC-07 U1-U3 (scenarios 1-3, 14): a failed request is never an empty
+// result, the seven application states are told apart, and an action runs once.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { Result } from './store/queryStore.ts';
+import { createOnce, failureOf, stateOf, type QueryLike } from './viewState.ts';
+
+const ok = (structuredContent: unknown, text = 'done'): Result => ({ text, structuredContent, isError: false });
+const refused = (text: string): Result => ({ text, structuredContent: null, isError: true });
+const query = (over: Partial<QueryLike>): QueryLike => ({ result: null, error: null, loading: false, ...over });
+const runs = (data: unknown) => !Array.isArray((data as { runs?: unknown[] } | null)?.runs) || (data as { runs: unknown[] }).runs.length === 0;
+
+test('a refused call is a failure with the server text, never empty', () => {
+  const q = query({ result: refused('orchestration: the client role cannot approve runs') });
+  assert.equal(failureOf(q), 'orchestration: the client role cannot approve runs');
+  assert.deepEqual(stateOf(q, { isEmpty: runs }), { state: 'failed', message: 'orchestration: the client role cannot approve runs' });
+  // A refusal without a text still says that it failed.
+  assert.equal(stateOf(query({ result: refused('') }), { isEmpty: runs }).state, 'failed');
+  assert.match(stateOf(query({ result: refused('') }), { isEmpty: runs }).message ?? '', /refused|failed/);
+});
+
+test('no answer at all is unavailable, also with an older result on screen', () => {
+  assert.deepEqual(stateOf(query({ error: 'Failed to fetch' }), {}), { state: 'unavailable', message: 'Failed to fetch' });
+  const stale = query({ error: 'Failed to fetch', result: ok({ runs: [{ id: 'r' }] }) });
+  assert.equal(stateOf(stale, { isEmpty: runs }).state, 'unavailable');
+  assert.equal(failureOf(stale), 'Failed to fetch');
+});
+
+test('the seven states each have their input', () => {
+  assert.equal(stateOf(query({ loading: true }), {}).state, 'loading');
+  // Not asked yet (no arguments) is still loading, not empty.
+  assert.equal(stateOf(query({}), {}).state, 'loading');
+  assert.equal(stateOf(query({ result: ok({ runs: [] }) }), { isEmpty: runs }).state, 'empty');
+  assert.equal(stateOf(query({ result: ok({ runs: [{ id: 'r' }] }) }), { isEmpty: runs }).state, 'ready');
+  // The server's module-off answer, and a stored project read while off.
+  const off = ok({ text: 'x', module: { enabled: false, reason: 'off on this machine' }, empty: true }, 'Agent orchestration is off on this machine');
+  assert.deepEqual(stateOf(query({ result: off }), { isEmpty: runs }), { state: 'disabled', message: 'Agent orchestration is off on this machine' });
+  const stored = ok({ runs: [{ id: 'r' }], module: { enabled: false } }, 'runs');
+  assert.equal(stateOf(query({ result: stored }), { isEmpty: runs }).state, 'disabled');
+  // A warning on the answer, or what the caller calls degraded.
+  const warned = ok({ runs: [{ id: 'r' }], warning: 'the agents could not be refreshed' });
+  assert.deepEqual(stateOf(query({ result: warned }), { isEmpty: runs }), { state: 'degraded', message: 'the agents could not be refreshed' });
+  const noHost = ok({ runs: [{ id: 'r' }] });
+  assert.deepEqual(stateOf(query({ result: noHost }), { isEmpty: runs, degraded: () => 'no service holds the lease' }), { state: 'degraded', message: 'no service holds the lease' });
+  assert.equal(stateOf(query({ result: refused('no') }), {}).state, 'failed');
+  assert.equal(stateOf(query({ error: 'offline' }), {}).state, 'unavailable');
+});
+
+test('a refresh that is loading keeps the shown state', () => {
+  const q = query({ loading: false, result: ok({ runs: [{ id: 'r' }] }) });
+  assert.equal(stateOf(q, { isEmpty: runs }).state, 'ready');
+});
+
+test('an action runs once while it is in flight', async () => {
+  const once = createOnce();
+  let calls = 0;
+  let release: () => void = () => {};
+  const slow = () => new Promise<string>((resolve) => { calls += 1; release = () => resolve('ok'); });
+  const first = once.run(slow);
+  assert.equal(once.busy(), true);
+  const second = await once.run(slow);
+  assert.equal(second, undefined, 'the second click is ignored');
+  release();
+  assert.equal(await first, 'ok');
+  assert.equal(calls, 1);
+  assert.equal(once.busy(), false);
+  // After it finished, the next click runs again; a throw also frees it.
+  await once.run(async () => { calls += 1; });
+  await assert.rejects(once.run(async () => { throw new Error('boom'); }));
+  assert.equal(once.busy(), false);
+  assert.equal(calls, 2);
+});
+
+test('busy listeners hear the start and the end', async () => {
+  const once = createOnce();
+  const seen: boolean[] = [];
+  once.subscribe(() => seen.push(once.busy()));
+  await once.run(async () => 'x');
+  assert.deepEqual(seen, [true, false]);
+});

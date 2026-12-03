@@ -1,0 +1,99 @@
+// SPEC-07 U1-U3: what a view shows for a query, and actions that run once.
+//
+// The store keeps a refused tool call (`isError`) as a result, so that pages
+// can read its text; a call that got no answer at all sets `error`. A view
+// that looks only at `error` shows a refusal as an empty list. `stateOf`
+// reads both, so a failed request is never an empty result.
+import type { Result } from './store/queryStore';
+
+export interface QueryLike {
+  result: Result | null;
+  error: string | null;
+  loading: boolean;
+}
+
+/** The seven application states (SPEC-07 U2). */
+export type AppState = 'loading' | 'empty' | 'disabled' | 'unavailable' | 'degraded' | 'failed' | 'ready';
+
+export interface ViewState {
+  state: AppState;
+  /** What to tell the person: the server's text, or why the view is degraded. */
+  message: string | null;
+}
+
+const REFUSED = 'The environment refused the call and gave no reason.';
+
+/** The failure of a query: no answer at all, or a refusal. Null when it did not fail. */
+export function failureOf(query: QueryLike): string | null {
+  if (query.error) return query.error;
+  if (query.result?.isError) return query.result.text.trim() || REFUSED;
+  return null;
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/** True when the answer says the module is off (the server's off answer, or a stored project read while off). */
+function moduleOff(data: Record<string, unknown> | null): boolean {
+  if (!data) return false;
+  if (data.empty === true) return true;
+  return record(data.module)?.enabled === false;
+}
+
+export interface StateOptions {
+  /** True when the answer holds nothing to show. */
+  isEmpty?: (data: unknown) => boolean;
+  /** A reason the view is degraded (for example, no service holds the lease), or null. */
+  degraded?: (data: unknown) => string | null;
+}
+
+/**
+ * The state of a view. The order matters: no answer, a refusal, the module
+ * off, nothing to show, then degraded or ready. A refresh in flight keeps the
+ * state of the result on screen.
+ */
+export function stateOf(query: QueryLike, options: StateOptions): ViewState {
+  if (query.error) return { state: 'unavailable', message: query.error };
+  if (query.result?.isError) return { state: 'failed', message: failureOf(query) };
+  if (!query.result) return { state: 'loading', message: null };
+  const data = query.result.structuredContent ?? null;
+  const fields = record(data);
+  if (moduleOff(fields)) return { state: 'disabled', message: query.result.text.trim() || 'Agent orchestration is off.' };
+  if (options.isEmpty?.(data)) return { state: 'empty', message: null };
+  const warning = typeof fields?.warning === 'string' && fields.warning.trim() ? fields.warning.trim() : null;
+  const degraded = warning ?? options.degraded?.(data) ?? null;
+  if (degraded) return { state: 'degraded', message: degraded };
+  return { state: 'ready', message: null };
+}
+
+/** A gate that lets one call through at a time; a call made while one runs is ignored. */
+export interface Once {
+  run<T>(action: () => Promise<T>): Promise<T | undefined>;
+  busy(): boolean;
+  subscribe(listener: () => void): () => void;
+}
+
+export function createOnce(): Once {
+  let running = false;
+  const listeners = new Set<() => void>();
+  const emit = () => { for (const listener of [...listeners]) listener(); };
+  return {
+    async run<T>(action: () => Promise<T>): Promise<T | undefined> {
+      if (running) return undefined;
+      running = true;
+      emit();
+      try {
+        return await action();
+      } finally {
+        running = false;
+        emit();
+      }
+    },
+    busy: () => running,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}

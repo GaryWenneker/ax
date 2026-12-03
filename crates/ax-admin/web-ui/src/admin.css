@@ -170,6 +170,13 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 
 /* Agents, schedules, workflows, runs, workers, vendors: compact sortable tables. */
 .orch-scroll { overflow-x: auto; max-width: 100%; }
+/* SPEC-07 U1/U2: a failure, the module off, or a degraded answer. Text keeps
+   the body colour (contrast as the page); only the border carries the tone. */
+.orch-error, .orch-off { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-left: 3px solid var(--danger); border-radius: 8px; }
+.orch-off { border-left-color: var(--warn); }
+.orch-error p, .orch-off p { margin: 0; overflow-wrap: anywhere; }
+.orch-error .btn { align-self: flex-start; }
+.orch-degraded { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--warn); }
 .orch-table { min-width: 640px; }
 .orch-table td, .orch-table th { white-space: nowrap; }
 .orch-sort { all: unset; cursor: pointer; font: inherit; color: inherit; }

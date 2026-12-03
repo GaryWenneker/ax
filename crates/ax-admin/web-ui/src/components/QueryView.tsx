@@ -1,0 +1,70 @@
+import type { ReactNode } from 'react';
+import type { Query } from '../store/hooks';
+import { PageEmpty, Skeleton } from '../ui/Layout';
+import { useOnce } from '../useOnce';
+import { stateOf, type StateOptions } from '../viewState';
+
+/** A failed or refused call: the server's own words and a way to try again. Never an empty state. */
+export function ErrorState({ title, message, onRetry }: { title: string; message: string | null; onRetry?: () => Promise<unknown> }) {
+  const once = useOnce();
+  return (
+    <div className="orch-error" role="alert">
+      <strong>{title}</strong>
+      <p>{message || 'The call failed and the environment gave no reason.'}</p>
+      {onRetry && (
+        <button type="button" className="btn btn-secondary btn-sm" disabled={once.busy} aria-busy={once.busy}
+          onClick={() => void once.run(onRetry)}>
+          {once.busy ? 'Trying again…' : 'Try again'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The module is off: one panel with the reason and where to turn it on, and no actions. */
+export function OffPanel({ message }: { message: string | null }) {
+  return (
+    <div className="orch-off" role="status">
+      <strong>Orchestration is off</strong>
+      <p>{message || 'Agent orchestration is off.'} Turn it on under Settings &gt; Optional modules.</p>
+    </div>
+  );
+}
+
+/**
+ * Renders a query by its state (SPEC-07 U1, U2): loading, unavailable or
+ * failed (with Retry), off, empty, degraded (with the reason above the data)
+ * or ready.
+ */
+export function QueryView({ query, what, empty, lines = 6, options = {}, children }: {
+  query: Query;
+  /** What the call reads, for the error title ("the runs"). */
+  what: string;
+  empty: ReactNode;
+  lines?: number;
+  options?: StateOptions;
+  children: (data: unknown) => ReactNode;
+}) {
+  const view = stateOf(query, options);
+  switch (view.state) {
+    case 'loading':
+      return <Skeleton lines={lines} />;
+    case 'unavailable':
+      return <ErrorState title={`The environment could not be reached for ${what}`} message={view.message} onRetry={query.refetch} />;
+    case 'failed':
+      return <ErrorState title={`${what[0]?.toUpperCase() ?? ''}${what.slice(1)} could not be read`} message={view.message} onRetry={query.refetch} />;
+    case 'disabled':
+      return <OffPanel message={view.message} />;
+    case 'empty':
+      return typeof empty === 'string' ? <PageEmpty title={empty} /> : <>{empty}</>;
+    case 'degraded':
+      return (
+        <>
+          <p className="orch-degraded" role="status">{view.message}</p>
+          {children(query.result?.structuredContent ?? null)}
+        </>
+      );
+    default:
+      return <>{children(query.result?.structuredContent ?? null)}</>;
+  }
+}
