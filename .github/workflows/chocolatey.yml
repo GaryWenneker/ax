@@ -1,6 +1,6 @@
 name: Chocolatey
 
-run-name: Chocolatey ${{ inputs.tag }} (push=${{ inputs.push }})
+run-name: Chocolatey ${{ inputs.tag }} (push=${{ inputs.push }}, resubmit=${{ inputs.resubmit || false }})
 
 # Packs the Chocolatey packages for a published GitHub release:
 #   ax-agent  the headless ax      (ax-slim-win32-{x64,arm64}.zip)
@@ -31,6 +31,11 @@ on:
         type: string
       push:
         description: "Push both packages to the Chocolatey Community repository"
+        required: false
+        type: boolean
+        default: false
+      resubmit:
+        description: "Push again although the version is listed: replaces a version still in moderation"
         required: false
         type: boolean
         default: false
@@ -135,13 +140,15 @@ jobs:
         shell: pwsh
         env:
           CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+          RESUBMIT: ${{ inputs.resubmit && 'true' || 'false' }}
         run: |
           if (-not $env:CHOCOLATEY_API_KEY) { throw 'Secret CHOCOLATEY_API_KEY is not set' }
           $version = '${{ needs.pack.outputs.version }}'
           foreach ($id in @('ax-agent','ax-admin')) {
             $existing = $null
             try { $existing = Invoke-RestMethod "https://community.chocolatey.org/api/v2/Packages(Id='$id',Version='$version')" } catch { }
-            if ($existing) { Write-Host "$id $version is already on Chocolatey; skipped"; continue }
+            # A version still in moderation may be pushed again; Chocolatey refuses an approved one.
+            if ($existing -and $env:RESUBMIT -ne 'true') { Write-Host "$id $version is already on Chocolatey; skipped"; continue }
             choco push "nupkg/$id.$version.nupkg" --source https://push.chocolatey.org/ --api-key $env:CHOCOLATEY_API_KEY
             if ($LASTEXITCODE -ne 0) { throw "choco push $id failed" }
           }

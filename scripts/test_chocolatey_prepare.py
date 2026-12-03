@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from chocolatey_prepare import (
     PACKAGES,
+    REPO_ROOT,
+    TEMPLATES,
     PLACEHOLDER,
     build_package,
     normalize_tag,
@@ -71,6 +74,16 @@ class ChocolateyPrepareTests(unittest.TestCase):
         install = (root / "common" / "tools" / "chocolateyInstall.ps1").read_text(encoding="utf-8")
         self.assertIn("__AX_SHA256_X64__", install)
 
+
+    def test_icon_is_a_file_on_main(self) -> None:
+        # The icon URL serves a file from main through jsDelivr; it must exist.
+        for package_id in PACKAGES:
+            nuspec = (TEMPLATES / package_id / f"{package_id}.nuspec").read_text(encoding="utf-8")
+            m = re.search(r"<iconUrl>https://cdn\.jsdelivr\.net/gh/GaryWenneker/ax@main/([^<]+)</iconUrl>", nuspec)
+            self.assertIsNotNone(m, package_id)
+            icon = REPO_ROOT / m.group(1)
+            self.assertTrue(icon.is_file(), f"{package_id}: {icon}")
+            self.assertEqual(icon.read_bytes()[:8], b"\x89PNG\r\n\x1a\n", package_id)
 
 if __name__ == "__main__":
     unittest.main()
