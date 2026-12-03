@@ -3,7 +3,9 @@
 //! stopped on every way out, and run worktrees are cleaned up (scenarios 7–10,
 //! 12, 13).
 
-use ax_orchestrator::exec::{self, ContextProvider, Enforced, ExecOptions, Runtime, ShellRuntime};
+use ax_orchestrator::exec::{
+    self, ContextProvider, Enforced, ExecOptions, ShellRuntime, VendorAdapter,
+};
 use ax_orchestrator::runs::{self, NewRun, RunState};
 use ax_orchestrator::{AgentDefinition, Error, Registry, ResolvedAgent, Scope};
 use serde_json::json;
@@ -236,7 +238,9 @@ async fn the_prompt_goes_through_stdin_only() {
     let resolved = f.registry.resolve("w", None).await.unwrap();
     let mut resolved_with = resolved.clone();
     resolved_with.merged.instructions = "be careful".into();
-    let command = exec::ClaudeRuntime.command(&resolved_with, marker).unwrap();
+    let command = ax_orchestrator::vendor::ClaudeCode
+        .execute(&resolved_with, marker)
+        .unwrap();
     assert!(!command.args.iter().any(|arg| arg.contains(marker)));
     assert!(!command.args.iter().any(|arg| arg.contains("be careful")));
     assert_eq!(command.stdin, marker);

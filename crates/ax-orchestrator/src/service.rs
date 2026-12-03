@@ -30,7 +30,7 @@ use sqlx::SqlitePool;
 use tokio::task::JoinSet;
 
 use crate::error::{Error, Result};
-use crate::exec::{self, ContextProvider, ExecOptions, Runtime};
+use crate::exec::{self, ContextProvider, ExecOptions, VendorAdapter};
 use crate::runs::{self, now_ms, RunState};
 use crate::settings::{Access, ModuleStatus};
 use crate::store::Registry;
@@ -62,7 +62,7 @@ pub struct ServiceOptions {
     /// Where project context comes from.
     pub context: Option<Arc<dyn ContextProvider>>,
     /// A runtime that replaces the agents' own, for tests.
-    pub runtime: Option<Arc<dyn Runtime>>,
+    pub runtime: Option<Arc<dyn VendorAdapter>>,
     /// Execution timing, as for a local worker. Its `enabled` and
     /// `default_timeout` are set from the module for every run.
     pub exec: ExecOptions,
@@ -891,7 +891,7 @@ async fn worker_pool(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Recei
 async fn claim(
     shared: &Shared,
     module: &ModuleStatus,
-) -> Result<Option<(runs::Run, Arc<dyn Runtime>)>> {
+) -> Result<Option<(runs::Run, Arc<dyn VendorAdapter>)>> {
     let pool = shared.pool()?;
     let exec = &shared.options.exec;
     runs::cancel_stale_queued(pool, module.enabled_at).await?;
@@ -906,7 +906,7 @@ async fn claim(
     else {
         return Ok(None);
     };
-    let runtime: Arc<dyn Runtime> = match &shared.options.runtime {
+    let runtime: Arc<dyn VendorAdapter> = match &shared.options.runtime {
         Some(runtime) => runtime.clone(),
         None => match run.vendor.as_deref().map(exec::runtime_for) {
             Some(Ok(runtime)) => Arc::from(runtime),
@@ -931,7 +931,7 @@ async fn claim(
 async fn execute(
     shared: Arc<Shared>,
     run: runs::Run,
-    runtime: Arc<dyn Runtime>,
+    runtime: Arc<dyn VendorAdapter>,
     module: ModuleStatus,
 ) -> Result<runs::Run> {
     let mut options = shared.options.exec.clone();

@@ -1703,7 +1703,8 @@ pub async fn run_vendor(command: VendorCommand) -> Result<(), String> {
             let found: Vec<vendor::Detection> = vendor::adapters()
                 .iter()
                 .map(|adapter| adapter.detect(&root))
-                .collect();
+                .collect::<Result<_, _>>()
+                .map_err(err)?;
             if json {
                 return print_json(&found);
             }
@@ -1745,6 +1746,9 @@ pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
     let runtimes: Vec<vendor::Detection> = vendor::adapters()
         .iter()
         .map(|adapter| adapter.detect(&root))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?
+        .into_iter()
         .filter(|detection| detection.executable.is_some())
         .collect();
     // The service that holds this project's lease, read without creating tables.

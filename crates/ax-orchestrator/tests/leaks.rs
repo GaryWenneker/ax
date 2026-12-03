@@ -225,25 +225,28 @@ async fn no_secret_reaches_the_orchestrator_store() {
 /// `total_cost_usd`.
 struct Costing(ShellRuntime);
 
-impl exec::Runtime for Costing {
-    fn vendor(&self) -> &str {
-        self.0.vendor()
+impl exec::VendorAdapter for Costing {
+    fn id(&self) -> &str {
+        self.0.id()
     }
     fn enforced(&self) -> Enforced {
         self.0.enforced()
     }
-    fn command(
+    fn execute(
         &self,
         agent: &ax_orchestrator::ResolvedAgent,
         prompt: &str,
     ) -> ax_orchestrator::Result<exec::CommandSpec> {
-        self.0.command(agent, prompt)
+        self.0.execute(agent, prompt)
     }
-    fn reported_cost_usd(&self, stdout: &str) -> Option<f64> {
-        serde_json::from_str::<serde_json::Value>(stdout.trim())
-            .ok()?
-            .get("total_cost_usd")?
-            .as_f64()
+    fn usage(&self, stdout: &str) -> ax_orchestrator::Result<ax_orchestrator::vendor::Usage> {
+        let cost_usd = serde_json::from_str::<serde_json::Value>(stdout.trim())
+            .ok()
+            .and_then(|value| value.get("total_cost_usd")?.as_f64());
+        Ok(ax_orchestrator::vendor::Usage {
+            cost_usd,
+            turns: None,
+        })
     }
 }
 

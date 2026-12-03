@@ -178,6 +178,8 @@ ax vendor capabilities claude
 
 The capability matrix has one entry per vendor and a state per capability: `supported`, `partial`, `export_only`, `runtime_unavailable`, `unsupported` or `not_verified`. A cell is `not_verified` until there is a named source for it. Only Claude Code has an adapter today. Its file format is verified; its runtime flags are not yet verified by a recorded run, and the matrix says so.
 
+Everything ax does with a vendor goes through one adapter with twelve operations: detect, version, capabilities, validate, import, export, availability, execute, cancel, normalize output, usage and continue session. An operation a vendor's adapter does not have is refused with `<operation> for vendor <id> is not supported`; it is never skipped silently. The Claude Code adapter does not continue sessions yet, because that flag is not verified.
+
 ## Run an agent
 
 ```bash

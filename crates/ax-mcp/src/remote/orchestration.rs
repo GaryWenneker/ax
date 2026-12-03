@@ -686,7 +686,8 @@ async fn tool_as(
             let detected: Vec<vendor::Detection> = vendor::adapters()
                 .iter()
                 .map(|adapter| adapter.detect(root))
-                .collect();
+                .collect::<Result<_, _>>()
+                .map_err(err)?;
             (
                 "Vendor capability matrix".to_string(),
                 json!({ "matrix": matrix, "detected": value(&detected)? }),
@@ -696,6 +697,9 @@ async fn tool_as(
             let runtimes: Vec<vendor::Detection> = vendor::adapters()
                 .iter()
                 .map(|adapter| adapter.detect(root))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(err)?
+                .into_iter()
                 .filter(|detection| detection.executable.is_some())
                 .collect();
             let active = runs::list_runs(&pool, None, None, 200).await.map_err(err)?;

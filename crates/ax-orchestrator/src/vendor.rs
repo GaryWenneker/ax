@@ -2,6 +2,7 @@
 //! and back, and say plainly what a vendor file cannot hold.
 
 use crate::error::{Error, Result};
+use crate::exec::{CommandSpec, Enforced};
 use crate::model::{AgentDefinition, BudgetPatch, ToolsPatch};
 use crate::resolve::ResolvedAgent;
 use crate::validate::valid_id;
@@ -62,19 +63,131 @@ pub struct Detection {
     pub version: Option<String>,
 }
 
-/// One vendor. An operation a vendor cannot do returns [`Error::Unsupported`].
+/// The operations of a vendor adapter (SPEC-06 V1, old D8), in the order the
+/// trait declares them.
+pub const OPERATIONS: [&str; 12] = [
+    "detect",
+    "version",
+    "capabilities",
+    "validate",
+    "import",
+    "export",
+    "availability",
+    "execute",
+    "cancel",
+    "normalizeOutput",
+    "usage",
+    "continueSession",
+];
+
+/// The answer of an operation the adapter does not have.
+fn unsupported<T>(vendor: &str, operation: &str) -> Result<T> {
+    Err(Error::Unsupported(
+        format!("{operation} for vendor {vendor}"),
+        "the adapter does not have this operation".into(),
+    ))
+}
+
+/// Whether a vendor can run an agent on this machine now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Availability {
+    pub available: bool,
+    /// Why not, when it is not available.
+    pub reason: Option<String>,
+}
+
+/// How a run of the vendor is stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CancelMethod {
+    /// SIGTERM, a grace period, then SIGKILL to the process group (a job
+    /// object on Windows): the executor's own stop (SPEC-05 X7).
+    ProcessGroup,
+}
+
+/// What a vendor's output says, besides its usage.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedOutput {
+    /// The answer of the run, without the vendor's wrapping.
+    pub result: Option<String>,
+    /// The vendor's session id, to continue the session.
+    pub session_id: Option<String>,
+}
+
+/// What a run used, as the vendor reports it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub cost_usd: Option<f64>,
+    pub turns: Option<u64>,
+}
+
+/// One vendor: everything ax does with it goes through this trait. Each
+/// operation a vendor does not have returns [`Error::Unsupported`], never a
+/// silent no-op; an adapter implements only what it really does.
 pub trait VendorAdapter: Send + Sync {
     /// The vendor id used in definitions and in the matrix.
-    fn id(&self) -> &'static str;
+    fn id(&self) -> &str;
+    /// What this vendor enforces on this worker. An instruction to the agent
+    /// never counts as enforcement; the default enforces nothing.
+    fn enforced(&self) -> Enforced {
+        Enforced::default()
+    }
     /// Look for the vendor's configuration folder and executable.
-    fn detect(&self, project_root: &Path) -> Detection;
-    /// Render a resolved agent as the vendor's file.
-    fn export(&self, agent: &ResolvedAgent) -> Result<ExportFile>;
-    /// Read a vendor file into a draft definition.
-    fn import(&self, text: &str) -> Result<AgentDefinition>;
+    fn detect(&self, _project_root: &Path) -> Result<Detection> {
+        unsupported(self.id(), "detect")
+    }
+    /// The version of the installed vendor.
+    fn version(&self) -> Result<String> {
+        unsupported(self.id(), "version")
+    }
+    /// The vendor's row of the capability matrix.
+    fn capabilities(&self) -> Result<serde_json::Value> {
+        unsupported(self.id(), "capabilities")
+    }
     /// Check that a vendor file is well formed.
-    fn validate(&self, text: &str) -> Result<()> {
-        self.import(text).map(|_| ())
+    fn validate(&self, _text: &str) -> Result<()> {
+        unsupported(self.id(), "validate")
+    }
+    /// Read a vendor file into a draft definition.
+    fn import(&self, _text: &str) -> Result<AgentDefinition> {
+        unsupported(self.id(), "import")
+    }
+    /// Render a resolved agent as the vendor's file.
+    fn export(&self, _agent: &ResolvedAgent) -> Result<ExportFile> {
+        unsupported(self.id(), "export")
+    }
+    /// Whether the vendor can run an agent here now.
+    fn availability(&self) -> Result<Availability> {
+        unsupported(self.id(), "availability")
+    }
+    /// The command for one run. The prompt goes to standard input, never to
+    /// argv or the environment (SPEC-05 X6).
+    fn execute(&self, _agent: &ResolvedAgent, _prompt: &str) -> Result<CommandSpec> {
+        unsupported(self.id(), "execute")
+    }
+    /// How a run of this vendor is stopped.
+    fn cancel(&self) -> Result<CancelMethod> {
+        unsupported(self.id(), "cancel")
+    }
+    /// The answer and session in the vendor's output.
+    fn normalize_output(&self, _stdout: &str) -> Result<NormalizedOutput> {
+        unsupported(self.id(), "normalizeOutput")
+    }
+    /// The cost and turns the vendor reported in its output.
+    fn usage(&self, _stdout: &str) -> Result<Usage> {
+        unsupported(self.id(), "usage")
+    }
+    /// The command that continues a vendor session with a new prompt.
+    fn continue_session(
+        &self,
+        _agent: &ResolvedAgent,
+        _session_id: &str,
+        _prompt: &str,
+    ) -> Result<CommandSpec> {
+        unsupported(self.id(), "continueSession")
     }
 }
 
@@ -133,27 +246,128 @@ fn split_front_matter(text: &str) -> Result<(&str, &str)> {
     Ok((&rest[..end], body))
 }
 
+impl ClaudeCode {
+    /// The version `claude --version` prints, when it runs.
+    fn version_of(path: &Path) -> Option<String> {
+        let output = std::process::Command::new(path)
+            .arg("--version")
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (output.status.success() && !text.is_empty()).then_some(text)
+    }
+}
+
 impl VendorAdapter for ClaudeCode {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         "claude"
     }
 
-    fn detect(&self, project_root: &Path) -> Detection {
+    fn enforced(&self) -> Enforced {
+        // The tool lists are passed to the vendor, which applies them.
+        // Nothing else. That the vendor applies them is a claim until a
+        // recorded run shows it (SPEC-06 V4).
+        Enforced {
+            tools: true,
+            ..Enforced::default()
+        }
+    }
+
+    fn detect(&self, project_root: &Path) -> Result<Detection> {
         let executable = find_on_path("claude");
-        let version = executable.as_ref().and_then(|path| {
-            let output = std::process::Command::new(path)
-                .arg("--version")
-                .output()
-                .ok()?;
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            (output.status.success() && !text.is_empty()).then_some(text)
-        });
-        Detection {
+        let version = executable.as_deref().and_then(Self::version_of);
+        Ok(Detection {
             vendor: self.id().into(),
             configured: project_root.join(".claude").is_dir(),
             executable,
             version,
+        })
+    }
+
+    fn version(&self) -> Result<String> {
+        let path = find_on_path("claude")
+            .ok_or_else(|| Error::NotFound("the claude executable on PATH".into()))?;
+        Self::version_of(&path)
+            .ok_or_else(|| Error::Invalid("claude --version printed no version".into()))
+    }
+
+    fn capabilities(&self) -> Result<serde_json::Value> {
+        matrix_entry(self.id())
+    }
+
+    fn validate(&self, text: &str) -> Result<()> {
+        self.import(text).map(|_| ())
+    }
+
+    fn availability(&self) -> Result<Availability> {
+        Ok(match find_on_path("claude") {
+            Some(_) => Availability {
+                available: true,
+                reason: None,
+            },
+            None => Availability {
+                available: false,
+                reason: Some("claude is not on PATH".into()),
+            },
+        })
+    }
+
+    fn execute(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec> {
+        let merged = &agent.merged;
+        // `claude -p` reads the prompt from standard input. The instructions go
+        // in a private file (`--append-system-prompt-file`, in Claude Code
+        // 2.1.335 `--help`), so no prompt text is in argv.
+        let mut args = vec!["-p".to_string(), "--output-format".into(), "json".into()];
+        let mut temporary = Vec::new();
+        if !merged.instructions.trim().is_empty() {
+            let file = crate::exec::private_file(&merged.instructions)?;
+            args.extend([
+                "--append-system-prompt-file".into(),
+                file.to_string_lossy().into_owned(),
+            ]);
+            temporary.push(file);
         }
+        if let Some(model) = &merged.model {
+            args.extend(["--model".into(), model.clone()]);
+        }
+        if let Some(turns) = merged.budget.max_turns {
+            args.extend(["--max-turns".into(), turns.to_string()]);
+        }
+        if let Some(allow) = &merged.tools.allow {
+            let list = allow.iter().cloned().collect::<Vec<_>>().join(",");
+            args.extend(["--allowedTools".into(), list]);
+        }
+        if !merged.tools.deny.is_empty() {
+            let list = merged
+                .tools
+                .deny
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(",");
+            args.extend(["--disallowedTools".into(), list]);
+        }
+        Ok(CommandSpec {
+            program: "claude".into(),
+            args,
+            env: Vec::new(),
+            stdin: prompt.to_string(),
+            temporary,
+        })
+    }
+
+    fn cancel(&self) -> Result<CancelMethod> {
+        Ok(CancelMethod::ProcessGroup)
+    }
+
+    fn usage(&self, stdout: &str) -> Result<Usage> {
+        let cost_usd = serde_json::from_str::<serde_json::Value>(stdout.trim())
+            .ok()
+            .and_then(|value| value.get("total_cost_usd")?.as_f64());
+        Ok(Usage {
+            cost_usd,
+            turns: None,
+        })
     }
 
     fn export(&self, agent: &ResolvedAgent) -> Result<ExportFile> {
@@ -332,6 +546,112 @@ mod tests {
             context: definition.context.clone().unwrap_or_default(),
             merged,
         }
+    }
+
+    /// An adapter that implements no operation.
+    struct Bare;
+
+    impl VendorAdapter for Bare {
+        fn id(&self) -> &str {
+            "bare"
+        }
+    }
+
+    /// SPEC-06 scenario 1: the trait has the twelve operations, and an
+    /// adapter that implements none says so for each.
+    #[test]
+    fn the_adapter_has_twelve_operations_and_a_bare_one_supports_none() {
+        assert_eq!(
+            OPERATIONS,
+            [
+                "detect",
+                "version",
+                "capabilities",
+                "validate",
+                "import",
+                "export",
+                "availability",
+                "execute",
+                "cancel",
+                "normalizeOutput",
+                "usage",
+                "continueSession",
+            ]
+        );
+        let bare = Bare;
+        let agent = resolved(&AgentDefinition {
+            id: "a".into(),
+            name: "a".into(),
+            ..AgentDefinition::default()
+        });
+        let root = Path::new(".");
+        let errors: Vec<(&str, Option<Error>)> = vec![
+            ("detect", bare.detect(root).err()),
+            ("version", bare.version().err()),
+            ("capabilities", bare.capabilities().err()),
+            ("validate", bare.validate("x").err()),
+            ("import", bare.import("x").err()),
+            ("export", bare.export(&agent).err()),
+            ("availability", bare.availability().err()),
+            ("execute", bare.execute(&agent, "p").err()),
+            ("cancel", bare.cancel().err()),
+            ("normalizeOutput", bare.normalize_output("o").err()),
+            ("usage", bare.usage("o").err()),
+            (
+                "continueSession",
+                bare.continue_session(&agent, "s", "p").err(),
+            ),
+        ];
+        assert_eq!(
+            errors.iter().map(|(op, _)| *op).collect::<Vec<_>>(),
+            OPERATIONS.to_vec()
+        );
+        for (operation, error) in errors {
+            match error {
+                Some(Error::Unsupported(subject, _)) => {
+                    assert_eq!(subject, format!("{operation} for vendor bare"))
+                }
+                other => panic!("{operation}: {other:?}"),
+            }
+        }
+    }
+
+    /// SPEC-06 scenario 2: Claude Code and the shell stand-in are both
+    /// adapters, and the executor takes either.
+    #[test]
+    fn claude_code_and_the_shell_runtime_are_one_trait() {
+        fn adapter_id(adapter: &dyn VendorAdapter) -> String {
+            adapter.id().to_string()
+        }
+        let shell = crate::exec::ShellRuntime {
+            vendor: "mock".into(),
+            script: "true".into(),
+            enforced: crate::exec::Enforced::all(),
+        };
+        assert_eq!(adapter_id(&shell), "mock");
+        assert_eq!(adapter_id(&ClaudeCode), "claude");
+        let runtime = crate::exec::runtime_for("claude").unwrap();
+        let agent = resolved(&AgentDefinition {
+            id: "a".into(),
+            name: "a".into(),
+            ..AgentDefinition::default()
+        });
+        let command = runtime.execute(&agent, "the prompt").unwrap();
+        assert_eq!(command.program, "claude");
+        assert_eq!(command.stdin, "the prompt");
+        assert!(!command.args.iter().any(|arg| arg.contains("the prompt")));
+        assert_eq!(
+            runtime
+                .usage("{\"total_cost_usd\": 0.25}")
+                .unwrap()
+                .cost_usd,
+            Some(0.25)
+        );
+        // Not verified, so not offered.
+        assert!(matches!(
+            runtime.continue_session(&agent, "s", "p"),
+            Err(Error::Unsupported(..))
+        ));
     }
 
     #[test]

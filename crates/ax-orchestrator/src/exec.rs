@@ -7,6 +7,7 @@ use crate::model::{content_hash, Filesystem, Network};
 use crate::resolve::ResolvedAgent;
 use crate::runs::{self, Run, RunState};
 use crate::store::Registry;
+pub use crate::vendor::VendorAdapter;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -56,7 +57,7 @@ pub const RUNTIME_VENDORS: [&str; 1] = ["claude"];
 
 /// Write `text` to a new file only this user can read, in the temporary
 /// folder, for one run.
-fn private_file(text: &str) -> Result<PathBuf> {
+pub(crate) fn private_file(text: &str) -> Result<PathBuf> {
     use std::io::Write;
     let path = std::env::temp_dir().join(format!("ax-run-{}.md", uuid::Uuid::new_v4().simple()));
     let mut options = std::fs::OpenOptions::new();
@@ -71,87 +72,6 @@ fn private_file(text: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// A way to run an agent. An instruction to the agent never counts as enforcement.
-pub trait Runtime: Send + Sync {
-    /// The vendor id this runtime serves.
-    fn vendor(&self) -> &str;
-    /// What this runtime enforces on this worker.
-    fn enforced(&self) -> Enforced;
-    /// The command for one run.
-    fn command(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec>;
-    /// The cost the runtime reported in its output, when it reports one.
-    fn reported_cost_usd(&self, _stdout: &str) -> Option<f64> {
-        None
-    }
-}
-
-/// Claude Code in non-interactive mode. Its flags are not verified by a
-/// recorded run; the capability matrix says so.
-pub struct ClaudeRuntime;
-
-impl Runtime for ClaudeRuntime {
-    fn vendor(&self) -> &str {
-        "claude"
-    }
-
-    fn enforced(&self) -> Enforced {
-        // The tool lists are passed to the vendor, which applies them. Nothing else.
-        Enforced {
-            tools: true,
-            ..Enforced::default()
-        }
-    }
-
-    fn command(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec> {
-        let merged = &agent.merged;
-        // `claude -p` reads the prompt from standard input. The instructions go
-        // in a private file (`--append-system-prompt-file`, in Claude Code
-        // 2.1.335 `--help`), so no prompt text is in argv.
-        let mut args = vec!["-p".to_string(), "--output-format".into(), "json".into()];
-        let mut temporary = Vec::new();
-        if !merged.instructions.trim().is_empty() {
-            let file = private_file(&merged.instructions)?;
-            args.extend([
-                "--append-system-prompt-file".into(),
-                file.to_string_lossy().into_owned(),
-            ]);
-            temporary.push(file);
-        }
-        if let Some(model) = &merged.model {
-            args.extend(["--model".into(), model.clone()]);
-        }
-        if let Some(turns) = merged.budget.max_turns {
-            args.extend(["--max-turns".into(), turns.to_string()]);
-        }
-        if let Some(allow) = &merged.tools.allow {
-            let list = allow.iter().cloned().collect::<Vec<_>>().join(",");
-            args.extend(["--allowedTools".into(), list]);
-        }
-        if !merged.tools.deny.is_empty() {
-            let list = merged
-                .tools
-                .deny
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(",");
-            args.extend(["--disallowedTools".into(), list]);
-        }
-        Ok(CommandSpec {
-            program: "claude".into(),
-            args,
-            env: Vec::new(),
-            stdin: prompt.to_string(),
-            temporary,
-        })
-    }
-
-    fn reported_cost_usd(&self, stdout: &str) -> Option<f64> {
-        let value: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
-        value.get("total_cost_usd")?.as_f64()
-    }
-}
-
 /// A stand-in runtime that runs a shell script. For tests and dry runs; it
 /// proves nothing about a real vendor.
 pub struct ShellRuntime {
@@ -160,8 +80,8 @@ pub struct ShellRuntime {
     pub enforced: Enforced,
 }
 
-impl Runtime for ShellRuntime {
-    fn vendor(&self) -> &str {
+impl VendorAdapter for ShellRuntime {
+    fn id(&self) -> &str {
         &self.vendor
     }
 
@@ -169,7 +89,7 @@ impl Runtime for ShellRuntime {
         self.enforced
     }
 
-    fn command(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec> {
+    fn execute(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec> {
         Ok(CommandSpec {
             program: "sh".into(),
             args: vec!["-c".into(), self.script.clone()],
@@ -178,12 +98,16 @@ impl Runtime for ShellRuntime {
             temporary: Vec::new(),
         })
     }
+
+    fn cancel(&self) -> Result<crate::vendor::CancelMethod> {
+        Ok(crate::vendor::CancelMethod::ProcessGroup)
+    }
 }
 
 /// The runtime of a vendor, when ax has one.
-pub fn runtime_for(vendor: &str) -> Result<Box<dyn Runtime>> {
+pub fn runtime_for(vendor: &str) -> Result<Box<dyn VendorAdapter>> {
     match vendor {
-        "claude" => Ok(Box::new(ClaudeRuntime)),
+        "claude" => Ok(Box::new(crate::vendor::ClaudeCode)),
         other => Err(Error::NoRuntime(format!("no runtime for vendor '{other}'"))),
     }
 }
@@ -737,7 +661,7 @@ async fn prepare_workdir(
 pub async fn execute(
     registry: &Registry,
     run: Run,
-    runtime: &dyn Runtime,
+    runtime: &dyn VendorAdapter,
     options: &ExecOptions,
 ) -> Result<Run> {
     let mut leftovers = Leftovers::default();
@@ -826,7 +750,7 @@ pub(crate) async fn remove_worktree(root: &Path, worktree: &Path) -> bool {
 async fn execute_claimed(
     registry: &Registry,
     run: Run,
-    runtime: &dyn Runtime,
+    runtime: &dyn VendorAdapter,
     options: &ExecOptions,
     leftovers: &mut Leftovers,
 ) -> Result<Run> {
@@ -856,9 +780,7 @@ async fn execute_claimed(
     let resolved = if run.replay_mode.as_deref() == Some("original") {
         original_agent(pool, run.replay_of.as_deref().unwrap_or_default()).await
     } else {
-        registry
-            .resolve(&run.agent_id, Some(runtime.vendor()))
-            .await
+        registry.resolve(&run.agent_id, Some(runtime.id())).await
     };
     let mut agent = match resolved {
         Ok(agent) => agent,
@@ -955,7 +877,7 @@ async fn execute_claimed(
         leftovers.worktree = Some(workdir.clone());
         leftovers.keep_worktree = agent.merged.execution_policy.keep_worktree;
     }
-    let mut command = match runtime.command(&agent, &prompt) {
+    let mut command = match runtime.execute(&agent, &prompt) {
         Ok(command) => command,
         Err(error) => return fail(registry, &run, &format!("blocked: {error}")).await,
     };
@@ -965,7 +887,7 @@ async fn execute_claimed(
         "runId": run.id,
         "agent": agent,
         "agentVersion": run.agent_version,
-        "vendor": runtime.vendor(),
+        "vendor": runtime.id(),
         "prompt": run.prompt,
         "trigger": { "kind": run.trigger_kind, "ref": run.trigger_ref },
         "scheduleId": run.schedule_id,
@@ -1192,7 +1114,7 @@ async fn execute_claimed(
             "log store failed: the log writer did not finish".to_string(),
         ),
     };
-    let cost = runtime.reported_cost_usd(&output);
+    let cost = runtime.usage(&output).ok().and_then(|usage| usage.cost_usd);
     // The failure detail is a line of stderr: redacted as a whole first, so a
     // line of a key block is never shown on its own.
     let errors = ax_utils::redact::redact_text(&errors);
@@ -1342,7 +1264,7 @@ async fn finish(
 pub async fn work_once(
     registry: &Registry,
     options: &ExecOptions,
-    runtime: Option<&dyn Runtime>,
+    runtime: Option<&dyn VendorAdapter>,
 ) -> Result<Option<Run>> {
     let pool = registry
         .project()
