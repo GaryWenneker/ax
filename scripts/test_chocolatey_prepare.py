@@ -76,10 +76,11 @@ class ChocolateyPrepareTests(unittest.TestCase):
 
 
     def test_icon_is_a_file_on_main(self) -> None:
-        # The icon URL serves a file from main through jsDelivr; it must exist.
+        # The icon URL serves a file from main. Not jsDelivr: for this repository
+        # it answers @main with "Package size exceeded" now and then.
         for package_id in PACKAGES:
             nuspec = (TEMPLATES / package_id / f"{package_id}.nuspec").read_text(encoding="utf-8")
-            m = re.search(r"<iconUrl>https://cdn\.jsdelivr\.net/gh/GaryWenneker/ax@main/([^<]+)</iconUrl>", nuspec)
+            m = re.search(r"<iconUrl>https://raw\.githubusercontent\.com/GaryWenneker/ax/main/([^<]+)</iconUrl>", nuspec)
             self.assertIsNotNone(m, package_id)
             icon = REPO_ROOT / m.group(1)
             self.assertTrue(icon.is_file(), f"{package_id}: {icon}")
