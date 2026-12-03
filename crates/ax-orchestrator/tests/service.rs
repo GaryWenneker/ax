@@ -368,6 +368,8 @@ async fn l6_a_crashed_process_leaves_unknown_outcome_and_nothing_runs_again() {
     b.stop().await;
 }
 
+// The process tree is read with `ps`, a Unix tool.
+#[cfg(unix)]
 #[tokio::test]
 async fn l7_a_graceful_stop_waits_then_cancels_and_stops_the_tree() {
     let f = Fixture::new(on(2)).await;

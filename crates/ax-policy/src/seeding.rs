@@ -220,7 +220,7 @@ fn build_project_catalog() -> Vec<Component> {
     let mut out = Vec::new();
     for t in crate::seed::project_templates() {
         if let Some(c) = component_from_files(
-            &t.rel.to_string(),
+            t.rel,
             vec![ComponentFile {
                 rel: t.rel.into(),
                 body: t.body.into(),
@@ -263,7 +263,7 @@ fn build_machine_catalog() -> Vec<Component> {
     let mut out = Vec::new();
     for t in crate::seed::machine_rule_templates() {
         if let Some(c) = component_from_files(
-            &t.rel.to_string(),
+            t.rel,
             vec![ComponentFile {
                 rel: t.rel.into(),
                 body: t.body.into(),
@@ -1490,6 +1490,7 @@ fn reconcile_locked(
     Ok(report)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ensure_active(
     target: &Target,
     c: &Component,
@@ -1828,9 +1829,14 @@ pub(crate) fn set_enabled_line(text: &str, enabled: bool) -> String {
         return text.to_string();
     };
     let (front, tail) = rest.split_at(end);
+    // Keep the file's own line endings: a CRLF file (a Windows checkout)
+    // stays CRLF, so a restored file is byte-for-byte what it was.
+    let crlf = front.contains("\r\n");
+    let eol = if crlf { "\r\n" } else { "\n" };
     // `front` starts with the newline after the opening `---`.
     let mut lines: Vec<String> = front
-        .lines()
+        .split('\n')
+        .map(|l| l.trim_end_matches('\r'))
         .filter(|l| !l.trim_start().starts_with("enabled:"))
         .map(str::to_string)
         .collect();
@@ -1838,7 +1844,8 @@ pub(crate) fn set_enabled_line(text: &str, enabled: bool) -> String {
         let at = usize::from(lines.first().is_some_and(|l| l.is_empty()));
         lines.insert(at, "enabled: false".into());
     }
-    format!("---{}{tail}", lines.join("\n"))
+    let before_tail = if crlf { "\r" } else { "" };
+    format!("---{}{before_tail}{tail}", lines.join(eol))
 }
 
 // ---------------------------------------------------------------------------
