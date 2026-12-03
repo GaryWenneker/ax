@@ -88,6 +88,22 @@ irm https://getax.wenneker.io/install-slim.ps1 | iex
 
 An `ax` that does have `ax upgrade` is an older full ax. The full ax is no longer released; `ax upgrade` there installs headless ax. See [Existing installations](#existing-installations).
 
+## Install: "Cannot find the newest release" or a 403 from the GitHub API
+
+The installers ask the GitHub API which release is newest. A company proxy can block that API, and a shared office connection can use up GitHub's limit per address, which answers `403 Forbidden`. The installers then read the newest version from `https://getax.wenneker.io/releases/latest.txt`, and after that from GitHub's latest-release page, and install it. The download itself comes from `github.com`, not from the API.
+
+When neither can be read either, name the release yourself:
+
+```powershell
+$env:AX_VERSION = 'v2026.1.0'; irm https://getax.wenneker.io/install-admin.ps1 | iex
+```
+
+```bash
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v2026.1.0
+```
+
+The newest version is listed on [GitHub Releases](https://github.com/GaryWenneker/ax/releases/latest).
+
 ## Windows: "Access is denied" during install
 
 `install-slim.ps1` and `install-admin.ps1` run the downloaded program once (`version`) before they replace the installed one. They do that inside their install folder (`%LOCALAPPDATA%\ax-slim` or `%LOCALAPPDATA%\ax-admin`), not in `%TEMP%`, because device policy on managed computers (AppLocker, App Control for Business, attack surface reduction rules or the antivirus) often blocks programs in the temp folder.

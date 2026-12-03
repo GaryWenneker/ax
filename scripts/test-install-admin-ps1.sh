@@ -27,7 +27,7 @@ for _ in $(seq 1 50); do curl -fs "http://127.0.0.1:$PORT/$TAG/SHA256SUMS" >/dev
 
 run() {
   LOCALAPPDATA="$WORK/local" AX_ADMIN_INSTALL_DIR="$WORK/inst" \
-    AX_ADMIN_DOWNLOAD_BASE="http://127.0.0.1:$PORT" AX_GITHUB_API="http://127.0.0.1:$PORT/no-api" \
+    AX_ADMIN_DOWNLOAD_BASE="http://127.0.0.1:$PORT" AX_GITHUB_API="http://127.0.0.1:$PORT/no-api" AX_LATEST_URL="http://127.0.0.1:$PORT/no-latest.txt" \
     pwsh -NoProfile -NonInteractive -File "$ROOT/install-admin.ps1" "$@"
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }

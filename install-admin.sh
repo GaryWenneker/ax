@@ -145,6 +145,20 @@ highest_tag() {
          if (k > best) { best = k; bt = t } } END { if (bt != "") print bt }'
 }
 
+# Without the GitHub API (a proxy blocks it, or a shared company connection used up its
+# limit per address): the version the website points at, then GitHub's latest-release page.
+LATEST_URL="${AX_LATEST_URL:-https://getax.wenneker.io/releases/latest.txt}"
+resolve_without_api() {
+  t="$(fetch "$LATEST_URL" 2>/dev/null | tr -d ' \r\n' || true)"
+  case "$t" in v[0-9]*.[0-9]*.[0-9]*) printf '%s\n' "$t"; return 0 ;; esac
+  if command -v curl >/dev/null 2>&1; then
+    url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "${DOWNLOAD_BASE%/download}/latest" 2>/dev/null || true)"
+    t="${url##*/releases/tag/}"
+    case "$url" in */releases/tag/v[0-9]*.[0-9]*.[0-9]*) printf '%s\n' "$t"; return 0 ;; esac
+  fi
+  return 1
+}
+
 resolve_version() {
   if [ -n "$VERSION" ]; then
     case "$VERSION" in v*) ;; *) VERSION="v$VERSION" ;; esac
@@ -164,7 +178,11 @@ resolve_version() {
     json="$(api_get "releases?per_page=30" || true)"
     tag="$(printf '%s' "$json" | tags_with_asset | highest_tag)"
   fi
-  [ -n "$tag" ] || die "no published release of $REPO contains $ASSET yet (or the GitHub API is unreachable; pin one with --version)"
+  if [ -z "$tag" ] && [ -z "$json" ]; then
+    tag="$(resolve_without_api || true)"
+    [ -n "$tag" ] && say "the GitHub API is not reachable; installing $tag, the newest release the website names"
+  fi
+  [ -n "$tag" ] || die "no published release of $REPO contains $ASSET yet, or neither the GitHub API nor $LATEST_URL is reachable; pin one with --version (or AX_VERSION)"
   printf '%s\n' "$tag"
 }
 

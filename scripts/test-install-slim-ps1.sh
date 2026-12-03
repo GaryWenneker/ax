@@ -39,7 +39,7 @@ for _ in $(seq 1 50); do curl -fs "http://127.0.0.1:$PORT/$TAG/SHA256SUMS" >/dev
 # The API stand-in answers 404, so a pinned version is used as is.
 run() {
   LOCALAPPDATA="$WORK/local" AX_SLIM_INSTALL_DIR="$WORK/inst" AX_VERSION= \
-    AX_SLIM_DOWNLOAD_BASE="http://127.0.0.1:$PORT" AX_GITHUB_API="http://127.0.0.1:$PORT/no-api" \
+    AX_SLIM_DOWNLOAD_BASE="http://127.0.0.1:$PORT" AX_GITHUB_API="http://127.0.0.1:$PORT/no-api" AX_LATEST_URL="http://127.0.0.1:$PORT/no-latest.txt" \
     pwsh -NoProfile -NonInteractive -File "$ROOT/install-slim.ps1" "$@"
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -60,7 +60,7 @@ echo "ok upgrade"
 
 # Without a version and without an API there is nothing to install.
 if run >"$WORK/noapi.log" 2>&1; then fail "installed without a version and without the API"; fi
-grep -q "Cannot reach the GitHub API" "$WORK/noapi.log" || { cat "$WORK/noapi.log" >&2; fail "no API error"; }
+grep -q "Cannot find the newest release" "$WORK/noapi.log" || { cat "$WORK/noapi.log" >&2; fail "no API error"; }
 cmp -s "$EXE" "$BIN" || fail "binary changed although nothing could be resolved"
 echo "ok unreachable API reported"
 
