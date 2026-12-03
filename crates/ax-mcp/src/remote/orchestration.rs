@@ -700,14 +700,12 @@ async fn tool_as(
             )
         }
         "workers" => {
-            let runtimes: Vec<vendor::Detection> = vendor::adapters()
-                .iter()
-                .map(|adapter| adapter.detect(root))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(err)?
-                .into_iter()
-                .filter(|detection| detection.executable.is_some())
-                .collect();
+            // Detection runs version commands: off the async workers.
+            let folder = root.to_path_buf();
+            let runtimes = tokio::task::spawn_blocking(move || vendor::detect_runtimes(&folder))
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(err)?;
             let active = runs::list_runs(&pool, None, None, 200).await.map_err(err)?;
             let holders: std::collections::BTreeSet<String> = active
                 .iter()

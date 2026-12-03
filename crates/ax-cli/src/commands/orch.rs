@@ -569,10 +569,37 @@ fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
 }
 
 /// Stops the version commands detection is running and says so.
-fn interrupted_detection() -> String {
-    match vendor::stop_version_checks() {
-        0 => "interrupted; no version command was killed".into(),
-        stopped => format!("interrupted; {stopped} version command(s) still running were killed"),
+async fn interrupted_detection(
+    detecting: tokio::task::JoinHandle<ax_orchestrator::Result<Vec<vendor::Detection>>>,
+) -> String {
+    let stopped = vendor::stop_version_checks();
+    // The detection thread refuses or kills what it starts after the stop;
+    // ax waits for it, so nothing it started outlives ax.
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(3), detecting)
+        .await
+        .is_ok();
+    let killed = match stopped {
+        0 => "no version command was killed".to_string(),
+        stopped => format!("{stopped} version command(s) still running were killed"),
+    };
+    if finished {
+        format!("interrupted; {killed}")
+    } else {
+        format!("interrupted; {killed}; detection did not end within 3 seconds")
+    }
+}
+
+/// Runs a detection (which starts version commands) off the async thread.
+/// Version commands run in their own process groups, out of reach of Ctrl-C:
+/// on Ctrl-C or SIGTERM they are stopped here, and the error says so.
+async fn interruptible(
+    detect: impl FnOnce() -> ax_orchestrator::Result<Vec<vendor::Detection>> + Send + 'static,
+) -> Result<Vec<vendor::Detection>, String> {
+    let mut detecting = tokio::task::spawn_blocking(detect);
+    tokio::select! {
+        joined = &mut detecting => joined.map_err(|error| error.to_string())?.map_err(err),
+        _ = tokio::signal::ctrl_c() => Err(interrupted_detection(detecting).await),
+        _ = terminate() => Err(interrupted_detection(detecting).await),
     }
 }
 
@@ -1719,14 +1746,7 @@ pub async fn run_vendor(command: VendorCommand) -> Result<(), String> {
             Ok(())
         }
         VendorCommand::Detect { json } => {
-            // Version commands run in their own process groups, out of reach
-            // of Ctrl-C: on a signal they are stopped here, then ax exits.
-            let detecting = tokio::task::spawn_blocking(move || vendor::detect_all(&root));
-            let found = tokio::select! {
-                joined = detecting => joined.map_err(|error| error.to_string())?.map_err(err)?,
-                _ = tokio::signal::ctrl_c() => return Err(interrupted_detection()),
-                _ = terminate() => return Err(interrupted_detection()),
-            };
+            let found = interruptible(move || vendor::detect_all(&root)).await?;
             if json {
                 return print_json(&found);
             }
@@ -1777,14 +1797,8 @@ pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
     let (WorkerCommand::List { json } | WorkerCommand::Status { json }) = command;
     // A status read: no database is opened.
     let module = module_source(&root).status();
-    let runtimes: Vec<vendor::Detection> = vendor::adapters()
-        .iter()
-        .map(|adapter| adapter.detect(&root))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(err)?
-        .into_iter()
-        .filter(|detection| detection.executable.is_some())
-        .collect();
+    let folder = root.clone();
+    let runtimes = interruptible(move || vendor::detect_runtimes(&folder)).await?;
     // The service that holds this project's lease, read without creating tables.
     let database = root.join(".ax").join("ax.db");
     let service = if database.is_file() {

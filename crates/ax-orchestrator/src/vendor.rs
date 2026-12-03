@@ -478,6 +478,20 @@ pub fn detect_all(project_root: &Path) -> Result<Vec<Detection>> {
     Ok(found)
 }
 
+/// The runtimes ax can run that are found on this machine: each adapter's
+/// detection, kept when it found an executable. `ax worker status` and the
+/// remote `workers` action list these. It runs version commands, so it blocks
+/// for up to their time limit.
+pub fn detect_runtimes(root: &Path) -> Result<Vec<Detection>> {
+    Ok(adapters()
+        .iter()
+        .map(|adapter| adapter.detect(root))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|detection| detection.executable.is_some())
+        .collect())
+}
+
 /// The version commands running now, and whether detection was stopped.
 struct LiveChecks {
     /// The process groups; on Unix a group's id is its leader's pid.

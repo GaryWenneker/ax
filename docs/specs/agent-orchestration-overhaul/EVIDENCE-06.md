@@ -2,7 +2,7 @@
 
 Spec: [SPEC-06.md](SPEC-06.md) · Plan: [PLAN-06.md](PLAN-06.md)
 
-Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 to 3 are fixed; the review loop continues, and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
+Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 to 4 are fixed; the review loop continues, and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
 
 ## Slices
 
@@ -65,6 +65,7 @@ Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 to 3 are
 | 1 | independent read-only subagent, slices 06-A to 06-E | 5 | 5 |
 | 2 | independent read-only subagent, the whole phase 06 diff and the round-1 fixes | 2 (1 major, 1 minor) | 2 |
 | 3 | independent read-only subagent, the round-2 fixes | 4 (1 major, 3 minor) | 4 |
+| 4 | independent read-only subagent, the round-3 fixes | 3 (minor) | 3 |
 
 Round 1 fixes:
 1. **A version command could hang detection.** `run_version` waited for the pipes to close, so a CLI that left a child holding stdout blocked it, and the 10 s limit stopped only the direct child. The command now runs in its own process group. After the deadline, or when the pipes stay open more than 0.5 s after exit, the whole group is killed with `kill(2)` (`ax_utils::group::kill_group`, not a `kill` program on PATH). `tests/detect.rs` adds two cases: a CLI that prints its version and leaves a background child (answered in under 3 s; the child never writes its marker) and one that hangs (answered in under 15 s, version "unknown", error "did not finish").
@@ -82,6 +83,11 @@ Round 3 fixes:
 2. **Minor: the stop was a one-time kill, not a cancel.** `detect_all` went on and could start the next version command (Kiro after Claude) after the kill, and that one could outlive ax. The stop now also sets a flag for the rest of the process: `run_version` refuses to start a command, and a command started just before is refused when it registers (the check and the insert share the lock with the stop) and is killed. `tests/detect.rs` checks that a version command asked for after the stop is not started (its marker is never written) and reports `unknown` with "stopped". RED before the fix (the version was read). Each guard alone passes this test, because a refused registration kills the command before it acts; with both removed it fails.
 3. **Minor: Windows.** `ax vendor detect` does catch Ctrl-C on Windows, and the count claimed kills that never happened. `stop_version_checks` now returns 0 outside Unix, the CLI then says `interrupted; no version command was killed`, and the guide says what Windows does. Not tested on Windows.
 4. **Minor: the new code was inserted between `run_version` and its doc comment.** The comment is back on `run_version`, and the registry has its own.
+
+Round 4 fixes:
+1. **`ax worker status` and `ax worker list` left a hung version command running after Ctrl-C.** They run `claude --version` too, without the handling `ax vendor detect` got. Both commands now go through one wrapper in `orch.rs` (`interruptible`), and the adapters' detection is one function, `vendor::detect_runtimes`, shared with the remote `workers` action. End to end with the slim debug build, a fake `claude` whose `--version` hangs and starts a child, SIGINT after 2 s: `ax worker status` and `ax vendor detect` each exit 1 with `interrupted; 1 version command(s) still running were killed`, nothing of the fake is left, and its child never writes its marker. With `worker status` calling detection without the wrapper (mutant, rebuilt): ax exits 130, the fake is left running, and its child writes the marker.
+2. **A command refused at registration could outlive ax.** ax exited at once after the stop, before the detection thread reached the refusal. The wrapper now waits up to 3 s for the detection thread after the stop (it ends quickly: later commands are refused, killed ones end), and says so if it did not end. This race (a spawn between the signal and the registration) is not reproduced by a test.
+3. **The remote `workers` action ran version commands on an async worker.** It now runs `detect_runtimes` on a blocking thread, as `vendors` does.
 
 ## Deviations
 
