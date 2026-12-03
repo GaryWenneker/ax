@@ -6,7 +6,7 @@ name: ax-mcp
 description: ax headless remote MCP server for one git repository (code graph, memories, policy) over HTTPS.
 type: application
 version: 0.1.0
-appVersion: "2026.2.0"
+appVersion: "2026.3.0"
 home: https://getax.wenneker.io/deploy/
 sources:
   - https://github.com/GaryWenneker/ax

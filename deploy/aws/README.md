@@ -2,7 +2,7 @@
 # ax on AWS
 
 CloudFormation templates for the ax remote MCP server. Both run exactly one instance of
-`ghcr.io/garywenneker/ax-slim:2026.2.0-server` (parameter `AxVersion`) in your own account.
+`ghcr.io/garywenneker/ax-slim:2026.3.0-server` (parameter `AxVersion`) in your own account.
 Deployment Center: <https://getax.wenneker.io/deploy/>.
 
 | Template | What it creates | State |
