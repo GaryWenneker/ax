@@ -15,7 +15,7 @@ Base: `8216255e` (end of phase 04). The slices are these commits:
 | 05-F | `3ad7a220` | Run context from the preflight engine, sealed manifest, replay modes |
 | 05-G | `aafb3d96` | Leak suite over answers and exports, `runSnapshot` on the remote tool |
 
-The review rounds are `67f114d5` and `1625d1b6` (round 1), `8d242f76` (round 2), `94ba0ef2` (round 3), `5187d155` (round 4), `4b5a708a` (round 5) and ROUND6COMMIT (round 6). Everything was built in this cloud container under the owner's "Allow all". The slim `ax-cli` is the headless build (`--no-default-features --features "minimal-grammars mimalloc replication"`). Nothing was published or deployed.
+The review rounds are `67f114d5` and `1625d1b6` (round 1), `8d242f76` (round 2), `94ba0ef2` (round 3), `5187d155` (round 4), `4b5a708a` (round 5) and `cee9a360` (round 6). Everything was built in this cloud container under the owner's "Allow all". The slim `ax-cli` is the headless build (`--no-default-features --features "minimal-grammars mimalloc replication"`). Nothing was published or deployed.
 
 ## Tests
 
