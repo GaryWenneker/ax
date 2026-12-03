@@ -303,22 +303,30 @@ async fn run_of_this_process(pool: Option<&SqlitePool>) -> Option<Option<String>
     #[cfg(unix)]
     {
         let group = ax_utils::group::own_group()?;
+        // A store that cannot be read on the way means this process may be
+        // in a run whose id is unknown: it is never taken for the owner.
+        let mut store_failed = false;
         // A recorded group of an active run, on this machine.
         if let Some(pool) = pool {
-            if crate::schema::has_tables(pool).await.unwrap_or(false) {
-                let record = crate::exec::group_record(group).await;
-                let run: Option<String> = sqlx::query_scalar(
-                    "SELECT r.id FROM orch_flags f JOIN orch_runs r ON f.key = 'pgroup:' || r.id
-                     WHERE f.value = ?1 AND r.state IN ('preparing', 'running', 'cancelling')",
-                )
-                .bind(&record)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten();
-                if run.is_some() {
-                    return Some(run);
+            match crate::schema::has_tables(pool).await {
+                Ok(true) => {
+                    let record = crate::exec::group_record(group).await;
+                    let run: Result<Option<String>> = sqlx::query_scalar(
+                        "SELECT r.id FROM orch_flags f JOIN orch_runs r ON f.key = 'pgroup:' || r.id
+                         WHERE f.value = ?1 AND r.state IN ('preparing', 'running', 'cancelling')",
+                    )
+                    .bind(&record)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(Into::into);
+                    match run {
+                        Ok(Some(run)) => return Some(Some(run)),
+                        Ok(None) => {}
+                        Err(_) => store_failed = true,
+                    }
                 }
+                Ok(false) => {}
+                Err(_) => store_failed = true,
             }
         }
         // The leader of this group is a run's runtime when it was started
@@ -326,7 +334,9 @@ async fn run_of_this_process(pool: Option<&SqlitePool>) -> Option<Option<String>
         // that id names the run only while the run is active.
         // A store that cannot be read gives a run whose id is unknown: never
         // the unchecked id.
-        let run = run_of_group(group)?;
+        let Some(run) = run_of_group(group) else {
+            return store_failed.then_some(None);
+        };
         let Some(pool) = pool else {
             return Some(Some(run));
         };
@@ -340,15 +350,22 @@ async fn run_of_this_process(pool: Option<&SqlitePool>) -> Option<Option<String>
     #[cfg(windows)]
     {
         let pool = pool?;
-        if !crate::schema::has_tables(pool).await.unwrap_or(false) {
-            return None;
+        // A store that cannot be read means this process may be in a run
+        // whose id is unknown: it is never taken for the owner.
+        match crate::schema::has_tables(pool).await {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(_) => return Some(None),
         }
-        let active: Vec<String> = sqlx::query_scalar(
+        let active: Vec<String> = match sqlx::query_scalar(
             "SELECT id FROM orch_runs WHERE state IN ('preparing', 'running', 'cancelling')",
         )
         .fetch_all(pool)
         .await
-        .ok()?;
+        {
+            Ok(active) => active,
+            Err(_) => return Some(None),
+        };
         active
             .into_iter()
             .find(|id| ax_utils::group::in_named_job(&crate::exec::job_name(id)))
@@ -437,6 +454,24 @@ mod tests {
         assert_eq!(leader_run(id(), Ok(true), Some(Ok(false))), None);
         assert_eq!(leader_run(id(), Ok(true), Some(broken())), None);
         assert_eq!(leader_run(id(), broken(), None), None);
+    }
+
+    /// Review round 4: a store that cannot be read never makes a process
+    /// the owner. Outside any run (this test's group leader carries no run
+    /// id), a closed store gives a run whose id is unknown.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_store_that_cannot_be_read_is_never_the_owner() {
+        if std::env::var_os("AX_RUN_ID").is_some() {
+            return;
+        }
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        pool.close().await;
+        assert_eq!(run_of_this_process(Some(&pool)).await, Some(None));
+        assert!(matches!(
+            detect_local(Some(&pool)).await,
+            Identity::Run { run: None }
+        ));
     }
 
     #[test]
