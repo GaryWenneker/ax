@@ -741,6 +741,31 @@ const RECALL_ONLY_KIND_GATE: &str = concat!(
     " AND title NOT LIKE 'Candidate:%'"
 );
 
+/// Turns only, for the turn history block.
+const TURN_KIND_GATE: &str = "AND kind = 'turn' AND title NOT LIKE 'Candidate:%'";
+
+/// Which hot rows a recall ranks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HotSet {
+    /// What preflight may inject: no turns, change records, docs or candidates.
+    Injectable,
+    /// Explicit recall: every kind except candidates.
+    All,
+    /// Turns only (turn history).
+    Turns,
+}
+
+impl HotSet {
+    /// The gate for the hot rows, or `None` for [`HotSet::All`].
+    fn narrow_gate(self) -> Option<&'static str> {
+        match self {
+            HotSet::Injectable => Some(RECALL_ONLY_KIND_GATE),
+            HotSet::Turns => Some(TURN_KIND_GATE),
+            HotSet::All => None,
+        }
+    }
+}
+
 /// `columns` of the enabled hot rows (t1, t2; active or foreign) that pass
 /// `gate`, one subquery per tier so each uses `idx_memories_tier`. With
 /// `tier IN ('t1', 't2')` SQLite scanned the whole table instead (0.25 s at
@@ -765,20 +790,10 @@ async fn fts_ranking(
     query: &str,
     overfetch: usize,
     archive: bool,
-    include_recall_only: bool,
+    set: HotSet,
 ) -> Result<Vec<String>, AxError> {
     let Some(fts_query) = fts_query_from_text_mode(query, archive) else {
         return Ok(Vec::new());
-    };
-    // Preflight keeps recall-only kinds out of its LIMIT. Explicit recall includes them.
-    let kind_gate = if include_recall_only {
-        "AND m.title NOT LIKE 'Candidate:%'"
-    } else {
-        concat!(
-            "AND m.kind NOT IN ",
-            crate::types::recall_only_kinds_sql!(),
-            " AND m.title NOT LIKE 'Candidate:%'"
-        )
     };
     // Archive recall ranks only t3 rows. Hot recall constrains FTS5 to hot
     // rowids through a subquery, so MATCH skips archive postings, and the SQL
@@ -794,9 +809,9 @@ async fn fts_ranking(
            ORDER BY bm25(memories_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
            LIMIT ?"#
             .to_string()
-    } else if !include_recall_only {
-        // Preflight: start from the few hot rows that may be injected and look
-        // each one up in FTS5. Starting from MATCH instead scores every
+    } else if let Some(gate) = set.narrow_gate() {
+        // Preflight and turn history: start from the few hot rows they may
+        // use and look each one up in FTS5. Starting from MATCH instead scores every
         // matching row first, archived graph diffs and file changes included:
         // with 428k memories a three-term query took 2.8 s that way, 0.12 s
         // this way, same rows in the same order.
@@ -807,11 +822,12 @@ async fn fts_ranking(
            WHERE memories_fts MATCH ?
            ORDER BY bm25(memories_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
            LIMIT ?"#,
-            hot = hot_rows_sql("rowid AS r, id", RECALL_ONLY_KIND_GATE)
+            hot = hot_rows_sql("rowid AS r, id", gate)
         )
     } else {
-        format!(
-            r#"SELECT m.id
+        // Explicit recall over every hot kind. Its hot set is large (all
+        // file changes), so it keeps starting from MATCH.
+        r#"SELECT m.id
            FROM memories_fts
            JOIN memories m ON m.rowid = memories_fts.rowid
            WHERE memories_fts MATCH ?
@@ -822,10 +838,10 @@ async fn fts_ranking(
                    AND COALESCE(status, 'active') IN ('active', 'foreign')
              )
              AND m.enabled = 1
-             {kind_gate}
+             AND m.title NOT LIKE 'Candidate:%'
            ORDER BY bm25(memories_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
            LIMIT ?"#
-        )
+            .to_string()
     };
     sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
         .bind(&fts_query)
@@ -840,7 +856,7 @@ async fn vector_ranking(
     query: &str,
     overfetch: usize,
     archive: bool,
-    include_recall_only: bool,
+    set: HotSet,
 ) -> Result<Vec<String>, AxError> {
     if archive {
         return crate::brain::knn(pool, query, overfetch).await;
@@ -848,11 +864,9 @@ async fn vector_ranking(
     let (query_embedding, _) = crate::embed::embed_labeled(query);
     // Match FTS: foreign rows stay searchable for explicit recall; preflight
     // still gates inject via `is_injectable` (active only).
-    let kind_gate = if include_recall_only {
-        "AND title NOT LIKE 'Candidate:%'"
-    } else {
-        RECALL_ONLY_KIND_GATE
-    };
+    let kind_gate = set
+        .narrow_gate()
+        .unwrap_or("AND title NOT LIKE 'Candidate:%'");
     let sql = hot_rows_sql(
         "id, embedding",
         &format!("AND embedding IS NOT NULL {kind_gate}"),
@@ -913,6 +927,33 @@ pub(crate) async fn recall_scoped(
     archive: bool,
     include_recall_only: bool,
 ) -> Result<Vec<MemoryMatch>, AxError> {
+    let set = if include_recall_only {
+        HotSet::All
+    } else {
+        HotSet::Injectable
+    };
+    recall_scoped_in(pool, query, limit, files, archive, set).await
+}
+
+/// Hot recall over turns only. The turn history block used to run explicit
+/// recall over every hot kind and keep the turns: with 40k hot file-change
+/// rows that took 30 s; the 709 turns alone take about 1 s.
+pub(crate) async fn recall_turns(
+    pool: &SqlitePool,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<MemoryMatch>, AxError> {
+    recall_scoped_in(pool, query, limit, &[], false, HotSet::Turns).await
+}
+
+async fn recall_scoped_in(
+    pool: &SqlitePool,
+    query: &str,
+    limit: usize,
+    files: &[String],
+    archive: bool,
+    set: HotSet,
+) -> Result<Vec<MemoryMatch>, AxError> {
     use std::collections::HashMap;
 
     let overfetch = (limit * 4).max(20);
@@ -941,21 +982,21 @@ pub(crate) async fn recall_scoped(
     // finds nothing — full-corpus vec0 MATCH is linear in archive size.
     let t1 = std::time::Instant::now();
     let (fts_ranked, vector_ranked) = if archive {
-        let fts = fts_ranking(pool, &expanded, overfetch, true, include_recall_only).await?;
+        let fts = fts_ranking(pool, &expanded, overfetch, true, set).await?;
         let vec = if fts.is_empty() {
-            vector_ranking(pool, query, overfetch, true, include_recall_only).await?
+            vector_ranking(pool, query, overfetch, true, set).await?
         } else {
             Vec::new()
         };
         (fts, vec)
     } else if std::env::var_os("AX_MEMORY_BENCH_FTS_ONLY").is_some() {
         // Public-set evidence compare: FTS/BM25F only, no vector RRF dilution.
-        let fts = fts_ranking(pool, &expanded, overfetch, false, include_recall_only).await?;
+        let fts = fts_ranking(pool, &expanded, overfetch, false, set).await?;
         (fts, Vec::new())
     } else {
         tokio::try_join!(
-            fts_ranking(pool, &expanded, overfetch, false, include_recall_only),
-            vector_ranking(pool, query, overfetch, false, include_recall_only),
+            fts_ranking(pool, &expanded, overfetch, false, set),
+            vector_ranking(pool, query, overfetch, false, set),
         )?
     };
     let t_rank = t1.elapsed();

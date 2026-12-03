@@ -86,7 +86,7 @@ fn shared_words(words: &BTreeSet<String>, row: &MemoryRow) -> usize {
 
 /// Ids of turn memories that `recall` returns for `text`.
 async fn recalled_turn_ids(pool: &SqlitePool, text: &str) -> Result<Vec<String>, AxError> {
-    Ok(crate::store::recall(pool, text, RECALL_CANDIDATES)
+    Ok(crate::store::recall_turns(pool, text, RECALL_CANDIDATES)
         .await?
         .into_iter()
         .filter(|m| m.memory.kind == TURN_KIND)

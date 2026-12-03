@@ -4,7 +4,9 @@
 //! them and the link catalog loaded them all, which made a preflight take 22 s.
 
 use ax_db::Database;
-use ax_memory::{link_catalog, recall_for_prompt, remember, RememberInput};
+use ax_memory::{
+    link_catalog, recall_for_prompt, related_turns, remember, save_turn, RememberInput, TurnRecord,
+};
 
 const CHANGE_ROWS: usize = 3000;
 
@@ -81,5 +83,39 @@ async fn the_link_catalog_leaves_out_change_records() {
             .all(|row| row.kind != "file_change" && row.kind != "graph_diff"),
         "catalog holds {} rows",
         catalog.len()
+    );
+}
+
+#[tokio::test]
+async fn turn_history_finds_the_turn_among_change_records() {
+    let (_dir, db, _durable) = store_with_change_records().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    save_turn(
+        db.pool(),
+        &TurnRecord {
+            id: "turn-rebuild".into(),
+            title: "rebuild the headless binary".into(),
+            body: "We rebuilt the headless binary and restarted the remote server.".into(),
+            files: vec![],
+        },
+        now,
+    )
+    .await
+    .unwrap();
+    let turns = related_turns(
+        db.pool(),
+        "rebuild the headless binary and restart the remote server",
+        &[],
+        3,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        turns.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["turn-rebuild"],
+        "only the turn is related; change records never are"
     );
 }
