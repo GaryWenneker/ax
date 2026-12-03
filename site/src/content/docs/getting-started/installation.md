@@ -34,6 +34,15 @@ irm https://getax.wenneker.io/install-slim.ps1 | iex
 
 The installer picks the binary for the system and CPU and puts it in `/usr/local/bin` as root, otherwise in `~/.local/bin`; on Windows in `%LOCALAPPDATA%\ax-slim\bin`, which it adds to your user `PATH`. It does not configure agents and does not create an `~/.ax` install tree. Headless ax never updates itself: run the installer again to upgrade. On a machine that still runs the full ax, it replaces the full ax (see below), and it tells you when another `ax` comes first on `PATH`. Options such as `--version`, `--bin-dir` and `--uninstall` are in [Headless ax](/guides/headless-ax/#install).
 
+With [Chocolatey](https://community.chocolatey.org/packages/ax-agent) on Windows, the package is `ax-agent`:
+
+```powershell
+choco install ax-agent -y
+choco upgrade ax-agent -y
+```
+
+Chocolatey installs `ax.exe` in its own package folder and puts an `ax` shim on `PATH`; `choco uninstall ax-agent` removes both. Each release is packaged automatically and is listed on Chocolatey once its moderators have approved that version. Use one way to install per machine: Chocolatey or `install-slim.ps1`.
+
 - **Windows**: `install-slim.ps1` in PowerShell installs the Windows program. See [Windows](/guides/headless-ax/#windows).
 - **WSL2**: to run ax inside WSL, run the shell installer in your WSL2 Linux terminal. See [WSL2](/guides/headless-ax/#wsl2-on-windows).
 - **macOS**: `~/.local/bin` is not on `PATH` by default. See [macOS](/guides/headless-ax/#macos).
@@ -70,6 +79,12 @@ Windows (PowerShell):
 
 ```powershell
 irm https://getax.wenneker.io/install-admin.ps1 | iex
+```
+
+With Chocolatey on Windows:
+
+```powershell
+choco install ax-admin -y
 ```
 
 `ax-admin` connects to an Ax through its remote MCP address, so that Ax must run `ax mcp remote serve`. See [ax-admin](/guides/remote-admin/) for installer options, the connect screen and the pages, and [Remote MCP](/guides/remote-mcp/) for the server side.
@@ -236,6 +251,12 @@ curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --uninstall
 ```
 
 `ax-admin` is removed the same way with its own installer; see [ax-admin](/guides/remote-admin/#install).
+
+Installed with Chocolatey, remove them with Chocolatey:
+
+```powershell
+choco uninstall ax-agent ax-admin -y
+```
 
 ## Published versions
 

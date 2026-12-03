@@ -139,3 +139,28 @@ Then ax.exe is on PATH and ax --version works
 3. Install root: **match `install.ps1` (`%LOCALAPPDATA%\ax`) (recommended)** vs Chocolatey lib path only with shims
 
 Reply with the three choices (or “recommended”) to approve this SPEC; implementation starts after that.
+
+## Revision 2026-12-03: headless ax and ax-admin, released automatically
+
+Requested by the owner on 2026-12-03: provision ax and ax-admin through Chocolatey and
+release them cleanly. This brings Chocolatey back after its removal on 2026-11-29
+(c034799d), now for the headless ax and ax-admin only. It replaces decisions 2 and 3
+above; decision 1 (`ax-agent`) stays because the owner already holds that id.
+
+Why 8.4.3 failed verification: on the Chocolatey test VM (clean Windows Server 2019)
+`ax.exe version` printed nothing, so the install script threw
+`ax version mismatch: got ''`. The Windows release programs linked the VC++ runtime as a
+DLL (`VCRUNTIME140.dll`), which that machine does not have. v2026.2.0's `ax.exe` and
+`ax-admin.exe` still do.
+
+| Item | Now |
+|---|---|
+| Packages | `ax-agent` installs `ax.exe` from `ax-slim-win32-{x64,arm64}.zip`; `ax-admin` installs `ax-admin.exe` from `ax-admin-win32-{x64,arm64}.zip` |
+| Install location | The package's `tools` folder with a Chocolatey shim on `PATH`; uninstall is Chocolatey's own (no `%LOCALAPPDATA%` tree, no user `PATH` edit) |
+| Windows builds | `release.yml` links the C runtime statically (`+crt-static`) and `scripts/check-windows-crt.sh` fails the build when a program still imports `VCRUNTIME*.dll` / `MSVCP*.dll` |
+| Release | `release.yml` calls `chocolatey.yml` after the release is published: pack both, install, run `version`, reinstall, uninstall on `windows-latest`, then `choco push` both (skips a version Chocolatey already has). `chocolatey.yml` stays runnable by hand for one tag |
+| Templates | `packaging/chocolatey/common/tools` (install, before-modify, VERIFICATION, LICENSE) plus one nuspec per package; `scripts/chocolatey_prepare.py --out` stamps copies, the templates stay unstamped |
+
+Acceptance: the first release with this change produces `ax-agent` and `ax-admin`
+packages whose install test passes on the runner and whose Chocolatey verification
+passes; the stale 8.4.3 submission is superseded by that version.

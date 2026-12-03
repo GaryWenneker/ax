@@ -6,28 +6,35 @@
     <title>ax (code intelligence CLI)</title>
     <authors>Gary Wenneker</authors>
     <owners>Gary Wenneker</owners>
-    <licenseUrl>https://github.com/GaryWenneker/ax/blob/main/packaging/chocolatey/ax-agent/tools/LICENSE.txt</licenseUrl>
+    <copyright>Gary Wenneker and contributors</copyright>
+    <licenseUrl>https://github.com/GaryWenneker/ax/blob/main/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <iconUrl>https://cdn.jsdelivr.net/gh/GaryWenneker/ax@main/images/ax-color.png</iconUrl>
     <projectUrl>https://getax.wenneker.io/</projectUrl>
     <projectSourceUrl>https://github.com/GaryWenneker/ax</projectSourceUrl>
+    <packageSourceUrl>https://github.com/GaryWenneker/ax/tree/main/packaging/chocolatey</packageSourceUrl>
     <docsUrl>https://getax.wenneker.io/docs/getting-started/installation/</docsUrl>
     <bugTrackerUrl>https://github.com/GaryWenneker/ax/issues</bugTrackerUrl>
-    <packageSourceUrl>https://github.com/GaryWenneker/ax/tree/main/packaging/chocolatey/ax-agent</packageSourceUrl>
-    <requireLicenseAcceptance>false</requireLicenseAcceptance>
-    <summary>Native code-intelligence CLI for AI agents (MCP, graphs, policy).</summary>
+    <tags>ax cli mcp code-intelligence developer-tools ai-agents rust</tags>
+    <summary>Headless ax: a code-intelligence CLI and MCP server for AI agents.</summary>
     <description><![CDATA[
-ax is a native Rust CLI for local code intelligence: knowledge graphs, MCP tools,
-policy rules/skills, and Command Center.
+ax indexes a code base into a local knowledge graph and serves it to AI coding agents
+through MCP tools and a command line: explore, search, call paths, impact analysis,
+policy rules and a memory vault.
 
-This Chocolatey package installs the same Windows release binaries published on
-GitHub (`ax-win32-x64.zip` / `ax-win32-arm64.zip`) into `%LOCALAPPDATA%\ax\current`,
-matching `install.ps1`.
+This package installs the headless ax (`ax.exe`, the CLI and MCP server) from the
+official GitHub release of the same version and puts `ax` on the PATH.
 
-After install, open a new shell and run `ax --version`, then `ax init` in a project.
+## Getting started
 
-Authors package and publish from macOS via GitHub Actions (`chocolatey.yml`);
-Chocolatey tooling runs on Windows runners only.
+```
+ax version
+cd C:\path\to\project
+ax init
+```
+
+For the visual interface that connects to a remote ax, install the `ax-admin` package.
 ]]></description>
-    <tags>ax cli mcp code-intelligence developer-tools rust</tags>
     <releaseNotes>https://github.com/GaryWenneker/ax/releases/tag/v__AX_VERSION__</releaseNotes>
   </metadata>
   <files>

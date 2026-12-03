@@ -8,7 +8,7 @@ Ax is two programs:
 - **ax** (headless ax): the CLI and the MCP server, without a built-in interface.
 - **ax-admin**, a separate application and the only visual interface.
 
-The full ax is no longer released. That was the installation from `install.sh` and `install.ps1`, Homebrew, Chocolatey and npm, with the built-in Command Center (`ax web`), the desktop client (`ax desktop`) and `ax share`.
+The full ax is no longer released. That was the installation from `install.sh` and `install.ps1`, Homebrew, npm and the earlier Chocolatey package of the full ax, with the built-in Command Center (`ax web`), the desktop client (`ax desktop`) and `ax share`.
 
 ## What changed
 
