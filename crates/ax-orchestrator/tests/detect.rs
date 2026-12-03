@@ -14,6 +14,15 @@ fn script(folder: &Path, name: &str, body: &str) {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// The absolute path of a system tool: PATH holds only the fakes.
+fn tool(name: &str) -> String {
+    ["/usr/bin", "/bin"]
+        .iter()
+        .map(|folder| format!("{folder}/{name}"))
+        .find(|path| Path::new(path).is_file())
+        .unwrap_or_else(|| panic!("{name} is installed"))
+}
+
 fn find<'a>(found: &'a [Detection], id: &str) -> &'a Detection {
     found
         .iter()
@@ -61,7 +70,10 @@ fn detection_lists_the_catalog_with_versions_and_names_what_it_lacks() {
     // Claude Code has an adapter: detection reports the program a run starts,
     // the first `claude` on PATH, not the npm install the catalog prefers.
     let claude = find(&found, "claude");
-    assert_eq!(claude.executable.as_deref(), Some(bin.join("claude").as_path()));
+    assert_eq!(
+        claude.executable.as_deref(),
+        Some(bin.join("claude").as_path())
+    );
     assert_eq!(claude.launcher, None);
     assert_eq!(claude.version.as_deref(), Some("9.9.9 (Claude Code)"));
     assert!(claude.in_catalog && claude.configured);
@@ -78,14 +90,24 @@ fn detection_lists_the_catalog_with_versions_and_names_what_it_lacks() {
     );
     assert_eq!(codex.launcher.as_deref(), Some(bin.join("node").as_path()));
     assert_eq!(codex.version, None);
-    assert!(codex.note.as_deref().unwrap().contains("no documented version command"));
+    assert!(codex
+        .note
+        .as_deref()
+        .unwrap()
+        .contains("no documented version command"));
 
     // A version command that fails: detected, version unknown, the error kept.
     let kiro = find(&found, "kiro");
-    assert_eq!(kiro.executable.as_deref(), Some(bin.join("kiro-cli").as_path()));
+    assert_eq!(
+        kiro.executable.as_deref(),
+        Some(bin.join("kiro-cli").as_path())
+    );
     assert_eq!(kiro.version.as_deref(), Some("unknown"));
     let error = kiro.version_error.as_deref().unwrap();
-    assert!(error.contains("failed") && error.contains("kiro-cli 0.4.0"), "{error}");
+    assert!(
+        error.contains("failed") && error.contains("kiro-cli 0.4.0"),
+        "{error}"
+    );
 
     // Every other catalog CLI is listed as not found.
     for entry in ax_installer::cli_catalog::catalog() {
@@ -117,4 +139,46 @@ fn detection_lists_the_catalog_with_versions_and_names_what_it_lacks() {
     let adapter = vendor::adapter("claude").unwrap();
     assert_eq!(adapter.detect(&project).unwrap(), claude.clone());
     assert_eq!(adapter.version().unwrap(), "9.9.9 (Claude Code)");
+
+    // Review round 1, finding 1: a CLI that leaves a process holding its
+    // output does not hold detection up, and the process is stopped.
+    let marker = temp.path().join("leftover-ran");
+    script(
+        &bin,
+        "claude",
+        &format!(
+            "echo '9.9.9 (Claude Code)'; ({sleep} 3; {touch} '{}') &",
+            marker.display(),
+            sleep = tool("sleep"),
+            touch = tool("touch")
+        ),
+    );
+    let started = std::time::Instant::now();
+    let found = vendor::detect_cli("claude");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(found.version.as_deref(), Some("9.9.9 (Claude Code)"));
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!marker.exists(), "the leftover process was not stopped");
+
+    // A version command that never ends is stopped at the limit.
+    script(&bin, "kiro-cli", &format!("{} 60", tool("sleep")));
+    let started = std::time::Instant::now();
+    let kiro = vendor::detect_cli("kiro");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(kiro.version.as_deref(), Some("unknown"));
+    assert!(
+        kiro.version_error
+            .as_deref()
+            .unwrap()
+            .contains("did not finish"),
+        "{kiro:?}"
+    );
 }

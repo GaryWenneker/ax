@@ -3,7 +3,7 @@
 
 use ax_orchestrator::exec::{self, Enforced, ExecOptions, ShellRuntime, VendorAdapter};
 use ax_orchestrator::runs::{self, NewRun, RunState};
-use ax_orchestrator::vendor::{self, CLAIMED, ClaudeCode};
+use ax_orchestrator::vendor::{self, ClaudeCode, CLAIMED};
 use ax_orchestrator::{AgentDefinition, Error, Registry, Scope};
 use serde_json::{json, Value};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
@@ -19,7 +19,10 @@ fn with_cell(state: &str, source: Value) -> Value {
 /// Scenario 4: a `supported` or `partial` cell needs a URL or a recorded run.
 #[test]
 fn the_matrix_schema_refuses_a_claim_without_a_proper_source() {
-    assert_eq!(vendor::check_matrix(&vendor::matrix().unwrap()), Vec::<String>::new());
+    assert_eq!(
+        vendor::check_matrix(&vendor::matrix().unwrap()),
+        Vec::<String>::new()
+    );
 
     for (state, source) in [
         ("supported", Value::Null),
@@ -29,11 +32,16 @@ fn the_matrix_schema_refuses_a_claim_without_a_proper_source() {
         ("supported", json!("run:evidence/claude.md")),
         ("supported", json!("http://example.com/docs")),
         ("unknown_state", Value::Null),
-        ("not_verified", json!("free text behind a not_verified cell")),
+        (
+            "not_verified",
+            json!("free text behind a not_verified cell"),
+        ),
     ] {
         let problems = vendor::check_matrix(&with_cell(state, source.clone()));
         assert!(
-            problems.iter().any(|p| p.contains("claude") && p.contains("subagents")),
+            problems
+                .iter()
+                .any(|p| p.contains("claude") && p.contains("subagents")),
             "{state} {source} passed: {problems:?}"
         );
     }
@@ -82,10 +90,10 @@ fn no_cell_claims_more_than_its_source_and_other_vendors_are_not_verified() {
             );
         }
         if id != "claude" {
-            assert!(matches!(
-                vendor::adapter(id).err(),
-                Some(Error::Unsupported(..))
-            ), "{id}");
+            assert!(
+                matches!(vendor::adapter(id).err(), Some(Error::Unsupported(..))),
+                "{id}"
+            );
         }
     }
 }
@@ -95,7 +103,10 @@ fn no_cell_claims_more_than_its_source_and_other_vendors_are_not_verified() {
 fn claude_code_reports_its_tool_restriction_as_a_claim() {
     let entry = vendor::matrix_entry("claude").unwrap();
     assert_eq!(entry["enforcement"]["tools"], CLAIMED);
-    assert_eq!(ClaudeCode.capabilities().unwrap()["enforcement"]["tools"], CLAIMED);
+    assert_eq!(
+        ClaudeCode.capabilities().unwrap()["enforcement"]["tools"],
+        CLAIMED
+    );
     assert_eq!(ClaudeCode.claims(), json!({ "tools": CLAIMED }));
     // The gate still counts it as enforced: no current run is blocked.
     assert!(ClaudeCode.enforced().tools);
@@ -161,7 +172,10 @@ async fn a_run_with_a_tool_list_is_not_blocked_and_its_snapshot_names_the_claim(
         "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" },
         "tools": { "allow": ["read"], "deny": ["bash"] } }))
     .unwrap();
-    registry.create(Scope::Project, definition, "gary").await.unwrap();
+    registry
+        .create(Scope::Project, definition, "gary")
+        .await
+        .unwrap();
     registry.set_enabled("reader", true).await.unwrap();
     runs::create_run(
         &registry,

@@ -74,7 +74,7 @@ async fn an_export_to_claude_code_reports_every_property_the_file_cannot_hold() 
         sqlx::query(statement).execute(&project).await.unwrap();
     }
     let registry = Registry::new(connect(&dir.path().join("global.db")).await, Some(project))
-    .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
     let base: AgentDefinition = serde_json::from_value(json!({
         "id": "base", "name": "Base", "skills": ["x"],
         "permissions": { "filesystem": "write", "network": "any" } }))
@@ -91,11 +91,22 @@ async fn an_export_to_claude_code_reports_every_property_the_file_cannot_hold() 
         .collect();
     let written: BTreeSet<String> = full().as_object().unwrap().keys().cloned().collect();
     assert_eq!(properties, written);
-    registry.create(Scope::Project, definition, "gary").await.unwrap();
+    registry
+        .create(Scope::Project, definition, "gary")
+        .await
+        .unwrap();
 
     let resolved = registry.resolve("full", Some("claude")).await.unwrap();
-    let file = vendor::adapter("claude").unwrap().export(&resolved).unwrap();
-    let report: BTreeSet<&str> = file.report.dropped.iter().map(|d| d.field.as_str()).collect();
+    let file = vendor::adapter("claude")
+        .unwrap()
+        .export(&resolved)
+        .unwrap();
+    let report: BTreeSet<&str> = file
+        .report
+        .dropped
+        .iter()
+        .map(|d| d.field.as_str())
+        .collect();
 
     for property in &properties {
         if HELD.contains(&property.as_str()) {
@@ -129,13 +140,43 @@ async fn an_export_to_claude_code_reports_every_property_the_file_cannot_hold() 
     assert!(overrides.reason.contains("codex") && !overrides.reason.contains("claude,"));
     assert!(file.content.contains("model: d"), "{}", file.content);
 
+    // Review round 1, finding 5: an agent of another vendor exported to
+    // Claude Code says that its vendor is not kept.
+    let other: AgentDefinition = serde_json::from_value(json!({
+        "id": "other", "name": "other", "description": "Other.",
+        "instructions": "Do it.", "vendor": "codex" }))
+    .unwrap();
+    registry
+        .create(Scope::Project, other, "gary")
+        .await
+        .unwrap();
+    let resolved = registry.resolve("other", Some("claude")).await.unwrap();
+    let file = vendor::adapter("claude")
+        .unwrap()
+        .export(&resolved)
+        .unwrap();
+    let fields: Vec<&str> = file
+        .report
+        .dropped
+        .iter()
+        .map(|d| d.field.as_str())
+        .collect();
+    assert_eq!(fields, ["vendor"], "{:?}", file.report.dropped);
+    assert!(file.report.dropped[0].reason.contains("codex"));
+
     // An agent with nothing beyond what the file holds reports nothing.
     let plain: AgentDefinition = serde_json::from_value(json!({
         "id": "plain", "name": "plain", "description": "Plain.",
         "instructions": "Do it.", "vendor": "claude", "model": "m" }))
     .unwrap();
-    registry.create(Scope::Project, plain, "gary").await.unwrap();
+    registry
+        .create(Scope::Project, plain, "gary")
+        .await
+        .unwrap();
     let resolved = registry.resolve("plain", Some("claude")).await.unwrap();
-    let file = vendor::adapter("claude").unwrap().export(&resolved).unwrap();
+    let file = vendor::adapter("claude")
+        .unwrap()
+        .export(&resolved)
+        .unwrap();
     assert_eq!(file.report.dropped, vec![], "{:?}", file.report.dropped);
 }

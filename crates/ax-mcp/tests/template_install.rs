@@ -51,7 +51,10 @@ async fn a_template_installs_disabled_with_the_default_vendor_or_none() {
         Some(r#"{"orchestration": {"enabled": true, "defaultRuntime": "claude"}}"#),
         None,
     );
-    assert_eq!(with_default.machine.default_runtime.as_deref(), Some("claude"));
+    assert_eq!(
+        with_default.machine.default_runtime.as_deref(),
+        Some("claude")
+    );
     let registry = project.registry(with_default).await;
     let installed = templates::install(&registry, "code-reviewer", None, Scope::Project, "gary")
         .await
@@ -70,9 +73,15 @@ async fn a_template_installs_disabled_with_the_default_vendor_or_none() {
 
     // Without a default runtime, no vendor.
     let registry = project.registry(ModuleStatus::on()).await;
-    let installed = templates::install(&registry, "code-reviewer", Some("plain-reviewer"), Scope::Project, "gary")
-        .await
-        .unwrap();
+    let installed = templates::install(
+        &registry,
+        "code-reviewer",
+        Some("plain-reviewer"),
+        Scope::Project,
+        "gary",
+    )
+    .await
+    .unwrap();
     assert_eq!(installed.definition.vendor, None);
     let text = project.file("plain-reviewer");
     let front = front_matter(&text);

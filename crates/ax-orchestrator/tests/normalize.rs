@@ -39,7 +39,9 @@ fn claude_code_output_is_normalized_from_its_json() {
     assert_eq!((usage.cost_usd, usage.turns), (Some(0.0031), Some(1)));
 
     // The error arm has no result; the rest is still read.
-    let stopped = ClaudeCode.normalize_output(&read("max-turns.json")).unwrap();
+    let stopped = ClaudeCode
+        .normalize_output(&read("max-turns.json"))
+        .unwrap();
     assert_eq!(stopped.result, None);
     assert_eq!(stopped.turns, Some(2));
     assert_eq!(stopped.cost_usd, Some(0.0102));
@@ -113,7 +115,10 @@ async fn run_with(script: &str) -> (runs::Run, Vec<runs::LogLine>) {
                          "gitPush": true, "deploy": true },
         "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
     .unwrap();
-    registry.create(Scope::Project, definition, "gary").await.unwrap();
+    registry
+        .create(Scope::Project, definition, "gary")
+        .await
+        .unwrap();
     registry.set_enabled("answer", true).await.unwrap();
     runs::create_run(
         &registry,
@@ -178,7 +183,13 @@ async fn a_run_without_a_result_keeps_its_stdout_as_output() {
     // Not JSON: the text, and nothing else is known.
     let (run, _) = run_with("echo plain text answer").await;
     assert_eq!(run.state, RunState::Completed, "{:?}", run.error);
-    assert_eq!(run.output.as_deref().map(str::trim), Some("plain text answer"));
-    assert_eq!((run.cost_usd, run.turns, run.vendor_session), (None, None, None));
+    assert_eq!(
+        run.output.as_deref().map(str::trim),
+        Some("plain text answer")
+    );
+    assert_eq!(
+        (run.cost_usd, run.turns, run.vendor_session),
+        (None, None, None)
+    );
     assert_eq!(run.cost_kind, "unknown");
 }

@@ -41,9 +41,7 @@ fn is_source(text: &str) -> bool {
     if let Some(rest) = text.strip_prefix("run:") {
         return match rest.split_once('#') {
             Some((file, anchor)) => {
-                !file.is_empty()
-                    && !anchor.is_empty()
-                    && !rest.contains(char::is_whitespace)
+                !file.is_empty() && !anchor.is_empty() && !rest.contains(char::is_whitespace)
             }
             None => false,
         };
@@ -101,13 +99,18 @@ pub fn check_matrix(matrix: &serde_json::Value) -> Vec<String> {
                 problems.push(format!("{id} {name}: no cell"));
                 continue;
             };
-            let keys: Vec<&String> = cell.as_object().map(|o| o.keys().collect()).unwrap_or_default();
+            let keys: Vec<&String> = cell
+                .as_object()
+                .map(|o| o.keys().collect())
+                .unwrap_or_default();
             if keys.len() != 2 || !keys.iter().all(|k| *k == "state" || *k == "source") {
                 problems.push(format!("{id} {name}: a cell is exactly {{state, source}}"));
             }
             let state = cell["state"].as_str().unwrap_or("");
             if !expected.contains(&state) {
-                problems.push(format!("{id} {name}: {state:?} is not one of the six states"));
+                problems.push(format!(
+                    "{id} {name}: {state:?} is not one of the six states"
+                ));
             }
             let source = &cell["source"];
             let proper = source.as_str().is_some_and(is_source);
@@ -134,7 +137,9 @@ pub fn check_matrix(matrix: &serde_json::Value) -> Vec<String> {
         for level in ["configuration", "runtime"] {
             let state = entry[level].as_str().unwrap_or("");
             if !expected.contains(&state) {
-                problems.push(format!("{id} {level}: {state:?} is not one of the six states"));
+                problems.push(format!(
+                    "{id} {level}: {state:?} is not one of the six states"
+                ));
             } else if claims(state) && !any_claim {
                 problems.push(format!(
                     "{id} {level}: {state} while none of its cells is supported or partial"
@@ -474,54 +479,132 @@ pub fn detect_all(project_root: &Path) -> Result<Vec<Detection>> {
 }
 
 /// Runs a version command with no input and a time limit, and returns the
-/// first line it prints.
+/// first line it prints. The command runs in its own process group: when it
+/// ends, anything it left behind that still holds its output gets a moment to
+/// finish and is then stopped with the group, as is the whole group at the
+/// limit. On Windows only the command itself is stopped (not tested there).
 fn run_version(
     spawn: &ax_installer::cli_catalog::CliSpawn,
     version_args: &[&str],
 ) -> std::result::Result<String, String> {
+    use std::io::Read;
     use std::process::{Command, Stdio};
-    let mut child = Command::new(&spawn.program)
+    use std::time::{Duration, Instant};
+    let mut command = Command::new(&spawn.program);
+    command
         .args(&spawn.args_prefix)
         .args(version_args)
         .envs(&spawn.extra_env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
         .spawn()
         .map_err(|error| format!("the version command could not start: {error}"))?;
-    let started = std::time::Instant::now();
-    loop {
+    // Each pipe is read on its own thread, so a full pipe never blocks the
+    // command and an open one never blocks this function.
+    let (sender, receiver) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
+    let pipes: [(bool, Option<Box<dyn Read + Send>>); 2] = [
+        (
+            true,
+            child
+                .stdout
+                .take()
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        ),
+        (
+            false,
+            child
+                .stderr
+                .take()
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        ),
+    ];
+    for (is_stdout, pipe) in pipes {
+        let Some(mut pipe) = pipe else { continue };
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            let _ = sender.send((is_stdout, bytes));
+        });
+    }
+    drop(sender);
+    let deadline = Instant::now() + VERSION_TIMEOUT;
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() >= VERSION_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                stop_group(&mut child);
                 return Err(format!(
                     "the version command did not finish in {} seconds",
                     VERSION_TIMEOUT.as_secs()
                 ));
             }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(error) => return Err(format!("the version command could not be waited on: {error}")),
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(error) => {
+                stop_group(&mut child);
+                return Err(format!(
+                    "the version command could not be waited on: {error}"
+                ));
+            }
         }
+    };
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut open = 2;
+    let mut collect = |until: Instant, open: &mut i32| {
+        while *open > 0 {
+            let left = until.saturating_duration_since(Instant::now());
+            match receiver.recv_timeout(left) {
+                Ok((true, bytes)) => {
+                    stdout = bytes;
+                    *open -= 1;
+                }
+                Ok((false, bytes)) => {
+                    stderr = bytes;
+                    *open -= 1;
+                }
+                Err(_) => break,
+            }
+        }
+    };
+    collect(
+        (Instant::now() + Duration::from_millis(500)).min(deadline),
+        &mut open,
+    );
+    if open > 0 {
+        // Something the command started still holds its output: stop it,
+        // then take what was printed.
+        stop_group(&mut child);
+        collect(Instant::now() + Duration::from_secs(1), &mut open);
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("the version command output could not be read: {error}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&stdout);
     let first = stdout.lines().map(str::trim).find(|line| !line.is_empty());
-    match (output.status.success(), first) {
+    match (status.success(), first) {
         (true, Some(line)) => Ok(line.to_string()),
         (true, None) => Err("the version command printed nothing".into()),
         (false, _) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = String::from_utf8_lossy(&stderr);
             let reason = stderr.lines().map(str::trim).find(|line| !line.is_empty());
             Err(match reason {
-                Some(reason) => format!("the version command failed ({}): {reason}", output.status),
-                None => format!("the version command failed ({})", output.status),
+                Some(reason) => format!("the version command failed ({status}): {reason}"),
+                None => format!("the version command failed ({status})"),
             })
         }
     }
+}
+
+/// Stops a version command and, on Unix, every process of its group.
+fn stop_group(child: &mut std::process::Child) {
+    // The group is stopped through kill(2), not a `kill` program on PATH.
+    ax_utils::group::kill_group(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Claude Code: `.claude/agents/<id>.md`, YAML front matter and a Markdown body.
@@ -696,7 +779,6 @@ impl VendorAdapter for ClaudeCode {
         })
     }
 
-
     fn export(&self, agent: &ResolvedAgent) -> Result<ExportFile> {
         if !valid_id(&agent.id) {
             return Err(Error::Invalid(format!(
@@ -799,6 +881,19 @@ impl VendorAdapter for ClaudeCode {
             agent.kind != crate::model::AgentKind::Agent,
             "kind",
             "the file has no kind; it loads as an agent that runs",
+        );
+        let vendor_reason = format!(
+            "the agent's vendor is {}; a {} file does not name another vendor",
+            merged.vendor.as_deref().unwrap_or(""),
+            self.id()
+        );
+        drop(
+            merged
+                .vendor
+                .as_deref()
+                .is_some_and(|vendor| vendor != self.id()),
+            "vendor",
+            &vendor_reason,
         );
         let ancestors = merged
             .layers

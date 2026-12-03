@@ -2,7 +2,7 @@
 
 Spec: [SPEC-06.md](SPEC-06.md) · Plan: [PLAN-06.md](PLAN-06.md)
 
-Status: **in progress.** Slices 06-A to 06-E are built. The review loop, the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
+Status: **in progress.** Slices 06-A to 06-E are built. Review round 1 is fixed; the review loop continues, and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
 
 ## Slices
 
@@ -58,6 +58,19 @@ Status: **in progress.** Slices 06-A to 06-E are built. The review loop, the pla
 
 `slim/build.sh native` (14 min, exit 0, `ax 2026.3.0 (headless)`) and `cargo build --locked --release -p ax-admin` (exit 0, `ax-admin 2026.3.0`) both built on Linux x86_64. The build started on 06-A, and 06-B files changed while it ran, so it shows only that the tree compiles; it is not a binary of one commit. Installing on the owner's Mac cannot be done from this container (no machine attached). The build output (`target-slim`, `slim/dist`) was deleted afterwards. The next rebuild runs at the end of phase 06, on one commit.
 
+## Review rounds
+
+| Round | Reviewer | Findings | Fixed |
+|---|---|---|---|
+| 1 | independent read-only subagent, slices 06-A to 06-E | 5 | 5 |
+
+Round 1 fixes:
+1. **A version command could hang detection.** `run_version` waited for the pipes to close, so a CLI that left a child holding stdout blocked it, and the 10 s limit stopped only the direct child. The command now runs in its own process group. After the deadline, or when the pipes stay open more than 0.5 s after exit, the whole group is killed with `kill(2)` (`ax_utils::group::kill_group`, not a `kill` program on PATH). `tests/detect.rs` adds two cases: a CLI that prints its version and leaves a background child (answered in under 3 s; the child never writes its marker) and one that hangs (answered in under 15 s, version "unknown", error "did not finish").
+2. **The recording script's tool check could be fooled.** The probe string was in the prompt, so a model quoting it looked like Bash ran. Also Bash was not in `--allowedTools`, so `--disallowedTools` was not tested against an allow. The probe value is now random and only in the environment variable `AX_PROBE_VALUE`. The call passes `--allowedTools "Read,Bash" --disallowedTools Bash`, the comma form the adapter writes, and the summary gives one verdict: ran, denied or inconclusive. Checked with four fake `claude` programs: one that quotes the prompt (inconclusive), one that echoes the variable (ran), one that records a denial (denied), and one that prints an array (see 3).
+3. **The recording script stopped on JSON that is not an object.** It now writes `NOT A JSON OBJECT (<type>)` and goes on with the next call.
+4. **`cargo fmt --check` failed** on six phase-06 files. `cargo fmt --all` changed only those files.
+5. **An export dropped another vendor silently.** An agent whose vendor is `codex`, exported to Claude Code, now reports `vendor` with the reason naming `codex`. `tests/export_report.rs` checks it (RED before the fix).
+
 ## Deviations
 
 | # | Spec says | Done | Why |
@@ -73,4 +86,4 @@ Status: **in progress.** Slices 06-A to 06-E are built. The review loop, the pla
 - The two writers of a Claude Code agent file differ on `disallowedTools` (06-E above). Which one is right waits for the recorded run.
 
 - AOO-06-04 waits for the owner's recorded Claude Code run (Q6-1).
-- The Windows lookup (D6-3) is not tested on Windows.
+- The Windows lookup (D6-3) is not tested on Windows. On Windows a version command is not in a process group, so a hang kills only the command itself; detection still returns, after at most 10 s plus 1 s for the pipes. Not tested on Windows.
