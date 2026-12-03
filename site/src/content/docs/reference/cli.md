@@ -2236,10 +2236,15 @@ ax agent unarchive reviewer
 ax agent delete reviewer
 ax agent override helper override.yaml
 ax agent sync --vendor claude --agent reviewer --dry-run
+ax agent migrate --dry-run
+ax agent migrate
+ax agent migrate --rollback
 ax agent templates
 ax agent install website-maintainer --with-schedule
 ax agent run reviewer --prompt "Review the last commit"
 ```
+
+A project agent is the policy file `.agents/agents/<id>.md`; these commands write that file. `ax agent sync --vendor claude` runs policy export, the one writer of `.claude/agents`. `ax agent migrate` moves agents that an older build kept in its own tables into policy files: `--dry-run` lists each agent as `imported`, `merged` or `conflict` and writes nothing, a run writes a backup to `.ax/backups/` first, and `--rollback` restores the last backup. `--json` prints the report.
 
 ### `ax schedule`
 

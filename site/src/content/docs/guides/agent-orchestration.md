@@ -78,7 +78,7 @@ One process per project runs the service, the holder of its lease. A second proc
 
 ## Define an agent
 
-An agent is a YAML or JSON file. The database is the authority; the file is how you bring a definition in and take it out.
+A project agent is a policy agent: the file `.agents/agents/<id>.md`, indexed into `.ax/ax.db` like rules and skills (see [Policy engine](/guides/policy-engine/)). The policy `name` is the agent id that schedules, workflows and runs use. `ax agent …`, the remote `ax_orchestration` tool and `ax_policy_manage kind=agent` all read and write that one file, and all of them refuse a save that widens an inherited restriction. `ax agent create` takes a YAML or JSON definition and writes it as that file:
 
 ```yaml
 id: reviewer
@@ -110,7 +110,39 @@ ax agent restore reviewer 1
 ax agent enable reviewer
 ```
 
-Every save is a new revision; history is not capped. A new agent is disabled. `--global` stores an agent in the machine store, where every project sees it.
+Every save that changes the file is a new revision and raises the agent's version; agent history is not capped, because runs record the version they ran. A new agent made with `ax agent create` is disabled; a hand-written file without `enabled` is enabled. A run needs the agent enabled and its policy status `approved`.
+
+`--global` stores an agent in the machine store (`~/.ax/global.db`), where every project sees it. A global agent is not written to `.claude/agents`; clone it into the project for that. A project's override of a global agent is a policy file with `overrides: global` that holds only the narrowing fields.
+
+`ax agent delete` is refused while a schedule, an event trigger or a workflow node names the agent; the error lists them.
+
+The frontmatter keys of an agent file:
+
+| Key | Meaning |
+|---|---|
+| `name` | The agent id |
+| `displayName`, `description`, body | Name, description and instructions |
+| `kind`, `parent` | `agent` or `template`; the parent id |
+| `overrides` | `global`: a project override of the global agent with this id |
+| `vendor`, `model`, `fallbacks` | Runtime choice |
+| `tools`, `disallowedTools` | Tools allowed and denied |
+| `maxTurns`, `budget` | `budget` holds `maxCostUsd`, `maxInputTokens`, `maxOutputTokens`, `maxDurationSecs` |
+| `permissions`, `executionPolicy` | What the run may do and its limits |
+| `skills`, `rules`, `specs`, `plans`, `memory` | References, checked at save |
+| `vendorOverrides` | Per-vendor patches |
+| `tags`, `owner` | Metadata |
+
+### Move agents from an older build
+
+Builds before this one kept orchestrator agents in their own tables (`orch_agents`). Until they are moved, `ax agent` refuses to change such an agent and says so.
+
+```bash
+ax agent migrate --dry-run      # each agent with its outcome; writes nothing
+ax agent migrate                # writes a backup, then moves them
+ax agent migrate --rollback     # undoes the last run from its backup
+```
+
+Each project agent becomes a policy file with its id, every revision, its version and its enabled state (an archived agent becomes disabled), plus `importedFrom: orch:<id>@<version>`. This project's overrides of global agents become `overrides: global` files. A Claude Code file the old writer owned, and that nobody edited since, is taken over by policy export. The outcome per agent is `imported`, `merged` (a policy agent with the same content exists) or `conflict` (it differs: nothing is written for that agent). A second run changes nothing. The backup is `.ax/backups/agent-migrate-<time>.json`. The old tables are only read from then on; global agents stay where they are.
 
 ### Parents and overrides
 
@@ -129,7 +161,7 @@ ax agent export reviewer --vendor claude
 ax agent import .claude/agents/old.md --vendor claude
 ```
 
-`sync` writes the vendor file (for Claude Code, `.claude/agents/<id>.md`) and remembers its hash. It writes a path only when the file is absent or still has the hash ax wrote. A file you made or edited by hand is a conflict: ax leaves it alone unless you pass `--force`, or you take it in with `ax agent import --vendor`.
+For Claude Code, `sync` runs policy export, the one writer of `.claude/agents/<id>.md`; policy also exports on every save. The file holds what Claude Code reads (`name`, `description`, `tools`, `disallowedTools`, `model`, `maxTurns`) and any keys ax does not know; orchestration keys such as `permissions` and `budget` stay in `.agents/agents`. ax writes a path only when the file is absent or still has the hash ax wrote. A file you made or edited by hand is a conflict: ax leaves it alone unless you pass `--force`, or you take it in with `ax agent import --vendor`. `--force` replaces a regular file and never follows a symbolic link. The file of a disabled or deleted agent is removed only when ax owns it.
 
 Each export lists what the vendor file cannot hold, such as permissions and cost limits. Nothing is dropped without a line saying so.
 

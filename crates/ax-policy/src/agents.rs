@@ -1205,6 +1205,38 @@ mod tests {
             .join(format!("{name}.md"))
     }
 
+    /// SPEC-04 R6: runs name an agent version, so agent history is never
+    /// pruned; rules and skills keep their cap.
+    #[tokio::test]
+    async fn r6_agent_history_is_not_capped() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        let saves = crate::revisions::POLICY_REVISION_CAP + 5;
+        for n in 0..saves {
+            save_agent(&pool, dir.path(), validator(), &format!("Body {n}."))
+                .await
+                .unwrap();
+        }
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM policy_revisions WHERE kind = 'agent' AND item_id = 'spec-validator'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, saves);
+        for n in 0..saves {
+            crate::revisions::record_if_changed(&pool, "rule", "r", &format!("{n}"), "save")
+                .await
+                .unwrap();
+        }
+        let rules: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM policy_revisions WHERE kind = 'rule' AND item_id = 'r'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rules, crate::revisions::POLICY_REVISION_CAP);
+    }
+
     /// SPEC-04 R9: the IDE copy holds what the vendor reads, never what only
     /// Ax orchestration reads.
     #[tokio::test]

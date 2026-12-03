@@ -50,7 +50,7 @@ pub use error::{Error, Result};
 pub use model::*;
 pub use redact::redact;
 pub use resolve::{LayerKind, LayerRef, ResolvedAgent};
-pub use schema::{ensure_schema, has_tables};
+pub use schema::{ensure_schema, has_tables, schema_version, SCHEMA_VERSION};
 pub use settings::{
     orchestration_enabled, orchestration_enabled_from, Access, ConfigFiles, ModuleSource,
     ModuleStatus, ModuleWatch, Transition,

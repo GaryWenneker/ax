@@ -6,6 +6,7 @@ use sqlx::SqlitePool;
 
 use crate::index::{get_rule, get_skill, rule_row_to_doc, skill_row_to_doc};
 
+/// Revisions kept per rule or skill. Agent revisions are not capped.
 pub const POLICY_REVISION_CAP: i64 = 20;
 pub const SOURCE_SAVE: &str = "save";
 pub const SOURCE_RESTORE: &str = "restore";
@@ -75,7 +76,11 @@ pub async fn record_if_changed(
     .execute(pool)
     .await
     .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
-    prune_old(pool, kind, item_id).await?;
+    // Runs name the agent version they ran (SPEC-04 R6), so agent history is
+    // kept whole; rules and skills keep the cap.
+    if kind != "agent" {
+        prune_old(pool, kind, item_id).await?;
+    }
     Ok(true)
 }
 
