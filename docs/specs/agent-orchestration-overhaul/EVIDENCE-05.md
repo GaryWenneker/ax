@@ -95,6 +95,7 @@ Ten run contexts wrote no row anywhere in the project database. An interactive p
 | 4 | independent read-only subagent, the round-3 fix and the whole local gate | 2 (minor) | 2 (`5187d155`) |
 | 5 | independent read-only subagent, the round-4 fix | 1 (minor: the guide's wording) | 1 |
 | 6 | independent read-only subagent, the round-5 fix and all phase 05 docs against the code | 4 (1 major, 3 minor) | 4 |
+| 7 | independent read-only subagent, the round-6 fixes | 3 (1 major, 2 minor) | 2; the major one is open (Windows, see below) |
 
 Round 1 fixes:
 1. **A run could change agents through the policy tools.** `ax_policy_manage` for agents, and `ax policy enable|disable agent:<id>`, go through the same gate as `ax agent`.
@@ -124,6 +125,11 @@ Round 6 fixes:
 2. **The guide's gate table had a column for a remote client key**, which is never offered the orchestration tool. The column is gone, and the guide says so.
 3. **A run with an unknown id could emit an event with no cause**, at depth 0, which resets the loop guard. It may now only read and stop; `ax event emit` is refused with "try again once the project store can be read". `a_run_with_an_unknown_id_emits_no_event` fails without the change.
 4. **This evidence overstated the Windows check** (row 09 and deviation 3 are corrected), and the guide now says the Windows paths have not been tested on Windows.
+
+Round 7:
+1. **Open (major, Windows only): a Windows run is found only from inside its own project.** On Windows, a run is found by its job, through the active runs of the store of the project at the current directory. A Windows process that unsets both variables and runs `ax` from another directory, where there is no store or the store does not hold its run, is taken for the owner. It can then change the machine-wide `orchestration.*` settings or another project's orchestration. Unix is not affected: the process group is checked without the store. A fix needs a machine-wide record of active runs, for example in the global database, that the Windows check reads. That Windows path could not be compiled or run here, so it was not built. The guide states the limit. **The owner decides.**
+2. **Fixed: `ax settings get` opened and could migrate the project store.** `ax settings` asks who it is only for a change of an `orchestration.*` setting. For that, it opens the store read-only, without migrations, with a 5 s lock wait. A store that cannot be read refuses the change with its own message ("the project store cannot be read …"), not "an agent run cannot …". `a_project_store_that_cannot_be_opened_is_never_the_owner` checks the message, and checks that `get` and a non-orchestration `set` work with a broken store.
+3. **Fixed: the refusal for a run with an unknown id named only a store error.** It now also names a run that is no longer active, and the module doc says `run-self` needs a known run.
 
 ## Plan rows
 
@@ -187,7 +193,8 @@ Round 6 fixes:
 ## Limitations and unresolved issues
 
 1. **Four plan rows are open for the owner:** 04, 09, 20 and 23. See the table above.
-2. **This is a guard, not a sandbox.** A process that runs as the same OS user can edit `.ax/ax.db` directly (X12).
-3. **The site was not built:** there are no `node_modules` in the container. The Markdown was checked by reading.
-4. **Clippy for ax-mcp and ax-cli** cannot finish because of the `ax-neural` error outside this phase.
-5. **Not production-ready.** The Windows paths have never run, and the rows above are open.
+2. **Open defect, Windows only:** a Windows run is found only from inside its own project (round 7, finding 1).
+3. **This is a guard, not a sandbox.** A process that runs as the same OS user can edit `.ax/ax.db` directly (X12).
+4. **The site was not built:** there are no `node_modules` in the container. The Markdown was checked by reading.
+5. **Clippy for ax-mcp and ax-cli** cannot finish because of the `ax-neural` error outside this phase.
+6. **Not production-ready.** The Windows paths have never run, a Windows defect is open, and the rows above are open.

@@ -7,7 +7,7 @@
 //! | local owner | every class |
 //! | remote project admin key | every class, for its own project |
 //! | remote client key | `read` (and stops) |
-//! | a run (its token, `AX_RUN_ID`, or its process group or job) | `read`, `run-self` (and stops) |
+//! | a run (its token, `AX_RUN_ID`, or its process group or job) | `read`, `run-self` when its run is known (and stops) |
 //!
 //! A stop (the kill switch on, a cancel) is never refused. The CLI and the MCP
 //! surfaces ask the same [`check`]. A refusal is audited.
@@ -169,7 +169,7 @@ pub async fn check(
     }
     let message = match identity {
         Identity::Run { run: None } if operation.class() == Class::RunSelf => format!(
-            "a run whose id cannot be told cannot {}; try again once the project store can be read",
+            "a run whose id cannot be told cannot {}: the project store could not be read, or its run is no longer active",
             operation.name()
         ),
         Identity::Run { .. } => format!("a run cannot {}; ask an operator", operation.name()),
@@ -499,7 +499,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(refused.contains("try again"), "{refused}");
+        assert!(refused.contains("no longer active"), "{refused}");
     }
 
     #[test]

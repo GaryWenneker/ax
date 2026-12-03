@@ -74,22 +74,53 @@ const PROVIDERS: &[(&str, &str)] = &[("azure_devops", "Azure DevOps"), ("github"
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Runs `ax_settings` for the project at `root`, for a caller with no
-/// project store open (`ax settings`). The store is opened when the project
-/// has one, so a run is found the same way as on every other interface: its
-/// token, its process group (Unix) or its job (Windows). A store that exists
-/// but cannot be opened gives a run whose id is unknown, never the owner, as
-/// any store error does in the gate.
+/// project store open (`ax settings`). Who asks matters only for a change of
+/// an `orchestration.*` setting; for that, the store is opened read-only (no
+/// migration, no new file, a short wait for a lock), so a run is found the
+/// same way as on every other interface: its token, its process group (Unix)
+/// or its job (Windows). A store that exists but cannot be read refuses the
+/// change, never takes the caller for the owner.
 pub async fn settings_tool(root: &Path, params: &Value) -> Result<Value, String> {
+    let changes_orchestration = params.get("action").and_then(Value::as_str) == Some("set")
+        && params
+            .get("values")
+            .and_then(Value::as_object)
+            .is_some_and(|values| values.keys().any(|key| key.starts_with("orchestration.")));
+    if !changes_orchestration {
+        return settings_tool_as(root, params, &ax_orchestrator::gate::Identity::Owner);
+    }
     let database = root.join(".ax").join("ax.db");
     let identity = if database.is_file() {
-        match ax_db::Database::open(&database).await {
-            Ok(opened) => ax_orchestrator::gate::detect_local(Some(opened.pool())).await,
-            Err(_) => ax_orchestrator::gate::Identity::Run { run: None },
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&database)
+            .read_only(true)
+            .busy_timeout(std::time::Duration::from_secs(5));
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .map_err(|error| store_unreadable(&error.to_string()))?;
+        if let Err(error) = sqlx::query("SELECT count(*) FROM sqlite_master")
+            .fetch_one(&pool)
+            .await
+        {
+            pool.close().await;
+            return Err(store_unreadable(&error.to_string()));
         }
+        let identity = ax_orchestrator::gate::detect_local(Some(&pool)).await;
+        pool.close().await;
+        identity
     } else {
         ax_orchestrator::gate::detect_local(None).await
     };
     settings_tool_as(root, params, &identity)
+}
+
+fn store_unreadable(error: &str) -> String {
+    format!(
+        "the project store cannot be read ({error}), so it cannot be told whether an agent run \
+         asks; the orchestration settings are not changed. Try again."
+    )
 }
 
 /// Runs `ax_settings` for `identity`. A run may read the settings but not
@@ -2095,8 +2126,19 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(problem.contains("agent run"), "{problem}");
+        assert!(problem.contains("cannot be read"), "{problem}");
         assert!(!root.path().join("ax.json").exists());
+        // Review round 7: reading the settings, and changing one that is not
+        // an orchestration setting, never open the store.
+        settings_tool(root.path(), &json!({ "action": "get" }))
+            .await
+            .unwrap();
+        settings_tool(
+            root.path(),
+            &json!({ "action": "set", "values": { BRANCH: "develop" } }),
+        )
+        .await
+        .unwrap();
     }
 
     #[test]
