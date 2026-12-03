@@ -28,7 +28,8 @@ async fn fixture(agents: &[&str]) -> Fixture {
     };
     let pool = open("ax.db").await.unwrap();
     let registry = Registry::new(open("global.db").await.unwrap(), Some(pool.clone()))
-        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+        .with_runtime("mock");
     for id in agents {
         let definition: AgentDefinition = serde_json::from_value(json!({
             "id": id, "name": id, "vendor": "mock",
@@ -274,7 +275,7 @@ async fn context_reaches_the_run_and_the_snapshot_with_secrets_masked() {
         ..options(&f)
     };
     let runtime = shell(
-        "echo \"$AX_PROMPT\"; echo token: abcdefgh12345678",
+        "cat; echo; echo token: abcdefgh12345678",
         Enforced::default(),
     );
     let done = exec::work_once(&f.registry, &opts, Some(&runtime))
@@ -409,6 +410,18 @@ async fn a_writing_run_in_a_git_repository_gets_its_own_worktree() {
     .await
     .unwrap();
     let runtime = shell("pwd; echo changed > README.md", Enforced::default());
+    let worktrees = || {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(f.dir.path())
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count()
+    };
     let done = exec::work_once(&f.registry, &options(&f), Some(&runtime))
         .await
         .unwrap()
@@ -424,10 +437,15 @@ async fn a_writing_run_in_a_git_repository_gets_its_own_worktree() {
         std::fs::read_to_string(f.dir.path().join("README.md")).unwrap(),
         "hello\n"
     );
-    assert_eq!(
-        std::fs::read_to_string(std::path::Path::new(&workdir).join("README.md")).unwrap(),
-        "changed\n"
+    // The run worked in its worktree, which is removed now that it completed
+    // (SPEC-05 X9).
+    let logs = runs::logs(&f.pool, &done.id, 0).await.unwrap();
+    assert!(
+        std::path::Path::new(logs[0].text.trim()).ends_with(format!(".ax/runs/{}", done.id)),
+        "{logs:?}"
     );
+    assert!(!std::path::Path::new(&workdir).exists());
+    assert_eq!(worktrees(), 1, "only the main worktree is left");
 }
 
 #[tokio::test]
@@ -460,7 +478,16 @@ async fn prune_removes_old_logs_and_snapshots_and_keeps_the_run() {
     );
     let kept = runs::get_run(&f.pool, &run.id).await.unwrap();
     assert_eq!(kept.state, RunState::Completed);
-    assert!(kept.output.is_none() && kept.snapshot_hash.is_some());
+    // SPEC-05 X10: the hash goes with the snapshot, and a replay is refused.
+    assert!(kept.output.is_none() && kept.snapshot_hash.is_none());
+    let refused = runs::replay(&f.registry, &run.id, "original", None, "gary")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains(&format!("run {} has no snapshot (pruned)", run.id)),
+        "{refused}"
+    );
     assert_eq!(runs::events(&f.pool, &run.id).await.unwrap().len(), 5);
 }
 

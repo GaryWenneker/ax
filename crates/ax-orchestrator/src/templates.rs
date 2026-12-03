@@ -122,6 +122,7 @@ pub fn templates() -> Vec<AgentDefinition> {
         timeout_secs: Some(Some(900)),
         max_retries: Some(Some(3)),
         requires_approval: None,
+        keep_worktree: None,
     });
     all
 }

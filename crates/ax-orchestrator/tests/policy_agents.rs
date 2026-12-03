@@ -34,6 +34,7 @@ impl Project {
     fn registry(&self) -> Registry {
         Registry::new(self.global.clone(), Some(self.db.pool().clone()))
             .with_module(Arc::new(ModuleStatus::on()))
+            .with_runtime("mock")
     }
 
     async fn save(&self, frontmatter: Value, body: &str) {

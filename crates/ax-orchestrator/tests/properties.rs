@@ -111,6 +111,7 @@ prop_compose! {
                 timeout_secs: limits[5],
                 max_retries: limits[6],
                 requires_approval: approval,
+                keep_worktree: None,
             }),
             ..Patch::default()
         }

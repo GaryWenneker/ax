@@ -192,6 +192,10 @@ pub struct ExecutionPolicyPatch {
     pub max_retries: LimitPatch<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_approval: Option<bool>,
+    /// Keep the run's Git worktree when it ends. Without it a worktree is
+    /// removed, unless the run failed and left changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_worktree: Option<bool>,
 }
 
 /// Tags, an owner and free key-value pairs. Not inherited.

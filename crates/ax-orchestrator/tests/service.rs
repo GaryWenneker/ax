@@ -88,6 +88,7 @@ impl Fixture {
     fn registry(&self) -> Registry {
         Registry::new(self.global.clone(), Some(self.pool.clone()))
             .with_module(Arc::new(self.switch.clone()))
+            .with_runtime("mock")
     }
 
     fn options(&self, host: &str, script: &str) -> ServiceOptions {

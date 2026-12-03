@@ -28,7 +28,8 @@ async fn fixture(agent: serde_json::Value) -> Fixture {
     let global = open("global.db").await.unwrap();
     let pool = open("ax.db").await.unwrap();
     let registry = Registry::new(global, Some(pool.clone()))
-        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+        .with_runtime("mock");
     let definition: AgentDefinition = serde_json::from_value(agent).unwrap();
     let id = definition.id.clone();
     registry
@@ -110,7 +111,7 @@ async fn a_run_goes_from_queued_to_completed_with_its_log_and_snapshot() {
     assert_eq!(run.state, RunState::Queued);
     assert_eq!(run.cost_usd, None);
     let runtime = shell(
-        "echo \"hello $AX_AGENT_ID: $AX_PROMPT\"; echo warn 1>&2",
+        "echo \"hello $AX_AGENT_ID: $(cat)\"; echo warn 1>&2",
         Enforced::default(),
     );
     let done = exec::work_once(&f.registry, &options(&f), Some(&runtime))

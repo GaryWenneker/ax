@@ -70,7 +70,7 @@ One process per project runs the service, the holder of its lease. A second proc
 
 1. stops taking new runs;
 2. gives running agents 30 seconds to finish;
-3. then stops each agent's process group: SIGTERM, a 5-second grace period, then SIGKILL.
+3. then stops each agent's process group: SIGTERM, a 10-second grace period, then SIGKILL.
 
 **After a crash.** If the process dies, the next service records the runs it held as `unknown_outcome` (or `interrupted` if they had not started). It stops the processes they left on this machine. It does not run them again: a person decides with `ax run retry`.
 
@@ -100,6 +100,7 @@ budget:
 executionPolicy:
   timeoutSecs: 900
   maxRetries: 1
+  keepWorktree: false
 ```
 
 ```bash
@@ -189,7 +190,12 @@ ax run retry <run-id>
 ax run snapshot <run-id>
 ```
 
-ax resolves the agent, stores a snapshot of what the run was given with its hash, starts the vendor runtime as a child process, records its output line by line, and stops it at the timeout. A run moves through recorded states (`queued`, `preparing`, `running`, `completed`, `failed`, `timed_out`, `cancelled` and others); a move that is not allowed is refused.
+ax resolves the agent, stores a snapshot of what the run was given with its hash, starts the vendor runtime as a child process, records its output line by line, and stops it at the timeout.
+
+- **A vendor needs a runtime.** A run is refused when it is queued, before anything is stored, if no runtime on this machine serves its vendor: `failed: no runtime for vendor 'nope'`. ax has a runtime for `claude`. An agent without a vendor uses the machine's default runtime, and is refused when there is none.
+- **The prompt goes through standard input.** The prompt and the project context are written to the runtime's standard input, which is then closed. They are never in its arguments or its environment, where other users of the machine could read them. Claude Code gets the prompt with `claude -p` and the agent's instructions in a temporary file only you can read (`--append-system-prompt-file`), removed when the run ends.
+- **The lease holds from the claim.** The worker renews its lease from the moment it claims a run, so slow context or a slow worktree cannot make recovery take a run that is still being prepared.
+- **The process group is stopped on every way out.** A cancel, a timeout, the module going off and the end of the run stop the runtime's whole process group: SIGTERM, a 10-second grace period, then SIGKILL. When the worker returns early with an error, or its task is dropped, the group is killed at once. On Windows the runtime runs in a job object that kills every process in it when the run ends; a process the runtime starts in the instant before it is put in the job is not in it. A run moves through recorded states (`queued`, `preparing`, `running`, `completed`, `failed`, `timed_out`, `cancelled` and others); a move that is not allowed is refused.
 
 ### Restrictions ax cannot enforce block the run
 
@@ -353,7 +359,7 @@ Every ignored event is written to the audit trail with the reason. When an agent
 
 When ax starts a run it builds project context for the task from the code graph, memory and policy (the same context `ax context` prints) and adds it to the prompt as reference material. The snapshot stores that context with its hash, next to the resolved agent, the prompt, the trigger and the repository revision. Text that looks like a credential is replaced by `[redacted]` before it is stored: the prompt, the output, the error, the snapshot, every log line, run and workflow messages, workflow input, event payloads and audit detail. The redactor is the one ax uses for its own logs. It knows provider keys (GitHub, GitLab, Slack, AWS, OpenAI and Anthropic `sk-` keys and others), bearer tokens, `password=`-style pairs, JSON Web Tokens, private key blocks and passwords in URLs; ids and commit hashes stay. A prompt is stored redacted too, and the run is given the stored prompt, so a token typed into a prompt never reaches the agent.
 
-A run that may write files in a Git repository works in its own worktree under `.ax/runs/<run-id>`, so two runs cannot damage each other's files. Your working tree is not touched.
+A run that may write files in a Git repository works in its own worktree under `.ax/runs/<run-id>`, so two runs cannot damage each other's files. Your working tree is not touched. When the run ends its worktree is removed (`git worktree remove --force`, then `git worktree prune`). It is kept when the agent sets `executionPolicy.keepWorktree: true`, or when the run did not complete and left changes, so you can look at them; the run's `workdir` names it. Prune removes kept worktrees of runs that ended before its cutoff.
 
 ```bash
 ax run replay <run-id>
@@ -368,7 +374,7 @@ ax run prune --auto-days 30
 
 `--auto-days` lets the scheduler prune by itself, at most once an hour; `--auto-days 0` turns that off.
 
-`replay` runs a finished run again: `original` uses the agent exactly as that run was given it, `latest` the agent as it is now. A replay never has push or deployment permission, and a runtime that cannot enforce that may not replay. The context is reproduced; a model may still answer differently. `prune` removes logs, snapshots and output of runs that ended long ago and keeps the run rows and their state changes.
+`replay` runs a finished run again: `original` uses the agent exactly as that run was given it, `latest` the agent as it is now. A replay never has push or deployment permission, and a runtime that cannot enforce that may not replay. The context is reproduced; a model may still answer differently. `prune` removes logs, snapshots (with their hash) and output of runs that ended long ago, and their kept worktrees, and keeps the run rows and their state changes. A replay of a pruned run is refused when you ask for it: `run <id> has no snapshot (pruned)`.
 
 ## ax-admin and remote MCP
 

@@ -43,6 +43,10 @@ pub enum Error {
     /// Every worker slot is taken: the run stays queued.
     #[error("at capacity: {0}")]
     AtCapacity(String),
+    /// No runtime on this machine can execute the run's vendor; refused when
+    /// the run is queued (SPEC-05 X5).
+    #[error("failed: {0}")]
+    NoRuntime(String),
 }
 
 impl From<sqlx::Error> for Error {

@@ -25,7 +25,8 @@ async fn fixture() -> Fixture {
     };
     let pool = open("ax.db").await.unwrap();
     let registry = Registry::new(open("global.db").await.unwrap(), Some(pool.clone()))
-        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+        .with_runtime("mock");
     for id in ["planner", "developer", "reviewer", "fixer"] {
         let definition: AgentDefinition = serde_json::from_value(json!({
             "id": id, "name": id, "vendor": "mock",

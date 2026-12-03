@@ -216,7 +216,8 @@ async fn s6_after_the_repair_create_run_works_and_rows_are_kept() {
     assert_eq!(count(pool.clone()).await, 2);
     let global = open(&dir.path().join("global.db"), false).await;
     let registry = Registry::new(global, Some(pool.clone()))
-        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+        .with_runtime("mock");
     let agent: AgentDefinition = serde_json::from_value(
         serde_json::json!({"id": "worker", "name": "Worker", "vendor": "mock"}),
     )

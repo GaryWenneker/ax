@@ -257,7 +257,8 @@ async fn fixture() -> Fixture {
     let pool = open(dir.path().join("ax.db")).await;
     let switch = Switch::new(true);
     let registry = Registry::new(open(dir.path().join("global.db")).await, Some(pool.clone()))
-        .with_module(Arc::new(switch.clone()));
+        .with_module(Arc::new(switch.clone()))
+        .with_runtime("mock");
     let definition: AgentDefinition = serde_json::from_value(json!({
         "id": "worker", "name": "Worker", "vendor": "mock",
         "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
@@ -563,9 +564,11 @@ async fn s15_the_default_runtime_applies_to_an_agent_without_a_vendor() {
         trigger_kind: "manual".into(),
         ..NewRun::default()
     };
-    assert_eq!(
-        runs::create_run(&f.registry, new()).await.unwrap().vendor,
-        None
+    // SPEC-05 X5: with no vendor and no default, no runtime can take it.
+    let refused = runs::create_run(&f.registry, new()).await.unwrap_err();
+    assert!(
+        matches!(refused, ax_orchestrator::Error::NoRuntime(_)),
+        "{refused}"
     );
     let mut with_default = ModuleStatus::on();
     with_default.machine.default_runtime = Some("claude".into());

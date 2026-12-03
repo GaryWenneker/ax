@@ -110,7 +110,8 @@ async fn no_secret_reaches_the_orchestrator_store() {
     };
     let pool = open("ax.db").await.unwrap();
     let registry = Registry::new(open("global.db").await.unwrap(), Some(pool.clone()))
-        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+        .with_runtime("mock");
     let definition: AgentDefinition = serde_json::from_value(json!({
         "id": "leaky", "name": "leaky", "vendor": "mock",
         "permissions": { "filesystem": "write", "network": "any" } }))
@@ -137,7 +138,7 @@ async fn no_secret_reaches_the_orchestrator_store() {
     .unwrap();
     let runtime = ShellRuntime {
         vendor: "mock".into(),
-        script: "printf '%s\\n' \"$AX_PROMPT\"; printf '%s\\n' \"$AX_PROMPT\" >&2; \
+        script: "p=$(cat); printf '%s\\n' \"$p\"; printf '%s\\n' \"$p\" >&2; \
                  echo 'failed with password=hunter2hunter2' >&2; exit 1"
             .into(),
         enforced: Enforced::all(),

@@ -72,6 +72,9 @@ pub struct Registry {
     /// project definitions are written to the orchestrator's own tables, as
     /// before the one registry; only tests and imports open it that way.
     definitions: Option<std::sync::Arc<dyn crate::policy_view::DefinitionWriter>>,
+    /// The vendors a runtime exists for. A run of any other vendor is refused
+    /// when it is queued (SPEC-05 X5).
+    runtimes: std::sync::Arc<std::collections::BTreeSet<String>>,
 }
 
 /// Everything one registry can see: the current revision of every agent and
@@ -258,6 +261,12 @@ impl Registry {
                 "no module setting was given to this registry",
             )),
             definitions: None,
+            runtimes: std::sync::Arc::new(
+                crate::exec::RUNTIME_VENDORS
+                    .iter()
+                    .map(|vendor| vendor.to_string())
+                    .collect(),
+            ),
         }
     }
 
@@ -451,6 +460,20 @@ impl Registry {
     ) -> Self {
         self.module = source;
         self
+    }
+
+    /// Also accept runs of `vendor`, for a host that executes it with its own
+    /// runtime (tests, and executors outside ax).
+    pub fn with_runtime(mut self, vendor: &str) -> Self {
+        let mut runtimes = (*self.runtimes).clone();
+        runtimes.insert(vendor.to_string());
+        self.runtimes = std::sync::Arc::new(runtimes);
+        self
+    }
+
+    /// Whether a runtime exists for `vendor`.
+    pub fn has_runtime(&self, vendor: &str) -> bool {
+        self.runtimes.contains(vendor)
     }
 
     /// The module state now.

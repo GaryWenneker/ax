@@ -40,7 +40,11 @@ pub fn looks_like_secret(token: &str) -> bool {
     {
         return true;
     }
-    if token.len() >= 16 && KNOWN_PREFIXES.iter().any(|prefix| token.starts_with(prefix)) {
+    if token.len() >= 16
+        && KNOWN_PREFIXES
+            .iter()
+            .any(|prefix| token.starts_with(prefix))
+    {
         return true;
     }
     if is_jwt(token) {
@@ -58,8 +62,24 @@ pub fn looks_like_secret(token: &str) -> bool {
 /// Prefixes of provider keys that are secrets even when they are short:
 /// GitHub, GitLab, Slack, Google, Stripe, npm, PyPI, Hugging Face, Netlify.
 const KNOWN_PREFIXES: [&str; 18] = [
-    "ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-",
-    "xoxs-", "AIza", "sk_live_", "rk_live_", "npm_", "pypi-", "hf_", "nfp_",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxs-",
+    "AIza",
+    "sk_live_",
+    "rk_live_",
+    "npm_",
+    "pypi-",
+    "hf_",
+    "nfp_",
 ];
 
 /// A JSON Web Token: three base64url parts, the first a JSON header (`eyJ`).
@@ -179,19 +199,29 @@ fn redact_token(token: &str, after_marker: bool, out: &mut String) -> bool {
     }
     // The same check on each piece between quotes, brackets, `:` and `=`:
     // `"ghp_…",` or `{"key":"ghp_…"}` still holds a secret.
-    let mut pieces = token.split(SEPARATORS).filter(|piece| looks_like_secret(piece));
+    let mut pieces = token
+        .split(SEPARATORS)
+        .filter(|piece| looks_like_secret(piece));
     if pieces.next().is_some() {
         let mut piece = String::new();
         for c in token.chars() {
             if SEPARATORS.contains(&c) {
-                out.push_str(if looks_like_secret(&piece) { REDACTED } else { &piece });
+                out.push_str(if looks_like_secret(&piece) {
+                    REDACTED
+                } else {
+                    &piece
+                });
                 piece.clear();
                 out.push(c);
             } else {
                 piece.push(c);
             }
         }
-        out.push_str(if looks_like_secret(&piece) { REDACTED } else { &piece });
+        out.push_str(if looks_like_secret(&piece) {
+            REDACTED
+        } else {
+            &piece
+        });
         return false;
     }
     out.push_str(token);
@@ -321,7 +351,10 @@ mod tests {
 
     #[test]
     fn provider_keys_tokens_urls_and_key_blocks_go() {
-        assert_eq!(redact_text(concat!("use glpat", "-xY7zQ2wV9uT4sR1pN6mK")), "use [redacted]");
+        assert_eq!(
+            redact_text(concat!("use glpat", "-xY7zQ2wV9uT4sR1pN6mK")),
+            "use [redacted]"
+        );
         assert_eq!(
             redact_text("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.dozjgNryP4J3jVmNHl0w5N_X"),
             "jwt [redacted]"
@@ -335,7 +368,9 @@ mod tests {
             "{\"key\":\"[redacted]\"}"
         );
         assert_eq!(
-            redact_text("a\n-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----\nb"),
+            redact_text(
+                "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----\nb"
+            ),
             "a\n[redacted]\n[redacted]\n[redacted]\nb"
         );
         // Identifiers and plain URLs stay.

@@ -712,11 +712,12 @@ pub async fn store_snapshot(
 /// A worker records the process group of its run, so recovery after a crash
 /// can stop it.
 pub async fn record_group(pool: &SqlitePool, fence: &Fence, pid: u32) -> Result<()> {
+    let record = crate::exec::group_record(pid).await;
     let mut tx = pool.begin().await?;
     hold(&mut tx, fence).await?;
     sqlx::query("INSERT OR REPLACE INTO orch_flags (key, value, updated_at) VALUES (?1, ?2, ?3)")
         .bind(format!("pgroup:{}", fence.run_id))
-        .bind(crate::exec::group_record(pid))
+        .bind(record)
         .bind(now_ms())
         .execute(&mut *tx)
         .await?;
@@ -861,6 +862,19 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
         .clone()
         .or_else(|| resolved.merged.vendor.clone())
         .or_else(|| module.machine.default_runtime.clone());
+    // Refused before anything is stored: a run no runtime can execute is never
+    // claimed (SPEC-05 X5).
+    match vendor.as_deref() {
+        Some(name) if registry.has_runtime(name) => {}
+        Some(name) => {
+            return Err(Error::NoRuntime(format!("no runtime for vendor '{name}'")));
+        }
+        None => {
+            return Err(Error::NoRuntime(
+                "no runtime: the agent names no vendor and the machine sets no default".into(),
+            ));
+        }
+    }
     let id = uuid::Uuid::new_v4().simple().to_string();
     let mut tx = pool.begin().await?;
     let inserted = sqlx::query(
@@ -1582,9 +1596,12 @@ pub async fn replay(
     }
     let source = get_run(pool, id).await?;
     if source.snapshot_hash.is_none() {
-        return Err(Error::Invalid(format!(
-            "run {id} has no snapshot to replay"
-        )));
+        // A run that started had a snapshot; prune removed it.
+        return Err(Error::Invalid(if source.started_at.is_some() {
+            format!("run {id} has no snapshot (pruned)")
+        } else {
+            format!("run {id} has no snapshot to replay")
+        }));
     }
     let run = create_run(
         registry,
@@ -1612,6 +1629,9 @@ pub struct Pruned {
     pub log_lines: u64,
     pub snapshots: u64,
     pub events: u64,
+    /// Kept run worktrees (`.ax/runs/<id>`) removed.
+    #[serde(default)]
+    pub worktrees: u64,
 }
 
 /// Remove the logs, snapshots and output of finished runs that ended before
@@ -1628,8 +1648,9 @@ pub async fn prune(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
     .await?
     .rows_affected();
     let snapshots = sqlx::query(
-        "UPDATE orch_runs SET snapshot = NULL, output = NULL
-         WHERE ended_at IS NOT NULL AND ended_at < ?1 AND (snapshot IS NOT NULL OR output IS NOT NULL)",
+        "UPDATE orch_runs SET snapshot = NULL, snapshot_hash = NULL, output = NULL
+         WHERE ended_at IS NOT NULL AND ended_at < ?1
+           AND (snapshot IS NOT NULL OR snapshot_hash IS NOT NULL OR output IS NOT NULL)",
     )
     .bind(before_ms)
     .execute(pool)
@@ -1640,9 +1661,39 @@ pub async fn prune(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
         .execute(pool)
         .await?
         .rows_affected();
+    // Worktrees a run kept (its agent keeps them, or it failed with changes).
+    let kept: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, workdir FROM orch_runs
+         WHERE ended_at IS NOT NULL AND ended_at < ?1 AND workdir IS NOT NULL",
+    )
+    .bind(before_ms)
+    .fetch_all(pool)
+    .await?;
+    let mut worktrees = 0;
+    for (id, workdir) in kept {
+        let path = std::path::Path::new(&workdir);
+        // Only a run worktree: `<project>/.ax/runs/<run id>`.
+        let Some(root) = path
+            .parent()
+            .filter(|runs| runs.ends_with(".ax/runs") && path.ends_with(&id))
+            .and_then(|runs| runs.parent())
+            .and_then(|ax| ax.parent())
+        else {
+            continue;
+        };
+        let existed = path.exists();
+        if !existed || crate::exec::remove_worktree(root, path).await {
+            sqlx::query("UPDATE orch_runs SET workdir = NULL WHERE id = ?1")
+                .bind(&id)
+                .execute(pool)
+                .await?;
+            worktrees += u64::from(existed);
+        }
+    }
     Ok(Pruned {
         log_lines,
         snapshots,
         events,
+        worktrees,
     })
 }

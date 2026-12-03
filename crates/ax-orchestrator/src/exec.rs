@@ -41,6 +41,34 @@ pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Written to the process's standard input, which is then closed. The
+    /// prompt and the context go here, never into argv or the environment
+    /// (SPEC-05 X6).
+    pub stdin: String,
+    /// Files made for this run only (an instructions file, for example),
+    /// removed when the run ends.
+    pub temporary: Vec<PathBuf>,
+}
+
+/// The vendors ax has a runtime for. A run of another vendor is refused when
+/// it is queued; [`Registry::with_runtime`] adds one a host executes itself.
+pub const RUNTIME_VENDORS: [&str; 1] = ["claude"];
+
+/// Write `text` to a new file only this user can read, in the temporary
+/// folder, for one run.
+fn private_file(text: &str) -> Result<PathBuf> {
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!("ax-run-{}.md", uuid::Uuid::new_v4().simple()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(&path)
+        .map_err(|error| Error::Invalid(format!("cannot write the instructions file: {error}")))?;
+    file.write_all(text.as_bytes())
+        .map_err(|error| Error::Invalid(format!("cannot write the instructions file: {error}")))?;
+    Ok(path)
 }
 
 /// A way to run an agent. An instruction to the agent never counts as enforcement.
@@ -76,14 +104,18 @@ impl Runtime for ClaudeRuntime {
 
     fn command(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec> {
         let merged = &agent.merged;
-        let mut args = vec![
-            "-p".to_string(),
-            prompt.to_string(),
-            "--output-format".into(),
-            "json".into(),
-        ];
+        // `claude -p` reads the prompt from standard input. The instructions go
+        // in a private file (`--append-system-prompt-file`, in Claude Code
+        // 2.1.335 `--help`), so no prompt text is in argv.
+        let mut args = vec!["-p".to_string(), "--output-format".into(), "json".into()];
+        let mut temporary = Vec::new();
         if !merged.instructions.trim().is_empty() {
-            args.extend(["--append-system-prompt".into(), merged.instructions.clone()]);
+            let file = private_file(&merged.instructions)?;
+            args.extend([
+                "--append-system-prompt-file".into(),
+                file.to_string_lossy().into_owned(),
+            ]);
+            temporary.push(file);
         }
         if let Some(model) = &merged.model {
             args.extend(["--model".into(), model.clone()]);
@@ -109,6 +141,8 @@ impl Runtime for ClaudeRuntime {
             program: "claude".into(),
             args,
             env: Vec::new(),
+            stdin: prompt.to_string(),
+            temporary,
         })
     }
 
@@ -139,10 +173,9 @@ impl Runtime for ShellRuntime {
         Ok(CommandSpec {
             program: "sh".into(),
             args: vec!["-c".into(), self.script.clone()],
-            env: vec![
-                ("AX_AGENT_ID".into(), agent.id.clone()),
-                ("AX_PROMPT".into(), prompt.to_string()),
-            ],
+            env: vec![("AX_AGENT_ID".into(), agent.id.clone())],
+            stdin: prompt.to_string(),
+            temporary: Vec::new(),
         })
     }
 }
@@ -151,10 +184,7 @@ impl Runtime for ShellRuntime {
 pub fn runtime_for(vendor: &str) -> Result<Box<dyn Runtime>> {
     match vendor {
         "claude" => Ok(Box::new(ClaudeRuntime)),
-        other => Err(Error::Unsupported(
-            format!("vendor {other}"),
-            "ax has no runtime for it".into(),
-        )),
+        other => Err(Error::NoRuntime(format!("no runtime for vendor '{other}'"))),
     }
 }
 
@@ -224,7 +254,7 @@ impl ExecOptions {
             poll: Duration::from_millis(500),
             worktrees: true,
             context: None,
-            kill_grace: Duration::from_secs(5),
+            kill_grace: Duration::from_secs(10),
         }
     }
 }
@@ -260,32 +290,39 @@ pub async fn fail_claimed(registry: &Registry, run: &Run, message: &str) -> Resu
 
 /// This machine, as recorded next to a process group: the host name and,
 /// on Linux, the boot id (a pid is only meaningful within one boot).
-fn host_marker() -> &'static str {
-    static MARKER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    MARKER.get_or_init(|| {
-        let name = std::process::Command::new("uname")
-            .arg("-n")
-            .output()
-            .ok()
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-            .or_else(|| std::env::var("COMPUTERNAME").ok())
-            .unwrap_or_default();
-        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
-        format!("{name}|{}", boot.trim())
-    })
+async fn host_marker() -> &'static str {
+    static MARKER: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    MARKER
+        .get_or_init(|| async {
+            let name = tokio::process::Command::new("uname")
+                .arg("-n")
+                .stderr(Stdio::null())
+                .output()
+                .await
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                .or_else(|| std::env::var("COMPUTERNAME").ok())
+                .unwrap_or_default();
+            let boot = tokio::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .await
+                .unwrap_or_default();
+            format!("{name}|{}", boot.trim())
+        })
+        .await
 }
 
 /// What is recorded next to a run for its process group: this machine and the
 /// group's leader.
-pub(crate) fn group_record(pid: u32) -> String {
-    format!("{}#{pid}", host_marker())
+pub(crate) async fn group_record(pid: u32) -> String {
+    format!("{}#{pid}", host_marker().await)
 }
 
 /// Record the process group a run's runtime leads, so recovery after a crash
 /// of this process can stop it. Public for tests and other executors; a
 /// worker records through [`runs::record_group`], which is fenced.
 pub async fn record_process_group(pool: &sqlx::SqlitePool, run_id: &str, pid: u32) -> Result<()> {
-    runs::set_flag(pool, &format!("pgroup:{run_id}"), &group_record(pid)).await
+    runs::set_flag(pool, &format!("pgroup:{run_id}"), &group_record(pid).await).await
 }
 
 /// Runs recovered after a crash (`interrupted` or `unknown_outcome`) whose
@@ -325,7 +362,7 @@ pub async fn stop_orphan(pool: &sqlx::SqlitePool, run_id: &str) -> Result<bool> 
     let Ok(pid) = pid.parse::<u32>() else {
         return Ok(false);
     };
-    if marker != host_marker() || pid <= 1 {
+    if marker != host_marker().await || pid <= 1 {
         return Ok(false);
     }
     // A reused pid must not be signalled: the leader's environment must still
@@ -457,56 +494,98 @@ impl Drop for Heartbeat {
     }
 }
 
-/// Stop a run's process tree: ask first, then force. Unix and macOS: SIGTERM
-/// to the process group, wait up to `grace` while any member lives, then
-/// SIGKILL to the group. Windows: `taskkill /T`, then `taskkill /T /F`.
-async fn stop_group(pid: Option<u32>, child: &mut tokio::process::Child, grace: Duration) {
-    let deadline = tokio::time::Instant::now() + grace;
-    #[cfg(unix)]
-    if let Some(pid) = pid {
-        let group = format!("-{pid}");
-        let signal = |sig: &'static str| {
-            let group = group.clone();
-            async move {
-                tokio::process::Command::new("kill")
-                    .args([sig, "--", &group])
+/// A run's process group, stopped on every way out of [`execute`]: a stop
+/// that is not reached (an error return, a panic, a dropped future) happens
+/// when this is dropped (SPEC-05 X7). Unix: the group the runtime leads gets
+/// SIGKILL. Windows: the runtime is in a job object that kills every process
+/// in it when its handle is closed.
+struct Group {
+    pid: Option<u32>,
+    #[cfg(windows)]
+    job: Option<ax_utils::group::KillOnCloseJob>,
+    stopped: bool,
+}
+
+impl Group {
+    fn new(child: &tokio::process::Child) -> Self {
+        Self {
+            pid: child.id(),
+            #[cfg(windows)]
+            job: child
+                .raw_handle()
+                .and_then(|handle| ax_utils::group::KillOnCloseJob::assign(handle).ok()),
+            stopped: false,
+        }
+    }
+
+    /// Stop the group: ask first, then force. Unix and macOS: SIGTERM to the
+    /// group, wait up to `grace` while any member lives, then SIGKILL.
+    /// Windows: `taskkill /T`, wait up to `grace` for the runtime, then the
+    /// job is terminated. A second call does nothing.
+    async fn stop(&mut self, child: &mut tokio::process::Child, grace: Duration) {
+        if self.stopped {
+            return;
+        }
+        let deadline = tokio::time::Instant::now() + grace;
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            let group = format!("-{pid}");
+            let signal = |sig: &'static str| {
+                let group = group.clone();
+                async move {
+                    tokio::process::Command::new("kill")
+                        .args([sig, "--", &group])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .await
+                        .is_ok_and(|status| status.success())
+                }
+            };
+            signal("-TERM").await;
+            while tokio::time::Instant::now() < deadline {
+                // Reap the leader, so a finished leader does not count as alive.
+                let _ = child.try_wait();
+                if !signal("-0").await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            signal("-KILL").await;
+        }
+        #[cfg(windows)]
+        {
+            if let Some(pid) = self.pid {
+                let _ = tokio::process::Command::new("taskkill")
+                    .args(["/T", "/PID", &pid.to_string()])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
-                    .await
-                    .is_ok_and(|status| status.success())
+                    .await;
+                let _ = tokio::time::timeout_at(deadline, child.wait()).await;
             }
-        };
-        signal("-TERM").await;
-        while tokio::time::Instant::now() < deadline {
-            // Reap the leader, so a finished leader does not count as alive.
-            let _ = child.try_wait();
-            if !signal("-0").await {
-                break;
+            if let Some(job) = &self.job {
+                job.terminate();
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        signal("-KILL").await;
+        #[cfg(not(any(unix, windows)))]
+        let _ = deadline;
+        let _ = child.kill().await;
+        self.stopped = true;
     }
-    #[cfg(windows)]
-    if let Some(pid) = pid {
-        let taskkill = |force: bool| {
-            let mut command = tokio::process::Command::new("taskkill");
-            command.arg("/T");
-            if force {
-                command.arg("/F");
-            }
-            command.args(["/PID", &pid.to_string()]);
-            command.stdout(Stdio::null()).stderr(Stdio::null());
-            command
-        };
-        let _ = taskkill(false).status().await;
-        let _ = tokio::time::timeout_at(deadline, child.wait()).await;
-        let _ = taskkill(true).status().await;
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            ax_utils::group::kill_group(pid);
+        }
+        // Windows: dropping the job closes its handle, which kills the group.
     }
-    #[cfg(not(any(unix, windows)))]
-    let _ = (pid, deadline);
-    let _ = child.kill().await;
 }
 
 async fn repository_revision(root: &Path) -> Option<String> {
@@ -580,10 +659,109 @@ pub async fn execute(
     runtime: &dyn Runtime,
     options: &ExecOptions,
 ) -> Result<Run> {
+    let mut leftovers = Leftovers::default();
+    let result = execute_claimed(registry, run, runtime, options, &mut leftovers).await;
+    leftovers.clean(registry, options).await;
+    result
+}
+
+/// What a run leaves on disk that is not its result: its worktree and its
+/// temporary files.
+#[derive(Default)]
+struct Leftovers {
+    run_id: String,
+    worktree: Option<PathBuf>,
+    keep_worktree: bool,
+    temporary: Vec<PathBuf>,
+}
+
+impl Leftovers {
+    /// Remove the temporary files, and the worktree unless the agent keeps it
+    /// or the run did not complete and left changes in it (SPEC-05 X9). A
+    /// kept worktree stays recorded as the run's `workdir`; prune removes it
+    /// after the retention period.
+    async fn clean(self, registry: &Registry, options: &ExecOptions) {
+        for file in &self.temporary {
+            let _ = tokio::fs::remove_file(file).await;
+        }
+        let Some(worktree) = self.worktree else {
+            return;
+        };
+        if self.keep_worktree {
+            return;
+        }
+        let completed = match registry.project() {
+            Some(pool) => runs::get_run(pool, &self.run_id)
+                .await
+                .is_ok_and(|run| run.state == RunState::Completed),
+            None => false,
+        };
+        if !completed && worktree_has_changes(&worktree).await {
+            return;
+        }
+        remove_worktree(&options.project_root, &worktree).await;
+    }
+}
+
+/// Whether a worktree holds changes: modified, added or untracked files. A
+/// worktree that cannot be read counts as changed, so it is kept.
+async fn worktree_has_changes(worktree: &Path) -> bool {
+    match tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["status", "--porcelain"])
+        .stderr(Stdio::null())
+        .output()
+        .await
+    {
+        Ok(out) if out.status.success() => !out.stdout.is_empty(),
+        _ => true,
+    }
+}
+
+/// Remove a run's worktree from the project: `git worktree remove --force`,
+/// then `git worktree prune`. Returns whether the folder is gone.
+pub(crate) async fn remove_worktree(root: &Path, worktree: &Path) -> bool {
+    let _ = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "remove", "--force"])
+        .arg(worktree)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    let _ = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "prune"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    !worktree.exists()
+}
+
+async fn execute_claimed(
+    registry: &Registry,
+    run: Run,
+    runtime: &dyn Runtime,
+    options: &ExecOptions,
+    leftovers: &mut Leftovers,
+) -> Result<Run> {
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store is open".into()))?;
     let fence = runs::Fence::of(&run)?;
+    leftovers.run_id = run.id.clone();
+    // From claim to the end the lease is renewed by its own task.
+    let beat = Heartbeat::start(
+        pool.clone(),
+        run.id.clone(),
+        options.worker.clone(),
+        run.fencing,
+        options.lease,
+    );
     if !options.enabled {
         return fail(registry, &run, "blocked: orchestration.enabled is not set").await;
     }
@@ -594,14 +772,6 @@ pub async fn execute(
     if runs::kill_switch(pool).await? {
         return fail(registry, &run, "blocked: the kill switch is on").await;
     }
-    // From here to the end the lease is renewed by its own task.
-    let beat = Heartbeat::start(
-        pool.clone(),
-        run.id.clone(),
-        options.worker.clone(),
-        run.fencing,
-        options.lease,
-    );
     let resolved = if run.replay_mode.as_deref() == Some("original") {
         original_agent(pool, run.replay_of.as_deref().unwrap_or_default()).await
     } else {
@@ -652,10 +822,15 @@ pub async fn execute(
         Ok(workdir) => workdir,
         Err(message) => return fail(registry, &run, &format!("blocked: {message}")).await,
     };
-    let command = match runtime.command(&agent, &prompt) {
+    if workdir != options.project_root {
+        leftovers.worktree = Some(workdir.clone());
+        leftovers.keep_worktree = agent.merged.execution_policy.keep_worktree;
+    }
+    let mut command = match runtime.command(&agent, &prompt) {
         Ok(command) => command,
         Err(error) => return fail(registry, &run, &format!("blocked: {error}")).await,
     };
+    leftovers.temporary = std::mem::take(&mut command.temporary);
     // The snapshot: what this run was given, sealed by its hash.
     let snapshot = canonical_json(&ax_utils::redact::redact_json(&serde_json::json!({
         "runId": run.id,
@@ -704,7 +879,7 @@ pub async fn execute(
                 .map(|(name, value)| (name.as_str(), value.as_str())),
         )
         .env("AX_RUN_ID", &run.id)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -727,7 +902,18 @@ pub async fn execute(
             .await;
         }
     };
-    let pid = child.id();
+    let mut group = Group::new(&child);
+    let pid = group.pid;
+    // The prompt and the context reach the runtime on standard input, which
+    // is then closed. A runtime that stops reading does not block the run.
+    if let Some(mut input) = child.stdin.take() {
+        let text = std::mem::take(&mut command.stdin);
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let _ = input.write_all(text.as_bytes()).await;
+            let _ = input.shutdown().await;
+        });
+    }
     if let Some(pid) = pid {
         // So that recovery after a crash of this process can stop the group.
         runs::record_group(pool, &fence, pid).await?;
@@ -792,13 +978,13 @@ pub async fn execute(
             }
             _ = tokio::time::sleep(options.poll) => {
                 if tokio::time::Instant::now() >= deadline {
-                    stop_group(pid, &mut child, options.kill_grace).await;
+                    group.stop(&mut child, options.kill_grace).await;
                     break (RunState::TimedOut, format!("stopped after {} seconds", limit.as_secs()), None);
                 }
                 polls += 1;
                 if polls.is_multiple_of(module_every) {
                     if let Err(error) = registry.require(crate::settings::Access::Execute) {
-                        stop_group(pid, &mut child, options.kill_grace).await;
+                        group.stop(&mut child, options.kill_grace).await;
                         let message = format!("stopped: {error}");
                         // Running -> cancelling -> cancelled, like a person's cancel. A host
                         // that saw the switch first may have moved it to cancelling already.
@@ -813,17 +999,17 @@ pub async fn execute(
                 // A read that fails (a busy database) is tried again at the next poll.
                 if let Ok(current) = runs::get_run(pool, &run.id).await {
                     if current.state == RunState::Cancelling {
-                        stop_group(pid, &mut child, options.kill_grace).await;
+                        group.stop(&mut child, options.kill_grace).await;
                         break (RunState::Cancelled, "cancelled".to_string(), None);
                     }
                 }
                 if beat.lost() {
                     // Another claim owns the run now. Stop, and write nothing more.
-                    stop_group(pid, &mut child, options.kill_grace).await;
+                    group.stop(&mut child, options.kill_grace).await;
                     return Err(Error::StaleWorker(run.id.clone()));
                 }
                 if let Some(error) = log_failed.get() {
-                    stop_group(pid, &mut child, options.kill_grace).await;
+                    group.stop(&mut child, options.kill_grace).await;
                     break (RunState::Failed, format!("log store failed: {error}"), None);
                 }
             }
@@ -831,7 +1017,7 @@ pub async fn execute(
     };
     // The run has ended: whatever it left in its process group goes too, so a
     // background process cannot keep the run's output open forever.
-    stop_group(pid, &mut child, options.kill_grace).await;
+    group.stop(&mut child, options.kill_grace).await;
     let collect = Duration::from_secs(10);
     let output = tokio::time::timeout(collect, stdout)
         .await
