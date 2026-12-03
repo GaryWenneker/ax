@@ -179,3 +179,71 @@ async fn s5_a_column_that_cannot_be_added_is_named() {
         "rolled back"
     );
 }
+
+/// AOO-04-02 acceptance: after the repair a run is created through the API
+/// and the old rows are all still there.
+#[tokio::test]
+async fn s6_after_the_repair_create_run_works_and_rows_are_kept() {
+    use ax_orchestrator::runs::{self, NewRun};
+    use ax_orchestrator::{AgentDefinition, Registry, Scope};
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("ax.db"), false).await;
+    script(&pool, FIRST_RELEASE).await;
+    script(
+        &pool,
+        "DROP TABLE orch_runs;
+         CREATE TABLE orch_runs (
+             id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, agent_version INTEGER,
+             state TEXT NOT NULL, prompt TEXT NOT NULL DEFAULT '',
+             trigger_kind TEXT NOT NULL, created_at INTEGER NOT NULL,
+             started_at INTEGER, ended_at INTEGER);
+         INSERT INTO orch_runs (id, agent_id, state, trigger_kind, created_at)
+             VALUES ('old-1', 'worker', 'succeeded', 'manual', 1);
+         INSERT INTO orch_runs (id, agent_id, state, trigger_kind, created_at)
+             VALUES ('old-2', 'worker', 'failed', 'manual', 2);
+         CREATE TABLE orch_service_lease (key TEXT PRIMARY KEY, owner TEXT NOT NULL,
+             host TEXT NOT NULL, fencing INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+             started_at INTEGER NOT NULL, heartbeat_at INTEGER NOT NULL,
+             health TEXT NOT NULL DEFAULT '{}')",
+    )
+    .await;
+    let count = |pool: SqlitePool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM orch_runs")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(count(pool.clone()).await, 2);
+    let global = open(&dir.path().join("global.db"), false).await;
+    let registry = Registry::new(global, Some(pool.clone()))
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+    let agent: AgentDefinition = serde_json::from_value(
+        serde_json::json!({"id": "worker", "name": "Worker", "vendor": "mock"}),
+    )
+    .unwrap();
+    registry
+        .create(Scope::Project, agent, "gary")
+        .await
+        .unwrap();
+    registry.set_enabled("worker", true).await.unwrap();
+    let run = runs::create_run(
+        &registry,
+        NewRun {
+            agent_id: "worker".into(),
+            prompt: "go".into(),
+            trigger_kind: "manual".into(),
+            idempotency_key: Some("once".into()),
+            ..NewRun::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(pool.clone()).await, 3, "two old rows and the new run");
+    let replay_of: Option<String> =
+        sqlx::query_scalar("SELECT replay_of FROM orch_runs WHERE id = ?1")
+            .bind(&run.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(replay_of, None);
+}

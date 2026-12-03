@@ -445,7 +445,12 @@ mod tests {
             "vendorOverrides": {"claude-code": {"model": "opus"}}
         })))
         .unwrap();
-        let (frontmatter, body) = policy_from_definition(&original, true).unwrap();
+        assert_eq!(round_trip(&original), original);
+    }
+
+    /// The definition read back after writing it as policy frontmatter and body.
+    fn round_trip(original: &AgentDefinition) -> AgentDefinition {
+        let (frontmatter, body) = policy_from_definition(original, true).unwrap();
         let map = frontmatter.as_object().unwrap();
         let mut back = row(json!({}));
         back.description = map["description"].as_str().unwrap().into();
@@ -469,7 +474,94 @@ mod tests {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         back.properties = Value::Object(rest).to_string();
-        assert_eq!(definition_from_policy(&back).unwrap(), original);
+        definition_from_policy(&back).unwrap()
+    }
+
+    mod property {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn maybe(value: Value) -> impl Strategy<Value = Option<Value>> {
+            prop_oneof![Just(None), Just(Some(value))]
+        }
+
+        prop_compose! {
+            fn frontmatter()(
+                display in maybe(json!("Shown name")),
+                kind in maybe(json!("template")),
+                parent in maybe(json!("base")),
+                vendor in maybe(json!("claude-code")),
+                fallbacks in maybe(json!([{"vendor": "codex", "model": "o4"}])),
+                deny in maybe(json!(["Bash", "Write"])),
+                max_cost in maybe(json!(2.5)),
+                max_tokens in maybe(json!(1000)),
+                duration in maybe(json!(600)),
+                filesystem in prop_oneof![Just(None), Just(Some("read")), Just(Some("write"))],
+                network in maybe(json!({"allowlist": ["a.example", "b.example"]})),
+                commit in maybe(json!(true)),
+                timeout in maybe(json!(90)),
+                retries in maybe(json!(2)),
+                skills in maybe(json!(["tdd", "review"])),
+                rules in maybe(json!(["english-only"])),
+                specs in maybe(json!(["SPEC-04"])),
+                plans in maybe(json!(["aoo-plan-04"])),
+                memory in maybe(json!({"tags": ["aoo"], "maxItems": 5})),
+                tags in maybe(json!(["quality"])),
+                owner in maybe(json!("team")),
+                overrides in maybe(json!({"claude-code": {"model": "opus"}})),
+                unknown in maybe(json!({"nested": [1, 2]})),
+            ) -> Value {
+                let mut out = Map::new();
+                let mut put = |key: &str, value: Option<Value>| {
+                    if let Some(value) = value {
+                        out.insert(key.into(), value);
+                    }
+                };
+                put("displayName", display);
+                put("kind", kind);
+                put("parent", parent);
+                put("vendor", vendor);
+                put("fallbacks", fallbacks);
+                put("disallowedTools", deny);
+                let mut budget = Map::new();
+                for (key, value) in [("maxCostUsd", max_cost), ("maxOutputTokens", max_tokens),
+                                     ("maxDurationSecs", duration)] {
+                    if let Some(value) = value { budget.insert(key.into(), value); }
+                }
+                if !budget.is_empty() { put("budget", Some(Value::Object(budget))); }
+                let mut permissions = Map::new();
+                if let Some(fs) = filesystem { permissions.insert("filesystem".into(), json!(fs)); }
+                if let Some(net) = network { permissions.insert("network".into(), net); }
+                if let Some(commit) = commit { permissions.insert("gitCommit".into(), commit); }
+                if !permissions.is_empty() { put("permissions", Some(Value::Object(permissions))); }
+                let mut policy = Map::new();
+                if let Some(t) = timeout { policy.insert("timeoutSecs".into(), t); }
+                if let Some(r) = retries { policy.insert("maxRetries".into(), r); }
+                if !policy.is_empty() { put("executionPolicy", Some(Value::Object(policy))); }
+                put("skills", skills);
+                put("rules", rules);
+                put("specs", specs);
+                put("plans", plans);
+                put("memory", memory);
+                put("tags", tags);
+                put("owner", owner);
+                put("vendorOverrides", overrides);
+                put("x-unknown", unknown);
+                Value::Object(out)
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(512))]
+
+            /// AOO-04-03: every orchestration field, in any combination,
+            /// survives the round trip through policy frontmatter.
+            #[test]
+            fn any_definition_survives_the_round_trip(properties in frontmatter()) {
+                let original = definition_from_policy(&row(properties)).unwrap();
+                prop_assert_eq!(round_trip(&original), original);
+            }
+        }
     }
 
     #[test]
