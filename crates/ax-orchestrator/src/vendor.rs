@@ -27,6 +27,135 @@ pub fn matrix_entry(vendor: &str) -> Result<serde_json::Value> {
         .ok_or_else(|| Error::NotFound(format!("vendor {vendor}")))
 }
 
+/// The label of a control that the vendor applies and no recorded run has
+/// shown yet (SPEC-06 V4).
+pub const CLAIMED: &str = "claimed, not verified";
+
+/// Whether a source has one of the two accepted forms (SPEC-06 V3): a
+/// documentation URL (`https://…`) or a recorded run
+/// (`run:<evidence file>#<anchor>`).
+fn is_source(text: &str) -> bool {
+    if let Some(rest) = text.strip_prefix("https://") {
+        return rest.len() > 3 && !rest.contains(char::is_whitespace);
+    }
+    if let Some(rest) = text.strip_prefix("run:") {
+        return match rest.split_once('#') {
+            Some((file, anchor)) => {
+                !file.is_empty()
+                    && !anchor.is_empty()
+                    && !rest.contains(char::is_whitespace)
+            }
+            None => false,
+        };
+    }
+    false
+}
+
+/// The schema of the capability matrix (SPEC-06 V3). Returns every problem;
+/// an empty list means the matrix holds.
+///
+/// - Every vendor has a cell for every capability, and a cell is exactly
+///   `{state, source}` with one of the six states.
+/// - A `supported` or `partial` cell needs a source of an accepted form. Any
+///   other cell's source is that, or null: no free text.
+/// - A vendor-level `configuration` or `runtime` is one of the six states,
+///   and is `supported` or `partial` only when one of its cells is.
+/// - An `enforcement` label is `claimed, not verified`, or `verified by `
+///   and a source of an accepted form.
+pub fn check_matrix(matrix: &serde_json::Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    let states: Vec<&str> = matrix["states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|state| state.as_str())
+        .collect();
+    let expected = [
+        "supported",
+        "partial",
+        "export_only",
+        "runtime_unavailable",
+        "unsupported",
+        "not_verified",
+    ];
+    if states != expected {
+        problems.push(format!("the states are {states:?}, not the six of SPEC-06"));
+    }
+    let capabilities: Vec<&str> = matrix["capabilities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str())
+        .collect();
+    let claims = |state: &str| state == "supported" || state == "partial";
+    let Some(vendors) = matrix["vendors"].as_array() else {
+        problems.push("the matrix has no vendors".into());
+        return problems;
+    };
+    for entry in vendors {
+        let id = entry["id"].as_str().unwrap_or("<no id>");
+        let cells = entry["capabilities"].as_object();
+        let mut any_claim = false;
+        for name in &capabilities {
+            let Some(cell) = cells.and_then(|cells| cells.get(*name)) else {
+                problems.push(format!("{id} {name}: no cell"));
+                continue;
+            };
+            let keys: Vec<&String> = cell.as_object().map(|o| o.keys().collect()).unwrap_or_default();
+            if keys.len() != 2 || !keys.iter().all(|k| *k == "state" || *k == "source") {
+                problems.push(format!("{id} {name}: a cell is exactly {{state, source}}"));
+            }
+            let state = cell["state"].as_str().unwrap_or("");
+            if !expected.contains(&state) {
+                problems.push(format!("{id} {name}: {state:?} is not one of the six states"));
+            }
+            let source = &cell["source"];
+            let proper = source.as_str().is_some_and(is_source);
+            if claims(state) {
+                any_claim = true;
+                if !proper {
+                    problems.push(format!(
+                        "{id} {name}: a {state} cell needs a source that is https://… or run:<file>#<anchor>, not {source}"
+                    ));
+                }
+            } else if !source.is_null() && !proper {
+                problems.push(format!(
+                    "{id} {name}: a source is https://…, run:<file>#<anchor> or null, not {source}"
+                ));
+            }
+        }
+        if let Some(cells) = cells {
+            for name in cells.keys() {
+                if !capabilities.contains(&name.as_str()) {
+                    problems.push(format!("{id} {name}: not a capability of the matrix"));
+                }
+            }
+        }
+        for level in ["configuration", "runtime"] {
+            let state = entry[level].as_str().unwrap_or("");
+            if !expected.contains(&state) {
+                problems.push(format!("{id} {level}: {state:?} is not one of the six states"));
+            } else if claims(state) && !any_claim {
+                problems.push(format!(
+                    "{id} {level}: {state} while none of its cells is supported or partial"
+                ));
+            }
+        }
+        if let Some(labels) = entry.get("enforcement") {
+            for (control, label) in labels.as_object().into_iter().flatten() {
+                let text = label.as_str().unwrap_or("");
+                let verified = text.strip_prefix("verified by ").is_some_and(is_source);
+                if text != CLAIMED && !verified {
+                    problems.push(format!(
+                        "{id} enforcement {control}: {label} is neither `{CLAIMED}` nor `verified by` a source"
+                    ));
+                }
+            }
+        }
+    }
+    problems
+}
+
 /// A property of the agent that the vendor file does not carry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,6 +283,12 @@ pub trait VendorAdapter: Send + Sync {
     /// the twelve operations: `detect` and `detect_all` use it.
     fn configured(&self, _project_root: &Path) -> bool {
         false
+    }
+    /// The controls this vendor applies itself, each with how far that is
+    /// shown: `{"tools": "claimed, not verified"}`. Not one of the twelve
+    /// operations; a run's snapshot records it. Empty by default.
+    fn claims(&self) -> serde_json::Value {
+        serde_json::json!({})
     }
     /// Look for the vendor's configuration folder and executable.
     fn detect(&self, _project_root: &Path) -> Result<Detection> {
@@ -421,7 +556,8 @@ impl VendorAdapter for ClaudeCode {
     fn enforced(&self) -> Enforced {
         // The tool lists are passed to the vendor, which applies them.
         // Nothing else. That the vendor applies them is a claim until a
-        // recorded run shows it (SPEC-06 V4).
+        // recorded run shows it (SPEC-06 V4): `claims` labels it, and the gate
+        // keeps counting it, so no current run is blocked.
         Enforced {
             tools: true,
             ..Enforced::default()
@@ -430,6 +566,14 @@ impl VendorAdapter for ClaudeCode {
 
     fn configured(&self, project_root: &Path) -> bool {
         project_root.join(".claude").is_dir()
+    }
+
+    fn claims(&self) -> serde_json::Value {
+        // The matrix is the one place the label is written.
+        matrix_entry(self.id())
+            .ok()
+            .and_then(|entry| entry.get("enforcement").cloned())
+            .unwrap_or_else(|| serde_json::json!({}))
     }
 
     fn detect(&self, project_root: &Path) -> Result<Detection> {

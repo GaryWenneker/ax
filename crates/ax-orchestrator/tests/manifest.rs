@@ -180,6 +180,7 @@ async fn the_manifest_is_sealed_and_pruned_with_the_snapshot() {
             "context",
             "contextBudget",
             "contextHash",
+            "enforcement",
             "envPassed",
             "envWithheld",
             "grantsUsed",

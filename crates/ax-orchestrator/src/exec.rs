@@ -898,6 +898,7 @@ async fn execute_claimed(
         "context": context,
         "contextHash": context.as_deref().map(content_hash),
         "unenforcedAccepted": missing,
+        "enforcement": runtime.claims(),
         "grantsUsed": if replay { Vec::new() } else { agent.grants.keys().cloned().collect::<Vec<_>>() },
         "envPassed": passed_env.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
         "envWithheld": withheld_env,
