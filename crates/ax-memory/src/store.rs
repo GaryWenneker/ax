@@ -733,6 +733,33 @@ async fn hot_memory_count(pool: &SqlitePool) -> Result<i64, AxError> {
     .map_err(|e| db_err(pool, e))
 }
 
+/// Keeps turns, graph diffs, file changes, docs and candidates out of
+/// preflight's hot set.
+const RECALL_ONLY_KIND_GATE: &str = concat!(
+    "AND kind NOT IN ",
+    crate::types::recall_only_kinds_sql!(),
+    " AND title NOT LIKE 'Candidate:%'"
+);
+
+/// `columns` of the enabled hot rows (t1, t2; active or foreign) that pass
+/// `gate`, one subquery per tier so each uses `idx_memories_tier`. With
+/// `tier IN ('t1', 't2')` SQLite scanned the whole table instead (0.25 s at
+/// 428k rows, 0.03 s per tier).
+fn hot_rows_sql(columns: &str, gate: &str) -> String {
+    ["t1", "t2"]
+        .iter()
+        .map(|tier| {
+            format!(
+                "SELECT {columns} FROM memories
+                 WHERE tier = '{tier}' AND enabled = 1
+                   AND COALESCE(status, 'active') IN ('active', 'foreign')
+                   {gate}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ")
+}
+
 async fn fts_ranking(
     pool: &SqlitePool,
     query: &str,
@@ -767,6 +794,21 @@ async fn fts_ranking(
            ORDER BY bm25(memories_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
            LIMIT ?"#
             .to_string()
+    } else if !include_recall_only {
+        // Preflight: start from the few hot rows that may be injected and look
+        // each one up in FTS5. Starting from MATCH instead scores every
+        // matching row first, archived graph diffs and file changes included:
+        // with 428k memories a three-term query took 2.8 s that way, 0.12 s
+        // this way, same rows in the same order.
+        format!(
+            r#"SELECT m.id
+           FROM ({hot}) m
+           CROSS JOIN memories_fts ON memories_fts.rowid = m.r
+           WHERE memories_fts MATCH ?
+           ORDER BY bm25(memories_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
+           LIMIT ?"#,
+            hot = hot_rows_sql("rowid AS r, id", RECALL_ONLY_KIND_GATE)
+        )
     } else {
         format!(
             r#"SELECT m.id
@@ -809,18 +851,11 @@ async fn vector_ranking(
     let kind_gate = if include_recall_only {
         "AND title NOT LIKE 'Candidate:%'"
     } else {
-        concat!(
-            "AND kind NOT IN ",
-            crate::types::recall_only_kinds_sql!(),
-            " AND title NOT LIKE 'Candidate:%'"
-        )
+        RECALL_ONLY_KIND_GATE
     };
-    let sql = format!(
-        "SELECT id, embedding FROM memories
-         WHERE embedding IS NOT NULL AND enabled = 1
-           AND tier IN ('t1', 't2')
-           AND COALESCE(status, 'active') IN ('active', 'foreign')
-           {kind_gate}"
+    let sql = hot_rows_sql(
+        "id, embedding",
+        &format!("AND embedding IS NOT NULL {kind_gate}"),
     );
     let best = top_by_cosine(pool, &sql, &query_embedding, overfetch, |_, sim| {
         sim > crate::embed::MIN_VECTOR_SIMILARITY
@@ -1657,8 +1692,16 @@ pub async fn session_ids(
 /// Lightweight title catalog for stable wiki-link disambiguation. Bodies, tags
 /// and file lists are fetched by ID only for selected targets.
 pub async fn link_catalog(pool: &SqlitePool) -> Result<Vec<MemoryRow>, AxError> {
+    // Automatic change records (`file_change`, `graph_diff`) are never link
+    // targets but can be nearly every row: at 428k memories loading them took
+    // 3.2 s of each preflight. The three ranges skip exactly those two kinds
+    // and let SQLite use idx_memories_kind, where `NOT IN` scans the table.
     let rows: Vec<(String, String, String, i64, i64, i64, String)> = sqlx::query_as(
-        "SELECT id, kind, title, created_at, updated_at, enabled, COALESCE(tier, 't2') FROM memories ORDER BY created_at, id"
+        "SELECT id, kind, title, created_at, updated_at, enabled, COALESCE(tier, 't2') FROM memories
+         WHERE kind < 'file_change'
+            OR (kind > 'file_change' AND kind < 'graph_diff')
+            OR kind > 'graph_diff'
+         ORDER BY created_at, id"
     ).fetch_all(pool).await.map_err(|e| db_err(pool, e))?;
     Ok(rows
         .into_iter()
