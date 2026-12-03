@@ -96,6 +96,10 @@ Unknown top-level fields are rejected (a typo must not pass silently).
   writes `offline:unresolved-project`. Like any provisional `project_id`, it
   makes the event wait with `project_identity_unresolved` until the owner
   assigns the project; it is never rejected and never imported on a guess.
+- The project id is created once per ax database (`project_metadata` key
+  `offline_project_id`, a UUID). The first import fills a manifest without a
+  project id; a manifest naming another id is never imported into this
+  database (`project_mismatch`).
 
 ### 3.2 Ordering
 
@@ -172,7 +176,8 @@ pending ──claim (atomic rename)──▶ processing ──▶ synced     (re
 - Deferred events go back to `pending/` with a `deferred` receipt that counts
   attempts.
 - Delivery is at-least-once; application is idempotent: the database keeps an
-  `offline_applied(event_id, content_hash, status, canonical_ids, applied_at)`
+  `offline_applied(event_id, content_hash, event_type, project_id, stream_id,
+  sequence, canonical_ids, applied_at)` (migration 55)
   row written in the same transaction as the domain change where the domain
   operation allows it. A second delivery with the same hash yields
   `already_imported`; with a different hash it is a `conflict`
@@ -181,6 +186,23 @@ pending ──claim (atomic rename)──▶ processing ──▶ synced     (re
 - Prune deletes only `synced/` events whose receipt is `accepted` or
   `already_imported` and older than retention. It never touches `pending/`,
   `processing/`, `rejected/` or `conflicts/`.
+
+Import (Phase D, `ax_offline::run` with `ax_memory::offline::DbImporter`):
+
+- A batch is processed in `(stream_id, sequence)` order. An event whose
+  dependency is in the same batch is postponed until the dependency is
+  decided; a dependency cycle is deferred.
+- Applied: `memory.created`, `decision.recorded`, `lesson.learned`,
+  `test.result`, `error.recorded` (a new memory whose id is the event id,
+  source `offline`, tag `offline`), and `memory.updated` (a stale
+  `expected_updated_at` is a `stale_revision` conflict). `memory.deleted` is
+  always a conflict (`destructive_change_needs_review`). Other types are
+  deferred with `importer_unavailable` until Phase E.
+- A memory id that already exists or was purged is a `memory_id_taken`
+  conflict; nothing is overwritten.
+- A store failure (locked, full) defers the event and stops the run.
+- Trigger: every preflight imports at most 25 events in 250 ms and reports
+  the counts under `offline` in its reply when there was work.
 
 ### 5.1 Receipt v1
 

@@ -215,6 +215,11 @@ enum Commands {
             help = "Prospective trigger (file:glob | symbol:name | error:pat | command:pat). Stored as a when: tag."
         )]
         when: Option<String>,
+        #[arg(
+            long = "operation-id",
+            help = "Idempotency key, also the memory id. A retry with the same id stores nothing new; an offline event with this event_id is recognised as already imported. Same as ax_remember operationId."
+        )]
+        operation_id: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -2569,6 +2574,7 @@ async fn async_main() {
             confirm,
             purge,
             when,
+            operation_id,
             json,
         }) => {
             commands::memory::run_remember(commands::memory::RememberArgs {
@@ -2581,6 +2587,7 @@ async fn async_main() {
                 confirm,
                 purge,
                 when,
+                operation_id,
                 json,
             })
             .await

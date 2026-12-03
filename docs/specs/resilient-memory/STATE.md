@@ -12,23 +12,25 @@ approved; only the owner approves.
 
 | | Count |
 |---|---|
-| Steps implemented (verified ones included) | 24 of 72 (A.1 to A.8, B.1 to B.8, C.1 to C.8) |
+| Steps implemented (verified ones included) | 32 of 72 (A.1 to A.8, B.1 to B.8, C.1 to C.8, D.1 to D.8) |
 | Steps verified | 5 of 72 (A.1 to A.5) |
-| Steps tested | 15 (B.1 to B.8; C.1 to C.7) plus C.8 partly: 547 of 547 ax-offline and ax-policy tests passed on 2026-12-03 |
-| Steps blocked | 0 whole steps; AC-B.1.1 and C.8 MCP/CLI-only wait for Phase F; C.5 needs an operation id on memory writes (Phase D) |
+| Steps tested | 21 (B.1 to B.8; C.1 to C.7; D.1 to D.4, D.6, D.8) plus C.8, D.5, D.7 partly. Last runs 2026-12-03: Phase C 547 of 547, Phase D 458 of 458 |
+| Steps blocked | 0 whole steps; AC-B.1.1, C.8 MCP/CLI-only, D.5 manual resolution and D.7 other triggers wait for Phase F |
 | Phases verified | 0 of 9 |
 | End-to-end tests passed | 0 of 76 counted: the Phase B tests cover parts of 25 scenarios at crate level, but no scenario runs end to end before Phase D |
 | Performance criteria verified | 0 of 12 |
 
 ## Next, in order
 
-1. Done: Phase B (PLAN-B.md) and Phase C (PLAN-C.md "Actual results").
+1. Done: Phases B, C and D (each plan's "Actual results").
 2. Owner review of SPEC.md (protocol v1) — the decisions in section 9.
-3. Phase D: recovery engine, the `offline_applied` table, an operation id on
-   `ax remember` / `ax_remember`, and a cached spool size.
+3. Phase E: snapshots, offline session continuity, and importers for the
+   session, turn, spec, plan and context events that now wait with
+   `importer_unavailable`.
 
 ## Not done
 
-Phases D to I. No CLI command, MCP tool, admin page or import exists yet; an
-event written today stays in `pending/` until Phase D lands. That is safe (no
-data is lost or deleted) but not yet useful.
+Phases E to I. Memory events (memory, decision, lesson, test result, error)
+are imported on every preflight. Other event types wait in `pending/` until
+Phase E. No `ax offline` command, MCP tool or admin page exists yet (Phases F
+and G).

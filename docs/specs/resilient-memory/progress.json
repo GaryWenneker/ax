@@ -1,12 +1,12 @@
 {
  "spec_id": "AX-SPEC-RESILIENT-MEMORY",
  "registry_spec_id": "ax-spec-resilient-memory",
- "current_phase": "C",
- "current_step": "C.8",
+ "current_phase": "D",
+ "current_step": "D.8",
  "overall_status": "IN_PROGRESS",
  "counters": {
-  "implemented": 24,
-  "tested": 15,
+  "implemented": 32,
+  "tested": 21,
   "verified": 5,
   "blocked": 0,
   "failed": 0,
@@ -866,10 +866,10 @@
     "crates/ax-offline/src/writer.rs",
     "crates/ax-offline/src/transport.rs"
    ],
-   "blockers": [
-    "MCP/CLI memory writes do not accept an operation id yet (Phase D)"
-   ],
-   "decisions": []
+   "blockers": [],
+   "decisions": [
+    "operation id on ax_remember/ax remember added in Phase D"
+   ]
   },
   {
    "id": "C.6",
@@ -925,80 +925,133 @@
   {
    "id": "D.1",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "valid_events_are_applied_once_with_receipts",
+    "a_decision_becomes_a_memory_with_its_receipt"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/engine.rs",
+    "crates/ax-memory/src/offline.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "D.2",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "invalid_events_are_quarantined_with_a_reason",
+    "a_spool_of_another_project_is_not_imported",
+    "a_spool_without_a_project_id_receives_the_database_id",
+    "streams_apply_in_sequence_and_dependencies_first",
+    "a_missing_dependency_waits_and_is_never_rejected",
+    "a_dependency_cycle_is_deferred_not_lost"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/engine.rs",
+    "crates/ax-memory/src/offline.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "D.3",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "duplicate_delivery_and_a_lost_receipt_apply_once",
+    "a_crash_after_commit_before_the_receipt_is_recognised",
+    "a_reused_event_id_is_a_conflict_and_changes_nothing"
+   ],
+   "modified_files": [
+    "crates/ax-db/src/offline_applied.sql",
+    "crates/ax-db/src/migrations.rs",
+    "crates/ax-memory/src/offline.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "D.4",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "a_crashed_worker_claim_is_released_and_finished",
+    "a_store_failure_defers_and_stops_the_run",
+    "types_the_importer_cannot_apply_yet_wait",
+    "session_events_wait_until_their_importer_exists"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/engine.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "D.5",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
-   "status": "NOT_STARTED",
+   "status": "PARTIAL",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
-   "blockers": [],
+   "tests": [
+    "an_update_checks_the_revision_and_a_delete_waits_for_review"
+   ],
+   "modified_files": [
+    "crates/ax-memory/src/offline.rs"
+   ],
+   "blockers": [
+    "authorized manual resolution is Phase F (ax offline resolve)"
+   ],
    "decisions": []
   },
   {
    "id": "D.6",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "an_operation_written_online_is_already_imported",
+    "duplicate_delivery_and_a_lost_receipt_apply_once"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/engine.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "D.7",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
-   "status": "NOT_STARTED",
+   "status": "PARTIAL",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
-   "blockers": [],
+   "tests": [
+    "nothing_to_do_is_cheap_and_creates_nothing"
+   ],
+   "modified_files": [
+    "crates/ax-mcp/src/tools.rs"
+   ],
+   "blockers": [
+    "startup, periodic, transport-recovery and session-boundary triggers are Phase F; preflight wiring compile-checked only"
+   ],
    "decisions": []
   },
   {
    "id": "D.8",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "concurrent_workers_apply_each_event_once"
+   ],
+   "modified_files": [
+    "crates/ax-memory/tests/offline_import.rs",
+    "crates/ax-offline/src/engine.rs"
+   ],
    "blockers": [],
    "decisions": []
   },

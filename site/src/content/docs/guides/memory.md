@@ -287,6 +287,32 @@ Triggers keep the FTS5 index in sync automatically on INSERT, UPDATE, and DELETE
 | `mcp` | Agent calling `ax_remember` via MCP |
 | `git` | `ax capture-git` (hooks or manual) |
 | `turn-hook` | `ax turn-hook` (Cursor / Claude Code agent turn hooks) |
+| `offline` | An offline event from `.ax/offline/`, imported by preflight (see below) |
+
+## Offline events
+
+When neither the ax MCP tools nor the `ax` command work, an agent writes its
+decisions, lessons, test results and errors as JSON files in
+`.ax/offline/pending/` (the format is in `.ax/offline/protocol.md`). Every
+`ax_preflight` and `ax preflight` imports up to 25 of them in at most 250 ms
+and reports the counts under `offline` in its reply:
+
+- Each event becomes one memory with source `offline` and tag `offline`. The
+  memory id is the event id, and the import records the event in the
+  `offline_applied` table in the same transaction, so an event delivered
+  twice is stored once.
+- A `memory.updated` event with `expected_updated_at` is applied only when the
+  memory still has that revision. A `memory.deleted` event is never applied
+  by itself: it waits in `.ax/offline/conflicts/` for review.
+- Events that are not valid wait in `.ax/offline/rejected/`, conflicts in
+  `.ax/offline/conflicts/`, each with a receipt in `.ax/offline/receipts/`.
+  Nothing is deleted.
+- Session, turn, spec, plan and context events wait in `pending/` until ax
+  can import them.
+
+`ax_remember` `operationId` and `ax remember --operation-id` make a write
+idempotent: the same id stores one memory, and an offline copy of the same
+operation is recognised as already imported.
 
 ## Git auto-capture
 

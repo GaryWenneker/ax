@@ -1122,6 +1122,11 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
     };
     stages.lap("policy_status");
+    // Resilient memory: import a bounded batch of offline spool events
+    // (`.ax/offline`) first, so what an agent wrote while ax was unreachable
+    // is recalled in this preflight. It never fails preflight.
+    let offline = offline_sync_report(ax).await;
+    stages.lap("offline_sync");
     // Durable memories ride along with the policy inject. Failures here must
     // never break preflight — memories are additive context.
     let mut memories = ax_memory::recall_for_prompt_near(ax.db_pool(), &prompt, &files, 3)
@@ -1466,10 +1471,51 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         out[crate::server::DELIVERED_KEY] = json!(delivered);
     }
     stages.lap("context_budget");
+    if let Some(offline) = offline {
+        out["offline"] = offline;
+    }
     let timings = stages.finish();
     crate::verbose::push_line(format!("preflight timings {timings}"));
     out["timings"] = timings;
     Ok(out)
+}
+
+/// One bounded offline import for preflight. `None` when there is nothing
+/// to report (no spool, or nothing pending); otherwise the counts, so an
+/// agent sees that offline work arrived or is waiting.
+async fn offline_sync_report(ax: &Ax) -> Option<Value> {
+    use ax_memory::offline::{sync_offline, SyncBudget, SyncOutcome};
+    match sync_offline(
+        ax.project_root(),
+        ax.db_pool(),
+        "preflight",
+        SyncBudget::PREFLIGHT,
+    )
+    .await
+    {
+        Ok(SyncOutcome::NoSpool | SyncOutcome::Idle) => None,
+        Ok(SyncOutcome::ProjectMismatch { manifest, database }) => {
+            crate::verbose::push_line(format!(
+                "offline sync skipped: manifest project {manifest} is not this database ({database})"
+            ));
+            Some(json!({ "status": "project_mismatch" }))
+        }
+        Ok(SyncOutcome::Ran(r)) => {
+            crate::verbose::push_line(format!("offline sync {r:?}"));
+            Some(json!({
+                "status": if r.store_error.is_some() { "store_unavailable" } else if r.budget_exhausted { "partial" } else { "done" },
+                "accepted": r.accepted,
+                "alreadyImported": r.already_imported,
+                "deferred": r.deferred,
+                "conflicts": r.conflicts,
+                "rejected": r.rejected,
+            }))
+        }
+        Err(e) => {
+            crate::verbose::push_line(format!("offline sync failed: {e}"));
+            Some(json!({ "status": "error" }))
+        }
+    }
 }
 
 /// One block per matched rule and skill that is not always delivered
@@ -2234,9 +2280,33 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
     };
     ax_memory::assert_scope(ax.project_root(), &input.files).map_err(|e| e.to_string())?;
     let triggers = string_array(params.get("triggers"));
-    let row = ax_memory::remember_with_triggers(ax.db_pool(), input, &triggers)
-        .await
-        .map_err(|e| e.to_string())?;
+    let operation = params
+        .get("operationId")
+        .or_else(|| params.get("operation_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (row, replayed) = match operation {
+        Some(op) => ax_memory::offline::remember_operation(ax.db_pool(), op, input, &triggers)
+            .await
+            .map_err(|e| e.to_string())?,
+        None => (
+            ax_memory::remember_with_triggers(ax.db_pool(), input, &triggers)
+                .await
+                .map_err(|e| e.to_string())?,
+            false,
+        ),
+    };
+    if replayed {
+        return Ok(json!({
+            "ok": true,
+            "id": row.id,
+            "title": row.title,
+            "kind": row.kind,
+            "replayed": true,
+            "instruction": "This operation id was already stored; nothing new was written.",
+        }));
+    }
     let similar = ax_memory::find_similar(
         ax.db_pool(),
         &format!("{} {}", row.title, row.body),

@@ -9,6 +9,7 @@
 //!
 //! Specification: `docs/specs/resilient-memory/SPEC.md`.
 
+pub mod engine;
 pub mod ids;
 pub mod limits;
 pub mod model;
@@ -17,6 +18,7 @@ pub mod transport;
 pub mod validate;
 pub mod writer;
 
+pub use engine::{run, AppliedRecord, ONLINE_CONTENT_HASH, Decision, ImportError, Importer, RunOptions, RunReport};
 pub use limits::Limits;
 pub use model::{
     Event, EventType, Manifest, Publication, ReadyMarker, Receipt, ReceiptStatus, References,

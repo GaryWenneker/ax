@@ -26,6 +26,10 @@ pub(crate) fn db_err_pub(pool: &SqlitePool, e: impl std::fmt::Display) -> AxErro
     db_err(pool, e)
 }
 
+pub(crate) fn now_ms_pub() -> i64 {
+    now_ms()
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -425,7 +429,7 @@ where
 }
 
 /// `foreign` when the memory points outside the project, else `active`.
-fn content_status(row: &MemoryRow) -> &'static str {
+pub(crate) fn content_status(row: &MemoryRow) -> &'static str {
     if crate::brain::memory_is_foreign(&row.source, &row.tags, &row.files) {
         "foreign"
     } else {

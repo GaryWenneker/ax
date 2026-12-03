@@ -626,6 +626,7 @@ Store a durable project memory (decision, fix, convention). Flags similar existi
 | `--confirm` | string | Confirm a candidate memory by id. Same as `ax_remember` `action=confirm` |
 | `--purge` | string | Purge a memory by id (row, cues, links, vectors, tombstone). Same as `ax_remember` `action=purge` |
 | `--when` | string | Prospective trigger (`file:glob` \| `symbol:name` \| `error:pat` \| `command:pat`). Stored as a `when:` tag. A file glob matches the whole project-relative path: `*` stays within one folder, `**` spans folders, and a pattern without `/` (`*.sql`, `Cargo.toml`) matches the file name in any folder. For the other kinds, a glob must match the whole value and plain text matches anywhere in it |
+| `--operation-id` | string | Idempotency key, also the memory id (letters, digits, `.`, `_`, `-`; at most 128). A retry with the same id stores nothing new and answers `replayed`. An offline event with this `event_id` is later counted as already imported. Same as `ax_remember` `operationId` |
 | `--json` | flag | JSON output, including `suggested_triggers` on a saved memory |
 
 ```bash
