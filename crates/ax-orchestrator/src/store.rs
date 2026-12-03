@@ -75,6 +75,9 @@ pub struct Registry {
     /// The vendors a runtime exists for. A run of any other vendor is refused
     /// when it is queued (SPEC-05 X5).
     runtimes: std::sync::Arc<std::collections::BTreeSet<String>>,
+    /// Who changes definitions through this registry. `None`: found out at
+    /// the change (a run, or the owner), SPEC-05 X15.
+    identity: Option<crate::gate::Identity>,
 }
 
 /// Everything one registry can see: the current revision of every agent and
@@ -267,6 +270,7 @@ impl Registry {
                     .map(|vendor| vendor.to_string())
                     .collect(),
             ),
+            identity: None,
         }
     }
 
@@ -324,6 +328,11 @@ impl Registry {
         }
         self.check_references(scope, definition).await?;
         let base = view.agents.get(&definition.id).cloned();
+        let none = BTreeMap::new();
+        let before = base
+            .as_ref()
+            .map_or(&none, |record| &record.definition.grants);
+        self.check_grants(before, &definition.grants).await?;
         view.problems.remove(&definition.id);
         view.agents.insert(
             definition.id.clone(),
@@ -464,6 +473,80 @@ impl Registry {
 
     /// Also accept runs of `vendor`, for a host that executes it with its own
     /// runtime (tests, and executors outside ax).
+    /// Changes through this registry are made by `identity` (a remote
+    /// credential); without it, the process finds out who it is.
+    pub fn with_identity(mut self, identity: crate::gate::Identity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
+
+    /// Who changes definitions through this registry.
+    pub async fn identity(&self) -> crate::gate::Identity {
+        match &self.identity {
+            Some(identity) => identity.clone(),
+            None => crate::gate::detect_local(self.project.as_ref()).await,
+        }
+    }
+
+    /// A save that adds a grant is an operator's (SPEC-05 X15): anyone else
+    /// is refused, naming the grants, and the refusal is audited. Removing a
+    /// grant narrows and is allowed.
+    pub async fn check_grants(
+        &self,
+        before: &BTreeMap<String, crate::model::Grant>,
+        after: &BTreeMap<String, crate::model::Grant>,
+    ) -> Result<()> {
+        let added: Vec<&str> = after
+            .iter()
+            .filter(|(key, grant)| before.get(*key) != Some(*grant))
+            .map(|(key, _)| key.as_str())
+            .collect();
+        if added.is_empty() {
+            return Ok(());
+        }
+        let identity = self.identity().await;
+        crate::gate::check(
+            self.project.as_ref(),
+            &identity,
+            crate::gate::Operation::ChangeGrant,
+        )
+        .await
+        .map_err(|error| Error::Refused(format!("{error} (grants: {})", added.join(", "))))
+    }
+
+    /// Write a change of grants to the audit trail (SPEC-05 X15).
+    pub async fn audit_grants(
+        &self,
+        id: &str,
+        before: &BTreeMap<String, crate::model::Grant>,
+        after: &BTreeMap<String, crate::model::Grant>,
+        actor: &str,
+    ) -> Result<()> {
+        if before == after {
+            return Ok(());
+        }
+        let Some(pool) = &self.project else {
+            return Ok(());
+        };
+        if !crate::schema::has_tables(pool).await? {
+            return Ok(());
+        }
+        let list = |map: &BTreeMap<String, crate::model::Grant>,
+                    other: &BTreeMap<String, crate::model::Grant>| {
+            map.keys()
+                .filter(|key| !other.contains_key(*key))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let detail = format!(
+            "added: {}; removed: {}",
+            list(after, before),
+            list(before, after)
+        );
+        crate::runs::audit(pool, actor, "agent.grants", id, &detail).await
+    }
+
     pub fn with_runtime(mut self, vendor: &str) -> Self {
         let mut runtimes = (*self.runtimes).clone();
         runtimes.insert(vendor.to_string());
@@ -806,6 +889,8 @@ impl Registry {
             });
         }
         self.check_references(scope, &definition).await?;
+        let none = BTreeMap::new();
+        self.check_grants(&none, &definition.grants).await?;
         let id = definition.id.clone();
         view.agents.insert(
             id.clone(),
@@ -827,16 +912,18 @@ impl Registry {
         if let Some(writer) = self.policy_writer(scope, None)? {
             // A new agent waits to be switched on, as it always did (R7).
             writer.save(&definition, Some(false), Some(0)).await?;
-            return self.get(&id).await;
+        } else {
+            self.write(
+                scope,
+                &definition,
+                Write::Create { cloned_from },
+                source,
+                actor,
+            )
+            .await?;
         }
-        self.write(
-            scope,
-            &definition,
-            Write::Create { cloned_from },
-            source,
-            actor,
-        )
-        .await?;
+        self.audit_grants(&id, &none, &definition.grants, actor)
+            .await?;
         self.get(&id).await
     }
 
@@ -882,6 +969,8 @@ impl Registry {
             });
         }
         self.check_references(current.scope, &definition).await?;
+        self.check_grants(&current.definition.grants, &definition.grants)
+            .await?;
         view.agents.insert(
             id.to_string(),
             // Only the body matters to the checks; the version is assigned by the write.
@@ -895,16 +984,18 @@ impl Registry {
             // The stored switch stays: `current.enabled` is the run gate,
             // which is also off while the agent waits for review.
             writer.save(&definition, None, Some(based_on)).await?;
-            return self.get(id).await;
+        } else {
+            self.write(
+                current.scope,
+                &definition,
+                Write::Update { based_on },
+                source,
+                actor,
+            )
+            .await?;
         }
-        self.write(
-            current.scope,
-            &definition,
-            Write::Update { based_on },
-            source,
-            actor,
-        )
-        .await?;
+        self.audit_grants(id, &current.definition.grants, &definition.grants, actor)
+            .await?;
         self.get(id).await
     }
 
@@ -1226,6 +1317,7 @@ impl Registry {
             description: definition.description.clone(),
             kind: definition.kind,
             metadata: definition.metadata.clone(),
+            grants: definition.grants.clone(),
             merged,
         })
     }

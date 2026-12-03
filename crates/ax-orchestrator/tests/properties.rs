@@ -112,6 +112,7 @@ prop_compose! {
                 max_retries: limits[6],
                 requires_approval: approval,
                 keep_worktree: None,
+                env: None,
             }),
             ..Patch::default()
         }

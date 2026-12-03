@@ -31,7 +31,8 @@ async fn fixture() -> Fixture {
         let definition: AgentDefinition = serde_json::from_value(json!({
             "id": id, "name": id, "vendor": "mock",
             "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
-                             "gitPush": true, "deploy": true } }))
+                             "gitPush": true, "deploy": true },
+            "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
         .unwrap();
         registry
             .create(Scope::Project, definition, "gary")

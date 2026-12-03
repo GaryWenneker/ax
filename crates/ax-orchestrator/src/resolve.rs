@@ -73,6 +73,9 @@ pub struct ResolvedAgent {
     pub description: String,
     pub kind: AgentKind,
     pub metadata: Metadata,
+    /// The grants of the agent itself, not of its parents (SPEC-05 X15).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grants: BTreeMap<String, crate::model::Grant>,
     #[serde(flatten)]
     pub merged: Merged,
 }

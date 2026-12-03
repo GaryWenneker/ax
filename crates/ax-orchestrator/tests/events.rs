@@ -34,7 +34,9 @@ async fn fixture(agents: &[&str]) -> Fixture {
         let definition: AgentDefinition = serde_json::from_value(json!({
             "id": id, "name": id, "vendor": "mock",
             "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
-                             "gitPush": true, "deploy": true } }))
+                             "gitPush": true, "deploy": true },
+            // Push and deployment need their grant (SPEC-05 X16).
+            "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
         .unwrap();
         registry
             .create(Scope::Project, definition, "gary")

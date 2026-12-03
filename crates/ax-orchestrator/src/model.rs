@@ -196,6 +196,10 @@ pub struct ExecutionPolicyPatch {
     /// removed, unless the run failed and left changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_worktree: Option<bool>,
+    /// Variables of the parent environment the run asks for. Each needs the
+    /// grant `env:<NAME>` (SPEC-05 X16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<BTreeSet<String>>,
 }
 
 /// Tags, an owner and free key-value pairs. Not inherited.
@@ -283,6 +287,25 @@ impl VendorOverride {
     }
 }
 
+/// What an operator accepted for one agent (SPEC-05 X15). The only value:
+/// the control may go unenforced, or (for `env:<NAME>`, `git`, `deploy`) the
+/// agent may have what it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Grant {
+    UnenforcedAccepted,
+}
+
+/// The grant keys besides `env:<NAME>`.
+pub const GRANT_KEYS: [&str; 6] = [
+    "network",
+    "filesystem",
+    "git",
+    "deploy",
+    "tools",
+    "fs-destructive",
+];
+
 /// One revision of an agent as it is stored: identity plus the layer it contributes.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -327,6 +350,9 @@ pub struct AgentDefinition {
     pub metadata: Metadata,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub list_mode: BTreeMap<String, ListMode>,
+    /// Set and changed by an operator only; never inherited, never exported.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grants: BTreeMap<String, Grant>,
 }
 
 impl AgentDefinition {

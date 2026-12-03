@@ -112,6 +112,15 @@ pub fn patch(patch: &Patch) -> Result<()> {
 }
 
 /// Check one definition for the scope it is stored in.
+/// A variable name: a letter or `_`, then letters, digits and `_`.
+pub fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 pub fn definition(definition: &AgentDefinition, scope: Scope) -> Result<()> {
     if !valid_id(&definition.id) {
         return invalid(format!(
@@ -142,6 +151,34 @@ pub fn definition(definition: &AgentDefinition, scope: Scope) -> Result<()> {
                     "{field} belong to a project; a global agent cannot name them"
                 ));
             }
+        }
+    }
+    for key in definition.grants.keys() {
+        let known = match key.strip_prefix("env:") {
+            Some(name) => valid_env_name(name),
+            None => crate::model::GRANT_KEYS.contains(&key.as_str()),
+        };
+        if !known {
+            return invalid(format!(
+                "grants names {key:?}; use network, filesystem, git, deploy, tools, fs-destructive or env:<NAME>"
+            ));
+        }
+    }
+    let asked = definition
+        .execution_policy
+        .iter()
+        .chain(
+            definition
+                .vendor_overrides
+                .values()
+                .filter_map(|v| v.execution_policy.as_ref()),
+        )
+        .flat_map(|policy| policy.env.iter().flatten());
+    for name in asked {
+        if !valid_env_name(name) {
+            return invalid(format!(
+                "executionPolicy.env names {name:?}, which is not a variable name"
+            ));
         }
     }
     patch(&definition.patch())?;

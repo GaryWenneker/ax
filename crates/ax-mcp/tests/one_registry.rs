@@ -1100,12 +1100,11 @@ async fn a_remote_credential_changes_project_agents_only_as_itself() {
     .await
     .unwrap();
     assert!(registry.get("code-reviewer").await.unwrap().enabled);
-    let actors: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT actor FROM orch_audit WHERE subject = 'code-reviewer'",
-    )
-    .fetch_all(p.db.pool())
-    .await
-    .unwrap();
+    let actors: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT actor FROM orch_audit WHERE subject = 'code-reviewer'")
+            .fetch_all(p.db.pool())
+            .await
+            .unwrap();
     assert_eq!(actors, vec!["key-7".to_string()]);
     // A client key reads and stops, nothing more; the refusal is audited.
     let client = Identity::Client {
@@ -1132,11 +1131,62 @@ async fn a_remote_credential_changes_project_agents_only_as_itself() {
     )
     .await
     .unwrap();
-    let audited: Vec<String> = sqlx::query_scalar(
-        "SELECT actor FROM orch_audit WHERE action = 'gate.refused'",
-    )
-    .fetch_all(p.db.pool())
-    .await
-    .unwrap();
+    let audited: Vec<String> =
+        sqlx::query_scalar("SELECT actor FROM orch_audit WHERE action = 'gate.refused'")
+            .fetch_all(p.db.pool())
+            .await
+            .unwrap();
     assert_eq!(audited, vec!["client-3".to_string()]);
+}
+
+/// SPEC-05 X15: grants are a policy key that maps to the definition, are
+/// never exported to the vendor file, and a change through the policy
+/// interface is audited.
+#[tokio::test]
+async fn grants_are_policy_only_and_a_change_is_audited() {
+    isolate();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    // The audit trail lives in the orchestration tables; a project that never
+    // used the module has none, and nothing is created for it.
+    ax_orchestrator::ensure_schema(p.db.pool()).await.unwrap();
+    let frontmatter = ax_policy::AgentFrontmatter::from_json(&json!({
+        "name": "fetcher", "description": "Fetches", "vendor": "claude",
+        "grants": { "network": "unenforced-accepted" } }))
+    .unwrap();
+    check_policy_agent(p.db.pool(), root, &frontmatter, "Fetch.")
+        .await
+        .unwrap();
+    let before = ax_mcp::orchestration_host::grants_of(p.db.pool(), root, "fetcher").await;
+    assert!(before.is_empty());
+    ax_policy::save_agent(p.db.pool(), root, frontmatter, "Fetch.")
+        .await
+        .unwrap();
+    ax_mcp::orchestration_host::audit_policy_grants(p.db.pool(), root, "fetcher", &before)
+        .await
+        .unwrap();
+    let registry = p.registry().await;
+    let stored = registry.get("fetcher").await.unwrap();
+    assert!(stored.definition.grants.contains_key("network"));
+    let audit: Vec<(String, String)> =
+        sqlx::query_as("SELECT actor, detail FROM orch_audit WHERE action = 'agent.grants'")
+            .fetch_all(p.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        audit,
+        vec![(
+            "policy".to_string(),
+            "added: network; removed: ".to_string()
+        )]
+    );
+    // An unknown grant key does not map.
+    let unknown = ax_policy::AgentFrontmatter::from_json(&json!({
+        "name": "odd", "description": "Odd", "grants": { "everything": "unenforced-accepted" } }))
+    .unwrap();
+    let refused = check_policy_agent(p.db.pool(), root, &unknown, "")
+        .await
+        .unwrap_err();
+    assert!(refused.contains("grants names"), "{refused}");
+    assert!(ax_policy::ORCHESTRATION_ONLY_KEYS.contains(&"grants"));
 }

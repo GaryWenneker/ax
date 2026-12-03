@@ -190,25 +190,61 @@ pub fn runtime_for(vendor: &str) -> Result<Box<dyn Runtime>> {
 
 /// The restrictions of this agent that the runtime does not enforce.
 pub fn unenforced(agent: &ResolvedAgent, enforced: Enforced) -> Vec<String> {
+    unenforced_controls(agent, enforced)
+        .into_iter()
+        .map(|(_, label)| label.to_string())
+        .collect()
+}
+
+/// The restrictions the runtime does not enforce, each with the grant key
+/// that accepts it (SPEC-05 X15).
+pub fn unenforced_controls(
+    agent: &ResolvedAgent,
+    enforced: Enforced,
+) -> Vec<(&'static str, &'static str)> {
     let merged = &agent.merged;
     let permissions = &merged.permissions;
     let mut missing = Vec::new();
     if permissions.network != Network::Any && !enforced.network {
-        missing.push("the network restriction".to_string());
+        missing.push(("network", "the network restriction"));
     }
     if permissions.filesystem != Filesystem::Write && !enforced.filesystem {
-        missing.push("the filesystem restriction".to_string());
+        missing.push(("filesystem", "the filesystem restriction"));
     }
     if !(permissions.git_commit && permissions.git_push) && !enforced.git {
-        missing.push("the git restriction".to_string());
+        missing.push(("git", "the git restriction"));
     }
     if !permissions.deploy && !enforced.deploy {
-        missing.push("the deployment restriction".to_string());
+        missing.push(("deploy", "the deployment restriction"));
     }
     if (merged.tools.allow.is_some() || !merged.tools.deny.is_empty()) && !enforced.tools {
-        missing.push("the tool restriction".to_string());
+        missing.push(("tools", "the tool restriction"));
     }
     missing
+}
+
+/// The variables of this process's environment the run may have: those the
+/// agent names in `executionPolicy.env` and holds `env:<NAME>` for. The others
+/// it named are returned second, by name only.
+pub fn granted_env(agent: &ResolvedAgent) -> (Vec<(String, String)>, Vec<String>) {
+    let mut passed = Vec::new();
+    let mut withheld = Vec::new();
+    for name in &agent.merged.execution_policy.env {
+        if PASSED_ENV.contains(&name.as_str())
+            || name == "AX_RUN_ID"
+            || name == crate::gate::TOKEN_VAR
+        {
+            continue;
+        }
+        if !agent.grants.contains_key(&format!("env:{name}")) {
+            withheld.push(name.clone());
+            continue;
+        }
+        if let Ok(value) = std::env::var(name) {
+            passed.push((name.clone(), value));
+        }
+    }
+    (passed, withheld)
 }
 
 /// Supplies project context for a run: code graph, memory, specs and plans,
@@ -797,21 +833,44 @@ async fn execute_claimed(
         agent.merged.budget.max_turns = module.machine.default_max_turns.map(u64::from);
     }
     let replay = run.replay_of.is_some();
-    if replay {
-        // A replay repeats the reasoning, not the side effects.
+    // Grants come from the agent as it is stored, never from the run's
+    // input (SPEC-05 X15, X17). A replay uses none of them.
+    let granted = |key: &str| !replay && agent.grants.contains_key(key);
+    // Push and deployment are allowed only with their grant (X16); a replay
+    // repeats the reasoning, not the side effects.
+    if !granted("git") {
         agent.merged.permissions.git_push = false;
+    }
+    if !granted("deploy") {
         agent.merged.permissions.deploy = false;
     }
-    let missing = unenforced(&agent, runtime.enforced());
+    let controls = unenforced_controls(&agent, runtime.enforced());
+    let missing: Vec<String> = controls
+        .iter()
+        .map(|(_, label)| label.to_string())
+        .collect();
     // Nobody can accept, for a replay, that push and deployment go unenforced.
     let must_enforce = replay
-        && missing
+        && controls
             .iter()
-            .any(|control| control.contains("git") || control.contains("deployment"));
-    if !missing.is_empty() && (!run.accept_unenforced || must_enforce) {
-        let message = Error::Blocked(missing).to_string();
+            .any(|(key, _)| *key == "git" || *key == "deploy");
+    let blocked: Vec<String> = if must_enforce {
+        missing.clone()
+    } else if run.accept_unenforced {
+        // An operator's flag for this one run.
+        Vec::new()
+    } else {
+        controls
+            .iter()
+            .filter(|(key, _)| !granted(key))
+            .map(|(_, label)| label.to_string())
+            .collect()
+    };
+    if !blocked.is_empty() {
+        let message = Error::Blocked(blocked).to_string();
         return fail(registry, &run, &message).await;
     }
+    let (passed_env, withheld_env) = granted_env(&agent);
     let context = match &options.context {
         Some(provider) => provider
             .context(&agent, &run.prompt)
@@ -855,7 +914,10 @@ async fn execute_claimed(
         "replayMode": run.replay_mode,
         "context": context,
         "contextHash": context.as_deref().map(content_hash),
-        "unenforcedAccepted": if run.accept_unenforced { missing.clone() } else { Vec::new() },
+        "unenforcedAccepted": missing,
+        "grantsUsed": if replay { Vec::new() } else { agent.grants.keys().cloned().collect::<Vec<_>>() },
+        "envPassed": passed_env.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+        "envWithheld": withheld_env,
     })))?;
     runs::store_snapshot(
         pool,
@@ -881,6 +943,12 @@ async fn execute_claimed(
             PASSED_ENV
                 .iter()
                 .filter_map(|name| std::env::var(name).ok().map(|value| (*name, value))),
+        )
+        // Granted variables of this environment (SPEC-05 X16).
+        .envs(
+            passed_env
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
         )
         .envs(
             command

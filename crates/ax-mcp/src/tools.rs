@@ -3004,6 +3004,7 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             let id = frontmatter.name.clone();
             // The same rules as the orchestration interfaces (SPEC-04 R3).
             crate::orchestration_host::check_policy_agent(&pool, &root, &frontmatter, body).await?;
+            let grants_before = crate::orchestration_host::grants_of(&pool, &root, &id).await;
             // `basedOn`: the version the caller read; a save on an older one
             // is a conflict (SPEC-04 R6), checked under the writer's lock.
             let saved = match params.get("basedOn").filter(|v| !v.is_null()) {
@@ -3016,6 +3017,8 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
                 }
                 None => ax_policy::save_agent(&pool, &root, frontmatter, body).await?,
             };
+            crate::orchestration_host::audit_policy_grants(&pool, &root, &id, &grants_before)
+                .await?;
             let verb = if saved.created { "created" } else { "updated" };
             Ok(answer(format!("agent {id} {verb}"), &id, Some(&saved)))
         }
@@ -3080,7 +3083,10 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
                     .await?;
                 }
             }
+            let grants_before = crate::orchestration_host::grants_of(&pool, &root, &id).await;
             let saved = ax_policy::import_agent(&pool, &root, &id).await?;
+            crate::orchestration_host::audit_policy_grants(&pool, &root, &id, &grants_before)
+                .await?;
             Ok(answer(format!("agent {id} imported"), &id, Some(&saved)))
         }
         other => Err(format!(

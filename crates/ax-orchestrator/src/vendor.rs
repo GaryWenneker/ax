@@ -328,6 +328,7 @@ mod tests {
             description: definition.description.clone(),
             kind: definition.kind,
             metadata: definition.metadata.clone(),
+            grants: definition.grants.clone(),
             merged,
         }
     }

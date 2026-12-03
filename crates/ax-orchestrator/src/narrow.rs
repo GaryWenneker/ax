@@ -39,6 +39,10 @@ pub struct ExecutionPolicy {
     /// permission: any layer may set it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_worktree: bool,
+    /// Parent environment variables asked for. Not a permission: each one
+    /// still needs its grant on the agent that runs.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub env: BTreeSet<String>,
 }
 
 /// `allow: None` means no allowlist was declared by any layer.
@@ -157,6 +161,9 @@ pub fn apply(below: &Limits, patch: &Patch, root: bool) -> Result<Limits, &'stat
         if let Some(keep) = policy.keep_worktree {
             next.execution_policy.keep_worktree = keep;
         }
+        if let Some(env) = &policy.env {
+            next.execution_policy.env = env.clone();
+        }
     }
     if let Some(tools) = &patch.tools {
         let granted = &below.tools;
@@ -203,6 +210,7 @@ mod tests {
                 max_retries: Some(1),
                 requires_approval: true,
                 keep_worktree: false,
+                env: BTreeSet::new(),
             },
             tools: Tools {
                 allow: Some(["read".to_string()].into()),
@@ -231,6 +239,7 @@ mod tests {
                 max_retries: Some(None),
                 requires_approval: Some(false),
                 keep_worktree: None,
+                env: None,
             }),
             tools: Some(ToolsPatch {
                 allow: Some(["read".to_string(), "bash".to_string()].into()),

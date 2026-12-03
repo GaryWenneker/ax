@@ -123,6 +123,7 @@ pub fn templates() -> Vec<AgentDefinition> {
         max_retries: Some(Some(3)),
         requires_approval: None,
         keep_worktree: None,
+        env: None,
     });
     all
 }

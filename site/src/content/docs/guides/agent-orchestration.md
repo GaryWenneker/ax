@@ -193,6 +193,7 @@ ax run snapshot <run-id>
 ax resolves the agent, stores a snapshot of what the run was given with its hash, starts the vendor runtime as a child process, records its output line by line, and stops it at the timeout.
 
 - **A vendor needs a runtime.** A run is refused when it is queued, before anything is stored, if no runtime on this machine serves its vendor: `failed: no runtime for vendor 'nope'`. ax has a runtime for `claude`. An agent without a vendor uses the machine's default runtime, and is refused when there is none.
+- **The environment is an allowlist.** The runtime's process gets `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `SHELL`, the runtime's own variables, `AX_RUN_ID` and `AX_RUN_TOKEN`. Tokens and keys in the environment of ax itself (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, …) are not passed. A variable is added only when the agent names it in `executionPolicy.env` and holds the grant `env:<NAME>` (see [Restrictions ax cannot enforce](#restrictions-ax-cannot-enforce-block-the-run)).
 - **The prompt goes through standard input.** The prompt and the project context are written to the runtime's standard input, which is then closed. They are never in its arguments or its environment, where other users of the machine could read them. Claude Code gets the prompt with `claude -p` and the agent's instructions in a temporary file only you can read (`--append-system-prompt-file`), removed when the run ends.
 - **The lease holds from the claim.** The worker renews its lease from the moment it claims a run, so slow context or a slow worktree cannot make recovery take a run that is still being prepared.
 - **The process group is stopped on every way out.** A cancel, a timeout, the module going off and the end of the run stop the runtime's whole process group: SIGTERM, a 10-second grace period, then SIGKILL. When the worker returns early with an error, or its task is dropped, the group is killed at once. On Windows the runtime runs in a job object that kills every process in it when the run ends; a process the runtime starts in the instant before it is put in the job is not in it. A run moves through recorded states (`queued`, `preparing`, `running`, `completed`, `failed`, `timed_out`, `cancelled` and others); a move that is not allowed is refused.
@@ -205,7 +206,27 @@ Telling an agent not to use the network is not a control. If the agent's permiss
 blocked: this runtime cannot enforce the network restriction, the filesystem restriction
 ```
 
-For one manual run a person can accept that gap with `ax agent run reviewer --accept-unenforced`. The acceptance is written to the run's snapshot and to the audit trail. A scheduled run cannot accept it.
+For one manual run an operator can accept that gap with `ax agent run reviewer --accept-unenforced`. To accept it for every run of the agent (manual, scheduled, event and workflow runs alike), an operator gives the agent a grant:
+
+```yaml
+grants:
+  network: unenforced-accepted
+  git: unenforced-accepted
+  env:GITHUB_TOKEN: unenforced-accepted
+executionPolicy:
+  env: [GITHUB_TOKEN]
+```
+
+| Grant | What it allows |
+|---|---|
+| `network`, `filesystem`, `tools` | Runs although the runtime does not enforce that restriction. |
+| `git` | Pushing (with `permissions.gitPush`), and runs although the git restriction is not enforced. Without it, an agent cannot push, whatever its permissions say. |
+| `deploy` | Deploying (with `permissions.deploy`), and runs although the deployment restriction is not enforced. Without it, an agent cannot deploy. |
+| `env:<NAME>` | The run gets the variable `<NAME>` from the environment of the process that runs it, when `executionPolicy.env` names it. |
+
+`grants` is an orchestration key of the agent's policy file. It is never written to the `.claude/agents` copy, and it is not inherited from a parent agent. Only an operator adds a grant (the owner at this machine, or a remote admin credential for its own project). A save by a run or a client key that adds one is refused, naming the grant, and written to the audit trail; removing a grant is allowed to anyone who may save the agent. Every change of grants is in the audit trail (`agent.grants`) when the project has orchestration tables. A grant is read from the stored agent only: a field such as `grants` or `acceptUnenforced` in an event payload, a webhook or a prompt changes nothing. A replay uses none of the agent's grants, so it never pushes or deploys. The snapshot of each run lists the grants it used, the controls that went unenforced and the variables it was given or refused.
+
+An agent that allowed pushing or deployment before grants existed now needs the `git` or `deploy` grant for that.
 
 ### Cost
 

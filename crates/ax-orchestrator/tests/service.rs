@@ -73,7 +73,7 @@ impl Fixture {
         let definition: AgentDefinition = serde_json::from_value(json!({
             "id": "worker", "name": "Worker", "vendor": "mock",
             "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
-                             "gitPush": true, "deploy": true } }))
+                             "gitPush": true, "deploy": true }, "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
         .unwrap();
         registry
             .create(Scope::Project, definition, "gary")
@@ -740,7 +740,7 @@ async fn r4_stranded_runs_never_skip_their_gates() {
         "id": "careful", "name": "Careful", "vendor": "mock",
         "executionPolicy": { "requiresApproval": true },
         "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
-                         "gitPush": true, "deploy": true } }))
+                         "gitPush": true, "deploy": true }, "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
     .unwrap();
     let registry = f.registry();
     registry

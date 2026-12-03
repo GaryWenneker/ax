@@ -47,7 +47,7 @@ async fn fixture(agent: serde_json::Value) -> Fixture {
 fn open_agent() -> serde_json::Value {
     json!({ "id": "worker", "name": "Worker", "vendor": "mock",
             "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
-                             "gitPush": true, "deploy": true } })
+                             "gitPush": true, "deploy": true }, "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } })
 }
 
 fn manual(agent: &str) -> NewRun {

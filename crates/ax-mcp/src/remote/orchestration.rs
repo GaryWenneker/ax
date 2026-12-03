@@ -195,6 +195,8 @@ async fn tool_as(
     }
     module.require(access(action, args)).map_err(err)?;
     let (registry, pool, warning) = open(root).await?;
+    // Grants and other changes are checked against this caller (SPEC-05 X15).
+    let registry = registry.with_identity(identity.clone());
     ax_orchestrator::gate::check(Some(&pool), identity, operation(action, args))
         .await
         .map_err(err)?;

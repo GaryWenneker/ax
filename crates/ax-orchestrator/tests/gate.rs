@@ -31,9 +31,12 @@ async fn connect(path: &Path) -> sqlx::SqlitePool {
 async fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let pool = connect(&dir.path().join("ax.db")).await;
-    let registry = Registry::new(connect(&dir.path().join("global.db")).await, Some(pool.clone()))
-        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
-        .with_runtime("mock");
+    let registry = Registry::new(
+        connect(&dir.path().join("global.db")).await,
+        Some(pool.clone()),
+    )
+    .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+    .with_runtime("mock");
     let definition: AgentDefinition = serde_json::from_value(json!({
         "id": "worker", "name": "worker", "vendor": "mock",
         "permissions": { "filesystem": "write", "network": "any" } }))
@@ -280,12 +283,11 @@ async fn a_run_with_its_variables_unset_is_still_a_run() {
         json!("a run cannot turn the kill switch off; ask an operator"),
         "{report}"
     );
-    let audited: Vec<(String, String)> = sqlx::query_as(
-        "SELECT actor, detail FROM orch_audit WHERE action = 'gate.refused'",
-    )
-    .fetch_all(&f.pool)
-    .await
-    .unwrap();
+    let audited: Vec<(String, String)> =
+        sqlx::query_as("SELECT actor, detail FROM orch_audit WHERE action = 'gate.refused'")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
     assert_eq!(
         audited,
         vec![(format!("run:{}", queued.id), queued.id.clone())]

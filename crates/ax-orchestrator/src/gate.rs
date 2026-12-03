@@ -154,13 +154,20 @@ impl Identity {
 
 /// Refuse `operation` when `identity` may not do it. A refusal is audited
 /// with the operation and the run, when the project stores orchestration data.
-pub async fn check(pool: Option<&SqlitePool>, identity: &Identity, operation: Operation) -> Result<()> {
+pub async fn check(
+    pool: Option<&SqlitePool>,
+    identity: &Identity,
+    operation: Operation,
+) -> Result<()> {
     if identity.allows(operation.class()) {
         return Ok(());
     }
     let message = match identity {
         Identity::Run { .. } => format!("a run cannot {}; ask an operator", operation.name()),
-        _ => format!("this credential cannot {}; ask an operator", operation.name()),
+        _ => format!(
+            "this credential cannot {}; ask an operator",
+            operation.name()
+        ),
     };
     if let Some(pool) = pool {
         if crate::schema::has_tables(pool).await.unwrap_or(false) {
@@ -337,21 +344,24 @@ fn run_of_group(group: u32) -> Option<String> {
         if let Ok(environ) = std::fs::read(format!("/proc/{group}/environ")) {
             return run_in(&environ);
         }
-        return std::fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            let stat = std::fs::read_to_string(format!("/proc/{name}/stat")).ok()?;
-            let member = stat
-                .rsplit_once(')')
-                .and_then(|(_, rest)| rest.split_whitespace().nth(2)?.parse::<u32>().ok())
-                == Some(group);
-            if !member {
-                return None;
-            }
-            run_in(&std::fs::read(format!("/proc/{name}/environ")).ok()?)
-        });
+        return std::fs::read_dir("/proc")
+            .ok()?
+            .flatten()
+            .find_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let stat = std::fs::read_to_string(format!("/proc/{name}/stat")).ok()?;
+                let member = stat
+                    .rsplit_once(')')
+                    .and_then(|(_, rest)| rest.split_whitespace().nth(2)?.parse::<u32>().ok())
+                    == Some(group);
+                if !member {
+                    return None;
+                }
+                run_in(&std::fs::read(format!("/proc/{name}/environ")).ok()?)
+            });
     }
     let out = std::process::Command::new("ps")
         .args(["-E", "-ww", "-o", "command=", "-p", &group.to_string()])

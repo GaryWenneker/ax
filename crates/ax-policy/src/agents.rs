@@ -54,6 +54,7 @@ pub const ORCHESTRATION_ONLY_KEYS: &[&str] = &[
     "memory",
     "vendorOverrides",
     "listMode",
+    "grants",
 ];
 
 /// Whether `key: value` stays out of the IDE copy.

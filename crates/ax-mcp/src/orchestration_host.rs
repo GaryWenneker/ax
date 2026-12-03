@@ -296,6 +296,44 @@ pub async fn check_policy_agent(
         .map_err(|e| e.to_string())
 }
 
+/// The grants an agent holds now; none when it does not exist or cannot be
+/// read (SPEC-05 X15).
+pub async fn grants_of(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    id: &str,
+) -> std::collections::BTreeMap<String, ax_orchestrator::Grant> {
+    match registry_over(pool, root).await {
+        Ok(registry) => registry
+            .get(id)
+            .await
+            .map(|record| record.definition.grants)
+            .unwrap_or_default(),
+        Err(_) => Default::default(),
+    }
+}
+
+/// After policy saved an agent: a change of its grants goes to the audit
+/// trail, as whoever made it (SPEC-05 X15).
+pub async fn audit_policy_grants(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    id: &str,
+    before: &std::collections::BTreeMap<String, ax_orchestrator::Grant>,
+) -> Result<(), String> {
+    let registry = registry_over(pool, root).await?;
+    let after = registry
+        .get(id)
+        .await
+        .map(|record| record.definition.grants)
+        .unwrap_or_default();
+    let actor = registry.identity().await.actor("policy");
+    registry
+        .audit_grants(id, before, &after, &actor)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Before policy deletes an agent: what still runs it (SPEC-04 R11).
 pub async fn agent_usages(
     pool: &sqlx::SqlitePool,
