@@ -247,11 +247,50 @@ pub trait DefinitionWriter: Send + Sync + std::fmt::Debug {
         id: &'a str,
         enabled: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
+    /// Write this project's override of the global agent `id`: a policy file
+    /// with `overrides: global` that holds only the patch (SPEC-04 R4).
+    fn save_override<'a>(
+        &'a self,
+        id: &'a str,
+        patch: &'a crate::model::Patch,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
     /// Remove the agent, its policy file and the vendor file Ax owns.
     fn delete<'a>(
         &'a self,
         id: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
+}
+
+/// Whether a policy row is this project's override of a global agent.
+pub fn is_override(row: &PolicyRow) -> bool {
+    serde_json::from_str::<Map<String, Value>>(&row.properties)
+        .ok()
+        .and_then(|map| map.get("overrides").cloned())
+        == Some(json!("global"))
+}
+
+/// The policy frontmatter and body of this project's override of the global
+/// agent `id`. It is never exported: a patch is not an agent.
+pub fn policy_from_override(id: &str, patch: &crate::model::Patch) -> Result<(Value, String)> {
+    let mut value = serde_json::to_value(patch).map_err(|e| Error::Invalid(e.to_string()))?;
+    let map = value.as_object_mut().expect("a patch is an object");
+    map.insert("id".into(), json!(id));
+    map.insert("name".into(), json!(id));
+    map.insert(
+        "description".into(),
+        json!(format!("This project's override of the global agent {id}")),
+    );
+    let definition = parse_definition(&value.to_string())?;
+    let (mut frontmatter, body) = policy_from_definition(&definition, false)?;
+    let out = frontmatter.as_object_mut().expect("an object");
+    out.insert("overrides".into(), json!("global"));
+    out.remove("displayName");
+    Ok((frontmatter, body))
+}
+
+/// The patch a policy override row holds.
+pub fn override_from_policy(row: &PolicyRow) -> Result<crate::model::Patch> {
+    Ok(definition_from_policy(row)?.patch())
 }
 
 /// The stored state of a policy agent as a registry record. It runs only

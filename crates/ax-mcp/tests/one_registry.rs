@@ -239,3 +239,69 @@ async fn files_the_old_writer_left_are_adopted_and_edited_ones_are_left_alone() 
         "hand edited\n"
     );
 }
+
+#[tokio::test]
+async fn a_project_override_of_a_global_agent_is_a_policy_file() {
+    isolate();
+    let p = Project::new().await;
+    let registry = p.registry().await;
+    let id = format!("g-{}", std::process::id());
+    registry
+        .create(
+            Scope::Global,
+            definition(json!({"id": id, "name": "Global", "vendor": "mock",
+                              "permissions": {"filesystem": "write"}})),
+            "gary",
+        )
+        .await
+        .unwrap();
+    // Through orchestration: the override becomes `.agents/agents/<id>.md`.
+    let patch: ax_orchestrator::Patch =
+        serde_json::from_value(json!({"permissions": {"filesystem": "read"}})).unwrap();
+    registry
+        .set_project_override(&id, patch, "gary")
+        .await
+        .unwrap();
+    let text = p.file(&id).expect("the override file");
+    assert!(
+        text.contains("overrides: global") && text.contains("enabled: false"),
+        "{text}"
+    );
+    let resolved = registry.resolve(&id, None).await.unwrap();
+    assert_eq!(
+        resolved.merged.permissions.filesystem,
+        ax_orchestrator::Filesystem::Read
+    );
+    assert!(resolved
+        .merged
+        .layers
+        .iter()
+        .any(|layer| layer.kind == ax_orchestrator::LayerKind::ProjectOverride));
+    assert_eq!(registry.get(&id).await.unwrap().scope, Scope::Global);
+    // A wider override is refused on both interfaces.
+    let wider: ax_orchestrator::Patch =
+        serde_json::from_value(json!({"permissions": {"network": "any"}})).unwrap();
+    assert!(matches!(
+        registry.set_project_override(&id, wider, "gary").await,
+        Err(Error::Widens { .. })
+    ));
+    let wider = ax_policy::AgentFrontmatter::from_json(&json!({
+        "name": id, "description": "x", "overrides": "global",
+        "permissions": {"network": "any"}}))
+    .unwrap();
+    assert!(check_policy_agent(p.db.pool(), p.dir.path(), &wider, "")
+        .await
+        .unwrap_err()
+        .contains("would grant more"));
+    // A plain policy agent with a global id is named, not used.
+    let plain =
+        ax_policy::AgentFrontmatter::from_json(&json!({"name": id, "description": "x"})).unwrap();
+    assert!(check_policy_agent(p.db.pool(), p.dir.path(), &plain, "")
+        .await
+        .is_err());
+    ax_policy::save_agent(p.db.pool(), p.dir.path(), plain, "")
+        .await
+        .unwrap();
+    let error = registry.get(&id).await.unwrap_err().to_string();
+    assert!(error.contains("overrides: global"), "{error}");
+}

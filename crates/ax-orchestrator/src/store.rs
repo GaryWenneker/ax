@@ -338,6 +338,26 @@ impl Registry {
         check(&view, &definition.id)
     }
 
+    /// Check this project's override of the global agent `id` as if it were
+    /// saved, without saving it (policy saves an override file through here).
+    pub async fn check_override(&self, id: &str, patch: &Patch) -> Result<()> {
+        let mut view = self.view().await?;
+        match view.agents.get(id) {
+            Some(record) if record.scope == Scope::Global => {}
+            Some(_) => {
+                return Err(Error::Invalid(
+                    "only a global agent takes a project override".into(),
+                ))
+            }
+            None => return Err(Error::NotFound(id.to_string())),
+        }
+        validate::patch(patch)?;
+        let version = view.overrides.get(id).map_or(1, |(version, _)| version + 1);
+        view.overrides
+            .insert(id.to_string(), (version, patch.clone()));
+        check(&view, id)
+    }
+
     /// What still runs this agent: schedules and event triggers that target
     /// it, and workflows with a node that runs it. Nothing when the module
     /// never created its tables.
@@ -454,6 +474,42 @@ impl Registry {
             // Policy agents are the definitions (SPEC-04 R1): one with the id
             // of a stored orchestrator agent hides it.
             for row in crate::policy_view::load_rows(project).await? {
+                let global = view
+                    .agents
+                    .get(&row.name)
+                    .is_some_and(|record| record.scope == Scope::Global);
+                if crate::policy_view::is_override(&row) {
+                    // This project's override of a global agent (R4).
+                    match crate::policy_view::override_from_policy(&row) {
+                        Ok(patch) if global => {
+                            view.overrides
+                                .insert(row.name.clone(), (row.version, patch));
+                        }
+                        Ok(_) => {
+                            view.problems.insert(
+                                row.name.clone(),
+                                Error::Invalid(format!(
+                                    "policy agent {} overrides a global agent that does not exist",
+                                    row.name
+                                )),
+                            );
+                        }
+                        Err(error) => {
+                            view.problems.insert(row.name.clone(), error);
+                        }
+                    }
+                    continue;
+                }
+                if global {
+                    view.problems.insert(
+                        row.name.clone(),
+                        Error::Invalid(format!(
+                            "policy agent {} has the id of a global agent: add `overrides: global` to make it this project's override",
+                            row.name
+                        )),
+                    );
+                    continue;
+                }
                 match crate::policy_view::record_from_policy(&row) {
                     Ok(record) => {
                         view.agents.insert(row.name.clone(), record);
@@ -978,7 +1034,9 @@ impl Registry {
     /// the same override again returns the current version.
     pub async fn set_project_override(&self, id: &str, patch: Patch, actor: &str) -> Result<i64> {
         let project = self.pool(Scope::Project)?;
-        ensure_schema(project).await?;
+        if self.definitions.is_none() {
+            ensure_schema(project).await?;
+        }
         let mut view = self.view().await?;
         let agent = view
             .agents
@@ -998,6 +1056,16 @@ impl Registry {
         view.overrides
             .insert(id.to_string(), (version, patch.clone()));
         check(&view, id)?;
+        if let Some(writer) = &self.definitions {
+            // The override is a policy file of this project (R4).
+            writer.save_override(id, &patch).await?;
+            return Ok(self
+                .view()
+                .await?
+                .overrides
+                .get(id)
+                .map_or(version, |(stored, _)| *stored));
+        }
         let body = canonical_json(&patch)?;
         sqlx::query(
             "INSERT INTO orch_agent_overrides

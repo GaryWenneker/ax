@@ -89,6 +89,24 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
         })
     }
 
+    fn save_override<'a>(
+        &'a self,
+        id: &'a str,
+        patch: &'a ax_orchestrator::Patch,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let (frontmatter, body) =
+                ax_orchestrator::policy_view::policy_from_override(id, patch)?;
+            let frontmatter =
+                ax_policy::AgentFrontmatter::from_json(&frontmatter).map_err(policy_error)?;
+            ax_policy::save_agent(&self.pool, &self.root, frontmatter, &body)
+                .await
+                .map_err(policy_error)?;
+            Ok(())
+        })
+    }
+
     fn set_enabled<'a>(
         &'a self,
         id: &'a str,
@@ -170,8 +188,15 @@ pub async fn check_policy_agent(
     body: &str,
 ) -> Result<(), String> {
     let definition = definition_of(frontmatter, body).map_err(|e| e.to_string())?;
-    registry_over(pool, root)
-        .await?
+    let registry = registry_over(pool, root).await?;
+    if frontmatter.properties.get("overrides") == Some(&serde_json::json!("global")) {
+        // This project's override of a global agent: a patch over it (R4).
+        return registry
+            .check_override(&definition.id, &definition.patch())
+            .await
+            .map_err(|e| e.to_string());
+    }
+    registry
         .check_definition(ax_orchestrator::Scope::Project, &definition)
         .await
         .map_err(|e| e.to_string())
