@@ -2,7 +2,7 @@
 
 Spec: [SPEC-06.md](SPEC-06.md) · Plan: [PLAN-06.md](PLAN-06.md)
 
-Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 to 5 are fixed; the review loop continues, and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
+Status: **built and reviewed; not production-ready.** Slices 06-A to 06-E are built. The review loop ended after 6 independent rounds (5, 2, 4, 3, 1, 0 findings). Ticked in PLAN-06: AOO-06-01, 03, 06, 07, 08. Open for the owner: 02 (deviations D6-1, D6-2), 04 and 05 (both wait for the recorded Claude Code run), the Windows paths, and the `disallowedTools` writer mismatch. Last local gate: 1986 tests pass with 1 known root-only failure (`a_policy_file_that_cannot_be_removed_is_named`), clippy `-D warnings` clean on ax-orchestrator, `cargo fmt --check` clean, slim build ok.
 
 ## Slices
 
@@ -67,6 +67,7 @@ Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 to 5 are
 | 3 | independent read-only subagent, the round-2 fixes | 4 (1 major, 3 minor) | 4 |
 | 4 | independent read-only subagent, the round-3 fixes | 3 (minor) | 3 |
 | 5 | independent read-only subagent, the round-4 fixes and every path that starts a version command | 1 (minor: two comments named only the round-3 callers) | 1 |
+| 6 | independent read-only subagent, the round-5 fix and a full pass of the phase against SPEC-06, PLAN-06, the guide and README | **0** | — |
 
 Round 1 fixes:
 1. **A version command could hang detection.** `run_version` waited for the pipes to close, so a CLI that left a child holding stdout blocked it, and the 10 s limit stopped only the direct child. The command now runs in its own process group. After the deadline, or when the pipes stay open more than 0.5 s after exit, the whole group is killed with `kill(2)` (`ax_utils::group::kill_group`, not a `kill` program on PATH). `tests/detect.rs` adds two cases: a CLI that prints its version and leaves a background child (answered in under 3 s; the child never writes its marker) and one that hangs (answered in under 15 s, version "unknown", error "did not finish").
