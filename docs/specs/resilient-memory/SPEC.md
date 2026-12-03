@@ -92,6 +92,10 @@ Unknown top-level fields are rejected (a typo must not pass silently).
   no project id (the project was never opened by an ax that knows its id), the
   event stays pending with reason `project_identity_unresolved`; it is never
   imported into a guessed project.
+- A writer that cannot read a project id (no manifest, or `project_id: null`)
+  writes `offline:unresolved-project`. Like any provisional `project_id`, it
+  makes the event wait with `project_identity_unresolved` until the owner
+  assigns the project; it is never rejected and never imported on a guess.
 
 ### 3.2 Ordering
 

@@ -168,6 +168,12 @@ pub fn validate_event(
 
     check_envelope(&event, file_stem, limits)?;
 
+    if crate::ids::is_provisional(&event.project_id) {
+        return Err(Rejection::new(
+            RejectionCode::ProjectIdentityUnresolved,
+            "project_id is provisional; the project must be resolved before import",
+        ));
+    }
     match manifest_project {
         None => {
             return Err(Rejection::new(

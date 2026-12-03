@@ -8,8 +8,9 @@ the next time it runs, exactly once.
 ## 1. Find the values
 
 - Spool folder: this file's folder, `<project>/.ax/offline/`.
-- `project_id`: copy it from `manifest.json` in this folder. If it is `null`,
-  still write events; they wait until ax knows the project.
+- `project_id`: copy it from `manifest.json` in this folder. If the manifest
+  is missing or its `project_id` is `null`, write `offline:unresolved-project`;
+  the events wait until ax knows the project.
 - `session_id`, `turn_id`, `agent_chat_id`: use the ax ids you already have
   (for example the session id preflight gave you). If you have none, invent
   one that starts with `offline:` and reuse it for the whole chat. Never

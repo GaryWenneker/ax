@@ -13,7 +13,9 @@ pub mod ids;
 pub mod limits;
 pub mod model;
 pub mod spool;
+pub mod transport;
 pub mod validate;
+pub mod writer;
 
 pub use limits::Limits;
 pub use model::{
@@ -23,7 +25,9 @@ pub use model::{
 pub use spool::{
     ClaimedEvent, Discovered, InitReport, PublishOutcome, Spool, SpoolDir, SpoolError, SpoolStatus,
 };
+pub use transport::{Availability, Failure, Mode, Outcome, Permissions, RetryPolicy, Transport};
 pub use validate::{validate_event, Rejection, RejectionCode, Validated};
+pub use writer::{Identity, Writer, UNRESOLVED_PROJECT};
 
 /// `protocol` value of an event envelope.
 pub const EVENT_PROTOCOL: &str = "ax.offline";
