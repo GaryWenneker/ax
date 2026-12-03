@@ -190,3 +190,7 @@ Validation of this revision:
 | `tsc --noEmit` | clean |
 | Browser (Vite dev against the owner's admin on 58784), 1600×900 and 1100×700 | one header on Map, Insights and Report; Domain view reads as an outline; toolbar wraps without overlap; no console errors |
 | Rebuilt ax-admin binary | not built yet: waits for the owner's yes |
+
+| # | Decision (2026-12-03, draft, added after the owner tried section 9) | Reason |
+|---|---|---|
+| D23 | A click on a node in the Domain view opens a small card (280 px) beside that node instead of the detail panel that took the whole map. The card shows the name, the kind, the location or summary, and "Show in Structure", which opens the node's source in the Structure view. It follows the node through pans and zooms, flips to the side that has room, and closes on ×, Escape or a click on empty canvas. The old "Linked code" list of raw node ids is gone. | "When I click in the domain I land on this page. Can't I just see it in a small window? It is rather limited." |

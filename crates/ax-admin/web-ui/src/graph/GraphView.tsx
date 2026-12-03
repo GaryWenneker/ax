@@ -25,6 +25,7 @@ import { Spinner } from './Spinner';
 import { usePersistedNumber, usePersistedString } from './usePersistedState';
 import { loadString, saveString } from './uiStorage';
 import { domainDisplayEdges, layoutDomainGraph } from './domainLayout';
+import DomainPopover from './DomainPopover';
 import {
   forceCollide,
   forceLink,
@@ -220,6 +221,10 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
     lastY: 0,
   });
   const hoverRef = useRef<SimNode | null>(null);
+  /** Domain view: the small card beside the clicked node; draw() keeps it pinned there. */
+  const domainPopRef = useRef<HTMLDivElement | null>(null);
+  /** Where a pan started, so a click on empty canvas can close the card. */
+  const panStartRef = useRef<{ x: number; y: number } | null>(null);
   const pinchRef = useRef<{ active: boolean; dist: number; midX: number; midY: number }>({
     active: false,
     dist: 0,
@@ -303,6 +308,8 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
   const [insights, setInsights] = useState<GraphInsights | null>(null);
   const [domainOverlay, setDomainOverlay] = useState<DomainOverlay | null>(null);
   const [selectedDomain, setSelectedDomain] = useState<DomainOverlayNode | null>(null);
+  // Mount or swap of the domain card: draw once so it is pinned beside its node.
+  useEffect(() => { if (selectedDomain) requestDraw(); }, [selectedDomain]);
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
   const [liveNotice, setLiveNotice] = useState<string | null>(null);
@@ -1234,6 +1241,38 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
     }
     ctx.globalAlpha = 1;
     ctx.restore();
+    pinDomainPopover(w, h);
+  }
+
+  // The card follows its node through pans and zooms; it flips to the other
+  // side when it would leave the map.
+  function pinDomainPopover(w: number, h: number) {
+    const el = domainPopRef.current;
+    if (!el) return;
+    const i = selectedRef.current == null ? undefined : idIndexRef.current.get(selectedRef.current);
+    const n = i == null ? null : simNodesRef.current[i];
+    if (!n) {
+      el.style.visibility = 'hidden';
+      return;
+    }
+    const { scale, offsetX, offsetY } = transformRef.current;
+    const sx = n.x * scale + offsetX;
+    const sy = n.y * scale + offsetY;
+    const gap = 14;
+    const cw = el.offsetWidth;
+    const ch = el.offsetHeight;
+    let left = sx + gap;
+    if (left + cw > w - 8) left = sx - gap - cw;
+    let top = sy + gap;
+    if (top + ch > h - 8) top = sy - gap - ch;
+    el.style.left = `${Math.max(8, Math.min(left, w - cw - 8))}px`;
+    el.style.top = `${Math.max(8, Math.min(top, h - ch - 8))}px`;
+    el.style.visibility = 'visible';
+  }
+
+  function closeDomainPopover() {
+    setSelectedDomain(null);
+    setSelected(null);
   }
 
   // Canvas sizing to device pixels.
@@ -1365,6 +1404,7 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
     ev.currentTarget.setPointerCapture(ev.pointerId);
     const touchSlop = ev.pointerType === 'touch' ? 12 : 0;
     const n = nodeAt(ev.clientX, ev.clientY, touchSlop);
+    panStartRef.current = n ? null : { x: ev.clientX, y: ev.clientY };
     draggingRef.current = {
       node: n,
       panning: !n,
@@ -1400,7 +1440,12 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
           setSelectedDomain(domainOverlay.nodes.find((n) => n.id === drag.node!.id) ?? null);
         }
       }
+    } else if (viewModeRef.current === 'domain' && panStartRef.current) {
+      // A click on empty canvas, not a pan, closes the domain card.
+      const start = panStartRef.current;
+      if (Math.abs(ev.clientX - start.x) + Math.abs(ev.clientY - start.y) < 4) closeDomainPopover();
     }
+    panStartRef.current = null;
     draggingRef.current = { node: null, panning: false, lastX: 0, lastY: 0 };
     if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
       ev.currentTarget.releasePointerCapture(ev.pointerId);
@@ -1766,6 +1811,19 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
               No entry points found yet. ax builds this map from the call graph; run <code>ax index</code> first.
             </div>
           )}
+          {viewMode === 'domain' && selectedDomain && (
+            <DomainPopover
+              ref={domainPopRef}
+              node={selectedDomain}
+              onClose={closeDomainPopover}
+              onShowCode={(id, name) => {
+                setSelectedDomain(null);
+                setViewMode('structure');
+                setSearch(name);
+                setSelected(id);
+              }}
+            />
+          )}
           {viewMode === 'structure' && (
             <div className="graph-canvas-tools" onPointerDown={(e) => e.stopPropagation()}>
               {!isMobile && (
@@ -1927,48 +1985,6 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
             </ResizableBlade>
           );
         })()}
-        {viewMode === 'domain' && selectedDomain && (
-          <aside className="detail-panel detail-panel--blade" aria-label="Domain node">
-            <div className="detail-header">
-              <span className="detail-title">{selectedDomain.name}</span>
-              <button type="button" className="detail-close" onClick={() => { setSelectedDomain(null); setSelected(null); }} aria-label="Close">
-                ×
-              </button>
-            </div>
-            <div className="detail-body">
-              <div className="detail-meta">
-                <div className="detail-kv"><span className="detail-key">Kind</span><span className="detail-val">{selectedDomain.kind}</span></div>
-              </div>
-              {selectedDomain.summary && (
-                <div>
-                  <div className="detail-section-title">Summary</div>
-                  <p className="graph-onboard-hint">{selectedDomain.summary}</p>
-                </div>
-              )}
-              {selectedDomain.codeNodeIds && selectedDomain.codeNodeIds.length > 0 && (
-                <div>
-                  <div className="detail-section-title">Linked code</div>
-                  <div className="edge-list">
-                    {selectedDomain.codeNodeIds.map((id) => (
-                      <button
-                        key={id}
-                        type="button"
-                        className="edge-item"
-                        onClick={() => {
-                          setViewMode('structure');
-                          setSearch(id);
-                          setSelected(id);
-                        }}
-                      >
-                        <span className="edge-name">{id}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </aside>
-        )}
       </div>
     </div>
   );

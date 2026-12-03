@@ -1543,3 +1543,24 @@
 
 /* Node kind glyph: the same shape the canvas draws for that kind. */
 .arch-graph .graph-kind-glyph { flex-shrink: 0; display: inline-block; vertical-align: middle; }
+
+/* Domain view: the small card beside a clicked node (positioned by the canvas). */
+.arch-graph .graph-domain-pop {
+  position: absolute; z-index: 20; width: 280px; max-width: calc(100% - 16px);
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
+  background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-sm, 4px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4); font-size: 12px; color: var(--text);
+}
+.arch-graph .graph-domain-pop-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.arch-graph .graph-domain-pop-title {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono); font-size: 13px; color: var(--text-hi); font-weight: 600;
+}
+.arch-graph .graph-domain-pop-close {
+  flex: none; width: 22px; height: 22px; padding: 0; border: 0; background: transparent;
+  color: var(--text-dim); font-size: 16px; line-height: 1; cursor: pointer; border-radius: var(--radius-sm, 4px);
+}
+.arch-graph .graph-domain-pop-close:hover { color: var(--text-hi); background: var(--bg-hover, rgba(255, 255, 255, 0.06)); }
+.arch-graph .graph-domain-pop-kind { color: var(--text-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+.arch-graph .graph-domain-pop-summary { font-family: var(--font-mono); font-size: 11.5px; color: var(--text); overflow-wrap: anywhere; line-height: 1.45; }
+.arch-graph .graph-domain-pop-action { align-self: flex-start; height: 26px; padding: 0 10px; margin-top: 2px; }
