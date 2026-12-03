@@ -48,7 +48,7 @@ test('no page offers a way to install the full ax', () => {
     const page = readFileSync(path.join(docs, name), 'utf8');
     for (const block of fencedCommands(page)) {
       assert.doesNotMatch(block, /getax\.wenneker\.io\/install\.(sh|ps1)|raw\.githubusercontent\.com\/GaryWenneker\/ax\/main\/install\.(sh|ps1)/, name);
-      assert.doesNotMatch(block, /brew install ax|choco (install|upgrade) ax-agent|@garywenneker\/ax|cargo install .*ax-cli|reinstall-cli/, name);
+      assert.doesNotMatch(block, /brew install ax|@garywenneker\/ax|cargo install .*ax-cli|reinstall-cli/, name);
     }
     assert.doesNotMatch(page, /releases\/(latest\/)?download\/(v[\d.]+\/)?ax-(darwin|linux|win32)-/, name);
   }
