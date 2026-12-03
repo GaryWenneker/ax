@@ -807,7 +807,7 @@ fn maintenance_step(
                 shared.record("maintenance", Err(format!("run {run_id}: {error}")), false);
             }
         }
-        runs::recover_stranded(pool).await?;
+        runs::recover_stranded(&shared.registry).await?;
         let module = shared.registry.module();
         runs::cancel_stale_queued(pool, module.enabled_at).await?;
         runs::prune_if_due(pool).await?;
@@ -1078,7 +1078,7 @@ async fn pass(
     for run_id in exec::recorded_orphans(pool).await? {
         let _ = exec::stop_orphan(pool, &run_id).await;
     }
-    report.requeued = runs::recover_stranded(pool).await?;
+    report.requeued = runs::recover_stranded(registry).await?;
     runs::cancel_stale_queued(pool, module.enabled_at).await?;
     for run in schedule::fire_startup(registry).await? {
         report.scheduled.push(run.id);

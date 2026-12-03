@@ -254,6 +254,12 @@ With orchestration on, the orchestration service (above) fires schedules; `ax sc
 - **Overlap.** `skip` records a skipped run while the previous one is going; `queue` waits; `replace` cancels the previous one; `parallel` allows up to `maxConcurrent`.
 - **Missed fire times** after the scheduler was down: `skip`, `runOnce`, `catchUp` (at most `catchUpLimit` runs) or `reschedule`.
 - **Lost workers.** A worker holds a run with a lease. When the lease runs out, a run that had not started becomes `interrupted` and a run that had started becomes `unknown_outcome`; the lost worker can no longer write to it.
+- **One writer.** Every write a worker makes to its run (its state, snapshot, log lines, process group, result and retry) carries the fencing token of its claim. A write with an older token is refused and changes nothing. A person who ends a claimed run, such as a cancel before it started, raises the token, so the worker writes nothing more to it.
+- **Cancel wins.** When a person cancels a running run and its process then ends on its own, the run is `cancelled` and keeps the output and exit code the process left.
+- **Stranded runs.** A run a stopped process left `pending` for over a minute goes through its gates again: it is queued, waits for approval, or is over budget. When a gate refuses it (the kill switch, a disabled or removed agent), it is `cancelled` with the message `blocked: <reason>`. A run left `retrying` goes back to the queue.
+- **Retry delay.** A run queued for another attempt is not claimed before its delay is over, also when it is started by id.
+- **Logs.** Output lines are stored in batches of up to 200 lines or half a second, numbered without gaps. When a batch cannot be stored, the run stops and fails with `log store failed: …`; lines are never dropped silently.
+- **No `paused` run state.** Schedules pause; runs do not. A run an older version stored as `paused` becomes `interrupted` when the project is opened, with an event that says why.
 
 ## Workflows
 

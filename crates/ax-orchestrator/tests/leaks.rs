@@ -170,9 +170,26 @@ async fn no_secret_reaches_the_orchestrator_store() {
     runs::audit(&pool, "gary", "test.detail", "leaky", &secrets)
         .await
         .unwrap();
-    runs::append_log(&pool, &done.id, "stdout", &secrets)
-        .await
-        .unwrap();
+    // A worker's log batch, written with the fence of a fresh claim.
+    let logged = runs::create_run(
+        &registry,
+        NewRun {
+            agent_id: "leaky".into(),
+            prompt: "log".into(),
+            trigger_kind: "manual".into(),
+            ..NewRun::default()
+        },
+    )
+    .await
+    .unwrap();
+    let claimed = runs::claim(&pool, &logged.id, "w", 60_000).await.unwrap();
+    runs::append_logs(
+        &pool,
+        &runs::Fence::of(&claimed).unwrap(),
+        &[("stdout".into(), secrets.clone())],
+    )
+    .await
+    .unwrap();
 
     // A workflow started with the secrets as its input; its first node's run
     // gets them in its prompt.

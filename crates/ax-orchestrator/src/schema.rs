@@ -233,7 +233,9 @@ CREATE TABLE IF NOT EXISTS orch_events (
 ///
 /// - Step 1 creates the tables that are missing.
 /// - Step 2 adds the columns an older store lacks, then the indexes.
-pub const SCHEMA_VERSION: i64 = 2;
+/// - Step 3 moves runs in the removed state `paused` to `interrupted`, with
+///   an event that says why (SPEC-05 X11). Nothing ever set that state.
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -292,6 +294,33 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
                 .await?;
         }
         record(&mut tx, 2, now).await?;
+    }
+    if done < 3 {
+        let paused: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM orch_runs WHERE state = 'paused'")
+                .fetch_all(&mut *tx)
+                .await?;
+        for id in paused {
+            sqlx::query(
+                "UPDATE orch_runs SET state = 'interrupted', ended_at = ?1, lease_owner = NULL,
+                    lease_expires_at = NULL, fencing = fencing + 1 WHERE id = ?2",
+            )
+            .bind(now)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO orch_run_events (run_id, seq, at, from_state, to_state, message)
+                 VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_run_events WHERE run_id = ?1),
+                         ?2, 'paused', 'interrupted',
+                         'paused is no longer a run state; the run was interrupted')",
+            )
+            .bind(&id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        record(&mut tx, 3, now).await?;
     }
     tx.commit().await?;
     Ok(())

@@ -615,12 +615,11 @@ async fn held_run(f: &Fixture) -> String {
     let claimed = runs::claim(&f.pool, &ids[0], "crashed-process", 200)
         .await
         .unwrap();
-    runs::transition(
+    runs::transition_fenced(
         &f.pool,
-        &ids[0],
+        &runs::Fence::of(&claimed).unwrap(),
         RunState::Running,
         "started",
-        Some(claimed.fencing),
     )
     .await
     .unwrap();
@@ -722,12 +721,13 @@ async fn r4_stranded_runs_never_skip_their_gates() {
         .execute(&f.pool)
         .await
         .unwrap();
-    let recovered = runs::recover_stranded(&f.pool).await.unwrap();
+    let recovered = runs::recover_stranded(&f.registry()).await.unwrap();
     assert_eq!(recovered.len(), 2);
+    // SPEC-05 X4: a pending run goes through its gates again; this one passes.
     assert_eq!(
         f.state(&ids[0]).await,
-        RunState::Cancelled,
-        "pending is never queued"
+        RunState::Queued,
+        "pending is gated again"
     );
     assert_eq!(
         f.state(&ids[1]).await,

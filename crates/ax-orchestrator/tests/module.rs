@@ -463,12 +463,11 @@ async fn s12_stop_for_disable_cancels_waiting_runs_and_asks_running_ones_to_stop
     .unwrap();
     assert_eq!(waiting.state, RunState::WaitingForApproval);
     let running = runs::claim(&f.pool, &queued.id, "w", 30_000).await.unwrap();
-    runs::transition(
+    runs::transition_fenced(
         &f.pool,
-        &running.id,
+        &runs::Fence::of(&running).unwrap(),
         RunState::Running,
         "started",
-        Some(running.fencing),
     )
     .await
     .unwrap();

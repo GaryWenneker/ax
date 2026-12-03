@@ -350,12 +350,11 @@ async fn one_claim_wins_and_a_stale_worker_cannot_write() {
         Err(Error::StaleWorker(_))
     ));
     assert!(matches!(
-        runs::transition(
+        runs::transition_fenced(
             &f.pool,
-            &run.id,
+            &runs::Fence::of(claimed).unwrap(),
             RunState::Retrying,
-            "late",
-            Some(claimed.fencing)
+            "late"
         )
         .await,
         Err(Error::StaleWorker(_))

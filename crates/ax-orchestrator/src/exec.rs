@@ -238,13 +238,18 @@ async fn fail(registry: &Registry, run: &Run, message: &str) -> Result<Run> {
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store".into()))?;
-    sqlx::query("UPDATE orch_runs SET error = ?1 WHERE id = ?2 AND fencing = ?3")
-        .bind(crate::redact(message))
-        .bind(&run.id)
-        .bind(run.fencing)
-        .execute(pool)
-        .await?;
-    runs::transition(pool, &run.id, RunState::Failed, message, Some(run.fencing)).await
+    runs::finish(
+        pool,
+        &runs::Fence::of(run)?,
+        runs::Outcome {
+            state: RunState::Failed,
+            message: message.to_string(),
+            exit_code: None,
+            output: None,
+            cost_usd: None,
+        },
+    )
+    .await
 }
 
 /// Record a claimed run as failed before anything ran, for a worker that
@@ -270,31 +275,17 @@ fn host_marker() -> &'static str {
     })
 }
 
-fn group_key(run_id: &str) -> String {
-    format!("pgroup:{run_id}")
+/// What is recorded next to a run for its process group: this machine and the
+/// group's leader.
+pub(crate) fn group_record(pid: u32) -> String {
+    format!("{}#{pid}", host_marker())
 }
 
 /// Record the process group a run's runtime leads, so recovery after a crash
-/// of this process can stop it. Public for tests and other executors.
+/// of this process can stop it. Public for tests and other executors; a
+/// worker records through [`runs::record_group`], which is fenced.
 pub async fn record_process_group(pool: &sqlx::SqlitePool, run_id: &str, pid: u32) -> Result<()> {
-    record_group(pool, run_id, pid).await
-}
-
-async fn record_group(pool: &sqlx::SqlitePool, run_id: &str, pid: u32) -> Result<()> {
-    runs::set_flag(
-        pool,
-        &group_key(run_id),
-        &format!("{}#{pid}", host_marker()),
-    )
-    .await
-}
-
-async fn forget_group(pool: &sqlx::SqlitePool, run_id: &str) -> Result<()> {
-    sqlx::query("DELETE FROM orch_flags WHERE key = ?1")
-        .bind(group_key(run_id))
-        .execute(pool)
-        .await?;
-    Ok(())
+    runs::set_flag(pool, &format!("pgroup:{run_id}"), &group_record(pid)).await
 }
 
 /// Runs recovered after a crash (`interrupted` or `unknown_outcome`) whose
@@ -321,7 +312,7 @@ pub async fn stop_orphan(pool: &sqlx::SqlitePool, run_id: &str) -> Result<bool> 
         "DELETE FROM orch_flags WHERE key = ?1 AND EXISTS (SELECT 1 FROM orch_runs \
          WHERE id = ?2 AND state IN ('interrupted', 'unknown_outcome')) RETURNING value",
     )
-    .bind(group_key(run_id))
+    .bind(format!("pgroup:{run_id}"))
     .bind(run_id)
     .fetch_optional(pool)
     .await?;
@@ -592,7 +583,7 @@ pub async fn execute(
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store is open".into()))?;
-    let fencing = Some(run.fencing);
+    let fence = runs::Fence::of(&run)?;
     if !options.enabled {
         return fail(registry, &run, "blocked: orchestration.enabled is not set").await;
     }
@@ -682,20 +673,19 @@ pub async fn execute(
         "contextHash": context.as_deref().map(content_hash),
         "unenforcedAccepted": if run.accept_unenforced { missing.clone() } else { Vec::new() },
     })))?;
-    sqlx::query(
-        "UPDATE orch_runs SET snapshot = ?1, snapshot_hash = ?2, workdir = ?3 WHERE id = ?4",
+    runs::store_snapshot(
+        pool,
+        &fence,
+        &snapshot,
+        &content_hash(&snapshot),
+        workdir.to_string_lossy().as_ref(),
     )
-    .bind(&snapshot)
-    .bind(content_hash(&snapshot))
-    .bind(workdir.to_string_lossy().as_ref())
-    .bind(&run.id)
-    .execute(pool)
     .await?;
     if beat.lost() {
         // A newer claim owns the run: start nothing.
         return Err(Error::StaleWorker(run.id.clone()));
     }
-    runs::transition(pool, &run.id, RunState::Running, "started", fencing).await?;
+    runs::transition_fenced(pool, &fence, RunState::Running, "started").await?;
 
     let mut process = tokio::process::Command::new(&command.program);
     process
@@ -740,11 +730,21 @@ pub async fn execute(
     let pid = child.id();
     if let Some(pid) = pid {
         // So that recovery after a crash of this process can stop the group.
-        let _ = record_group(pool, &run.id, pid).await;
+        runs::record_group(pool, &fence, pid).await?;
     }
+    // Log lines go to one writer that stores them in batches (SPEC-05 X8). A
+    // batch that cannot be stored fails the run: lines are never dropped.
+    let (lines_tx, lines_rx) = tokio::sync::mpsc::channel::<(String, String)>(4096);
+    let log_failed = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
+    let writer = tokio::spawn(write_logs(
+        pool.clone(),
+        fence.clone(),
+        lines_rx,
+        log_failed.clone(),
+    ));
     let reader = |stream: &'static str,
                   lines: Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>| {
-        let (pool, id) = (pool.clone(), run.id.clone());
+        let sink = lines_tx.clone();
         tokio::spawn(async move {
             let mut collected = String::new();
             let Some(source) = lines else {
@@ -756,14 +756,16 @@ pub async fn execute(
                     collected.push_str(&line);
                     collected.push('\n');
                 }
-                // A log line that cannot be stored must not stop the run.
-                let _ = runs::append_log(&pool, &id, stream, &line).await;
+                // When the writer has stopped, the run is failing already; the
+                // pipe is still read so the runtime is not blocked.
+                let _ = sink.send((stream.to_string(), line)).await;
             }
             collected
         })
     };
     let stdout = reader("stdout", child.stdout.take().map(|s| Box::new(s) as _));
     let stderr = reader("stderr", child.stderr.take().map(|s| Box::new(s) as _));
+    drop(lines_tx);
 
     let limit = [
         agent.merged.execution_policy.timeout_secs,
@@ -800,7 +802,7 @@ pub async fn execute(
                         let message = format!("stopped: {error}");
                         // Running -> cancelling -> cancelled, like a person's cancel. A host
                         // that saw the switch first may have moved it to cancelling already.
-                        if let Err(error) = runs::transition(pool, &run.id, RunState::Cancelling, &message, Some(run.fencing)).await {
+                        if let Err(error) = runs::transition_fenced(pool, &fence, RunState::Cancelling, &message).await {
                             if runs::get_run(pool, &run.id).await?.state != RunState::Cancelling {
                                 return Err(error);
                             }
@@ -818,8 +820,11 @@ pub async fn execute(
                 if beat.lost() {
                     // Another claim owns the run now. Stop, and write nothing more.
                     stop_group(pid, &mut child, options.kill_grace).await;
-                    let _ = forget_group(pool, &run.id).await;
                     return Err(Error::StaleWorker(run.id.clone()));
+                }
+                if let Some(error) = log_failed.get() {
+                    stop_group(pid, &mut child, options.kill_grace).await;
+                    break (RunState::Failed, format!("log store failed: {error}"), None);
                 }
             }
         }
@@ -838,8 +843,30 @@ pub async fn execute(
         .ok()
         .and_then(|joined| joined.ok())
         .unwrap_or_default();
+    // Every line is stored before the run is: the writer ends once both
+    // readers have.
+    let (state, message) = match tokio::time::timeout(collect, writer).await {
+        Ok(Ok(Ok(()))) => (state, message),
+        Ok(Ok(Err(true))) => return Err(Error::StaleWorker(run.id.clone())),
+        Ok(Ok(Err(false))) if message.starts_with("log store failed") => (state, message),
+        Ok(Ok(Err(false))) => (
+            RunState::Failed,
+            format!(
+                "log store failed: {}",
+                log_failed.get().map(String::as_str).unwrap_or_default()
+            ),
+        ),
+        Ok(Err(error)) => (RunState::Failed, format!("log store failed: {error}")),
+        Err(_) => (
+            RunState::Failed,
+            "log store failed: the log writer did not finish".to_string(),
+        ),
+    };
     let cost = runtime.reported_cost_usd(&output);
-    let detail = if state == RunState::Failed && !errors.trim().is_empty() {
+    let detail = if state == RunState::Failed
+        && !message.starts_with("log store failed")
+        && !errors.trim().is_empty()
+    {
         format!(
             "{message}: {}",
             errors.trim().lines().last().unwrap_or_default()
@@ -860,6 +887,47 @@ pub async fn execute(
     .await
 }
 
+/// Store a run's log lines in batches of up to 200 lines, or whatever came
+/// within 500 ms of a batch's first line. On a failed store the failure is
+/// set in `failed` and the writer stops: `Err(true)` when the worker lost its
+/// run, `Err(false)` otherwise.
+async fn write_logs(
+    pool: sqlx::SqlitePool,
+    fence: runs::Fence,
+    mut lines: tokio::sync::mpsc::Receiver<(String, String)>,
+    failed: std::sync::Arc<std::sync::OnceLock<String>>,
+) -> std::result::Result<(), bool> {
+    const BATCH: usize = 200;
+    let mut batch = Vec::with_capacity(BATCH);
+    loop {
+        let Some(first) = lines.recv().await else {
+            return Ok(());
+        };
+        batch.push(first);
+        let flush_by = tokio::time::Instant::now() + Duration::from_millis(500);
+        let mut open = true;
+        while batch.len() < BATCH {
+            match tokio::time::timeout_at(flush_by, lines.recv()).await {
+                Ok(Some(line)) => batch.push(line),
+                Ok(None) => {
+                    open = false;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        if let Err(error) = runs::append_logs(&pool, &fence, &batch).await {
+            let stale = matches!(error, Error::StaleWorker(_));
+            let _ = failed.set(error.to_string());
+            return Err(stale);
+        }
+        batch.clear();
+        if !open {
+            return Ok(());
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn finish(
     registry: &Registry,
@@ -874,7 +942,7 @@ async fn finish(
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store".into()))?;
-    let _ = forget_group(pool, &run.id).await;
+    let fence = runs::Fence::of(run)?;
     let over_budget = matches!(
         (cost, agent.merged.budget.max_cost_usd),
         (Some(cost), Some(limit)) if cost > limit
@@ -884,28 +952,20 @@ async fn finish(
     } else {
         state
     };
-    let stored = sqlx::query(
-        "UPDATE orch_runs SET exit_code = ?1, output = ?2, cost_usd = ?3, cost_kind = ?4, error = ?5
-         WHERE id = ?6 AND fencing = ?7",
+    // One transaction; a cancel that came first wins (SPEC-05 X3).
+    let finished = runs::finish(
+        pool,
+        &fence,
+        runs::Outcome {
+            state,
+            message: message.to_string(),
+            exit_code,
+            output,
+            cost_usd: cost,
+        },
     )
-    .bind(exit_code)
-    .bind(output.as_deref().map(crate::redact))
-    .bind(cost)
-    .bind(if cost.is_some() { "reported" } else { "unknown" })
-    .bind((state != RunState::Completed).then(|| crate::redact(message)))
-    .bind(&run.id)
-    .bind(run.fencing)
-    .execute(pool)
-    .await?
-    .rows_affected();
-    if stored == 0 {
-        return Err(Error::StaleWorker(run.id.clone()));
-    }
-    // A cancelled run was moved to `cancelling` by someone else first.
-    let finished = match state {
-        RunState::Cancelled => runs::transition(pool, &run.id, state, message, None).await?,
-        _ => runs::transition(pool, &run.id, state, message, Some(run.fencing)).await?,
-    };
+    .await?;
+    let state = finished.state;
     if matches!(
         state,
         RunState::Completed | RunState::Failed | RunState::TimedOut
@@ -934,9 +994,9 @@ async fn finish(
     {
         // Exponential backoff: 10 s, 20 s, 40 s, capped at 10 minutes.
         let delay = (10_000_i64 << (run.attempt - 1).clamp(0, 6)).min(600_000);
-        return runs::retry(
+        return runs::retry_fenced(
             pool,
-            &run.id,
+            &fence,
             &format!("attempt {} failed", run.attempt),
             delay,
         )

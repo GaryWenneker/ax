@@ -45,11 +45,11 @@ pub mod workflow;
 /// YAML import and export of definitions.
 pub mod yaml;
 
-pub use error::{Error, Result};
-pub use model::*;
 /// The shared redactor (`ax_utils::redact`). Every free-text column the
 /// orchestrator stores passes it at the storage boundary (SPEC-05 X1).
 pub use ax_utils::redact::redact_text as redact;
+pub use error::{Error, Result};
+pub use model::*;
 pub use resolve::{LayerKind, LayerRef, ResolvedAgent};
 pub use schema::{ensure_schema, has_tables, schema_version, SCHEMA_VERSION};
 pub use settings::{
