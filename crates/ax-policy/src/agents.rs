@@ -1792,6 +1792,38 @@ mod tests {
     /// keeps every byte; `force` takes over a regular file and never a link;
     /// a dry run writes nothing; a file another Ax writer left is adopted.
     #[cfg(unix)]
+    /// SPEC-04 R9 (AOO-04-10): switching an agent off removes the IDE copy
+    /// Ax owns; a copy someone edited since stays, byte for byte.
+    #[tokio::test]
+    async fn e3_a_disabled_agent_loses_only_the_copy_ax_owns() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
+        for name in ["owned", "edited"] {
+            save_agent(
+                &pool,
+                root,
+                frontmatter(json!({"name": name, "description": "An agent"})),
+                "Body.",
+            )
+            .await
+            .unwrap();
+            assert!(ide_path(root, name).exists(), "{name}");
+        }
+        std::fs::write(ide_path(root, "edited"), "my own words\n").unwrap();
+        set_agent_enabled(&pool, root, "owned", false)
+            .await
+            .unwrap();
+        set_agent_enabled(&pool, root, "edited", false)
+            .await
+            .unwrap();
+        assert!(!ide_path(root, "owned").exists());
+        assert_eq!(
+            std::fs::read_to_string(ide_path(root, "edited")).unwrap(),
+            "my own words\n"
+        );
+    }
+
     #[tokio::test]
     async fn e2_sync_writes_only_what_ax_owns() {
         let (dir, pool) = project(PolicyStorage::Files).await;

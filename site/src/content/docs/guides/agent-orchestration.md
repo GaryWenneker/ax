@@ -80,7 +80,7 @@ One process per project runs the service, the holder of its lease. A second proc
 
 A project agent is a policy agent: the file `.agents/agents/<id>.md`, indexed into `.ax/ax.db` like rules and skills (see [Policy engine](/guides/policy-engine/)). The policy `name` is the agent id that schedules, workflows and runs use. `ax agent …`, the remote `ax_orchestration` tool and `ax_policy_manage kind=agent` all read and write that one file, and all of them refuse a save that widens an inherited restriction. `ax agent create` takes a YAML or JSON definition and writes it as that file:
 
-Each `ax agent …` command and each `ax_orchestration` call reads `.agents/agents` in first. When that fails (for example the lock file `.ax/agents.lock` cannot be opened), the answer still comes, from the agents indexed before, with a warning: the CLI prints it on stderr, and the remote tool puts it in a `warning` field and at the end of its text. An error answer carries it too, so an agent that was not read in never just looks missing.
+An `ax agent …` command in an indexed project, and each `ax_orchestration` action that passes the module gate (all but `module`), reads `.agents/agents` in first. When that fails (for example the lock file `.ax/agents.lock` cannot be opened), the answer still comes, from the agents indexed before, with a warning: the CLI prints it on stderr, and the remote tool puts it in a `warning` field and at the end of its text. An error answer carries it too, so an agent that was not read in never just looks missing.
 
 ```yaml
 id: reviewer
