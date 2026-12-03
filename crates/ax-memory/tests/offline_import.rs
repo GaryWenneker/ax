@@ -344,3 +344,27 @@ async fn an_operation_id_makes_remember_idempotent_across_transports() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn a_spool_an_agent_started_with_only_pending_is_completed_and_imported() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".ax/offline/pending")).unwrap();
+    let db = ax_db::Database::open(&tmp.path().join(".ax/ax.db"))
+        .await
+        .unwrap();
+    let project = project_identity(db.pool()).await.unwrap();
+    // A file-only agent that knew the project id wrote an event and its marker.
+    let e = event(&project, EventType::DecisionRecorded, 0, json!({"body": "only pending/ existed"}));
+    let pending = tmp.path().join(".ax/offline/pending");
+    std::fs::write(pending.join(format!("{}.json", e.event_id)), serde_json::to_vec(&e).unwrap()).unwrap();
+    std::fs::write(
+        pending.join(format!("{}.ready.json", e.event_id)),
+        json!({"protocol": "ax.offline.ready", "schema_version": 1, "event_id": e.event_id}).to_string(),
+    )
+    .unwrap();
+    let report = sync(tmp.path(), &db).await;
+    assert_eq!(report.accepted, 1, "{report:?}");
+    let spool = Spool::open(tmp.path(), Limits::default()).unwrap();
+    assert!(spool.dir(SpoolDir::Receipts).join(format!("{}.json", e.event_id)).exists());
+    assert_eq!(spool.manifest().unwrap().unwrap().project_id.as_deref(), Some(project.as_str()));
+}

@@ -115,14 +115,16 @@ against this server.
 
 ## 18. Incomplete
 
-C.8, E.6, F.4, F.7, F.8, G.8, H.5 are partial; A.6 to A.8 await approval;
-0 of 76 scenarios ran end to end. [ACCEPTANCE.md](ACCEPTANCE.md) lists what
+C.8, E.6, F.7, H.5 and I.8 are partial; A.6 to A.8 await approval. The
+built binaries passed 28 of 28 end-to-end checks and 4 of 4 browser tests,
+not yet mapped to the 76 scenario ids. That run found five bugs, all fixed,
+and one open gap: unresolved-project events can never be imported. [ACCEPTANCE.md](ACCEPTANCE.md) lists what
 closes each gap.
 
 ## 19. Risks
 
-- The import path is tested in process only; a wiring mistake in the binary
-  would show only end to end.
+- Events written before an agent knew the project id stay unimportable
+  until a way to assign them exists.
 - Throughput is low in debug (about 41 events/s): a large backlog takes
   minutes to drain, though preflight stays bounded.
 - Windows relies on profile permissions, not file modes.

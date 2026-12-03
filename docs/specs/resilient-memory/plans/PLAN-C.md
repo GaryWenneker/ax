@@ -25,7 +25,7 @@ then delete `target-offline`.
 | C.5 Transport-independent operation identity | TESTED (crate level) | The event id is the operation id for MCP, CLI and spool; an ambiguous answer is spooled under the same id. Tests `the_operation_id_survives_every_transport`, `an_ambiguous_write_is_reconciled_not_repeated`, `an_ambiguous_answer_is_spooled_under_the_same_id`. Open: the MCP and CLI memory writes must accept the operation id (Phase D) |
 | C.6 Retry and availability | TESTED | Busy: 3 attempts, backoff 100 ms doubling to 2 s. A dead transport is skipped for 60 s. Tests `busy_retries_with_backoff_then_falls_back`, `a_dead_transport_is_skipped_for_the_rest_of_the_window`, `a_disabled_spool_is_blocked_not_unpersisted` |
 | C.7 Status reporting | TESTED | `Mode` and `Availability::report`: one line per mode change. Test `status_lines_appear_once_per_mode_change` |
-| C.8 Validate integrations | PARTIAL | Filesystem-only agent: tests `a_file_only_agent_following_the_instructions_is_accepted`, `without_a_manifest_the_agent_writes_an_unresolved_project_that_waits`, `an_unknown_project_is_provisional_and_waits`. MCP-only and CLI-only are covered with simulated transports only; against a real ax they wait for Phase F |
+| C.8 Validate integrations | PARTIAL | Filesystem-only agent: tests `a_file_only_agent_following_the_instructions_is_accepted`, `without_a_manifest_the_agent_writes_an_unresolved_project_that_waits`, `an_unknown_project_is_provisional_and_waits`. MCP-only and CLI-only are covered with simulated transports only; against a real ax: the built ax ran the CLI path and an MCP stdio session end to end (`tools/offline-e2e.sh`, 28 of 28). Still open: an agent session with MCP and then the CLI switched off |
 
 ## Actual results, 2026-12-03
 

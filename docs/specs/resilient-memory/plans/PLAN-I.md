@@ -24,14 +24,14 @@ existing page and heading. The site was not built.
 |---|---|
 | Branch | `feat/resilient-memory`, pushed; 8 commits ahead of `origin/main`, 3 behind; `git merge-tree` reports no conflicts |
 | Pull request | None opened |
-| Rust tests | 1103 of 1103 (core crates), ax-mcp 461 of 461 lib, last run Phase H |
-| Web UI | `tsc` clean, 501 of 501 (Phase G) |
-| Slim build | Compile check clean; no binary built, nothing installed |
-| ax-admin build | Not built (its `build.rs` runs `npm ci`) |
+| Rust tests | After the fixes of 2026-12-03: ax-offline, ax-memory, ax-usage 996 of 996 (5 ignored). `ax-mcp` lib last ran in Phase H (461 of 461); its `clients` change was checked only end to end |
+| Web UI | `tsc` clean, 501 of 501 after the fixes |
+| Slim build | Built and installed 2026-12-03: `ax 2026.3.0 (headless)` and `ax-admin 2026.3.0` in `~/.local/bin`, signed; build folders deleted |
+| End to end | `tools/offline-e2e.sh` 28 of 28; `e2e/offline.spec.ts` 4 of 4; full ax-admin suite stops at seeding-dependent tests outside this feature (ACCEPTANCE.md) |
 | Platforms | macOS only; CI matrix not dispatched |
 | Version | `ax-cli` 2026.3.0 in `Cargo.toml`; `site/public/releases/latest.txt` says v2026.2.0. Not bumped, no tag |
 | Spec approval | SPEC.md and plans A to I are drafts |
 | Publish or deploy | Not done; needs the owner's authorization |
 
-Before a release: owner approval of the spec, a slim ax and ax-admin build
-with the end-to-end runs, the CI matrix, then a pull request into `main`.
+Before a release: owner approval of the spec, a decision on unresolved
+projects, the CI matrix, then a pull request into `main`.

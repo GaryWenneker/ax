@@ -42,7 +42,11 @@ async function connectAdmin(page: Page) {
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
   } else {
     await page.getByRole('button', { name: 'Save and connect' }).click();
+    // Back in the list once saved; only then does Escape close the dialog.
+    const dialog = page.getByRole('dialog', { name: 'Connections' });
+    await expect(dialog.getByRole('option', { selected: true })).toBeFocused();
     await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
   }
   await expect(page.getByTestId('active-name')).toHaveText('Alpha offline');
 }
@@ -110,9 +114,9 @@ test('G.8: synced events, a conflict and its decision', async ({ page }) => {
 
   // Filters narrow the synced folder to the session.
   await events.getByRole('tab', { name: /synced/ }).click();
-  await events.getByLabel('Session').fill('sess-e2e');
+  await events.getByLabel('Session', { exact: true }).fill('sess-e2e');
   await expect(events.getByRole('status')).toContainText('1 of');
-  await events.getByLabel('Session').fill('nobody');
+  await events.getByLabel('Session', { exact: true }).fill('nobody');
   await expect(events).toContainText('No event matches');
 });
 
@@ -122,10 +126,11 @@ test('G.8: a settings change is checked, saved in ax.json and shown', async ({ p
   await settings.getByLabel('Retention (days)').fill('99999');
   await expect(settings).toContainText('0 to 3,650');
   await expect(settings.getByRole('button', { name: 'Save' })).toBeDisabled();
-  await settings.getByLabel('Retention (days)').fill('30');
+  // 30 is the default, so a real change uses another value.
+  await settings.getByLabel('Retention (days)').fill('45');
   await settings.getByRole('button', { name: 'Save' }).click();
-  await expect.poll(() => JSON.parse(readFileSync(join(ALPHA_DIR, 'ax.json'), 'utf8')).offline?.retention_days).toBe(30);
-  await expect(settings.getByLabel('Retention (days)')).toHaveValue('30');
+  await expect.poll(() => JSON.parse(readFileSync(join(ALPHA_DIR, 'ax.json'), 'utf8')).offline?.retention_days).toBe(45);
+  await expect(settings.getByLabel('Retention (days)')).toHaveValue('45');
 });
 
 test('G.8: exported diagnostics hold no payloads', async ({ page }) => {

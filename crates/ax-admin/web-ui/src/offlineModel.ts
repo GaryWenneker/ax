@@ -323,9 +323,18 @@ export function parseInspection(raw: unknown): Inspection | null {
   const f = fields(raw);
   const eventId = text(f.event_id);
   if (!eventId) return null;
+  const receipt = f.receipt && typeof f.receipt === 'object' ? fields(f.receipt) : null;
+  // A reason file when there is one; otherwise the receipt's reason, written
+  // as `code` or `code: detail` (the engine keeps conflict reasons there).
+  const fromReceipt = (): { code: string; detail: string } | null => {
+    const r = receipt ? text(receipt.reason) : null;
+    if (!r) return null;
+    const at = r.indexOf(': ');
+    return at < 0 ? { code: r, detail: '' } : { code: r.slice(0, at), detail: r.slice(at + 2) };
+  };
   const reason = Array.isArray(f.reason) && typeof f.reason[0] === 'string'
     ? { code: f.reason[0], detail: typeof f.reason[1] === 'string' ? f.reason[1] : '' }
-    : null;
+    : fromReceipt();
   return {
     eventId,
     folder: text(f.folder) ?? '',
@@ -335,7 +344,7 @@ export function parseInspection(raw: unknown): Inspection | null {
     payload: f.payload ?? null,
     payloadKeys: strings(f.payload_keys),
     payloadWithheld: text(f.payload_withheld),
-    receipt: f.receipt && typeof f.receipt === 'object' ? fields(f.receipt) : null,
+    receipt,
     reason,
   };
 }

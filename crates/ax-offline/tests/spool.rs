@@ -504,3 +504,22 @@ fn an_empty_spool_has_nothing_pending() {
     assert_eq!(status.project_id.as_deref(), Some(PROJECT));
     assert!(status.storage_bytes > 0);
 }
+
+#[test]
+fn uploaded_marker_bytes_are_complete_without_the_agents_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let spool = init(tmp.path());
+    // A file-only agent's event, as a remote upload carries it: its exact
+    // bytes, publication "marker", but not its ready file.
+    let mut e = decision(0);
+    e.publication = ax_offline::Publication::Marker;
+    let bytes = serde_json::to_vec_pretty(&e).unwrap();
+    spool.publish_bytes(&e.event_id, &bytes).unwrap();
+    let found = spool.discover(SystemTime::now()).unwrap();
+    assert_eq!(found.len(), 1, "the event must not wait for a marker");
+    let pending = spool.dir(ax_offline::SpoolDir::Pending);
+    assert_eq!(fs::read(pending.join(format!("{}.json", e.event_id))).unwrap(), bytes);
+    // A resend is a no-op and keeps everything as it is.
+    assert!(spool.publish_bytes(&e.event_id, &bytes).is_ok());
+    assert_eq!(spool.discover(SystemTime::now()).unwrap().len(), 1);
+}

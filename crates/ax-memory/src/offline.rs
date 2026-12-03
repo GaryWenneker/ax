@@ -1020,6 +1020,11 @@ pub async fn sync_offline_with<I: Importer>(
     if !spool_has_work(&spool) {
         return Ok(SyncOutcome::Idle);
     }
+    // A file-only agent may have created nothing but `pending/`: add the
+    // missing folders, guide and manifest before importing. Existing files
+    // are kept; only reached when there is work, so an idle check stays cheap.
+    let (spool, _) = Spool::init(project_root, None, config.limits())
+        .map_err(|e| AxError::Other(format!("offline spool: {e}")))?;
     let database = project_identity(pool).await?;
     let manifest = spool
         .manifest()

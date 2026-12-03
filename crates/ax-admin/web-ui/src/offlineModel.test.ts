@@ -91,6 +91,12 @@ test('G.3: listings, filters and one event', () => {
   assert.equal(inspection.payloadWithheld, 'credential_detected');
   assert.deepEqual(inspection.reason, { code: 'destructive_change_needs_review', detail: 'waits for a person' });
   assert.match(reasonText('destructive_change_needs_review'), /authorizes/);
+  // Without a reason file, the receipt's reason is shown (engine conflicts keep it there).
+  assert.deepEqual(parseInspection({ event_id: 'e2', receipt: { reason: 'destructive_change_needs_review' } })?.reason,
+    { code: 'destructive_change_needs_review', detail: '' });
+  assert.deepEqual(parseInspection({ event_id: 'e3', receipt: { reason: 'credential_detected: $.payload.body looks like a credential' } })?.reason,
+    { code: 'credential_detected', detail: '$.payload.body looks like a credential' });
+  assert.equal(parseInspection({ event_id: 'e4' })?.reason, null);
   assert.equal(reasonText('brand_new_code'), 'brand new code');
   assert.equal(applyCommand('e1'), 'ax offline resolve e1 --apply --yes --note "<why>"');
 });

@@ -368,6 +368,7 @@ impl Spool {
         ensure_real_dir(&pending)?;
         let target = pending.join(format!("{event_id}.json"));
         if let Some(outcome) = existing_publication(&target, bytes)? {
+            self.mark_ready_if_marker(event_id, bytes)?;
             return Ok(outcome);
         }
         let used = self.storage_bytes()?;
@@ -394,15 +395,37 @@ impl Spool {
                         event_id: event_id.into(),
                     });
                 }
+                self.mark_ready_if_marker(event_id, bytes)?;
                 Ok(PublishOutcome::Published)
             }
             Err(SpoolError::Io { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => {
-                existing_publication(&target, bytes)?.ok_or(SpoolError::Collision {
+                let outcome = existing_publication(&target, bytes)?.ok_or(SpoolError::Collision {
                     event_id: event_id.into(),
-                })
+                })?;
+                self.mark_ready_if_marker(event_id, bytes)?;
+                Ok(outcome)
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Bytes published here are complete, whatever their `publication`
+    /// says. An event declared `marker` (a file-only agent wrote it, and a
+    /// remote upload carries its exact bytes) gets its ready marker too, so
+    /// it is not left waiting for one. The event bytes are never changed:
+    /// receipts are checked against their hash.
+    fn mark_ready_if_marker(&self, event_id: &str, bytes: &[u8]) -> Result<()> {
+        let declares_marker = serde_json::from_slice::<Value>(bytes)
+            .ok()
+            .and_then(|v| v.get("publication").and_then(Value::as_str).map(|p| p == "marker"))
+            .unwrap_or(false);
+        if !declares_marker {
+            return Ok(());
+        }
+        let marker = serde_json::to_vec(&crate::ReadyMarker::new(event_id))?;
+        let path = self.dir(SpoolDir::Pending).join(format!("{event_id}.ready.json"));
+        write_new(&path, &marker)?;
+        Ok(())
     }
 
     /// Up to `max_batch_size` pending events that are complete. Incomplete

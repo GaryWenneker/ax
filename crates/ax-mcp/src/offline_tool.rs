@@ -138,7 +138,12 @@ pub async fn offline_tool(ax: &Ax, params: Value) -> Result<Value, String> {
             Ok(json!({ "receipts": receipts }))
         }
         "clients" => {
-            let clients = ax_offline::clients::list(&spool(ax)?, SystemTime::now());
+            // No spool yet means no client ever uploaded: an empty list, not an error.
+            let clients = if Spool::root_for(root).exists() {
+                ax_offline::clients::list(&spool(ax)?, SystemTime::now())
+            } else {
+                Vec::new()
+            };
             Ok(json!({
                 "clients": clients,
                 // A client that never uploaded is not in the list: its state is unknown, not zero.

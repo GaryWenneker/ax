@@ -6,7 +6,7 @@
  "overall_status": "IN_PROGRESS",
  "counters": {
   "implemented": 72,
-  "tested": 49,
+  "tested": 52,
   "verified": 5,
   "blocked": 0,
   "failed": 0,
@@ -918,7 +918,7 @@
     "crates/ax-offline/src/validate.rs"
    ],
    "blockers": [
-    "MCP-only and CLI-only against a real ax wait for Phase F"
+    "an agent session with MCP and then the CLI switched off"
    ],
    "decisions": []
   },
@@ -1247,23 +1247,22 @@
   {
    "id": "F.4",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
-   "status": "PARTIAL",
+   "status": "TESTED",
    "acceptance_criteria": [],
    "tests": [
     "upload_applies_remote_receipts_in_bounded_batches",
     "an_interrupted_upload_keeps_everything_and_a_resend_is_safe",
     "a_receipt_for_other_bytes_or_no_receipt_keeps_the_event_pending",
     "a_client_uploads_to_a_remote_project_and_a_lost_answer_is_safe",
-    "the_server_refuses_events_of_another_project_and_oversized_batches"
+    "the_server_refuses_events_of_another_project_and_oversized_batches",
+    "tools/offline-e2e.sh 28 of 28"
    ],
    "modified_files": [
     "crates/ax-offline/src/ops.rs",
     "crates/ax-usage/src/offline.rs",
     "crates/ax-cli/src/commands/offline.rs"
    ],
-   "blockers": [
-    "the HTTP upload client has not run against a real remote server"
-   ],
+   "blockers": [],
    "decisions": []
   },
   {
@@ -1315,18 +1314,17 @@
   {
    "id": "F.8",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
-   "status": "PARTIAL",
+   "status": "TESTED",
    "acceptance_criteria": [],
    "tests": [
-    "a_client_uploads_to_a_remote_project_and_a_lost_answer_is_safe"
+    "a_client_uploads_to_a_remote_project_and_a_lost_answer_is_safe",
+    "tools/offline-e2e.sh 28 of 28"
    ],
    "modified_files": [
     "crates/ax-usage/tests/offline_recovery.rs",
     "crates/ax-mcp/src/engine.rs"
    ],
-   "blockers": [
-    "CLI binary, MCP stdio session and real remote HTTP not run"
-   ],
+   "blockers": [],
    "decisions": []
   },
   {
@@ -1454,19 +1452,18 @@
   {
    "id": "G.8",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
-   "status": "PARTIAL",
+   "status": "TESTED",
    "acceptance_criteria": [],
    "tests": [
     "web-ui npm test 501/501",
-    "e2e/offline.spec.ts (written, not run)"
+    "e2e/offline.spec.ts (written, not run)",
+    "e2e/offline.spec.ts 4 of 4 on built binaries"
    ],
    "modified_files": [
     "crates/ax-admin/web-ui/src/offlineModel.test.ts",
     "crates/ax-admin/web-ui/e2e/offline.spec.ts"
    ],
-   "blockers": [
-    "Playwright story needs a slim ax and ax-admin build"
-   ],
+   "blockers": [],
    "decisions": []
   },
   {
@@ -1711,7 +1708,7 @@
     "docs/specs/resilient-memory/plans/PLAN-I.md"
    ],
    "blockers": [
-    "no build, PR, tag or publish without the owner's authorization; spec not approved"
+    "no PR, tag or publish without the owner's authorization; spec not approved"
    ],
    "decisions": []
   }

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
 import CopyBlock from '../components/CopyBlock';
@@ -211,12 +211,12 @@ function FilterFields({ filter, onChange }: { filter: EventFilter; onChange: (f:
         <label key={key} className="admin-field offline-filter">
           <span className="admin-field-label">{label}</span>
           {key === 'eventType' || key === 'receiptStatus' ? (
-            <select className="settings-input select-compact" value={filter[key]} onChange={(e) => onChange({ ...filter, [key]: e.target.value })}>
+            <select aria-label={label} className="settings-input select-compact" value={filter[key]} onChange={(e) => onChange({ ...filter, [key]: e.target.value })}>
               <option value="">any</option>
               {(key === 'eventType' ? EVENT_TYPES : RECEIPT_STATUSES).map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
           ) : (
-            <input className="settings-input" value={filter[key]} placeholder="any" onChange={(e) => onChange({ ...filter, [key]: e.target.value })} />
+            <input aria-label={label} className="settings-input" value={filter[key]} placeholder="any" onChange={(e) => onChange({ ...filter, [key]: e.target.value })} />
           )}
         </label>
       ))}
@@ -389,9 +389,15 @@ function Events({ status, onChanged }: { status: OfflineStatus; onChanged: () =>
 
 // ---------- Conflicts audit and doctor (G.5) ----------
 
-function AuditAndDoctor() {
+function AuditAndDoctor({ version }: { version: number }) {
   const conflicts = useQuery('ax_offline', { action: 'conflicts', limit: 1 }, { refreshMs: REFRESH_MS });
   const doctor = useQuery('ax_offline', { action: 'doctor' }, { refreshMs: REFRESH_MS * 4 });
+  // A retry, dismissal or sync elsewhere on the page shows here at once.
+  useEffect(() => {
+    if (version === 0) return;
+    void conflicts.refetch();
+    void doctor.refetch();
+  }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
   const audit = parseAudit(conflicts.result?.structuredContent);
   const findings = parseFindings(doctor.result?.structuredContent);
   return (
@@ -569,7 +575,8 @@ export function OfflinePage() {
   const toast = useToast();
   const { call } = useAccess('ax_offline');
   const parsed = parseStatus(status.result?.structuredContent);
-  const refresh = () => { void status.refetch(); };
+  const [version, setVersion] = useState(0);
+  const refresh = () => { void status.refetch(); setVersion((v) => v + 1); };
 
   const exportDiagnostics = async () => {
     const [doctor, conflicts, clients, settings] = await Promise.all([
@@ -602,7 +609,7 @@ export function OfflinePage() {
           <Dashboard status={parsed} />
           <Controls onChanged={refresh} exporting={() => void exportDiagnostics()} />
           {parsed.available && <Events status={parsed} onChanged={refresh} />}
-          {parsed.available && <AuditAndDoctor />}
+          {parsed.available && <AuditAndDoctor version={version} />}
           <Clients />
           <Settings onChanged={refresh} />
         </>

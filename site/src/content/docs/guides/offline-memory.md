@@ -60,7 +60,7 @@ those bytes.
 | MCP | Nothing to do: preflight imports. The `ax_offline` tool (status, list, inspect, validate, sync, retry, resolve, clients, settings) is opt-in: `AX_MCP_TOOLS=offline` |
 | CLI | `ax offline …`, every subcommand with `--json` |
 | Files only | Write events as described below; read `.ax/offline/context/latest.json` for what ax knew |
-| Remote ax | `ax offline sync --remote URL` with `AX_REMOTE_KEY`: the server cannot read your files, so the client uploads them and keeps the receipts |
+| Remote ax | `ax offline sync --remote URL` with a write key in `AX_REMOTE_KEY`: the server cannot read your files, so the client uploads them and keeps the receipts. On a machine without a local ax database, the first upload completes the folder an agent started and writes the remote's project id into `.ax/offline/manifest.json`; events written after that carry it |
 | Browser | The **Offline & recovery** page of [ax-admin](/guides/remote-admin/#pages) |
 
 ### Writing an event without ax
@@ -116,6 +116,7 @@ ax offline conflicts
 | `destructive_change_needs_review` | A `memory.deleted` waits | `ax offline resolve ID --apply --yes` or `--dismiss --note "why"` |
 | A stale revision of a spec or plan | Someone changed it online meanwhile | `ax offline resolve ID --dismiss --note "why"`, then write a new revision on top of the current one |
 | Publishing fails because the spool is full | The spool holds `max_storage_mb` | Import, then `ax offline prune` |
+| An event waits with `project_identity_unresolved` | It was written before the project id was known (`offline:unresolved-project`) | It is kept, but no command assigns it to a project yet. Write new events with the id from `.ax/offline/manifest.json` |
 | Events stay in `processing/` | A worker stopped mid-import | Nothing to do: claims older than five minutes go back to `pending/` |
 
 Every manual decision is kept in `.ax/offline/resolutions.jsonl`. Export
@@ -165,3 +166,5 @@ redacted diagnostics from the ax-admin page when you report a problem.
   does not use them.
 - A remote server knows what a client last reported, never its current state.
 - Conflicts always wait for a person (`conflict_policy` is `defer`).
+- An event written as `offline:unresolved-project` is kept but cannot be
+  imported yet: there is no way to assign it to a project.

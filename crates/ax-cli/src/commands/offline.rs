@@ -377,8 +377,12 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
             print(json, &value, || format!("{}: {} -> {}", resolved.event_id, resolved.from, resolved.to));
         }
         OfflineCommand::Clients { json } => {
-            let spool = open_spool(&root)?;
-            let clients = ax_offline::clients::list(&spool, SystemTime::now());
+            // No spool yet means no client ever uploaded: an empty list, not an error.
+            let clients = if Spool::root_for(&root).exists() {
+                ax_offline::clients::list(&open_spool(&root)?, SystemTime::now())
+            } else {
+                Vec::new()
+            };
             let value = json!({ "clients": clients, "unlisted": "UNKNOWN" });
             print(json, &value, || {
                 if clients.is_empty() {
@@ -642,8 +646,12 @@ async fn upload(root: &PathBuf, url: &str, key: &str, max: usize) -> Result<ops:
         .ok_or("the remote did not say its project id")?
         .to_string();
     // Events must name the remote project; a spool of another project is
-    // never uploaded.
-    spool.set_project_id(&project).map_err(|e| match e {
+    // never uploaded. A spool a file-only agent started may hold only
+    // `pending/`: init adds the missing folders and manifest, keeps every
+    // existing file, and stamps the remote's project on it.
+    let limits = spool.limits().clone();
+    drop(spool);
+    let spool = Spool::init(root, Some(&project), limits).map(|(s, _)| s).map_err(|e| match e {
         ax_offline::SpoolError::ProjectMismatch => format!(
             "this spool belongs to another project than the remote ({project}); nothing was sent"
         ),
