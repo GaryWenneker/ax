@@ -61,6 +61,7 @@ replication = ["dep:ax-replication-setup"]
 [dev-dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
+serde_yaml = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 openssl = { version = "0.10.81", features = ["vendored"] }

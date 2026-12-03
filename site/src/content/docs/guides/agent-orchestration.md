@@ -166,7 +166,7 @@ ax agent import .claude/agents/old.md --vendor claude
 
 For Claude Code, `sync` runs policy export, the one writer of `.claude/agents/<id>.md`; policy also exports on every save. The file holds what Claude Code reads (`name`, `description`, `tools`, `disallowedTools`, `model`, `maxTurns`) and any keys ax does not know; orchestration keys such as `permissions`, `budget` and `parent` stay in `.agents/agents`. `memory` as text is Claude Code's own key and is exported; as a map it is ax's memory selector and is not. ax writes a path only when the file is absent or still has the hash ax wrote. A file you made or edited by hand is a conflict: ax leaves it alone unless you pass `--force`, or you take it in with `ax agent import --vendor`. `--force` replaces a regular file and never follows a symbolic link. The file of a disabled or deleted agent is removed only when ax owns it.
 
-Each export lists what the vendor file cannot hold, such as permissions and cost limits. Nothing is dropped without a line saying so.
+`ax agent export <id> --vendor claude` prints the adapter's file and lists, on standard error, every property of the agent that the file cannot hold. Nothing is dropped without a line saying so. The file holds the id (as `name`), the description, the instructions, the model, the tool allow list and `maxTurns`; its folder stands for the vendor. Everything else that is set is listed: `permissions`, `tools.deny`, the cost, token and time limits of `budget`, `executionPolicy`, `fallbacks`, `skills`, `rules`, `specs`, `plans`, `memorySelectors` (`not representable`), `metadata`, `grants` and `context`; `name` when the display name is not the id; `kind` for a template; `parent`, whose settings are merged into the file; `listMode`, whose lists are already merged; and `vendorOverrides` for any vendor but Claude Code, whose own override is merged in. This adapter file and the file policy export writes (above) are not the same yet: policy export also writes `disallowedTools`, which the adapter reports as dropped.
 
 ### Vendors
 
@@ -331,7 +331,7 @@ ax agent templates
 ax agent install website-maintainer --with-schedule
 ```
 
-Fifteen templates ship with ax. Installing one creates an ordinary agent that is disabled and has no vendor, no permissions and no budget. You set those. `--with-schedule` also stores the reference schedule (every 30 minutes, one run at a time), paused.
+Fifteen templates ship with ax. Installing one creates an ordinary agent that is disabled and has no permissions and no budget; you set those. Its vendor is this machine's `orchestration.defaultRuntime` when you have set one (`ax settings set orchestration.defaultRuntime=claude`), else none. In a project, the agent is a policy agent: `ax agent install code-reviewer` writes `.agents/agents/code-reviewer.md`. With `--global` it is a global agent in the machine's store, which is not a policy file and is not written to any project. `--with-schedule` also stores the reference schedule (every 30 minutes, one run at a time), paused.
 
 ## Events
 

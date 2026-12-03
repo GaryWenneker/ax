@@ -1,5 +1,7 @@
 //! Built-in agent templates. Installing one creates an ordinary agent that is
-//! disabled and has no permission, budget or vendor: the owner sets those.
+//! disabled and has no permission or budget: the owner sets those. Its vendor
+//! is the machine's `orchestration.defaultRuntime` when one is set, else none
+//! (SPEC-06 V8).
 
 use crate::error::{Error, Result};
 use crate::model::{AgentDefinition, ExecutionPolicyPatch, Metadata, Scope};
@@ -128,7 +130,9 @@ pub fn templates() -> Vec<AgentDefinition> {
     all
 }
 
-/// Install a template as a new agent. It is disabled and grants nothing.
+/// Install a template as a new agent. It is disabled and grants nothing; its
+/// vendor is the machine's default runtime, when one is set. In a project
+/// with the policy writer it is a policy agent (`.agents/agents/<id>.md`).
 pub async fn install(
     registry: &Registry,
     template: &str,
@@ -143,6 +147,7 @@ pub async fn install(
     if let Some(id) = new_id {
         definition.id = id.to_string();
     }
+    definition.vendor = registry.module().machine.default_runtime;
     registry
         .create_with_source(scope, definition, actor, "template")
         .await

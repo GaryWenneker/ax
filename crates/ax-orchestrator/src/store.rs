@@ -1319,6 +1319,14 @@ impl Registry {
             metadata: definition.metadata.clone(),
             grants: definition.grants.clone(),
             context: definition.context.clone().unwrap_or_default(),
+            override_vendors: chain
+                .iter()
+                .flat_map(|agent| agent.vendor_overrides.keys().cloned())
+                .collect(),
+            list_modes: chain
+                .iter()
+                .flat_map(|agent| agent.list_mode.keys().cloned())
+                .collect(),
             merged,
         })
     }

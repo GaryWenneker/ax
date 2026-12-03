@@ -1206,8 +1206,12 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
                 templates::install(registry, &template, id.as_deref(), scope(global), &who)
                     .await
                     .map_err(err)?;
+            let vendor = match &installed.definition.vendor {
+                Some(vendor) => format!("vendor {vendor} (the machine's default runtime)"),
+                None => "no vendor".to_string(),
+            };
             let agent = installed.definition.id;
-            println!("Installed {agent}: disabled, no vendor, no permissions, no budget. Edit it with `ax agent update`.");
+            println!("Installed {agent}: disabled, {vendor}, no permissions, no budget. Edit it with `ax agent update`.");
             if with_schedule {
                 let reference = templates::website_maintainer_schedule(&agent);
                 let saved = schedule::save(registry, reference, &who)

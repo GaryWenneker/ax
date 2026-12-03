@@ -781,13 +781,62 @@ impl VendorAdapter for ClaudeCode {
         );
         drop(
             merged.memory != Default::default(),
-            "memory",
-            "ax selects memory as context; the file does not carry it",
+            "memorySelectors",
+            "not representable",
         );
         drop(
             agent.metadata != Default::default(),
             "metadata",
             "not part of the vendor format",
+        );
+        // What the definition says beyond the merged settings (SPEC-06 V6).
+        drop(
+            agent.name != agent.id,
+            "name",
+            "the file's name is the id; the display name is not kept",
+        );
+        drop(
+            agent.kind != crate::model::AgentKind::Agent,
+            "kind",
+            "the file has no kind; it loads as an agent that runs",
+        );
+        let ancestors = merged
+            .layers
+            .iter()
+            .filter(|layer| layer.kind == crate::resolve::LayerKind::Agent)
+            .count();
+        drop(
+            ancestors > 1,
+            "parent",
+            "the parents' settings are merged into the file; the link to the parent is not kept",
+        );
+        let others: Vec<&str> = agent
+            .override_vendors
+            .iter()
+            .map(String::as_str)
+            .filter(|vendor| *vendor != self.id())
+            .collect();
+        let others_reason = format!(
+            "the overrides for {} cannot be held in a {} file; only the {} override is merged in",
+            others.join(", "),
+            self.id(),
+            self.id()
+        );
+        drop(!others.is_empty(), "vendorOverrides", &others_reason);
+        drop(
+            !agent.list_modes.is_empty(),
+            "listMode",
+            "the lists in the file are already merged; how each was merged is not kept",
+        );
+        drop(
+            !agent.grants.is_empty(),
+            "grants",
+            "an operator's grants apply to runs ax starts; the file has no field for them",
+        );
+        drop(
+            agent.context != Default::default(),
+            "context",
+            "ax builds a run's context; the file has no field for it",
         );
         Ok(ExportFile {
             path: PathBuf::from(".claude")
@@ -871,6 +920,8 @@ mod tests {
             metadata: definition.metadata.clone(),
             grants: definition.grants.clone(),
             context: definition.context.clone().unwrap_or_default(),
+            override_vendors: definition.vendor_overrides.keys().cloned().collect(),
+            list_modes: definition.list_mode.keys().cloned().collect(),
             merged,
         }
     }
@@ -1019,7 +1070,9 @@ mod tests {
                 "budget",
                 "executionPolicy",
                 "skills",
-                "metadata"
+                "metadata",
+                // The display name "A" is not the id "a".
+                "name"
             ]
         );
     }

@@ -594,8 +594,12 @@ async fn tool_as(
             .map_err(err)?;
             (
                 format!(
-                    "Installed {}: disabled, no permissions",
-                    installed.definition.id
+                    "Installed {}: disabled, {}, no permissions",
+                    installed.definition.id,
+                    match &installed.definition.vendor {
+                        Some(vendor) => format!("vendor {vendor}"),
+                        None => "no vendor".to_string(),
+                    }
                 ),
                 value(&installed)?,
             )

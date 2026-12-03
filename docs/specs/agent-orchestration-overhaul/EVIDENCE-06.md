@@ -2,7 +2,7 @@
 
 Spec: [SPEC-06.md](SPEC-06.md) · Plan: [PLAN-06.md](PLAN-06.md)
 
-Status: **in progress.** Slices 06-A to 06-D are built. 06-E, the review loop and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
+Status: **in progress.** Slices 06-A to 06-E are built. The review loop, the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
 
 ## Slices
 
@@ -11,7 +11,8 @@ Status: **in progress.** Slices 06-A to 06-D are built. 06-E, the review loop an
 | 06-A one trait, twelve operations | `8d9fd771` | The new tests did not compile (no `OPERATIONS`, no `VendorAdapter::execute`). Mutant: the `usage` default returns `Ok` → `the_adapter_has_twelve_operations_and_a_bare_one_supports_none` fails. | Both scenario 1 and 2 tests pass. | ax-orchestrator + ax-mcp: 780 passed, 0 failed. The `--doc` target failed once in that run while a release build ran next to it; the stderr was not kept. Rerun alone: 0 doctests, ok. |
 | 06-B catalog detection | `6ac5b9c2` | The test was written after the first version of the code, so RED was shown in three ways: two mutants (matrix vendors left out → panic at `find`; a failing version command not marked `unknown` → assertion at the `kiro` check), and a real defect found by a live run (below), which the extended test reproduced RED before the fix. | `detection_lists_the_catalog_with_versions_and_names_what_it_lacks` passes. | ax-orchestrator, ax-mcp, ax-utils, ax-usage, ax-policy, ax-installer: 1976 passed, 1 failed (the known `a_policy_file_that_cannot_be_removed_is_named`: the container runs as root). Clippy `-D warnings` clean on ax-orchestrator and ax-installer. Slim build ok. |
 | 06-C matrix schema, claimed tools, recording script | `683b3b12` | `tests/vendor_claims.rs` did not compile (no `check_matrix`, `CLAIMED`, `claims`). Mutants: the matrix of `6ac5b9c2` (free-text sources) → all 4 tests fail; the snapshot without `enforcement` → the run test fails. | 4 tests pass: scenarios 4, 5 and 9. | ax-orchestrator, ax-mcp, ax-utils, ax-usage, ax-policy, ax-installer: 1979 passed, 2 failed — the known root-only `a_policy_file_that_cannot_be_removed_is_named`, and `the_manifest_is_sealed_and_pruned_with_the_snapshot`, which pins the snapshot keys and now lists `enforcement` (rerun: 4 passed), so 1980 passed and 1 known failure. Clippy `-D warnings` clean on ax-orchestrator. Slim build ok. |
-| 06-D output normalization, schema step 6 | see git log | `tests/normalize.rs` did not compile (no `cost_usd`/`turns` on `NormalizedOutput`, no `turns`/`vendor_session` on `Run`); `s7_step_six_adds_turns_and_the_vendor_session` failed (no such columns). Mutants: the stored output ignores the result → the result-text run test fails; step 6 without its repair → `s7` fails. | 3 normalize tests and `s7` pass. | First full run: 1983 passed, 2 failed. The known root-only `a_policy_file_that_cannot_be_removed_is_named`, and the 06-A test `claude_code_and_the_shell_runtime_are_one_trait`, whose cost-only JSON `{"total_cost_usd": 0.25}` my first parser refused for lacking `type: "result"` (fixed: `type` is not required, so a cost read before is still read). Clippy flagged a constant assertion in `s7` (removed). Final run on the committed tree: 1984 passed, 1 failed (the known one). Clippy `-D warnings` clean on ax-orchestrator. Slim build ok. |
+| 06-D output normalization, schema step 6 | `f969d19f` | `tests/normalize.rs` did not compile (no `cost_usd`/`turns` on `NormalizedOutput`, no `turns`/`vendor_session` on `Run`); `s7_step_six_adds_turns_and_the_vendor_session` failed (no such columns). Mutants: the stored output ignores the result → the result-text run test fails; step 6 without its repair → `s7` fails. | 3 normalize tests and `s7` pass. | First full run: 1983 passed, 2 failed. The known root-only `a_policy_file_that_cannot_be_removed_is_named`, and the 06-A test `claude_code_and_the_shell_runtime_are_one_trait`, whose cost-only JSON `{"total_cost_usd": 0.25}` my first parser refused for lacking `type: "result"` (fixed: `type` is not required, so a cost read before is still read). Clippy flagged a constant assertion in `s7` (removed). Final run on the committed tree: 1984 passed, 1 failed (the known one). Clippy `-D warnings` clean on ax-orchestrator. Slim build ok. |
+| 06-E export report, templates, docs | see git log | Scenario 7 (`tests/export_report.rs`, a real registry with a parent, overrides for two vendors and a list mode): failed with `context is neither held nor reported`. Scenario 8 (`ax-mcp/tests/template_install.rs`, with the policy writer): failed with vendor `None` where `claude` was set as the default runtime. | Both pass. The 06-A unit test of the report now also expects `name` (its display name "A" is not its id "a"). | ax-orchestrator, ax-mcp, ax-utils, ax-usage, ax-policy, ax-installer: 1986 passed, 1 failed (the known root-only `a_policy_file_that_cannot_be_removed_is_named`). Clippy `-D warnings` clean on ax-orchestrator (ax-mcp clippy is still blocked by the `ax-neural` error outside this work). Slim build ok. |
 
 ## 06-B: what was checked
 
@@ -46,6 +47,13 @@ Status: **in progress.** Slices 06-A to 06-D are built. 06-E, the review loop an
   - `ax run show` prints turns and the vendor session when known; `--json` and the remote run views gain `turns` and `vendorSession`.
 - **Schema step 6** adds the two nullable columns through the existing repair. An old run keeps them `NULL`.
 
+## 06-E: what was checked
+
+- **Scenario 7.** The test lists every property an agent definition can have (the definition serializes back to all 23 keys of the test agent) and checks each one: either the Claude Code file holds it (`id`, `description`, `instructions`, `vendor`, `model`), or the report names it, with `memory` named `memorySelectors` and reason `not representable`, and `tools` named `tools.deny`. Nothing is reported that is not a property. Only the codex override is reported; the claude override is merged in (`model: d` is in the file). An agent with nothing extra reports nothing.
+- **How the report knows.** `ResolvedAgent` gained two fields, `overrideVendors` and `listModes`, serialized only when set, so run snapshots of agents without them are unchanged. The report reads `parent` from the merged layers.
+- **Scenario 8.** Through the real policy writer, `templates::install` writes `.agents/agents/code-reviewer.md` with `enabled: false`, `vendor: claude` when the machine's `orchestration.defaultRuntime` is `claude`, and no `permissions`, `grants` or `budget`. Without the default, the file has no `vendor`. `--global` still creates a global agent, which is not a policy file; the guide says so.
+- **Found, not changed:** policy export (`ax agent sync`) writes `disallowedTools` into `.claude/agents/<id>.md`, while the adapter's `ax agent export --vendor claude` reports `tools.deny` as dropped. The two writers of a Claude Code file differ. Neither is verified against Claude Code (V4), so neither was changed. The guide states the difference, and it is listed under Open.
+
 ## Rebuild of headless and admin (approved by the owner)
 
 `slim/build.sh native` (14 min, exit 0, `ax 2026.3.0 (headless)`) and `cargo build --locked --release -p ax-admin` (exit 0, `ax-admin 2026.3.0`) both built on Linux x86_64. The build started on 06-A, and 06-B files changed while it ran, so it shows only that the tree compiles; it is not a binary of one commit. Installing on the owner's Mac cannot be done from this container (no machine attached). The build output (`target-slim`, `slim/dist`) was deleted afterwards. The next rebuild runs at the end of phase 06, on one commit.
@@ -61,6 +69,8 @@ Status: **in progress.** Slices 06-A to 06-D are built. 06-E, the review loop an
 | D6-5 | V4: "with `--max-turns 1`". | The tool call of the recording script uses `--max-turns 2`. | One turn to try the Bash tool and one to answer; with 1 turn the denial could not be told from running out of turns. The other two calls use 1. |
 
 ## Open
+
+- The two writers of a Claude Code agent file differ on `disallowedTools` (06-E above). Which one is right waits for the recorded run.
 
 - AOO-06-04 waits for the owner's recorded Claude Code run (Q6-1).
 - The Windows lookup (D6-3) is not tested on Windows.

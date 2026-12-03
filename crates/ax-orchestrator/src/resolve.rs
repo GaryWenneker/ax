@@ -6,7 +6,7 @@ use crate::model::{
 };
 use crate::narrow::{self, Budget, ExecutionPolicy, Limits, Permissions, Tools};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The longest allowed chain: the agent and its ancestors together.
 pub const MAX_CHAIN: usize = 8;
@@ -79,6 +79,14 @@ pub struct ResolvedAgent {
     /// The context settings of the agent itself.
     #[serde(default, skip_serializing_if = "crate::resolve::no_context")]
     pub context: crate::model::ContextSettings,
+    /// The vendors any agent of the chain has an override for. Only the
+    /// override of the vendor resolved for is merged (SPEC-06 V6).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub override_vendors: BTreeSet<String>,
+    /// The list fields any agent of the chain sets a list mode for; the
+    /// merged lists already follow it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub list_modes: BTreeSet<String>,
     #[serde(flatten)]
     pub merged: Merged,
 }
