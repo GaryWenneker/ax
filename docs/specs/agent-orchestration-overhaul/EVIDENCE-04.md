@@ -49,7 +49,8 @@ These tests were not shown RED:
 | 5 | independent read-only subagent, the round-4 fixes | 4 (1 major, 3 minor) | 4 |
 | 6 | independent read-only subagent, the round-5 fixes | 2 (minor), 0 critical or major | 2 |
 | 7 | independent read-only subagent, the round-6 fixes | 1 (major: the Windows test build) | 1 |
-| 8 | independent read-only subagent, rounds 5–7 together | in progress | |
+| 8 | independent read-only subagent, rounds 5–7 together | 1 (major: two tests fail on Windows) | 1 |
+| 9 | independent read-only subagent, every phase 04 test for platform assumptions | in progress | |
 
 Round 5 fixes:
 - **A failed import, at any step, takes back what it wrote.** Before, only a failure in the history step was cleaned up. A file is removed only when Ax owns it, or when it was not there before the import and holds exactly the text the import writes. A link is never followed. The row and its revisions are deleted in one transaction.
@@ -63,6 +64,9 @@ Round 6 fixes:
 
 Round 7 fix:
 - **e2 is unix-only again.** The round-6 test e3 was inserted between e2's doc comment plus `#[cfg(unix)]` and e2 itself. e2, which makes a symbolic link, then compiled on Windows too, and the `ax-policy` test binary no longer built in the Windows CI job. No Windows target is installed here, so the fix was checked by reading the diff: e2 has its gate back, and e3 has none and needs none.
+
+Round 8 fix:
+- **The two refresh-warning tests work on every platform.** They made `.ax/agents.lock` a directory. On Windows, opening a directory gives "access denied", which the read path rightly takes for a read-only checkout, so no warning came. Now a hand-added agent file whose row a trigger refuses makes the read-in fail, and the tests check that the warning carries the injected error.
 
 ## Plan rows
 

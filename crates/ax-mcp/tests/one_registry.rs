@@ -38,6 +38,25 @@ impl Project {
     }
 }
 
+/// Makes the next read-in of `.agents/agents` fail: a hand-added agent file
+/// whose row the database refuses.
+async fn break_the_refresh(p: &Project) {
+    let folder = p.dir.path().join(".agents/agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("by-hand.md"),
+        "---\nname: by-hand\ndescription: d\n---\n\nBody.\n",
+    )
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER no_index BEFORE INSERT ON policy_agents
+         BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )
+    .execute(p.db.pool())
+    .await
+    .unwrap();
+}
+
 fn definition(value: serde_json::Value) -> AgentDefinition {
     serde_json::from_value(value).unwrap()
 }
@@ -973,7 +992,9 @@ async fn an_error_answer_carries_the_failed_refresh() {
     isolate();
     let p = Project::new().await;
     let root = p.dir.path();
-    std::fs::create_dir_all(root.join(".ax/agents.lock")).unwrap();
+    // Reading the agents in fails the same way on every platform: a file
+    // added by hand cannot be indexed.
+    break_the_refresh(&p).await;
     let failed = ax_mcp::remote::orchestration::tool(
         root,
         &json!({"action": "agent", "id": "by-hand"}),
@@ -981,7 +1002,10 @@ async fn an_error_answer_carries_the_failed_refresh() {
     )
     .await
     .unwrap_err();
-    assert!(failed.contains("Warning"), "{failed}");
+    assert!(
+        failed.contains("Warning") && failed.contains("injected"),
+        "{failed}"
+    );
 }
 
 /// Review round 4: when `.agents/agents` cannot be read in, the remote tool
@@ -991,12 +1015,16 @@ async fn a_failed_refresh_is_shown_with_the_answer() {
     isolate();
     let p = Project::new().await;
     let root = p.dir.path();
-    // A lock path that cannot be opened as a file.
-    std::fs::create_dir_all(root.join(".ax/agents.lock")).unwrap();
+    // Reading the agents in fails the same way on every platform: a file
+    // added by hand cannot be indexed.
+    break_the_refresh(&p).await;
     let answer = ax_mcp::remote::orchestration::tool(root, &json!({"action": "agents"}), "gary")
         .await
         .unwrap();
-    assert!(answer["warning"].is_string(), "{answer}");
+    assert!(
+        answer["warning"].as_str().unwrap().contains("injected"),
+        "{answer}"
+    );
     assert!(
         answer["text"].as_str().unwrap().contains("Warning"),
         "{answer}"
