@@ -270,7 +270,7 @@ pub async fn audit(
     .bind(actor)
     .bind(action)
     .bind(subject)
-    .bind(detail)
+    .bind(crate::redact(detail))
     .execute(pool)
     .await?;
     Ok(())
@@ -415,7 +415,7 @@ async fn add_event(
     .bind(now_ms())
     .bind(from.map(RunState::as_str))
     .bind(to.as_str())
-    .bind(message)
+    .bind(crate::redact(message))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -668,7 +668,7 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
     .bind(record.version)
     .bind(&vendor)
     .bind(&resolved.merged.model)
-    .bind(&new.prompt)
+    .bind(crate::redact(&new.prompt))
     .bind(&new.trigger_kind)
     .bind(&new.trigger_ref)
     .bind(&new.schedule_id)
@@ -1249,7 +1249,7 @@ pub async fn append_log(pool: &SqlitePool, id: &str, stream: &str, text: &str) -
     .bind(id)
     .bind(now_ms())
     .bind(stream)
-    .bind(text)
+    .bind(crate::redact(text))
     .execute(pool)
     .await?;
     Ok(())

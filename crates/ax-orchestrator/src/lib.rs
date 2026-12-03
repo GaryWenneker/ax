@@ -19,7 +19,6 @@ mod model;
 pub mod narrow;
 /// Policy agents as the one definition store (SPEC-04).
 pub mod policy_view;
-mod redact;
 /// Layers and how they merge into one agent.
 pub mod resolve;
 /// Runs: state machine, queue, leases, kill switch, audit.
@@ -48,7 +47,9 @@ pub mod yaml;
 
 pub use error::{Error, Result};
 pub use model::*;
-pub use redact::redact;
+/// The shared redactor (`ax_utils::redact`). Every free-text column the
+/// orchestrator stores passes it at the storage boundary (SPEC-05 X1).
+pub use ax_utils::redact::redact_text as redact;
 pub use resolve::{LayerKind, LayerRef, ResolvedAgent};
 pub use schema::{ensure_schema, has_tables, schema_version, SCHEMA_VERSION};
 pub use settings::{

@@ -239,7 +239,7 @@ async fn fail(registry: &Registry, run: &Run, message: &str) -> Result<Run> {
         .project()
         .ok_or_else(|| Error::Invalid("no project store".into()))?;
     sqlx::query("UPDATE orch_runs SET error = ?1 WHERE id = ?2 AND fencing = ?3")
-        .bind(message)
+        .bind(crate::redact(message))
         .bind(&run.id)
         .bind(run.fencing)
         .execute(pool)
@@ -666,7 +666,7 @@ pub async fn execute(
         Err(error) => return fail(registry, &run, &format!("blocked: {error}")).await,
     };
     // The snapshot: what this run was given, sealed by its hash.
-    let snapshot = canonical_json(&serde_json::json!({
+    let snapshot = canonical_json(&ax_utils::redact::redact_json(&serde_json::json!({
         "runId": run.id,
         "agent": agent,
         "agentVersion": run.agent_version,
@@ -681,7 +681,7 @@ pub async fn execute(
         "context": context,
         "contextHash": context.as_deref().map(content_hash),
         "unenforcedAccepted": if run.accept_unenforced { missing.clone() } else { Vec::new() },
-    }))?;
+    })))?;
     sqlx::query(
         "UPDATE orch_runs SET snapshot = ?1, snapshot_hash = ?2, workdir = ?3 WHERE id = ?4",
     )
@@ -757,7 +757,7 @@ pub async fn execute(
                     collected.push('\n');
                 }
                 // A log line that cannot be stored must not stop the run.
-                let _ = runs::append_log(&pool, &id, stream, &crate::redact(&line)).await;
+                let _ = runs::append_log(&pool, &id, stream, &line).await;
             }
             collected
         })
@@ -889,10 +889,10 @@ async fn finish(
          WHERE id = ?6 AND fencing = ?7",
     )
     .bind(exit_code)
-    .bind(output)
+    .bind(output.as_deref().map(crate::redact))
     .bind(cost)
     .bind(if cost.is_some() { "reported" } else { "unknown" })
-    .bind((state != RunState::Completed).then_some(message))
+    .bind((state != RunState::Completed).then(|| crate::redact(message)))
     .bind(&run.id)
     .bind(run.fencing)
     .execute(pool)

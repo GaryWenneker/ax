@@ -1,14 +1,15 @@
-//! Secret redaction for text that ax-usage logs or stores: tool arguments and
-//! previews in the verbose log, activity summaries, and turn prompts and
-//! outcomes. Whitespace and line breaks are kept, so Markdown keeps its shape.
+//! Secret redaction for text that ax stores or logs: tool arguments and
+//! previews in the verbose log, activity summaries, turn prompts and outcomes,
+//! and everything the agent orchestrator stores about a run. Whitespace and
+//! line breaks are kept, so Markdown keeps its shape.
 
 use serde_json::Value;
 
-pub(crate) const REDACTED: &str = "[redacted]";
+pub const REDACTED: &str = "[redacted]";
 
 /// A key whose value is a credential: `password`, `token`, `secret`,
 /// `api_key`, `apikey`, `*_key`, `authorization`.
-pub(crate) fn secret_key(key: &str) -> bool {
+pub fn secret_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     lower.contains("password")
         || lower.contains("passwd")
@@ -23,7 +24,7 @@ pub(crate) fn secret_key(key: &str) -> bool {
 /// A single whitespace-free token that looks like a credential: an `sk-` key,
 /// an AWS access key id, or a long run of key characters. UUIDs and hex
 /// commit ids (40 or 64 hex digits) are identifiers, not secrets.
-pub(crate) fn looks_like_secret(token: &str) -> bool {
+pub fn looks_like_secret(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
     if lower.contains("password=") || lower.contains("token=") || lower.contains("api_key=") {
         return true;
@@ -39,6 +40,12 @@ pub(crate) fn looks_like_secret(token: &str) -> bool {
     {
         return true;
     }
+    if token.len() >= 16 && KNOWN_PREFIXES.iter().any(|prefix| token.starts_with(prefix)) {
+        return true;
+    }
+    if is_jwt(token) {
+        return true;
+    }
     if is_uuid(token) || is_commit_id(token) {
         return false;
     }
@@ -47,6 +54,51 @@ pub(crate) fn looks_like_secret(token: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
+
+/// Prefixes of provider keys that are secrets even when they are short:
+/// GitHub, GitLab, Slack, Google, Stripe, npm, PyPI, Hugging Face, Netlify.
+const KNOWN_PREFIXES: [&str; 18] = [
+    "ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-",
+    "xoxs-", "AIza", "sk_live_", "rk_live_", "npm_", "pypi-", "hf_", "nfp_",
+];
+
+/// A JSON Web Token: three base64url parts, the first a JSON header (`eyJ`).
+fn is_jwt(token: &str) -> bool {
+    let parts: Vec<&str> = token.split('.').collect();
+    token.starts_with("eyJ")
+        && token.len() >= 30
+        && parts.len() == 3
+        && parts[..2].iter().all(|part| !part.is_empty())
+        && parts.iter().all(|part| {
+            part.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+}
+
+/// `scheme://user:password@host…` with the password replaced, or None when the
+/// token holds no credentials in a URL.
+fn url_without_password(token: &str) -> Option<String> {
+    let start = token.find("://")? + 3;
+    let rest = &token[start..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let at = rest[..authority_end].rfind('@')?;
+    let colon = rest[..at].find(':')?;
+    let password_start = start + colon + 1;
+    let password_end = start + at;
+    if password_end <= password_start {
+        return None;
+    }
+    Some(format!(
+        "{}{REDACTED}{}",
+        &token[..password_start],
+        &token[password_end..]
+    ))
+}
+
+/// Characters that separate a secret from the text around it in one token.
+const SEPARATORS: &[char] = &[
+    '"', '\'', '`', ',', ';', '(', ')', '[', ']', '{', '}', '<', '>', ':', '=',
+];
 
 /// `8-4-4-4-12` hex digits.
 fn is_uuid(token: &str) -> bool {
@@ -58,9 +110,10 @@ fn is_uuid(token: &str) -> bool {
             .all(|(group, len)| group.len() == len && group.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// A lowercase SHA-1 or SHA-256 commit id.
+/// A lowercase SHA-1 or SHA-256 commit id, or a UUID without dashes (32 hex
+/// digits, the form ax uses for run, event and workflow ids).
 fn is_commit_id(token: &str) -> bool {
-    matches!(token.len(), 40 | 64)
+    matches!(token.len(), 32 | 40 | 64)
         && token
             .chars()
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
@@ -116,19 +169,67 @@ fn redact_token(token: &str, after_marker: bool, out: &mut String) -> bool {
             }
         }
     }
+    if let Some(clean) = url_without_password(token) {
+        out.push_str(&clean);
+        return false;
+    }
     if looks_like_secret(token) {
         out.push_str(REDACTED);
+        return false;
+    }
+    // The same check on each piece between quotes, brackets, `:` and `=`:
+    // `"ghp_…",` or `{"key":"ghp_…"}` still holds a secret.
+    let mut pieces = token.split(SEPARATORS).filter(|piece| looks_like_secret(piece));
+    if pieces.next().is_some() {
+        let mut piece = String::new();
+        for c in token.chars() {
+            if SEPARATORS.contains(&c) {
+                out.push_str(if looks_like_secret(&piece) { REDACTED } else { &piece });
+                piece.clear();
+                out.push(c);
+            } else {
+                piece.push(c);
+            }
+        }
+        out.push_str(if looks_like_secret(&piece) { REDACTED } else { &piece });
         return false;
     }
     out.push_str(token);
     token.eq_ignore_ascii_case("bearer")
 }
 
+/// Every line of a PEM private key block, its BEGIN and END lines included,
+/// becomes `[redacted]`. Other lines stay as they are.
+fn redact_key_blocks(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("PRIVATE KEY") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut inside = false;
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        if body.contains("-----BEGIN") && body.contains("PRIVATE KEY") {
+            inside = true;
+        }
+        if inside {
+            out.push_str(REDACTED);
+            out.push_str(&line[body.len()..]);
+            if body.contains("-----END") {
+                inside = false;
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// Replace secrets in `text` with `[redacted]`. Every separator between
 /// tokens (spaces, tabs, line breaks) is kept as it was.
-pub(crate) fn redact_text(text: &str) -> String {
+pub fn redact_text(text: &str) -> String {
+    let text = redact_key_blocks(text);
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest: &str = &text;
     let mut after_marker = false;
     while !rest.is_empty() {
         let start = rest
@@ -148,7 +249,7 @@ pub(crate) fn redact_text(text: &str) -> String {
 /// Redact a JSON value: a string under a secret key becomes `[redacted]`, and
 /// every other string is passed through [`redact_text`]. Numbers and booleans
 /// stay, so a `max_tokens` limit is still visible.
-pub(crate) fn redact_json(value: &Value) -> Value {
+pub fn redact_json(value: &Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.iter()
@@ -195,6 +296,10 @@ mod tests {
             redact_text("resumed session 3f2b9c1e-8d7a-4b6c-9e5f-1a2b3c4d5e6f"),
             "resumed session 3f2b9c1e-8d7a-4b6c-9e5f-1a2b3c4d5e6f"
         );
+        assert_eq!(
+            redact_text("run bfad9544aa7f452f82089d949edede6a"),
+            "run bfad9544aa7f452f82089d949edede6a"
+        );
         let sha = "0f0bd4da9c1e8d7a4b6c9e5f1a2b3c4d5e6f7a8b";
         assert_eq!(redact_text(&format!("at {sha}")), format!("at {sha}"));
         assert_eq!(
@@ -212,6 +317,33 @@ mod tests {
             redact_text("https://example.com/a"),
             "https://example.com/a"
         );
+    }
+
+    #[test]
+    fn provider_keys_tokens_urls_and_key_blocks_go() {
+        assert_eq!(redact_text(concat!("use glpat", "-xY7zQ2wV9uT4sR1pN6mK")), "use [redacted]");
+        assert_eq!(
+            redact_text("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.dozjgNryP4J3jVmNHl0w5N_X"),
+            "jwt [redacted]"
+        );
+        assert_eq!(
+            redact_text("git clone https://deploy:Sup3rS3cretPw@example.com/r.git"),
+            "git clone https://deploy:[redacted]@example.com/r.git"
+        );
+        assert_eq!(
+            redact_text("{\"key\":\"ghp_R8xKq2mZ7vLp4Ns9Tc3Wd6Yb1Hf5Jg0Ae2Q\"}"),
+            "{\"key\":\"[redacted]\"}"
+        );
+        assert_eq!(
+            redact_text("a\n-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----\nb"),
+            "a\n[redacted]\n[redacted]\n[redacted]\nb"
+        );
+        // Identifiers and plain URLs stay.
+        assert_eq!(
+            redact_text("see https://example.com/a@b and v1.2.3 x.y.z"),
+            "see https://example.com/a@b and v1.2.3 x.y.z"
+        );
+        assert_eq!(redact_text("user@example.com"), "user@example.com");
     }
 
     #[test]

@@ -336,7 +336,7 @@ pub async fn start(
     .bind(workflow_id)
     .bind(version)
     .bind(canonical_json(&workflow)?)
-    .bind(input)
+    .bind(crate::redact(input))
     .bind(now_ms())
     .execute(&mut *tx)
     .await?;
@@ -363,7 +363,7 @@ async fn set_node(
         "UPDATE orch_workflow_nodes SET state = ?1, message = ?2 WHERE workflow_run_id = ?3 AND node_id = ?4",
     )
     .bind(state)
-    .bind(message)
+    .bind(crate::redact(message))
     .bind(run)
     .bind(node)
     .execute(pool)

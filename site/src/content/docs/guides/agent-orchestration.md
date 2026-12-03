@@ -345,7 +345,7 @@ Every ignored event is written to the audit trail with the reason. When an agent
 
 ## What a run is given
 
-When ax starts a run it builds project context for the task from the code graph, memory and policy (the same context `ax context` prints) and adds it to the prompt as reference material. The snapshot stores that context with its hash, next to the resolved agent, the prompt, the trigger and the repository revision. Text that looks like a credential is masked before the snapshot and the log are stored.
+When ax starts a run it builds project context for the task from the code graph, memory and policy (the same context `ax context` prints) and adds it to the prompt as reference material. The snapshot stores that context with its hash, next to the resolved agent, the prompt, the trigger and the repository revision. Text that looks like a credential is replaced by `[redacted]` before it is stored: the prompt, the output, the error, the snapshot, every log line, run and workflow messages, workflow input, event payloads and audit detail. The redactor is the one ax uses for its own logs. It knows provider keys (GitHub, GitLab, Slack, AWS, OpenAI and Anthropic `sk-` keys and others), bearer tokens, `password=`-style pairs, JSON Web Tokens, private key blocks and passwords in URLs; ids and commit hashes stay. A prompt is stored redacted too, and the run is given the stored prompt, so a token typed into a prompt never reaches the agent.
 
 A run that may write files in a Git repository works in its own worktree under `.ax/runs/<run-id>`, so two runs cannot damage each other's files. Your working tree is not touched.
 

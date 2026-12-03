@@ -950,6 +950,7 @@ version = "2026.3.0"
 dependencies = [
  "ax-db",
  "ax-policy",
+ "ax-utils",
  "chrono",
  "chrono-tz",
  "proptest",
@@ -1299,6 +1300,7 @@ dependencies = [
  "dirs",
  "fs2",
  "libc",
+ "serde_json",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",

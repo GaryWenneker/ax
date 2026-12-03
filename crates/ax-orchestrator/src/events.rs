@@ -98,7 +98,8 @@ pub async fn emit(pool: &SqlitePool, new: NewEvent) -> Result<Event> {
             "an event type is 1 to 100 of a-z, 0-9, dot, dash and underscore".into(),
         ));
     }
-    let payload = new.payload.to_string();
+    // A payload comes from outside: it is stored without the secrets in it.
+    let payload = ax_utils::redact::redact_json(&new.payload).to_string();
     if payload.len() > 64 * 1024 {
         return Err(Error::Invalid("an event payload is at most 64 KiB".into()));
     }

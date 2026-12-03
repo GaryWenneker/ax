@@ -22,7 +22,10 @@ mod period;
 mod pricing;
 mod pricing_fetch;
 mod pricing_sync;
-mod redact;
+/// The shared redactor; it lives in ax-utils so the orchestrator uses it too.
+mod redact {
+    pub(crate) use ax_utils::redact::{redact_json, redact_text};
+}
 pub mod replay_validation;
 pub mod replication;
 mod retention;
