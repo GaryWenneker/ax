@@ -2,7 +2,7 @@
 
 Spec: [SPEC-04.md](SPEC-04.md) · Plan: [PLAN-04.md](PLAN-04.md)
 
-Base: `df99b72f` (end of phase 03). Slices 04-A to 04-F are commits `72ecc664`, `703e1516`, `9a86a06e`, `70828d19`, `4d7fb681`, `1108cc41` and `5918b93e`. Review rounds 1–7 are `3b13f83b`, `514f5978`, `638d7a77`, `f791eb59`, `b1797b4b`, `41dadcf0` and `2f973b49`. Everything was built in this cloud container under the owner's "Allow all". The slim `ax-cli` is the headless build (`--no-default-features --features "minimal-grammars mimalloc replication"`).
+Base: `df99b72f` (end of phase 03). Slices 04-A to 04-F are commits `72ecc664`, `703e1516`, `9a86a06e`, `70828d19`, `4d7fb681`, `1108cc41` and `5918b93e`. Review rounds 1–8 are `3b13f83b`, `514f5978`, `638d7a77`, `f791eb59`, `b1797b4b`, `41dadcf0`, `2f973b49` and `1b65e762`. Everything was built in this cloud container under the owner's "Allow all". The slim `ax-cli` is the headless build (`--no-default-features --features "minimal-grammars mimalloc replication"`).
 
 ## Tests
 
@@ -50,7 +50,7 @@ These tests were not shown RED:
 | 6 | independent read-only subagent, the round-5 fixes | 2 (minor), 0 critical or major | 2 |
 | 7 | independent read-only subagent, the round-6 fixes | 1 (major: the Windows test build) | 1 |
 | 8 | independent read-only subagent, rounds 5–7 together | 1 (major: two tests fail on Windows) | 1 |
-| 9 | independent read-only subagent, every phase 04 test for platform assumptions | in progress | |
+| 9 | independent read-only subagent, the round-8 fix plus every phase 04 test and change for Windows and macOS assumptions | **0** | — |
 
 Round 5 fixes:
 - **A failed import, at any step, takes back what it wrote.** Before, only a failure in the history step was cleaned up. A file is removed only when Ax owns it, or when it was not there before the import and holds exactly the text the import writes. A link is never followed. The row and its revisions are deleted in one transaction.
@@ -67,6 +67,8 @@ Round 7 fix:
 
 Round 8 fix:
 - **The two refresh-warning tests work on every platform.** They made `.ax/agents.lock` a directory. On Windows, opening a directory gives "access denied", which the read path rightly takes for a read-only checkout, so no warning came. Now a hand-added agent file whose row a trigger refuses makes the read-in fail, and the tests check that the warning carries the injected error.
+
+The loop ends here: round 9 found no defects. It ran `one_registry` (13 of 13) and read every phase 04 test and change for Windows and macOS assumptions. The checks covered symlinks and permissions behind `cfg(unix)`, path separators, rename over existing files, locks, line endings, case-insensitive file systems and temporary paths. The final numbers above come from one fresh run after round 8: 1279 passed, 1 known failure, and clippy clean.
 
 ## Plan rows
 

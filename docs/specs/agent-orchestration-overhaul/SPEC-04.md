@@ -2,7 +2,7 @@
 
 Master spec: [SPEC.md](SPEC.md) (N1, N13) · Plan: [PLAN-04.md](PLAN-04.md) · Previous: [SPEC-03.md](SPEC-03.md)
 
-Status: **implemented (slices 04-A to 04-F), in review.** Scope comes from the owner's instruction "AX Agent Orchestration — Phase 04/12: Unified Agent Registry", resumed on 2026-12-03 ("Ga door met fase 04"). That instruction answers master-spec Q2 and Q3: keep global agents, inheritance, project overrides and vendor overrides, and do not flatten them.
+Status: **implemented (slices 04-A to 04-F); the review loop ended at round 9 with no findings ([EVIDENCE-04](EVIDENCE-04.md)).** Waiting for the owner's decision on the PLAN-04 deviations. Scope comes from the owner's instruction "AX Agent Orchestration — Phase 04/12: Unified Agent Registry", resumed on 2026-12-03 ("Ga door met fase 04"). That instruction answers master-spec Q2 and Q3: keep global agents, inheritance, project overrides and vendor overrides, and do not flatten them.
 
 ## Audit: two stores today (base `df99b72f`)
 
