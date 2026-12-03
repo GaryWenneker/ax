@@ -785,6 +785,75 @@ fn hot_rows_sql(columns: &str, gate: &str) -> String {
         .join(" UNION ALL ")
 }
 
+/// A query term found in more than this share of all memories is left out of
+/// the hot searches, once the store is big enough for that share to mean
+/// "nearly everywhere" ([`COMMON_TERM_MIN_DOCS`]).
+const COMMON_TERM_SHARE: f64 = 0.05;
+/// Below this many matching memories a term is never dropped.
+const COMMON_TERM_MIN_DOCS: i64 = 2000;
+
+/// The terms of `terms` (each with how many memories contain it) that stay in
+/// a hot search over a store of `total` memories, in their original order.
+/// Very common terms carry almost no BM25 weight, but the hot searches look
+/// each candidate up in FTS5 and pay for the whole posting list of every
+/// term: on the 428k-memory store "changed" (133k memories, nearly all change
+/// records) made a turn search 1.1 s instead of 0.3 s. When every term is
+/// common, the rarest one stays so the search still has something to match.
+fn informative_terms(terms: &[(String, i64)], total: i64) -> Vec<String> {
+    let cutoff = ((total as f64 * COMMON_TERM_SHARE) as i64).max(COMMON_TERM_MIN_DOCS);
+    let kept: Vec<String> = terms
+        .iter()
+        .filter(|(_, docs)| *docs <= cutoff)
+        .map(|(term, _)| term.clone())
+        .collect();
+    if !kept.is_empty() {
+        return kept;
+    }
+    terms
+        .iter()
+        .min_by_key(|(_, docs)| *docs)
+        .map(|(term, _)| vec![term.clone()])
+        .unwrap_or_default()
+}
+
+/// `fts_query` (quoted terms joined by OR) without its very common terms; see
+/// [`informative_terms`]. Counting stops past the cutoff, so a common term
+/// costs about a millisecond. Any error keeps the query as it was.
+async fn drop_common_terms(pool: &SqlitePool, fts_query: &str) -> String {
+    let terms: Vec<&str> = fts_query.split(" OR ").collect();
+    if terms.len() < 2 {
+        return fts_query.to_string();
+    }
+    let Ok(total) = sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(rowid) FROM memories")
+        .fetch_one(pool)
+        .await
+    else {
+        return fts_query.to_string();
+    };
+    let total = total.unwrap_or(0);
+    let cutoff = ((total as f64 * COMMON_TERM_SHARE) as i64).max(COMMON_TERM_MIN_DOCS);
+    if total <= COMMON_TERM_MIN_DOCS {
+        return fts_query.to_string();
+    }
+    let mut counted = Vec::with_capacity(terms.len());
+    for term in terms {
+        let Ok(docs) = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM (
+                 SELECT 1 FROM memories_fts WHERE memories_fts MATCH ? LIMIT ?
+             )",
+        )
+        .bind(term)
+        .bind(cutoff + 1)
+        .fetch_one(pool)
+        .await
+        else {
+            return fts_query.to_string();
+        };
+        counted.push((term.to_string(), docs));
+    }
+    informative_terms(&counted, total).join(" OR ")
+}
+
 async fn fts_ranking(
     pool: &SqlitePool,
     query: &str,
@@ -794,6 +863,11 @@ async fn fts_ranking(
 ) -> Result<Vec<String>, AxError> {
     let Some(fts_query) = fts_query_from_text_mode(query, archive) else {
         return Ok(Vec::new());
+    };
+    let fts_query = if !archive && set.narrow_gate().is_some() {
+        drop_common_terms(pool, &fts_query).await
+    } else {
+        fts_query
     };
     // Archive recall ranks only t3 rows. Hot recall constrains FTS5 to hot
     // rowids through a subquery, so MATCH skips archive postings, and the SQL
@@ -2121,6 +2195,29 @@ pub async fn reindex_memory_fts(pool: &SqlitePool) -> Result<u64, AxError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn very_common_terms_leave_the_hot_search() {
+        let terms = vec![
+            ("\"changed\"".to_string(), 133_000),
+            ("\"preflight\"".to_string(), 3_146),
+            ("\"memory\"".to_string(), 30_000),
+        ];
+        // 428k memories: the cutoff is 5% = 21,400.
+        assert_eq!(
+            super::informative_terms(&terms, 428_000),
+            vec!["\"preflight\"".to_string()]
+        );
+        // A small store keeps every term (the floor is 2000 memories).
+        let small = vec![("\"a1\"".to_string(), 1_500), ("\"b2\"".to_string(), 10)];
+        assert_eq!(super::informative_terms(&small, 3_000).len(), 2);
+        // All common: the rarest stays.
+        let all = vec![("\"x\"".to_string(), 90_000), ("\"y\"".to_string(), 50_000)];
+        assert_eq!(
+            super::informative_terms(&all, 428_000),
+            vec!["\"y\"".to_string()]
+        );
+    }
+
     use super::*;
 
     #[test]
