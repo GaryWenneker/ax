@@ -669,8 +669,8 @@ By default ax uses **[Smart Output](/guides/smart-output/)**. Agent-facing bodie
 | Tool | `content.text` | Lean `structuredContent` |
 |---|---|---|
 | `ax_explore` | Numbered source + caller/callee spine | `query`, `summary`, `blastRadius`, compact `entries` (name/file/lines/score) — no source or neighbor duplication |
-| `ax_preflight` | Project-scoped Markdown, complete required rules, required working context and budget-selected memory/history/index blocks; directive proposal and questions visible in text | existing counts/action fields + `project`, `session`, `contextBudget`; no rule/skill/memory bodies |
-| `ax_status` | Markdown status summary + doc breakdown | `stats`, `lastIndexedAt`, `pendingFiles`, `policy`, `performance` (latency percentiles per tool and repeated-warning counts for this server process) — no `text` duplication |
+| `ax_preflight` | Project-scoped Markdown, complete required rules, required working context and budget-selected memory/history/index blocks; directive proposal and questions visible in text | existing counts/action fields + `project`, `session`, `contextBudget`, `policyFreshness`, `timings` (milliseconds per preflight stage and in total); no rule/skill/memory bodies |
+| `ax_status` | Markdown status summary + doc breakdown | `stats`, `lastIndexedAt`, `pendingFiles`, `policy`, `performance` (latency percentiles per tool, per preflight stage and for engine queueing, and repeated-warning counts for this server process) — no `text` duplication |
 | `ax_context` | Markdown task context | `query`, `summary`, `stats`, `relatedFiles` — no `subgraph`/`codeBlocks` duplication |
 | `ax_skill` | Skill body | metadata envelope (no `body`, `text` or `inject`) |
 | `ax_recall` | Ranked IDs and summaries; `id` retrieves full content | IDs, kind, score, files and source, without memory bodies |
