@@ -51,7 +51,12 @@ async function connectAdmin(page: Page) {
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
   } else {
     await page.getByRole('button', { name: 'Save and connect' }).click();
-    await page.keyboard.press('Escape');
+    // The list closes with Escape once the save has landed; wait for it, so no story starts behind it.
+    const list = page.getByRole('dialog', { name: 'Connections' });
+    await expect(async () => {
+      if (await list.isVisible()) await page.keyboard.press('Escape');
+      await expect(list).toHaveCount(0, { timeout: 1_000 });
+    }).toPass({ timeout: 10_000 });
   }
   await expect(page.getByTestId('active-name')).toHaveText('Alpha orchestration');
 }
@@ -91,26 +96,30 @@ test('07-01: a refused overview and run detail show their error, not nothing', a
   await expect(page.getByText('Can runs execute?')).toHaveCount(0);
 });
 
-test('07-04: a double-click on Run starts one run; Disable asks first and shows busy', async ({ page }) => {
+test('07-04: a double-click on Run starts one run; switching off asks first and shows busy', async ({ page }) => {
   await connectAdmin(page);
   let starts = 0;
-  let disables = 0;
+  let offs = 0;
   await page.route(TOOL, async (route) => {
-    const action = actionOf(route);
-    if (action === 'runStart') {
+    if (actionOf(route) === 'runStart') {
       starts += 1;
       // Keep the call in flight long enough for the second click to land.
       await new Promise((resolve) => setTimeout(resolve, 800));
-      await route.continue();
-    } else if (action === 'agentDisable') {
-      disables += 1;
+    }
+    await route.continue();
+  });
+  await page.route(/\/remote\/tools\/ax_policy_manage$/, async (route) => {
+    const args = (route.request().postDataJSON() as { arguments?: { action?: unknown; enabled?: unknown } }).arguments ?? {};
+    if (args.action === 'set_enabled' && args.enabled === false) {
+      offs += 1;
       await new Promise((resolve) => setTimeout(resolve, 800));
-      await route.fulfill({ json: { text: 'orchestration: e2e refusal of disable', structuredContent: null, isError: true } });
+      await route.fulfill({ json: { text: 'policy: e2e refusal of switching off', structuredContent: null, isError: true } });
     } else {
       await route.continue();
     }
   });
-  await page.goto('/#/agents/list');
+  await page.goto('/#/shared/agents/e2e-runner');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
   const run = page.getByRole('button', { name: 'Run e2e-runner' });
   await expect(run).toBeVisible();
   await run.dblclick();
@@ -118,16 +127,76 @@ test('07-04: a double-click on Run starts one run; Disable asks first and shows 
   await expect(run).toBeEnabled({ timeout: 10_000 });
   expect(starts).toBe(1);
 
-  await page.getByRole('button', { name: 'Disable e2e-runner' }).click();
-  const ask = page.getByRole('dialog', { name: 'Disable e2e-runner?' });
+  await page.getByRole('switch', { name: 'e2e-runner on' }).click();
+  const ask = page.getByRole('dialog', { name: 'Switch e2e-runner off?' });
   await expect(ask).toBeVisible();
-  expect(disables).toBe(0);
-  await ask.getByRole('button', { name: 'Disable' }).click();
+  expect(offs).toBe(0);
+  await ask.getByRole('button', { name: 'Switch off' }).click();
   await expect(ask.getByRole('button', { name: 'Working…' })).toBeDisabled();
-  // The refusal is said, and no success is shown.
-  await expect(page.getByText('e2e refusal of disable')).toBeVisible();
-  await expect(page.getByText(/was disabled|Done/)).toHaveCount(0);
-  expect(disables).toBe(1);
+  // The refusal is said, the switch goes back, and no success is shown.
+  await expect(page.getByText('e2e refusal of switching off')).toBeVisible();
+  await expect(page.getByRole('switch', { name: 'e2e-runner on' })).toBeVisible();
+  await expect(page.getByText(/e2e-runner is off/)).toHaveCount(0);
+  expect(offs).toBe(1);
+});
+
+test('07-02: one Agents page under Policy with Definition, Run, Schedules, History and Logs', async ({ page }) => {
+  await connectAdmin(page);
+  // The old address leads to the one page; the Orchestration group has no Agents entry.
+  await page.goto('/#/agents/list');
+  await expect(page).toHaveURL(/#\/shared\/agents/);
+  await expect(nav(page).getByRole('link', { name: 'Agents' })).toHaveCount(1);
+  await page.goto('/#/shared/agents/e2e-runner');
+  const tabs = page.getByRole('radiogroup', { name: 'Agent' });
+  await expect(tabs.getByRole('radio')).toHaveText(['Definition', 'Run', 'Schedules', 'History', 'Logs']);
+  // Definition: the text, and the source with its fields.
+  await page.getByRole('button', { name: 'Show source' }).click();
+  await expect(page.getByLabel('Source')).toContainText('name: e2e-runner');
+  // Run: what it runs with.
+  await tabs.getByRole('radio', { name: 'Run' }).click();
+  await expect(page.getByRole('heading', { name: 'What it runs with' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Edit run settings' })).toBeVisible();
+  // Schedules: none yet, and a new one is offered for this agent.
+  await tabs.getByRole('radio', { name: 'Schedules' }).click();
+  await expect(page.getByText('No schedules for e2e-runner. New schedules are paused.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'New schedule' })).toBeVisible();
+  // History: the stored versions.
+  await tabs.getByRole('radio', { name: 'History' }).click();
+  await expect(page.getByRole('table', { name: 'Versions of e2e-runner' }).getByRole('row').nth(1)).toBeVisible();
+  // Logs: the agent's runs, asked for by agent, with the detail in a drawer. No vendor runs in
+  // this harness (a real runtime could cost money), so the runs are given here.
+  const asked: unknown[] = [];
+  await page.route(TOOL, async (route) => {
+    const args = (route.request().postDataJSON() as { arguments?: Record<string, unknown> }).arguments ?? {};
+    if (args.action === 'runs') {
+      asked.push(args.id);
+      await route.fulfill({ json: { text: '1 run', structuredContent: { runs: [{ id: 'e2e-run-0001', agentId: 'e2e-runner', state: 'failed', triggerKind: 'manual', attempt: 1, createdAt: 1_700_000_000_000, startedAt: 1_700_000_000_000, endedAt: 1_700_000_002_000, costUsd: null, costKind: 'unknown', error: 'e2e: no runtime' }] }, isError: false } });
+    } else if (args.action === 'run') {
+      await route.fulfill({ json: { text: 'run', structuredContent: { events: [{ seq: 1, at: 1_700_000_000_000, to: 'failed', message: 'e2e: no runtime' }], logs: [{ seq: 1, text: 'e2e log line' }] }, isError: false } });
+    } else {
+      await route.continue();
+    }
+  });
+  await tabs.getByRole('radio', { name: 'Logs' }).click();
+  const runs = page.getByRole('table', { name: 'Runs of e2e-runner' });
+  await expect(runs.getByRole('row').nth(1)).toBeVisible();
+  await expect(runs).toContainText('e2e: no runtime');
+  expect(asked).toEqual(['e2e-runner']);
+  await runs.getByRole('button', { name: 'Open run e2e-run-' }).click();
+  await expect(page.getByRole('dialog').getByLabel('Output')).toHaveText('e2e log line');
+});
+
+test('07-02: a global agent is listed, can be read, and offers no change', async ({ page }) => {
+  ax('agent', 'install', 'code-reviewer', '--global', '--id', 'e2e-global');
+  await connectAdmin(page);
+  await page.goto('/#/shared/agents');
+  await page.getByRole('list', { name: 'Global agents' }).getByRole('button', { name: 'Open global agent e2e-global' }).click();
+  await expect(page.getByRole('heading', { name: 'e2e-global' })).toBeVisible();
+  await expect(page.getByLabel('Source')).toContainText('"id": "e2e-global"');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await expect(page.getByText('Global agents are changed on the machine (ax agent …). From here they can be read and run.').first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Edit run settings' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^(Edit|Delete)$/ })).toHaveCount(0);
 });
 
 /** 30 runs of two agents, newest last, for the table stories. */
@@ -250,4 +319,33 @@ test('07-12: the overview names the field of each figure and says whether runs c
   }
   await expect(page.locator('[data-field="readiness.module"]')).toContainText('Orchestration is on');
   await expect(page.getByText(/Run figures count the latest \d+ runs/)).toBeVisible();
+});
+
+test('07-03: with the module off the run tabs show the off panel and call nothing; the definition still works', async ({ page }) => {
+  ax('settings', 'set', 'orchestration.enabled=false');
+  try {
+    await connectAdmin(page);
+    const calls: string[] = [];
+    page.on('request', (request) => {
+      if (TOOL.test(request.url())) calls.push(String((request.postDataJSON() as { arguments?: { action?: unknown } }).arguments?.action ?? ''));
+    });
+    await page.goto('/#/shared/agents/e2e-runner');
+    await expect(page.getByRole('heading', { name: 'e2e-runner' })).toBeVisible();
+    for (const tab of ['Run', 'Schedules', 'History', 'Logs']) {
+      await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: tab }).click();
+      await expect(page.getByRole('status').filter({ hasText: 'Orchestration is off' })).toBeVisible();
+      await expect(page.getByRole('button', { name: /^(Run|New schedule|Edit run settings)/ })).toHaveCount(0);
+    }
+    await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Definition' }).click();
+    await page.getByRole('button', { name: 'Show source' }).click();
+    await expect(page.getByLabel('Source')).toContainText('name: e2e-runner');
+    // A global agent's address says the same on every tab, also Definition, and does not wait forever.
+    await page.goto('/#/shared/agents/global:e2e-global');
+    await expect(page.getByRole('status').filter({ hasText: 'Orchestration is off' })).toBeVisible();
+    // Only the shell's module check reached the orchestration tool.
+    expect(calls.filter((action) => action !== 'module')).toEqual([]);
+    await expect(page.getByRole('button', { name: 'From a template' })).toHaveCount(0);
+  } finally {
+    ax('settings', 'set', 'orchestration.enabled=true');
+  }
 });

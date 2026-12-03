@@ -15,11 +15,11 @@ import { auditRows, eventRows, limitsBody, limitsForm, overviewFacts, type Limit
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { PageCard, PageEmpty, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
-import { AgentDetail, AgentEditor, ScheduleEditor, WorkflowEditor } from './orchestrationEditors';
+import { ScheduleEditor, WorkflowEditor } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
 
-function State({ value }: { value: Cell | undefined }) {
+export function State({ value }: { value: Cell | undefined }) {
   const state = typeof value === 'string' ? value : '';
   return <Badge icon="circle-filled" label={state.replace(/_/g, ' ') || '-'} tone={stateTone(state)} />;
 }
@@ -28,7 +28,7 @@ function State({ value }: { value: Cell | undefined }) {
  * Runs one changing action, says what happened, and reloads the lists.
  * Success is said only when the environment did not refuse (SPEC-07 U3).
  */
-function useAction() {
+export function useAction() {
   const connection = useActiveConnection();
   const store = useStore();
   const toast = useToast();
@@ -57,7 +57,7 @@ interface Confirm {
  * is in flight) and, with `confirm`, asks first (SPEC-07 U3). `of` names the
  * row for screen readers.
  */
-function Act({ label, of, run, confirm }: { label: string; of?: string | undefined; run: () => Promise<unknown>; confirm?: Confirm | undefined }) {
+export function Act({ label, of, run, confirm }: { label: string; of?: string | undefined; run: () => Promise<unknown>; confirm?: Confirm | undefined }) {
   const once = useOnce();
   const [asking, setAsking] = useState(false);
   const go = () => once.run(async () => { await run(); setAsking(false); });
@@ -89,8 +89,8 @@ function Listing({ query, what, empty, rows, children }: {
 
 
 const ACTIVE_RUN = ['queued', 'running', 'pending', 'preparing', 'waiting_for_approval'];
-const short = (id: string) => id.slice(0, 8);
-const time = (key: string) => (row: Row) => when(row[key] ?? null);
+export const short = (id: string) => id.slice(0, 8);
+export const time = (key: string) => (row: Row) => when(row[key] ?? null);
 
 /** The kill switch: both ways ask first, and it runs once (SPEC-07 U3). */
 function KillSwitch({ on }: { on: boolean }) {
@@ -148,50 +148,6 @@ export function OverviewPage() {
   );
 }
 
-const AGENT_COLUMNS: readonly DataColumn<Row>[] = [
-  { key: 'name', label: 'Name', search: true, render: (row) => <span title={row.id}>{row.name ?? row.id}</span> },
-  { key: 'scope', label: 'Scope', filter: true },
-  { key: 'vendor', label: 'Vendor', filter: true, search: true },
-  { key: 'model', label: 'Model' },
-  { key: 'status', label: 'Status', filter: true, render: (row) => <State value={row.status} /> },
-  { key: 'schedules', label: 'Schedules' },
-  { key: 'lastRun', label: 'Last run', render: time('lastRun') },
-  { key: 'nextRun', label: 'Next run', render: time('nextRun') },
-  { key: 'successRate', label: 'Success', render: (row) => percent(row.successRate ?? null) },
-  { key: 'knownCostUsd', label: 'Known cost', render: (row) => cost(row.knownCostUsd ?? null) },
-  { key: 'version', label: 'Version', render: (row) => (row.version === null || row.version === undefined ? '-' : `v${row.version}`) },
-];
-
-export function AgentsPage() {
-  const query = useQuery(TOOL, { action: 'agents' }, { refreshMs: 15_000 });
-  const act = useAction();
-  const [open, setOpen] = useState<string | null>(null);
-  const [editing, setEditing] = useState<string | 'new' | null>(null);
-  return (
-    <Frame title="Agents" about="Agents defined once in ax, for every vendor. Open one to see what it resolves to; edit its definition to store a new revision.">
-      <PageCard title="Agents" description="Global agents are shared by every project on the machine."
-        actions={<button type="button" className="btn btn-sm" onClick={() => setEditing('new')}>New agent</button>}>
-        <Listing query={query} what="the agents" rows={agentRows} empty="No agents yet. Create one with `ax agent create` or install a template with `ax agent install`.">
-          {(data) => (
-            <DataTable label="Agents" what="agents" rows={agentRows(data)} columns={AGENT_COLUMNS} initialSort="name" rowName={(row) => row.id}
-              actions={(row) => (
-                <>
-                  <Act label="Details" of={row.id} run={async () => { setOpen(row.id); setEditing(null); }} />
-                  {row.status === 'enabled' && <Act label="Run" of={row.id} run={() => act({ action: 'runStart', id: row.id })} />}
-                  {row.status !== 'archived' && <Act label={row.status === 'enabled' ? 'Disable' : 'Enable'} of={row.id}
-                    run={() => act({ action: row.status === 'enabled' ? 'agentDisable' : 'agentEnable', id: row.id })}
-                    confirm={row.status === 'enabled' ? { title: `Disable ${row.id}?`, message: 'Its schedules stop starting runs until it is enabled again.', confirmLabel: 'Disable' } : undefined} />}
-                </>
-              )} />
-          )}
-        </Listing>
-      </PageCard>
-      {editing && <AgentEditor key={editing} id={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
-      {open && !editing && <AgentDetail key={open} id={open} onClose={() => setOpen(null)} onEdit={() => setEditing(open)} />}
-    </Frame>
-  );
-}
-
 const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'id', label: 'Schedule', search: true },
   { key: 'agent', label: 'Agent', filter: true, search: true },
@@ -203,7 +159,7 @@ const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'missed', label: 'Missed' },
 ];
 
-function NextTimes({ id }: { id: string }) {
+export function NextTimes({ id }: { id: string }) {
   const query = useQuery(TOOL, { action: 'scheduleNext', id });
   const timesOf = (data: unknown) => {
     const times = ((data ?? null) as { times?: unknown } | null)?.times;
@@ -259,7 +215,7 @@ const RUN_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'error', label: 'Reason', search: true },
 ];
 
-function RunDetail({ id }: { id: string }) {
+export function RunDetail({ id }: { id: string }) {
   const query = useQuery(TOOL, { action: 'run', id }, { refreshMs: 3_000 });
   return (
     <section aria-label={`Run ${short(id)}`}>

@@ -224,3 +224,6 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .orch-node--wait { stroke: var(--border); }
 .orch-node-id { fill: currentColor; font-size: 12px; }
 .orch-node-kind { fill: currentColor; font-size: 10px; opacity: 0.75; }
+/* SPEC-07 U6: a global agent row opens as a button. */
+.btn-reset { background: none; border: 0; padding: 0; margin: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.btn-reset:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }

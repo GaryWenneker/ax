@@ -138,7 +138,7 @@ test('the navigation has Agents after Skills, in the Policy group', () => {
 });
 
 test('the agent pages need ax_orchestration, the module on, and at least Pro mode', () => {
-  const ids = ['agents', 'agent-overview', 'agent-schedules', 'agent-workflows', 'agent-runs', 'agent-events', 'agent-workers', 'agent-vendors', 'agent-budgets', 'agent-audit'];
+  const ids = ['agent-overview', 'agent-schedules', 'agent-workflows', 'agent-runs', 'agent-events', 'agent-workers', 'agent-vendors', 'agent-budgets', 'agent-audit'];
   const on = { orchestration: true } as const;
   const shown = visiblePages(['ax_status', 'ax_orchestration'], 'pro', on).map((p) => p.id);
   for (const id of ids) assert.ok(shown.includes(id as never), id);
@@ -147,7 +147,7 @@ test('the agent pages need ax_orchestration, the module on, and at least Pro mod
 });
 
 test('while the orchestration module is off or unknown its whole navigation and its routes are gone', () => {
-  const ids = ['agents', 'agent-overview', 'agent-schedules', 'agent-workflows', 'agent-runs', 'agent-events', 'agent-workers', 'agent-vendors', 'agent-budgets', 'agent-audit'];
+  const ids = ['agent-overview', 'agent-schedules', 'agent-workflows', 'agent-runs', 'agent-events', 'agent-workers', 'agent-vendors', 'agent-budgets', 'agent-audit'];
   const tools = ['ax_status', 'ax_orchestration', 'ax_agents', 'ax_settings'];
   for (const modules of [{}, { orchestration: false }]) {
     const pages = visiblePages(tools, 'hardcore', modules);
@@ -155,7 +155,7 @@ test('while the orchestration module is off or unknown its whole navigation and 
     // The sidebar group goes with them.
     assert.ok(!visibleGroups(pages).some((g) => g.id === 'agents'));
     // A direct address of a hidden page opens the first page instead.
-    for (const hash of ['#/agents/runs', '#/agents/runs/abc123', '#/agents/list', '#/agents/vendors', '#/agents/overview', '#/agents/events', '#/agents/budgets', '#/agents/audit']) {
+    for (const hash of ['#/agents/runs', '#/agents/runs/abc123', '#/agents/vendors', '#/agents/overview', '#/agents/events', '#/agents/budgets', '#/agents/audit']) {
       assert.equal(routeFromHash(hash, pages).page, 'overview', hash);
     }
     // The policy Agents page (definitions) is no part of the module and stays.
@@ -174,10 +174,20 @@ test('SPEC-07 U5: the Orchestration group has Overview, Schedules, Workflows, Ru
   assert.equal(NAV_GROUPS.find((g) => g.id === 'agents')?.label, 'Orchestration');
   const tools = ['ax_status', 'ax_orchestration'];
   const group = visiblePages(tools, 'pro', { orchestration: true }).filter((p) => p.group === 'agents');
-  // The orchestration Agents list goes in 07-D, when its runs are on the Policy Agents page.
-  assert.deepEqual(group.filter((p) => p.id !== 'agents').map((p) => p.label),
+  assert.deepEqual(group.map((p) => p.label),
     ['Overview', 'Schedules', 'Workflows', 'Runs', 'Events', 'Workers', 'Vendors', 'Budgets', 'Audit trail']);
   assert.deepEqual(routeFromHash('#/agents/audit', visiblePages(tools, 'pro', { orchestration: true })), { page: 'agent-audit', item: null });
   // Off: none of them.
   assert.equal(visiblePages(tools, 'pro', {}).filter((p) => p.group === 'agents').length, 0);
+});
+
+test('SPEC-07 U5/U6, AOO-07-02: one Agents route, under Policy; the old orchestration address leads there', () => {
+  const tools = ['ax_status', 'ax_orchestration', 'ax_agents', 'ax_policy_manage'];
+  const on = visiblePages(tools, 'hardcore', { orchestration: true });
+  const agents = on.filter((p) => p.label === 'Agents');
+  assert.deepEqual(agents.map((p) => [p.id, p.group, p.path]), [['shared-agents', 'policy', '/shared/agents']]);
+  assert.ok(!PAGES.some((p) => p.path === '/agents/list'));
+  assert.deepEqual(routeFromHash('#/agents/list', on), { page: 'shared-agents', item: null });
+  // With the module off it still leads to the Policy page, which does not need the module.
+  assert.deepEqual(routeFromHash('#/agents/list', visiblePages(tools, 'hardcore', {})), { page: 'shared-agents', item: null });
 });

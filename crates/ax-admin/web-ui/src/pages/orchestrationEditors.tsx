@@ -4,8 +4,8 @@ import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  AGENT_TABS, calendar, CRON_PRESETS, describeCron, EMPTY_SCHEDULE, parseSource, runRows, scheduleBody, scheduleProblems,
-  scheduleRows, show, stateTone, when, workflowGraph, type AgentTab, type ScheduleForm,
+  calendar, CRON_PRESETS, describeCron, EMPTY_SCHEDULE, parseSource, runRows, scheduleBody, scheduleProblems,
+  scheduleRows, show, stateTone, when, workflowGraph, type ScheduleForm,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -96,89 +96,13 @@ export function AgentEditor({ id, onClose }: { id: string | null; onClose: () =>
   );
 }
 
-function Facts({ rows }: { rows: readonly (readonly [string, unknown])[] }) {
+export function Facts({ rows }: { rows: readonly (readonly [string, unknown])[] }) {
   return (
     <dl className="orch-dl">
       {rows.map(([label, value]) => (
         <div key={label}><dt>{label}</dt><dd>{show(value)}</dd></div>
       ))}
     </dl>
-  );
-}
-
-/** One agent in ten tabs. Everything shown is what the environment resolved. */
-export function AgentDetail({ id, onClose, onEdit }: { id: string; onClose: () => void; onEdit: () => void }) {
-  const [tab, setTab] = useState<AgentTab>('Overview');
-  const query = useQuery(TOOL, { action: 'agent', id }, { refreshMs: 10_000 });
-  const versions = useQuery(TOOL, tab === 'Versions' ? { action: 'agentHistory', id } : null);
-  const schedules = useQuery(TOOL, tab === 'Scheduling' ? { action: 'schedules' } : null);
-  const data = fields(query.result?.structuredContent);
-  const record = fields(data.agent);
-  const definition = fields(record.definition);
-  const resolved = fields(data.resolved);
-  const runs = useMemo(() => runRows({ runs: data.runs }), [data.runs]);
-  const lastRun = runs[0] ? String(runs[0].id) : null;
-  const log = useQuery(TOOL, tab === 'Logs' && lastRun ? { action: 'run', id: lastRun } : null, { refreshMs: 5_000 });
-  const permissions = fields(resolved.permissions);
-  const budget = fields(resolved.budget);
-  const policy = fields(resolved.executionPolicy);
-  const memory = fields(resolved.memory);
-  const tools = fields(resolved.tools);
-  return (
-    <PageCard title={String(definition.name ?? id)} description={String(definition.description ?? '')}
-      actions={<><button type="button" className="btn btn-subtle btn-sm" onClick={onEdit}>Edit</button><button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button></>}>
-      <Segmented label="Agent" value={tab} options={AGENT_TABS} onChange={setTab} />
-      {failureOf(query) ? <ErrorState title={`${id} could not be read`} message={failureOf(query)} onRetry={query.refetch} /> : !query.result ? <Skeleton lines={6} /> : (
-        <div className="orch-tab">
-          {typeof data.resolveError === 'string' && <p className="hint" role="alert">This agent cannot be resolved: {data.resolveError}</p>}
-          {tab === 'Overview' && <Facts rows={[['Id', id], ['Scope', record.scope], ['Version', record.version], ['Enabled', record.enabled], ['Vendor', resolved.vendor], ['Model', resolved.model], ['Fallbacks', resolved.fallbacks], ['Parent', definition.parent], ['Cloned from', record.clonedFrom], ['Layers', Array.isArray(resolved.layers) ? resolved.layers.map((layer) => `${String(fields(layer).kind)} ${String(fields(layer).id)} v${String(fields(layer).version)}`) : null]]} />}
-          {tab === 'Instructions' && <pre className="orch-log">{String(resolved.instructions ?? '') || 'No instructions.'}</pre>}
-          {tab === 'Context' && <Facts rows={[['Memory scopes', memory.scopes], ['Memory tags', memory.tags], ['Most memories', memory.maxItems], ['Specs', resolved.specs], ['Plans', resolved.plans]]} />}
-          {tab === 'Skills & Rules' && <Facts rows={[['Skills', resolved.skills], ['Rules', resolved.rules], ['Tools allowed', tools.allow ?? 'no allowlist'], ['Tools denied', tools.deny]]} />}
-          {tab === 'Scheduling' && (
-            <QueryView query={schedules} what="the schedules" lines={3} empty="No schedules for this agent."
-              options={{ isEmpty: (value) => scheduleRows(value).filter((row) => row.agent === id).length === 0 }}>
-              {(value) => (
-                <ul className="orch-caps">
-                  {scheduleRows(value).filter((row) => row.agent === id).map((row) => (
-                    <li key={String(row.id)}><span>{String(row.id)}: {String(row.trigger)}</span> <span>{String(row.status)}, next {when(row.nextRun ?? null)}</span></li>
-                  ))}
-                </ul>
-              )}
-            </QueryView>
-          )}
-          {tab === 'Permissions' && <Facts rows={[['Filesystem', permissions.filesystem], ['Network', permissions.network], ['Git commit', permissions.gitCommit], ['Git push', permissions.gitPush], ['Git branches', permissions.gitBranches], ['Deployment', permissions.deploy], ['Requires approval', policy.requiresApproval]]} />}
-          {tab === 'Budget' && <Facts rows={[['Most cost per run (USD)', budget.maxCostUsd ?? 'no limit'], ['Most turns', budget.maxTurns ?? 'no limit'], ['Most input tokens', budget.maxInputTokens ?? 'no limit'], ['Most output tokens', budget.maxOutputTokens ?? 'no limit'], ['Most seconds', budget.maxDurationSecs ?? 'no limit'], ['Timeout (seconds)', policy.timeoutSecs ?? 'default'], ['Retries', policy.maxRetries ?? 0]]} />}
-          {tab === 'History' && (
-            <ul className="orch-caps">
-              {runs.length === 0 ? <li>No runs yet.</li> : runs.map((run) => (
-                <li key={String(run.id)}><span>{when(run.created ?? null)} ({String(run.trigger)})</span> <Badge icon="circle-filled" label={String(run.state).replace(/_/g, ' ')} tone={stateTone(String(run.state))} /></li>
-              ))}
-            </ul>
-          )}
-          {tab === 'Logs' && (lastRun ? (
-            <QueryView query={log} what="the last run" lines={4} empty="">
-              {(value) => {
-                const lines = Array.isArray(fields(value).logs) ? (fields(value).logs as Fields[]) : [];
-                return <pre className="orch-log">{lines.map((line) => String(line.text)).join('\n') || 'The last run wrote no output.'}</pre>;
-              }}
-            </QueryView>
-          ) : <p className="hint">No runs yet.</p>)}
-          {tab === 'Versions' && (
-            <QueryView query={versions} what="the versions" lines={3} empty="No versions recorded."
-              options={{ isEmpty: (value) => !Array.isArray(fields(value).revisions) || (fields(value).revisions as unknown[]).length === 0 }}>
-              {(value) => (
-                <ul className="orch-caps">
-                  {(fields(value).revisions as Fields[]).map((revision) => (
-                    <li key={String(revision.version)}><span>v{String(revision.version)} ({String(revision.source)}) by {String(revision.actor)}</span> <span>{when(typeof revision.createdAt === 'number' ? revision.createdAt : null)}</span></li>
-                  ))}
-                </ul>
-              )}
-            </QueryView>
-          )}
-        </div>
-      )}
-    </PageCard>
   );
 }
 

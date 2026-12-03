@@ -17,7 +17,7 @@ import { PolicyPage } from './policy';
 import { SettingsPage } from './settings';
 import { SpecsPage } from './specs';
 import { ToolsPage } from './tools';
-import { AgentsPage, AuditPage, BudgetsPage, EventsPage, OverviewPage as AgentOverviewPage, RunsPage, SchedulesPage, VendorsPage, WorkersPage, WorkflowsPage } from './orchestration';
+import { AuditPage, BudgetsPage, EventsPage, OverviewPage as AgentOverviewPage, RunsPage, SchedulesPage, VendorsPage, WorkersPage, WorkflowsPage } from './orchestration';
 
 export function PageView({ page, tools, pages }: { page: PageId; tools: readonly Tool[]; pages: readonly PageId[] }) {
   switch (page) {
@@ -31,7 +31,7 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'code-architecture': return <ArchitecturePage tools={tools} />;
     case 'shared-rules': return <PolicyPage kind="rule" tools={tools} />;
     case 'shared-skills': return <PolicyPage kind="skill" tools={tools} />;
-    case 'shared-agents': return <PolicyAgentsPage tools={tools} />;
+    case 'shared-agents': return <PolicyAgentsPage tools={tools} pages={pages} />;
     case 'policy-specs': return <SpecsPage tools={tools} />;
     case 'shared-capture': return <CapturePage tools={tools} />;
     case 'system-operations': return <OperationsPage tools={tools} />;
@@ -41,7 +41,6 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'activity-logs': return <LogsPage pages={pages} />;
     case 'tools': return <ToolsPage tools={tools} />;
     case 'agent-overview': return <AgentOverviewPage />;
-    case 'agents': return <AgentsPage />;
     case 'agent-schedules': return <SchedulesPage />;
     case 'agent-workflows': return <WorkflowsPage />;
     case 'agent-runs': return <RunsPage />;

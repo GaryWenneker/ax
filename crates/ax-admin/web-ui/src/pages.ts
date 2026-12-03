@@ -12,7 +12,7 @@ export type PageId =
   | 'code-search' | 'code-symbol' | 'code-explore' | 'code-architecture' | 'code-files'
   | 'memory-vault' | 'memory-sessions'
   | 'activity-logs' | 'activity-stats' | 'activity-usage'
-  | 'agents' | 'agent-overview' | 'agent-schedules' | 'agent-workflows' | 'agent-runs' | 'agent-events'
+  | 'agent-overview' | 'agent-schedules' | 'agent-workflows' | 'agent-runs' | 'agent-events'
   | 'agent-workers' | 'agent-vendors' | 'agent-budgets' | 'agent-audit'
   | 'system-operations' | 'system-settings' | 'tools';
 
@@ -126,7 +126,6 @@ export const PAGES: readonly PageDef[] = [
   { id: 'agent-vendors', mode: 'pro', label: 'Vendors', icon: 'plug', section: 'independence', group: 'agents', path: '/agents/vendors', tools: ['ax_orchestration'], hint: 'What ax can do with each vendor', module: 'orchestration' },
   { id: 'agent-budgets', mode: 'pro', label: 'Budgets', icon: 'credit-card', section: 'independence', group: 'agents', path: '/agents/budgets', tools: ['ax_orchestration'], hint: 'How many runs and how much money per period', module: 'orchestration' },
   { id: 'agent-audit', mode: 'pro', label: 'Audit trail', icon: 'history', section: 'independence', group: 'agents', path: '/agents/audit', tools: ['ax_orchestration'], hint: 'Who changed, started or stopped what', module: 'orchestration' },
-  { id: 'agents', mode: 'pro', label: 'Agents', icon: 'hubot', section: 'independence', group: 'agents', path: '/agents/list', tools: ['ax_orchestration'], hint: 'Agents defined once, for every vendor', module: 'orchestration' },
   { id: 'code-search', mode: 'novice', label: 'Search', icon: 'search', section: 'code', group: 'code', path: '/code/search', tools: ['ax_search'], hint: 'Find symbols' },
   { id: 'code-symbol', mode: 'pro', label: 'Symbol', icon: 'symbol-class', section: 'code', group: 'code', path: '/code/symbol', tools: ['ax_node', 'ax_callers', 'ax_callees', 'ax_impact'], hint: 'Source, callers, callees, impact' },
   { id: 'code-explore', mode: 'novice', label: 'Explore', icon: 'compass', section: 'code', group: 'code', path: '/code/explore', tools: ['ax_explore'], hint: 'Ask how something works' },
@@ -178,6 +177,8 @@ const LEGACY: Readonly<Record<string, PageId>> = {
   insights: 'code-architecture',
   rules: 'shared-rules',
   skills: 'shared-skills',
+  // SPEC-07 U5: the orchestration Agents list became the Policy Agents page.
+  'agents/list': 'shared-agents',
   memory: 'memory-vault',
   sessions: 'memory-sessions',
   operations: 'system-operations',

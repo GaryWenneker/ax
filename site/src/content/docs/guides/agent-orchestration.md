@@ -35,7 +35,7 @@ While the module is off:
 
 - Nothing starts: no run, schedule, event, workflow, retry, approval or replay. The command says so and how to switch it on.
 - Reading and stopping still work on what is stored: list, show, logs, cancel, pause, the kill switch. A project that has never used orchestration stays without its tables.
-- ax-admin hides the Agents, Schedules, Workflows, Runs, Workers and Vendors pages and their addresses. The Policy page **Agents** (definitions for the IDE) stays.
+- ax-admin hides the Orchestration pages (Overview, Schedules, Workflows, Runs, Events, Workers, Vendors, Budgets, Audit trail) and their addresses. The Policy page **Agents** (definitions for the IDE) stays; its Run, Schedules, History and Logs tabs say orchestration is off and make no call.
 
 Switching it off stops what runs:
 
@@ -436,7 +436,7 @@ This is a gate, not a sandbox. It stops an agent from changing orchestration thr
 
 ## ax-admin and remote MCP
 
-A remote ax offers the tool `ax_orchestration` to a credential with the admin grant. ax-admin uses it for the pages of the **Orchestration** group: Overview, Schedules, Workflows, Runs, Events, Workers, Vendors, Budgets, Audit trail and Agents. The group appears only while the module is on.
+A remote ax offers the tool `ax_orchestration` to a credential with the admin grant. ax-admin uses it for the pages of the **Orchestration** group: Overview, Schedules, Workflows, Runs, Events, Workers, Vendors, Budgets and Audit trail. The group appears only while the module is on. Agents are on one page, under **Policy > Agents**, because an agent is a policy file: its Definition tab shows the file, and its Run, Schedules, History and Logs tabs show what it runs with, its schedules, its versions and its runs. While the module is off those tabs say so and make no call.
 
 - **Overview** says whether runs can execute here: the module, the orchestration service, the vendor runtimes found and the kill switch, each with what is missing. Below that come the run figures: running, queued, waiting for approval (with how many wait in workflows), blocked, recent failures, success rate, cost, enabled agents and schedules, and the next scheduled runs. Each figure names the server field it comes from. A figure the server did not send reads *not reported*, never 0. A cost the runtime did not report is *unknown*, never $0.00. The run figures count the latest runs only, and the page says how many.
 - Every list is one kind of table. A column head sorts. A search box looks in the text columns and a filter narrows to one value of a column. The table shows 25 rows a page. **Open** shows a row in a drawer: a run's state changes and output, a schedule's next fire times, a workflow run's nodes, an event's payload, a vendor's capabilities. Runs, events and the audit trail load the latest 100, 200 and 200 entries, and the footer says so when older ones are not shown. On Runs, rows can be selected and cancelled together; that asks first and names how many active runs it stops.
@@ -444,7 +444,7 @@ A remote ax offers the tool `ax_orchestration` to a credential with the admin gr
 - **Budgets** edits the period limits: runs per day, cost per day and cost per 30 days. An empty field is no limit. The form checks the numbers and asks before it saves. Budgets per agent, schedule or workflow are not there yet.
 - **Audit trail** is `ax audit`: who changed, started or stopped what.
 
-The switches are enable, run, pause, resume, approve, cancel, retry and the kill switch. Each one runs once, even when clicked twice. A refused action shows the server's reason, and a refused list shows the error with **Try again**, never an empty list. An agent opens in ten tabs that show what it resolves to. Agents are edited as their JSON definition or installed from a template; a schedule is made in a form that describes the cron expression in words and previews the next fire times and a calendar; a workflow is edited as its source with the graph drawn beside it.
+The switches are enable, run, pause, resume, approve, cancel, retry and the kill switch. Each one runs once, even when clicked twice. A refused action shows the server's reason, and a refused list shows the error with **Try again**, never an empty list. The Run tab shows what an agent resolves to (vendor, model, layers, skills, rules, tools, context, permissions, budget). An agent's run settings are edited there as its JSON definition (**Edit run settings**), and **From a template** installs a template; a schedule is made in a form that describes the cron expression in words and previews the next fire times and a calendar; a workflow is edited as its source with the graph drawn beside it.
 
 The server records runs, and the orchestration service in that same server executes them.
 

@@ -9,15 +9,22 @@ import {
   agentArgument, agentDraftFrom, agentDraftProblem, agentsFrom, countAgents, exportNote, filterAgents,
   type AgentDraft, type AgentItem, type AgentStateFilter, type UnmanagedAgent,
 } from '../policyModel';
+import { AGENT_PAGE_TABS, agentSource, globalAgents, runTabsState, type AgentPageTab } from '../agentPageModel';
+import { PAGES, type PageId } from '../pages';
 import { useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import { useFirstRow } from '../useFirstRow';
+import { useOnce } from '../useOnce';
 import { Segmented, Switch } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import { QueryView } from '../components/QueryView';
+import { AgentRunTabs } from './agentTabs';
+import { AgentEditor } from './orchestrationEditors';
 
 const LIST_ARGS = {};
 const STATES: readonly AgentStateFilter[] = ['all', 'enabled', 'disabled'];
+const GLOBAL = 'global:';
 const NEW_BODY = 'You are ...\n\n## When you are used\n\n## What you do\n\n1. \n';
 
 function ExportBadge({ agent }: { agent: AgentItem }) {
@@ -27,13 +34,21 @@ function ExportBadge({ agent }: { agent: AgentItem }) {
 }
 
 /** Agent definitions of the project: policy, managed like rules and skills. */
-export function AgentsPage({ tools }: { tools: readonly Tool[] }) {
+export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: readonly PageId[] }) {
   const nav = useNavigation();
   const store = useStore();
   const toast = useToast();
   const connection = useActiveConnection();
   const canList = tools.some((tool) => tool.name === 'ax_agents');
   const canManage = canList && tools.some((tool) => tool.name === 'ax_policy_manage');
+  // SPEC-07 U6: the run tabs. The shell shows module pages only while the module is on, so no extra call.
+  const orchTool = tools.some((tool) => tool.name === 'ax_orchestration');
+  const orchOn = pages.some((id) => PAGES.find((page) => page.id === id)?.module === 'orchestration');
+  const globals = useQuery('ax_orchestration', orchTool && orchOn ? { action: 'agents' } : null, { maxAgeMs: 20_000 });
+  const globalList = useMemo(() => globalAgents(globals.result?.isError ? null : globals.result?.structuredContent), [globals.result]);
+  const [fromTemplate, setFromTemplate] = useState(false);
+  const [switchingOff, setSwitchingOff] = useState<AgentItem | null>(null);
+  const switchOnce = useOnce();
   const editBlocked = canList && !canManage ? 'Changing agents needs a key with the admin grant. This connection can read them.' : null;
 
   const list = useQuery('ax_agents', canList ? LIST_ARGS : null, { maxAgeMs: 20_000 });
@@ -51,6 +66,7 @@ export function AgentsPage({ tools }: { tools: readonly Tool[] }) {
 
   const selectedName = nav.item;
   const selected = agents.find((agent) => agent.name === selectedName) ?? null;
+  const selectedGlobal = selectedName?.startsWith(GLOBAL) ? selectedName.slice(GLOBAL.length) : null;
   useFirstRow(shown.map((agent) => agent.name), list.result !== null && !list.loading && !list.refreshing, selectedName);
   const [editing, setEditing] = useState<{ agent: AgentItem | null } | null>(null);
   const [removing, setRemoving] = useState<AgentItem | null>(null);
@@ -79,6 +95,9 @@ export function AgentsPage({ tools }: { tools: readonly Tool[] }) {
     return note.conflict ? note.text : '';
   };
 
+  /** Switching off asks first (SPEC-07 U3): its schedules stop and the IDE file goes. */
+  const request = (agent: AgentItem, enabled: boolean) => (enabled ? void toggle(agent, true) : setSwitchingOff(agent));
+
   const toggle = async (agent: AgentItem, enabled: boolean) => {
     setKept((old) => new Set(old).add(agent.name));
     const rollback = store.optimistic('ax_agents', LIST_ARGS, (result) => {
@@ -91,7 +110,7 @@ export function AgentsPage({ tools }: { tools: readonly Tool[] }) {
       const note = exportNote(result.structuredContent);
       if (note.conflict) toast('err', `${agent.name} is ${enabled ? 'on' : 'off'}, but the IDE file was not changed: ${note.text}`);
       else toast('ok', `${agent.name} is ${enabled ? 'on' : 'off'}. ${note.text}`);
-      store.invalidate(['ax_agents']);
+      store.invalidate(['ax_agents', 'ax_orchestration', 'ax_policy_manage']);
     } catch (e) {
       rollback();
       toast('err', e instanceof Error ? e.message : 'The change was refused');
@@ -137,7 +156,12 @@ export function AgentsPage({ tools }: { tools: readonly Tool[] }) {
         eyebrow="Shared Intelligence"
         title="Agents"
         subtitle="Agent definitions of this project. An agent that is on is written to .claude/agents, where Claude Code reads it."
-        actions={canManage ? <button type="button" className="btn" onClick={() => setEditing({ agent: null })}><Icon name="add" /> New agent</button> : undefined}
+        actions={canManage || (orchTool && orchOn) ? (
+          <>
+            {orchTool && orchOn && <button type="button" className="btn btn-secondary" onClick={() => setFromTemplate(true)}><Icon name="library" /> From a template</button>}
+            {canManage && <button type="button" className="btn" onClick={() => setEditing({ agent: null })}><Icon name="add" /> New agent</button>}
+          </>
+        ) : undefined}
       />
 
       {editBlocked && (
@@ -228,7 +252,7 @@ export function AgentsPage({ tools }: { tools: readonly Tool[] }) {
                       </span>
                       {canManage && (
                         <span className="policy-switch">
-                          <Switch checked={agent.enabled} label={`${agent.name} ${agent.enabled ? 'on' : 'off'}`} onChange={(v) => void toggle(agent, v)} />
+                          <Switch checked={agent.enabled} label={`${agent.name} ${agent.enabled ? 'on' : 'off'}`} onChange={(v) => request(agent, v)} />
                         </span>
                       )}
                     </li>
@@ -245,9 +269,13 @@ export function AgentsPage({ tools }: { tools: readonly Tool[] }) {
                   canManage={canManage}
                   onEdit={() => setEditing({ agent: selected })}
                   onRemove={() => setRemoving(selected)}
-                  onToggle={(v) => void toggle(selected, v)}
+                  onToggle={(v) => request(selected, v)}
                   onClose={() => nav.setItem(null)}
+                  orchTool={orchTool}
+                  orchOn={orchOn}
                 />
+              ) : selectedGlobal ? (
+                <GlobalDetail key={selectedGlobal} id={selectedGlobal} orchTool={orchTool} orchOn={orchOn} onClose={() => nav.setItem(null)} />
               ) : (
                 <PageCard className="detail-empty">
                   <div className="detail-placeholder">
@@ -255,6 +283,21 @@ export function AgentsPage({ tools }: { tools: readonly Tool[] }) {
                     <p>Choose an agent to read it{canManage ? ', switch it off or change it' : ''}.</p>
                     <p className="hint"><kbd>↑</kbd> <kbd>↓</kbd> move · <kbd>⌘K</kbd> jump anywhere</p>
                   </div>
+                </PageCard>
+              )}
+              {globalList.length > 0 && (
+                <PageCard title="Global agents" description="Shared by every project on this machine. They are changed on the machine (ax agent …); from here they can be read and run.">
+                  <ul className="policy-list" aria-label="Global agents">
+                    {globalList.map((agent) => (
+                      <li key={agent.id} className="policy-row">
+                        <button type="button" className="policy-row-main btn-reset" aria-label={`Open global agent ${agent.id}`} onClick={() => nav.setItem(`${GLOBAL}${agent.id}`)}>
+                          <span className="policy-row-title mono">{agent.id}</span>
+                          <span className="policy-row-sub">{agent.name}{agent.version !== null ? `, v${agent.version}` : ''}</span>
+                        </button>
+                        <Badge icon={agent.status === 'enabled' ? 'pass' : 'circle-slash'} label={agent.status.replace(/_/g, ' ') || 'unknown'} tone={agent.status === 'enabled' ? 'ok' : undefined} />
+                      </li>
+                    ))}
+                  </ul>
                 </PageCard>
               )}
               {problems.length > 0 && (
@@ -312,6 +355,21 @@ export function AgentsPage({ tools }: { tools: readonly Tool[] }) {
           conflictOf={conflictOf}
         />
       )}
+      {switchingOff && (
+        <ConfirmDialog
+          title={`Switch ${switchingOff.name} off?`}
+          message={`Its schedules stop starting runs until it is switched on again${switchingOff.exportState === 'written' ? `, and ${switchingOff.exportPath} is removed, so Claude Code no longer reads it` : ''}.`}
+          confirmLabel="Switch off"
+          onCancel={() => setSwitchingOff(null)}
+          busy={switchOnce.busy}
+          onConfirm={() => void switchOnce.run(async () => { await toggle(switchingOff, false); setSwitchingOff(null); })}
+        />
+      )}
+      {fromTemplate && (
+        <Dialog variant="drawer" title="New agent from a template or a definition" onClose={() => setFromTemplate(false)}>
+          <AgentEditor id={null} onClose={() => { setFromTemplate(false); store.invalidate(['ax_agents']); }} />
+        </Dialog>
+      )}
       {removing && (
         <ConfirmDialog
           title={`Delete ${removing.name}?`}
@@ -334,14 +392,24 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: 'da
   );
 }
 
-function Detail({ agent, canManage, onEdit, onRemove, onToggle, onClose }: {
+function AgentTabs({ value, onChange }: { value: AgentPageTab; onChange: (tab: AgentPageTab) => void }) {
+  return <Segmented label="Agent" value={value} options={AGENT_PAGE_TABS} onChange={onChange} />;
+}
+
+function Detail({ agent, canManage, onEdit, onRemove, onToggle, onClose, orchTool, orchOn }: {
   agent: AgentItem;
   canManage: boolean;
   onEdit: () => void;
   onRemove: () => void;
   onToggle: (enabled: boolean) => void;
   onClose: () => void;
+  orchTool: boolean;
+  orchOn: boolean;
 }) {
+  const [tab, setTab] = useState<AgentPageTab>('Definition');
+  const [source, setSource] = useState(false);
+  const full = useQuery('ax_policy_manage', source && canManage ? { kind: 'agent', action: 'get', id: agent.name } : null);
+  const item = (full.result?.structuredContent as { item?: { frontmatter?: unknown; body?: unknown } } | null | undefined)?.item;
   // The list has no bodies; one agent is loaded with its text.
   const one = useQuery('ax_agents', { name: agent.name }, { maxAgeMs: 60_000 });
   const structured = (one.result && !one.result.isError ? one.result.structuredContent : null) as Record<string, unknown> | null;
@@ -382,7 +450,53 @@ function Detail({ agent, canManage, onEdit, onRemove, onToggle, onClose }: {
         )}
       </div>
       <div className="detail-body">
-        {one.loading ? <Skeleton lines={8} /> : body ? <Markdown text={body} /> : <p className="hint">No text.</p>}
+        <AgentTabs value={tab} onChange={setTab} />
+        {tab !== 'Definition' ? (
+          <AgentRunTabs id={agent.name} tab={tab} tool={orchTool} module={orchOn} global={false} />
+        ) : (
+          <>
+            <div className="orch-facts">
+              <button type="button" className="btn btn-subtle btn-sm" aria-pressed={source} onClick={() => setSource((v) => !v)}>{source ? 'Show text' : 'Show source'}</button>
+            </div>
+            {!source ? (one.loading ? <Skeleton lines={8} /> : body ? <Markdown text={body} /> : <p className="hint">No text.</p>)
+              : !canManage ? <><p className="hint">The fields of the source need the admin grant; this is its text.</p><pre className="orch-log" aria-label="Source">{body}</pre></>
+                : (
+                  <QueryView query={full} what={`the source of ${agent.name}`} empty="" lines={8}>
+                    {() => <pre className="orch-log" aria-label="Source">{agentSource(item?.frontmatter, typeof item?.body === 'string' ? item.body : '')}</pre>}
+                  </QueryView>
+                )}
+          </>
+        )}
+      </div>
+    </PageCard>
+  );
+}
+
+/** A global agent: what it is and its runs; no change from here (SPEC-05 X18). */
+function GlobalDetail({ id, orchTool, orchOn, onClose }: { id: string; orchTool: boolean; orchOn: boolean; onClose: () => void }) {
+  const [tab, setTab] = useState<AgentPageTab>('Definition');
+  const query = useQuery('ax_orchestration', tab === 'Definition' && orchTool && orchOn ? { action: 'agent', id } : null);
+  return (
+    <PageCard className="detail-card">
+      <div className="detail-head">
+        <div className="detail-title-row">
+          <h2 className="detail-title mono">{id}</h2>
+          <button type="button" className="icon-btn" aria-label="Close details" onClick={onClose}><Icon name="close" /></button>
+        </div>
+        <div className="detail-badges"><Badge icon="globe" label="global" /></div>
+        <p className="hint" role="note">Global agents are changed on the machine (ax agent …). From here they can be read and run.</p>
+      </div>
+      <div className="detail-body">
+        <AgentTabs value={tab} onChange={setTab} />
+        {/* A global agent lives in the orchestration store: without the tool or the module, every tab says why. */}
+        {tab !== 'Definition' || runTabsState({ tool: orchTool, module: orchOn }) !== 'on' ? <AgentRunTabs id={id} tab={tab === 'Definition' ? 'Run' : tab} tool={orchTool} module={orchOn} global /> : (
+          <QueryView query={query} what={`the definition of ${id}`} empty="" lines={8}>
+            {(value) => {
+              const definition = ((value ?? {}) as { agent?: { definition?: unknown } }).agent?.definition ?? null;
+              return <pre className="orch-log" aria-label="Source">{JSON.stringify(definition, null, 2)}</pre>;
+            }}
+          </QueryView>
+        )}
       </div>
     </PageCard>
   );

@@ -631,8 +631,11 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   expect(readFileSync(join(ide, 'e2e-agent.md'), 'utf8')).toContain('You check things.');
   await shot(page, 'ax-admin-agents');
 
-  // Off removes the IDE file Ax wrote; on writes it again.
+  // Off asks first (SPEC-07 U3), then removes the IDE file Ax wrote; on writes it again.
   await row.getByRole('switch').click();
+  const off = page.getByRole('dialog', { name: 'Switch e2e-agent off?' });
+  await expect(off).toContainText('.claude/agents/e2e-agent.md is removed');
+  await off.getByRole('button', { name: 'Switch off' }).click();
   await expect(page.getByText('e2e-agent is off.', { exact: false })).toBeVisible();
   expect(existsSync(join(ide, 'e2e-agent.md'))).toBe(false);
   expect(readFileSync(join(policy, 'e2e-agent.md'), 'utf8')).toContain('enabled: false');

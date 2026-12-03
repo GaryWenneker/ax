@@ -279,8 +279,6 @@ export function workflowGraph(definition: Record<string, unknown> | null): { nod
 }
 
 /** The tabs of one agent, in the order the page shows them. */
-export const AGENT_TABS = ['Overview', 'Instructions', 'Context', 'Skills & Rules', 'Scheduling', 'Permissions', 'Budget', 'History', 'Logs', 'Versions'] as const;
-export type AgentTab = (typeof AGENT_TABS)[number];
 
 /** A value as short readable text for a detail row. */
 export function show(value: unknown): string {
