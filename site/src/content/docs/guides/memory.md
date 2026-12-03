@@ -294,7 +294,8 @@ Triggers keep the FTS5 index in sync automatically on INSERT, UPDATE, and DELETE
 When neither the ax MCP tools nor the `ax` command work, an agent writes its
 decisions, lessons, test results and errors as JSON files in
 `.ax/offline/pending/` (the format is in `.ax/offline/protocol.md`). Every
-`ax_preflight` and `ax preflight` imports up to 25 of them in at most 250 ms
+`ax_preflight` and `ax preflight` imports up to 25 of them in about 50 ms (`preflight_max_events`,
+`preflight_budget_ms`)
 and reports the counts under `offline` in its reply:
 
 - Each event becomes one memory with source `offline` and tag `offline`. The
@@ -329,6 +330,8 @@ operation is recognised as already imported.
 
 ### Recovering and configuring offline events
 
+The [offline memory guide](/guides/offline-memory/) covers fallback,
+integration, troubleshooting, migration and compatibility.
 `ax offline status` and `ax offline doctor` show what waits and what is wrong;
 `ax offline conflicts` lists what needs a person, and `ax offline resolve`
 decides it (see the [CLI reference](/reference/cli/#ax-offline)). A

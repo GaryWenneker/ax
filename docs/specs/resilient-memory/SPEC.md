@@ -11,15 +11,21 @@ identity, ordering, receipt and conflict semantics that the code implements.
 
 ## 1. Where it lives
 
-| Piece | Location | Slim ax? |
+As built (Phases B to H):
+
+| Piece | Location | Role |
 |---|---|---|
-| Protocol types, validator, spool, (Phase D) recovery engine | `crates/ax-offline` | yes; linked by the slim build, depends only on `ax-utils`, `serde`, `serde_json`, `blake3`, `uuid` |
-| Import into the database | existing domain operations in `ax-memory` and `ax-usage`, called by the engine through a trait | yes |
-| `ax offline …` | `ax-cli`, slim build | yes |
-| `ax_offline_*` | `ax-mcp` | yes |
-| Offline & Recovery page | `crates/ax-admin/web-ui` | yes |
+| Protocol | `crates/ax-offline`: `model` (envelope, receipt, event types), `ids`, `limits`, `validate` (format, size, depth, project, credentials) | Depends only on `ax-utils`, `serde`, `serde_json`, `blake3`, `uuid` |
+| Spool | `ax-offline::spool` (layout, atomic and marker publication, claims, receipts, relocation, pruning, audit trail), `writer` and `transport` (the MCP → CLI → spool → UNPERSISTED ladder) | Every state change is a rename or a no-clobber link |
+| Recovery engine | `ax-offline::engine` (discover, claim, order per stream, decide, receipt), `reconstruct` (what an agent knows offline: the last snapshot plus the events still waiting, in import order) | Talks to the database only through the `Importer` trait |
+| Operations | `ax-offline::ops` (status, list and filters, inspect, validate, retry, resolve, doctor, prune, upload), `config`, `metrics`, `clients` | Shared by CLI, MCP and ax-admin |
+| Import | `ax-memory::offline` (`DbImporter`, `offline_applied`, `offline_id_map`, authorization of destructive events), `ax-usage::offline` (`FullImporter`: sessions, turns, specs, plans, working context; triggers, snapshot, remote import, status and settings JSON) | The same domain operations as online writes |
+| Surfaces | `ax-cli` `ax offline …`; `ax-mcp` `ax_offline` (opt-in), preflight's import and the server's startup and periodic import; ax-admin **Offline & recovery** page | Slim build |
+| Agent instructions | `ax-policy` templates: `degraded-continue` and the IDE files; `.ax/offline/protocol.md` and `schemas/` written into each spool | |
 
 Nothing is written in `crates/ax-web` or `crates/ax-desktop-client`.
+User documentation: the site guide `guides/offline-memory.md`; performance:
+[PERFORMANCE.md](PERFORMANCE.md).
 
 ## 2. Spool layout
 
@@ -206,7 +212,8 @@ Import (Phase D, `ax_offline::run` with `ax_memory::offline::DbImporter`):
 - A memory id that already exists or was purged is a `memory_id_taken`
   conflict; nothing is overwritten.
 - A store failure (locked, full) defers the event and stops the run.
-- Trigger: every preflight imports at most 25 events in 250 ms and reports
+- Trigger: every preflight imports at most `preflight_max_events` (25)
+  events in about `preflight_budget_ms` (50 ms; section 7) and reports
   the counts under `offline` in its reply when there was work.
 
 Import (Phase E, `ax_usage::offline::FullImporter` over `DbImporter`):

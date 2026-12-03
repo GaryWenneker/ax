@@ -1,11 +1,11 @@
 {
  "spec_id": "AX-SPEC-RESILIENT-MEMORY",
  "registry_spec_id": "ax-spec-resilient-memory",
- "current_phase": "H",
- "current_step": "H.8",
+ "current_phase": "I",
+ "current_step": "I.8",
  "overall_status": "IN_PROGRESS",
  "counters": {
-  "implemented": 64,
+  "implemented": 72,
   "tested": 49,
   "verified": 5,
   "blocked": 0,
@@ -1600,81 +1600,119 @@
   {
    "id": "I.1",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
-   "status": "NOT_STARTED",
+   "status": "IMPLEMENTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "links checked by hand; site not built"
+   ],
+   "modified_files": [
+    "docs/specs/resilient-memory/SPEC.md"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "I.2",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
-   "status": "NOT_STARTED",
+   "status": "IMPLEMENTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "links checked by hand; site not built"
+   ],
+   "modified_files": [
+    "site/src/content/docs/guides/offline-memory.md",
+    "site/astro.config.mjs",
+    "site/src/content/docs/guides/memory.md",
+    "README.md"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "I.3",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
-   "status": "NOT_STARTED",
+   "status": "IMPLEMENTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "links checked by hand; site not built"
+   ],
+   "modified_files": [
+    "site/src/content/docs/guides/offline-memory.md"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "I.4",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
-   "status": "NOT_STARTED",
+   "status": "IMPLEMENTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "links checked by hand; site not built"
+   ],
+   "modified_files": [
+    "site/src/content/docs/guides/offline-memory.md"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "I.5",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
-   "status": "NOT_STARTED",
+   "status": "IMPLEMENTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "links checked by hand; site not built"
+   ],
+   "modified_files": [
+    "site/src/content/docs/guides/offline-memory.md"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "I.6",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
-   "status": "NOT_STARTED",
+   "status": "IMPLEMENTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "links checked by hand; site not built"
+   ],
+   "modified_files": [
+    "docs/specs/resilient-memory/ACCEPTANCE.md",
+    "docs/specs/resilient-memory/plans/PLAN-D.md"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "I.7",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
-   "status": "NOT_STARTED",
+   "status": "IMPLEMENTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "links checked by hand; site not built"
+   ],
+   "modified_files": [
+    "docs/specs/resilient-memory/REPORT.md"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "I.8",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
-   "status": "NOT_STARTED",
+   "status": "PARTIAL",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
-   "blockers": [],
+   "tests": [
+    "links checked by hand; site not built"
+   ],
+   "modified_files": [
+    "docs/specs/resilient-memory/plans/PLAN-I.md"
+   ],
+   "blockers": [
+    "no build, PR, tag or publish without the owner's authorization; spec not approved"
+   ],
    "decisions": []
   }
  ]
