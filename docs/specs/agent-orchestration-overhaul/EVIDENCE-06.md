@@ -2,7 +2,7 @@
 
 Spec: [SPEC-06.md](SPEC-06.md) · Plan: [PLAN-06.md](PLAN-06.md)
 
-Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 to 4 are fixed; the review loop continues, and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
+Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 to 5 are fixed; the review loop continues, and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
 
 ## Slices
 
@@ -66,6 +66,7 @@ Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 to 4 are
 | 2 | independent read-only subagent, the whole phase 06 diff and the round-1 fixes | 2 (1 major, 1 minor) | 2 |
 | 3 | independent read-only subagent, the round-2 fixes | 4 (1 major, 3 minor) | 4 |
 | 4 | independent read-only subagent, the round-3 fixes | 3 (minor) | 3 |
+| 5 | independent read-only subagent, the round-4 fixes and every path that starts a version command | 1 (minor: two comments named only the round-3 callers) | 1 |
 
 Round 1 fixes:
 1. **A version command could hang detection.** `run_version` waited for the pipes to close, so a CLI that left a child holding stdout blocked it, and the 10 s limit stopped only the direct child. The command now runs in its own process group. After the deadline, or when the pipes stay open more than 0.5 s after exit, the whole group is killed with `kill(2)` (`ax_utils::group::kill_group`, not a `kill` program on PATH). `tests/detect.rs` adds two cases: a CLI that prints its version and leaves a background child (answered in under 3 s; the child never writes its marker) and one that hangs (answered in under 15 s, version "unknown", error "did not finish").
@@ -88,6 +89,8 @@ Round 4 fixes:
 1. **`ax worker status` and `ax worker list` left a hung version command running after Ctrl-C.** They run `claude --version` too, without the handling `ax vendor detect` got. Both commands now go through one wrapper in `orch.rs` (`interruptible`), and the adapters' detection is one function, `vendor::detect_runtimes`, shared with the remote `workers` action. End to end with the slim debug build, a fake `claude` whose `--version` hangs and starts a child, SIGINT after 2 s: `ax worker status` and `ax vendor detect` each exit 1 with `interrupted; 1 version command(s) still running were killed`, nothing of the fake is left, and its child never writes its marker. With `worker status` calling detection without the wrapper (mutant, rebuilt): ax exits 130, the fake is left running, and its child writes the marker.
 2. **A command refused at registration could outlive ax.** ax exited at once after the stop, before the detection thread reached the refusal. The wrapper now waits up to 3 s for the detection thread after the stop (it ends quickly: later commands are refused, killed ones end), and says so if it did not end. This race (a spawn between the signal and the registration) is not reproduced by a test.
 3. **The remote `workers` action ran version commands on an async worker.** It now runs `detect_runtimes` on a blocking thread, as `vendors` does.
+
+Round 5 fix: the comments on `stop_version_checks` and on the shutdown hook of `ax mcp remote serve` now name every caller (`ax worker status`/`list`, the `workers` action). Comments only; nothing else changed.
 
 ## Deviations
 

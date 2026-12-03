@@ -542,7 +542,8 @@ impl Drop for LiveCheck {
 ///
 /// A version command runs in its own process group, so a Ctrl-C at the
 /// terminal does not reach it: whoever stops on a signal while detection may
-/// run (`ax vendor detect`, `ax mcp remote serve`) calls this. Only Unix has
+/// run (`ax vendor detect`, `ax worker status`/`list`, and `ax mcp remote
+/// serve` for its `vendors` and `workers` actions) calls this. Only Unix has
 /// process groups; elsewhere nothing is killed and the count is 0, but later
 /// commands are still refused.
 pub fn stop_version_checks() -> usize {

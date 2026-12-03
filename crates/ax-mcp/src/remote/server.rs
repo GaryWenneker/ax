@@ -3023,9 +3023,9 @@ async fn serve_with_launch(
             // The orchestration service stops taking work at once, while open
             // connections are still being closed.
             orchestration_stopper.signal();
-            // A `vendors` action may be running version commands in their own
-            // process groups, which the signal did not reach. They are killed,
-            // and no new one starts, so the request ends instead of waiting
+            // A `vendors` or `workers` action may be running version commands in
+            // their own process groups, which the signal did not reach. They are
+            // killed, and no new one starts, so the request ends instead of waiting
             // out each command's time limit.
             ax_orchestrator::vendor::stop_version_checks();
         })
