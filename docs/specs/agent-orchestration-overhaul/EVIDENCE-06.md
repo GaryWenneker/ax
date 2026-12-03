@@ -58,6 +58,8 @@ Status: **built and reviewed; not production-ready.** Slices 06-A to 06-E are bu
 
 `slim/build.sh native` (14 min, exit 0, `ax 2026.3.0 (headless)`) and `cargo build --locked --release -p ax-admin` (exit 0, `ax-admin 2026.3.0`) both built on Linux x86_64. The build started on 06-A, and 06-B files changed while it ran, so it shows only that the tree compiles; it is not a binary of one commit. Installing on the owner's Mac cannot be done from this container (no machine attached). The build output (`target-slim`, `slim/dist`) was deleted afterwards. The next rebuild runs at the end of phase 06, on one commit.
 
+End of phase 06, on one commit (`440e6275`, clean tree): `slim/build.sh native` exit 0 in 583 s (`ax 2026.3.0 (headless)`, `slim/dist/ax-linux-x86_64`), and `CARGO_TARGET_DIR=target-slim cargo build --locked --release -p ax-admin` exit 0 in 154 s (`ax-admin 2026.3.0`), on Linux x86_64. Installing on the owner's Mac cannot be done from this container. `target-slim` and `slim/dist` were deleted afterwards.
+
 ## Review rounds
 
 | Round | Reviewer | Findings | Fixed |
