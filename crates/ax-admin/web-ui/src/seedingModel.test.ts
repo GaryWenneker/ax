@@ -76,6 +76,6 @@ test('group counts, group toggle and origin labels', () => {
   assert.equal(groupCount(rows, draft), '1 of 2 on');
   assert.deepEqual([...toggleGroup(rows, draft)].sort(), ['rule:a', 'rule:b']);
   assert.deepEqual([...toggleGroup(rows, new Set(['rule:a', 'rule:b']))], []);
-  assert.equal(originLabel(rows[0]), 'ax template · v3');
-  assert.equal(originLabel(rows[1]), 'architecture seed');
+  assert.equal(originLabel(rows[0]!), 'ax template · v3');
+  assert.equal(originLabel(rows[1]!), 'architecture seed');
 });

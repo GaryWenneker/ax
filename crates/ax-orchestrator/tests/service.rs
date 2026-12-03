@@ -592,6 +592,7 @@ fn l13_the_backoff_doubles_and_is_bounded() {
 /// `/bin/sh` and `sleep` could never be confirmed as the run's own. A real
 /// run is led by the vendor CLI, which is not such a binary; an ad-hoc signed
 /// copy of bash stands in for it here.
+#[cfg(unix)]
 fn group_shell() -> PathBuf {
     if !cfg!(target_os = "macos") {
         return PathBuf::from("sh");
@@ -618,6 +619,7 @@ fn group_shell() -> PathBuf {
 
 /// Start a real process group that outlives its starter, as an agent does
 /// when the ax process that ran it crashes.
+#[cfg(unix)]
 fn leaked_group(marker: &str, run_id: &str) -> u32 {
     use std::os::unix::process::CommandExt;
     let child = std::process::Command::new(group_shell())
@@ -655,6 +657,8 @@ async fn held_run(f: &Fixture) -> String {
     ids[0].clone()
 }
 
+// Process groups are a Unix concept.
+#[cfg(unix)]
 #[tokio::test]
 async fn r1_after_a_real_crash_recovery_stops_the_left_over_process_group() {
     let f = Fixture::new(on(2)).await;
@@ -679,6 +683,8 @@ async fn r1_after_a_real_crash_recovery_stops_the_left_over_process_group() {
     supervisor.stop().await;
 }
 
+// Process groups are a Unix concept.
+#[cfg(unix)]
 #[tokio::test]
 async fn r2_a_process_that_does_not_belong_to_the_run_is_left_alone() {
     let f = Fixture::new(on(2)).await;
@@ -804,6 +810,8 @@ async fn r4_stranded_runs_never_skip_their_gates() {
 // Review round 2 of phase 03 (EVIDENCE-03)
 // ---------------------------------------------------------------------------
 
+// Process groups are a Unix concept.
+#[cfg(unix)]
 #[tokio::test]
 async fn r5_a_group_whose_stop_was_cut_off_is_stopped_by_a_later_pass() {
     let f = Fixture::new(on(2)).await;
@@ -832,6 +840,8 @@ async fn r5_a_group_whose_stop_was_cut_off_is_stopped_by_a_later_pass() {
     supervisor.stop().await;
 }
 
+// Process groups are a Unix concept.
+#[cfg(unix)]
 #[tokio::test]
 async fn r6_a_retried_run_s_live_group_is_never_signalled_as_an_orphan() {
     let f = Fixture::new(on(2)).await;
