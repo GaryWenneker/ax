@@ -5337,6 +5337,31 @@ async fn orchestration_is_listed_and_callable_with_the_admin_grant_only() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// SPEC-05 X18: a change made over the remote API is audited as the
+/// credential that made it, not as a fixed "admin".
+#[tokio::test]
+async fn orchestration_changes_are_audited_as_the_credential() {
+    orchestration_on_for_the_machine();
+    let (dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    for args in [
+        json!({"action":"templateInstall","id":"code-reviewer"}),
+        json!({"action":"agentEnable","id":"code-reviewer"}),
+    ] {
+        let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_orchestration", args).await;
+        assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    }
+    let db = ax_db::Database::open(&dir.path().join("alpha").join(".ax").join("ax.db"))
+        .await
+        .unwrap();
+    let actors: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT actor FROM orch_audit WHERE subject = 'code-reviewer'")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(actors, vec!["key:adm".to_string()]);
+}
+
 /// The editor actions: a schedule and a workflow are checked before they are
 /// stored, and a template installs disabled.
 #[tokio::test]

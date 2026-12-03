@@ -4,7 +4,7 @@
 use crate::error::Result;
 use sqlx::SqlitePool;
 
-const TABLES: [&str; 19] = [
+const TABLES: [&str; 20] = [
     "orch_agents",
     "orch_agent_revisions",
     "orch_agent_overrides",
@@ -24,6 +24,7 @@ const TABLES: [&str; 19] = [
     "orch_workflow_nodes",
     "orch_events",
     "orch_service_lease",
+    "orch_run_tokens",
 ];
 
 const SCHEMA: &str = "
@@ -156,6 +157,11 @@ CREATE TABLE IF NOT EXISTS orch_schedule_revisions (
     created_at INTEGER NOT NULL,
     PRIMARY KEY (schedule_id, version)
 );
+CREATE TABLE IF NOT EXISTS orch_run_tokens (
+    run_id TEXT PRIMARY KEY,
+    hash TEXT NOT NULL UNIQUE,
+    issued_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS orch_flags (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
@@ -235,7 +241,7 @@ CREATE TABLE IF NOT EXISTS orch_events (
 /// - Step 2 adds the columns an older store lacks, then the indexes.
 /// - Step 3 moves runs in the removed state `paused` to `interrupted`, with
 ///   an event that says why (SPEC-05 X11). Nothing ever set that state.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -321,6 +327,16 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
             .await?;
         }
         record(&mut tx, 3, now).await?;
+    }
+    if done < 4 {
+        // The run tokens (SPEC-05 X12). Every CREATE is idempotent, so a store
+        // made by step 1 of this version already has the table.
+        for statement in statements().filter(|s| s.starts_with("CREATE TABLE")) {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        record(&mut tx, 4, now).await?;
     }
     tx.commit().await?;
     Ok(())

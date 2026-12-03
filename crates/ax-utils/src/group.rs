@@ -20,8 +20,20 @@ pub fn kill_group(leader: u32) {
     let _ = leader;
 }
 
+/// The process group of this process (Unix). `None` elsewhere.
+pub fn own_group() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        // SAFETY: getpgrp(2) takes no arguments and cannot fail.
+        let group = unsafe { libc::getpgrp() };
+        u32::try_from(group).ok()
+    }
+    #[cfg(not(unix))]
+    None
+}
+
 #[cfg(windows)]
-pub use windows::KillOnCloseJob;
+pub use windows::{in_named_job, KillOnCloseJob};
 
 /// A Windows job object that kills every process in it when it is closed.
 #[cfg(windows)]
@@ -29,10 +41,15 @@ mod windows {
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+        JobObjectExtendedLimitInformation, OpenJobObjectW, SetInformationJobObject,
+        TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
+
+    /// `JOB_OBJECT_QUERY` (winnt.h), the right to ask who is in a job.
+    const JOB_OBJECT_QUERY: u32 = 0x0004;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     pub struct KillOnCloseJob(HANDLE);
 
@@ -42,11 +59,16 @@ mod windows {
 
     impl KillOnCloseJob {
         /// A new job with kill-on-close, holding `process`. A process the
-        /// runtime started before this call is not in the job.
-        pub fn assign(process: *mut c_void) -> std::io::Result<KillOnCloseJob> {
+        /// runtime started before this call is not in the job. A `name` lets
+        /// another process ask whether it is in this job ([`in_named_job`]).
+        pub fn assign(process: *mut c_void, name: Option<&str>) -> std::io::Result<KillOnCloseJob> {
+            let wide = name.map(wide);
             // SAFETY: plain Win32 calls; every pointer passed lives for the call.
             unsafe {
-                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                let handle = CreateJobObjectW(
+                    std::ptr::null(),
+                    wide.as_ref().map_or(std::ptr::null(), |name| name.as_ptr()),
+                );
                 if handle.is_null() {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -74,6 +96,27 @@ mod windows {
             unsafe {
                 TerminateJobObject(self.0, 1);
             }
+        }
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Whether this process is in the job object called `name`.
+    pub fn in_named_job(name: &str) -> bool {
+        let name = wide(name);
+        // SAFETY: plain Win32 calls; `name` lives for the call and the handle
+        // is closed before returning.
+        unsafe {
+            let job = OpenJobObjectW(JOB_OBJECT_QUERY, 0, name.as_ptr());
+            if job.is_null() {
+                return false;
+            }
+            let mut inside = 0;
+            let asked = IsProcessInJob(GetCurrentProcess(), job, &mut inside);
+            CloseHandle(job);
+            asked != 0 && inside != 0
         }
     }
 
@@ -153,7 +196,9 @@ mod windows_tests {
             ])
             .spawn()
             .unwrap();
-        let job = KillOnCloseJob::assign(leader.as_raw_handle()).unwrap();
+        let job = KillOnCloseJob::assign(leader.as_raw_handle(), Some("ax-test-job-1")).unwrap();
+        // This test process is not in the job; the leader is.
+        assert!(!in_named_job("ax-test-job-1"));
         std::thread::sleep(std::time::Duration::from_millis(500));
         drop(job);
         let started = std::time::Instant::now();

@@ -1,0 +1,304 @@
+//! SPEC-05 slice 05-D: the operation gate, the run token and the run
+//! identity that survives unset variables (scenarios 15–17).
+
+use ax_orchestrator::exec::{self, Enforced, ExecOptions, ShellRuntime};
+use ax_orchestrator::gate::{self, Class, Identity, Operation};
+use ax_orchestrator::runs::{self, NewRun, RunState};
+use ax_orchestrator::{AgentDefinition, Error, Registry, Scope};
+use serde_json::json;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use std::path::Path;
+use std::time::Duration;
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    pool: sqlx::SqlitePool,
+    registry: Registry,
+}
+
+async fn connect(path: &Path) -> sqlx::SqlitePool {
+    SqlitePoolOptions::new()
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal),
+        )
+        .await
+        .unwrap()
+}
+
+async fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = connect(&dir.path().join("ax.db")).await;
+    let registry = Registry::new(connect(&dir.path().join("global.db")).await, Some(pool.clone()))
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+        .with_runtime("mock");
+    let definition: AgentDefinition = serde_json::from_value(json!({
+        "id": "worker", "name": "worker", "vendor": "mock",
+        "permissions": { "filesystem": "write", "network": "any" } }))
+    .unwrap();
+    registry
+        .create(Scope::Project, definition, "gary")
+        .await
+        .unwrap();
+    registry.set_enabled("worker", true).await.unwrap();
+    Fixture {
+        dir,
+        pool,
+        registry,
+    }
+}
+
+async fn queue(f: &Fixture) -> runs::Run {
+    runs::create_run(
+        &f.registry,
+        NewRun {
+            agent_id: "worker".into(),
+            prompt: "task".into(),
+            trigger_kind: "manual".into(),
+            ..NewRun::default()
+        },
+    )
+    .await
+    .unwrap()
+}
+
+fn options(f: &Fixture) -> ExecOptions {
+    ExecOptions {
+        poll: Duration::from_millis(50),
+        kill_grace: Duration::from_millis(300),
+        ..ExecOptions::local(f.dir.path(), true)
+    }
+}
+
+fn shell(script: &str) -> ShellRuntime {
+    ShellRuntime {
+        vendor: "mock".into(),
+        script: script.into(),
+        enforced: Enforced::all(),
+    }
+}
+
+async fn wait_for(path: &Path) {
+    for _ in 0..200 {
+        if path.exists() && !std::fs::read_to_string(path).unwrap().is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{} never appeared", path.display());
+}
+
+/// Scenario 15: every operation against every identity. A run reads, emits
+/// its own events and stops; it changes nothing an operator decides. A
+/// client key reads and stops. The owner and a project admin do everything.
+#[tokio::test]
+async fn the_gate_matrix() {
+    use Operation::*;
+    let run_may = [Read, EmitEvent, KillSwitchOn, Cancel];
+    let client_may = [Read, KillSwitchOn, Cancel];
+    let identities = [
+        (Identity::Owner, Operation::ALL.to_vec()),
+        (
+            Identity::ProjectAdmin {
+                actor: "adm".into(),
+            },
+            Operation::ALL.to_vec(),
+        ),
+        (
+            Identity::Client {
+                actor: "client-1".into(),
+            },
+            client_may.to_vec(),
+        ),
+        (
+            Identity::Run {
+                run: Some("r1".into()),
+            },
+            run_may.to_vec(),
+        ),
+    ];
+    for (identity, allowed) in identities {
+        for operation in Operation::ALL {
+            let answer = gate::check(None, &identity, operation).await;
+            assert_eq!(
+                answer.is_ok(),
+                allowed.contains(&operation),
+                "{identity:?} {operation:?}: {answer:?}"
+            );
+        }
+    }
+    // The classes, as SPEC-05 X13 names them.
+    let classes: Vec<(Operation, Class)> = Operation::ALL.iter().map(|o| (*o, o.class())).collect();
+    for (operation, class) in classes {
+        let expected = match operation {
+            Read => Class::Read,
+            ChangeAgent | ChangeWorkflow | StartRun => Class::Author,
+            EmitEvent => Class::RunSelf,
+            KillSwitchOn | Cancel => Class::Stop,
+            _ => Class::Operator,
+        };
+        assert_eq!(class, expected, "{operation:?}");
+    }
+    // A refusal names the operation and is audited with the run.
+    let f = fixture().await;
+    let run = Identity::Run {
+        run: Some("r1".into()),
+    };
+    let refused = gate::check(Some(&f.pool), &run, KillSwitchOff)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Error::Refused(_)), "{refused:?}");
+    assert_eq!(
+        refused.to_string(),
+        "a run cannot turn the kill switch off; ask an operator"
+    );
+    let audit: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT actor, action, subject, detail FROM orch_audit WHERE action = 'gate.refused'",
+    )
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audit,
+        vec![(
+            "run:r1".to_string(),
+            "gate.refused".to_string(),
+            "turn the kill switch off".to_string(),
+            "r1".to_string()
+        )]
+    );
+}
+
+/// The run token: the child gets it, only its hash is stored, it names the
+/// run while the run is active, and it is gone when the run ends.
+#[tokio::test]
+async fn the_run_token_names_the_run_while_it_is_active() {
+    let f = fixture().await;
+    let queued = queue(&f).await;
+    let seen = f.dir.path().join("token");
+    let release = f.dir.path().join("release");
+    let script = format!(
+        "printf '%s' \"$AX_RUN_TOKEN\" > '{}'; while [ ! -e '{}' ]; do sleep 0.05; done",
+        seen.display(),
+        release.display()
+    );
+    let worker = {
+        let registry = f.registry.clone();
+        let options = options(&f);
+        tokio::spawn(async move {
+            exec::work_once(&registry, &options, Some(&shell(&script)))
+                .await
+                .unwrap()
+                .unwrap()
+        })
+    };
+    wait_for(&seen).await;
+    let token = std::fs::read_to_string(&seen).unwrap();
+    assert_eq!(token.len(), 64, "{token}");
+    assert_eq!(
+        gate::run_of_token(&f.pool, &token).await.unwrap(),
+        Some(queued.id.clone())
+    );
+    assert_eq!(gate::run_of_token(&f.pool, "guess").await.unwrap(), None);
+    let stored: Vec<String> = sqlx::query_scalar("SELECT hash FROM orch_run_tokens")
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_ne!(stored[0], token, "the token itself is never stored");
+    std::fs::write(&release, "go").unwrap();
+    let done = worker.await.unwrap();
+    assert_eq!(done.state, RunState::Completed, "{done:?}");
+    assert_eq!(gate::run_of_token(&f.pool, &token).await.unwrap(), None);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orch_run_tokens")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// Where the probe writes what it found.
+const PROBE_OUT: &str = "AX_GATE_PROBE_OUT";
+const PROBE_DB: &str = "AX_GATE_PROBE_DB";
+
+/// Not a test on its own: started by
+/// `a_run_with_its_variables_unset_is_still_a_run` from inside a run, with
+/// `AX_RUN_ID` and `AX_RUN_TOKEN` unset. It tells who it is, then tries to
+/// lift the kill switch the way `ax orch` does: gate first.
+#[tokio::test]
+async fn probe_identity_inside_a_run() {
+    let (Some(out), Some(db)) = (std::env::var_os(PROBE_OUT), std::env::var_os(PROBE_DB)) else {
+        return;
+    };
+    let pool = connect(Path::new(&db)).await;
+    let identity = gate::detect_local(Some(&pool)).await;
+    let without = gate::detect_without_store();
+    let lifted = gate::check(Some(&pool), &identity, Operation::KillSwitchOff).await;
+    let report = json!({
+        "run": identity.run_id(),
+        "isRun": matches!(identity, Identity::Run { .. }),
+        "withoutStoreIsRun": matches!(without, Identity::Run { .. }),
+        "lift": lifted.map_err(|e| e.to_string()).err(),
+    });
+    std::fs::write(out, report.to_string()).unwrap();
+}
+
+/// Scenario 16 and 17: a process in a run that unsets `AX_RUN_ID` and
+/// `AX_RUN_TOKEN` is still that run. It cannot lift the kill switch, the
+/// refusal is audited, and it knows its run id, which is what an event it
+/// emits names as its cause.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_with_its_variables_unset_is_still_a_run() {
+    let f = fixture().await;
+    let queued = queue(&f).await;
+    let out = f.dir.path().join("probe.json");
+    let exe = std::env::current_exe().unwrap();
+    let script = format!(
+        "env -u AX_RUN_ID -u AX_RUN_TOKEN {probe_out}='{out}' {probe_db}='{db}' '{exe}' \
+         probe_identity_inside_a_run --exact --nocapture --test-threads=1 >/dev/null 2>&1",
+        probe_out = PROBE_OUT,
+        probe_db = PROBE_DB,
+        out = out.display(),
+        db = f.dir.path().join("ax.db").display(),
+        exe = exe.display(),
+    );
+    let done = exec::work_once(&f.registry, &options(&f), Some(&shell(&script)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.state, RunState::Completed, "{done:?}");
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(report["isRun"], json!(true), "{report}");
+    assert_eq!(report["withoutStoreIsRun"], json!(true), "{report}");
+    assert_eq!(report["run"], json!(queued.id), "{report}");
+    assert_eq!(
+        report["lift"],
+        json!("a run cannot turn the kill switch off; ask an operator"),
+        "{report}"
+    );
+    let audited: Vec<(String, String)> = sqlx::query_as(
+        "SELECT actor, detail FROM orch_audit WHERE action = 'gate.refused'",
+    )
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audited,
+        vec![(format!("run:{}", queued.id), queued.id.clone())]
+    );
+}
+
+/// Outside a run, without the variables, the owner is the owner.
+#[tokio::test]
+async fn outside_a_run_the_owner_is_the_owner() {
+    if std::env::var_os("AX_RUN_ID").is_some() || std::env::var_os(gate::TOKEN_VAR).is_some() {
+        return;
+    }
+    let f = fixture().await;
+    assert_eq!(gate::detect_local(Some(&f.pool)).await, Identity::Owner);
+    assert_eq!(gate::detect_without_store(), Identity::Owner);
+}

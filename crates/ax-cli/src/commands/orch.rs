@@ -2,6 +2,7 @@
 //! Every command calls `ax-orchestrator`; nothing is decided here.
 
 use crate::commands::resolve_project_root;
+use ax_orchestrator::gate::{Identity, Operation};
 use ax_orchestrator::events::{self, NewEvent};
 use ax_orchestrator::exec::{self, ExecOptions};
 use ax_orchestrator::runs::{self, NewRun};
@@ -611,6 +612,102 @@ async fn gate(session: &Session, access: Option<Access>) -> Result<Gate, String>
     Ok(Gate::Nothing)
 }
 
+/// Who this command runs as, checked against every operation it does
+/// (SPEC-05 X13). A process inside an agent run may read and report its own
+/// events, and stop work; nothing more. A refusal is audited.
+async fn guard(session: &Session, operations: &[Operation]) -> Result<Identity, String> {
+    let pool = session.registry.project();
+    let identity = ax_orchestrator::gate::detect_local(pool).await;
+    for operation in operations {
+        ax_orchestrator::gate::check(pool, &identity, *operation)
+            .await
+            .map_err(err)?;
+    }
+    Ok(identity)
+}
+
+fn agent_operations(command: &AgentCommand) -> Vec<Operation> {
+    use AgentCommand as C;
+    match command {
+        C::List { .. }
+        | C::Show { .. }
+        | C::Export { .. }
+        | C::History { .. }
+        | C::Validate { .. }
+        | C::Templates { .. } => vec![Operation::Read],
+        C::Enable { .. } => vec![Operation::EnableAgent],
+        C::Disable { .. } => vec![Operation::DisableAgent],
+        C::Run {
+            accept_unenforced, ..
+        } => {
+            let mut operations = vec![Operation::StartRun];
+            if *accept_unenforced {
+                operations.push(Operation::AcceptUnenforced);
+            }
+            operations
+        }
+        _ => vec![Operation::ChangeAgent],
+    }
+}
+
+fn schedule_operations(command: &ScheduleCommand) -> Vec<Operation> {
+    use ScheduleCommand as C;
+    match command {
+        C::List { .. } | C::Show { .. } | C::Next { .. } | C::History { .. } => {
+            vec![Operation::Read]
+        }
+        C::Trigger { .. } | C::Serve { .. } => vec![Operation::StartRun],
+        _ => vec![Operation::ChangeSchedule],
+    }
+}
+
+fn run_operations(command: &RunCommand) -> Vec<Operation> {
+    use RunCommand as C;
+    vec![match command {
+        C::List { .. } | C::Show { .. } | C::Logs { .. } | C::Snapshot { .. } | C::Diff { .. } => {
+            Operation::Read
+        }
+        C::Cancel { .. } => Operation::Cancel,
+        C::Retry { .. } | C::Replay { .. } => Operation::StartRun,
+        C::Approve { .. } => Operation::Approve,
+        C::Prune {
+            days: None,
+            auto_days: None,
+        } => Operation::Read,
+        C::Prune { .. } => Operation::Prune,
+        C::KillSwitch { state } if state == "on" => Operation::KillSwitchOn,
+        C::KillSwitch { state } if state == "off" => Operation::KillSwitchOff,
+        C::KillSwitch { .. } => Operation::Read,
+        C::Budget {
+            max_runs_per_day: None,
+            max_cost_per_day: None,
+            max_cost_per_30_days: None,
+            clear: false,
+        } => Operation::Read,
+        C::Budget { .. } => Operation::SetBudget,
+    }]
+}
+
+fn workflow_operations(command: &WorkflowCommand) -> Vec<Operation> {
+    use WorkflowCommand as C;
+    vec![match command {
+        C::List { .. } | C::Status { .. } | C::History { .. } | C::Validate { .. } => {
+            Operation::Read
+        }
+        C::Create { .. } => Operation::ChangeWorkflow,
+        C::Run { .. } => Operation::StartRun,
+        C::Approve { .. } => Operation::Approve,
+        C::Cancel { .. } => Operation::Cancel,
+    }]
+}
+
+fn event_operations(command: &EventCommand) -> Vec<Operation> {
+    vec![match command {
+        EventCommand::Emit { .. } => Operation::EmitEvent,
+        EventCommand::List { .. } => Operation::Read,
+    }]
+}
+
 fn agent_access(command: &AgentCommand) -> Option<Access> {
     use AgentCommand as C;
     Some(match command {
@@ -741,6 +838,7 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
     } else if let Gate::Nothing = gate(&session, agent_access(&command)).await? {
         return Ok(());
     }
+    guard(&session, &agent_operations(&command)).await?;
     let registry = &session.registry;
     let who = actor();
     match command {
@@ -1166,6 +1264,7 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
     if let Gate::Nothing = gate(&session, Some(schedule_access(&command))).await? {
         return Ok(());
     }
+    guard(&session, &schedule_operations(&command)).await?;
     let registry = &session.registry;
     let pool = project(&session)?;
     let who = actor();
@@ -1334,6 +1433,7 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
     if let Gate::Nothing = gate(&session, Some(run_access(&command))).await? {
         return Ok(());
     }
+    guard(&session, &run_operations(&command)).await?;
     let pool = project(&session)?;
     let who = actor();
     match command {
@@ -1686,6 +1786,7 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
     if let Gate::Nothing = gate(&session, workflow_access(&command)).await? {
         return Ok(());
     }
+    guard(&session, &workflow_operations(&command)).await?;
     let registry = &session.registry;
     let pool = project(&session)?;
     let who = actor();
@@ -1787,6 +1888,9 @@ pub async fn run_event(command: EventCommand) -> Result<(), String> {
     if let Gate::Nothing = gate(&session, Some(event_access(&command))).await? {
         return Ok(());
     }
+    // The cause of an event is the run this process is part of, found from
+    // its token, its run id or its process group (SPEC-05 X14).
+    let identity = guard(&session, &event_operations(&command)).await?;
     let pool = project(&session)?;
     match command {
         EventCommand::Emit {
@@ -1805,7 +1909,7 @@ pub async fn run_event(command: EventCommand) -> Result<(), String> {
                     source,
                     payload,
                     dedupe_key: key,
-                    causation_run: std::env::var("AX_RUN_ID").ok(),
+                    causation_run: identity.run_id().map(str::to_string),
                 },
             )
             .await

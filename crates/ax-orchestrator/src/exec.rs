@@ -396,6 +396,12 @@ pub async fn stop_orphan(pool: &sqlx::SqlitePool, run_id: &str) -> Result<bool> 
 /// Whether process `pid` still carries `wanted` (`AX_RUN_ID=<run>`) in its
 /// environment. False when that cannot be checked: Windows, or a process this
 /// user may not inspect.
+/// The name of a run's job object on Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn job_name(run_id: &str) -> String {
+    format!("ax-run-{run_id}")
+}
+
 async fn leader_belongs_to(pid: u32, wanted: &str) -> bool {
     let carries = |id: &str| {
         std::fs::read(format!("/proc/{id}/environ")).is_ok_and(|environ| {
@@ -507,13 +513,16 @@ struct Group {
 }
 
 impl Group {
-    fn new(child: &tokio::process::Child) -> Self {
+    fn new(child: &tokio::process::Child, run_id: &str) -> Self {
+        #[cfg(not(windows))]
+        let _ = run_id;
         Self {
             pid: child.id(),
+            // Named after the run, so a command can tell it is inside it.
             #[cfg(windows)]
-            job: child
-                .raw_handle()
-                .and_then(|handle| ax_utils::group::KillOnCloseJob::assign(handle).ok()),
+            job: child.raw_handle().and_then(|handle| {
+                ax_utils::group::KillOnCloseJob::assign(handle, Some(&job_name(run_id))).ok()
+            }),
             stopped: false,
         }
     }
@@ -862,6 +871,7 @@ async fn execute_claimed(
     }
     runs::transition_fenced(pool, &fence, RunState::Running, "started").await?;
 
+    let token = runs::issue_token(pool, &fence).await?;
     let mut process = tokio::process::Command::new(&command.program);
     process
         .args(&command.args)
@@ -879,6 +889,9 @@ async fn execute_claimed(
                 .map(|(name, value)| (name.as_str(), value.as_str())),
         )
         .env("AX_RUN_ID", &run.id)
+        // The run's identity (SPEC-05 X12): only its hash is stored, and it
+        // stops counting when the run ends.
+        .env(crate::gate::TOKEN_VAR, &token)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -902,7 +915,7 @@ async fn execute_claimed(
             .await;
         }
     };
-    let mut group = Group::new(&child);
+    let mut group = Group::new(&child, &run.id);
     let pid = group.pid;
     // The prompt and the context reach the runtime on standard input, which
     // is then closed. A runtime that stops reading does not block the run.

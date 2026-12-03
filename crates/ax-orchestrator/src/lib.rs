@@ -14,6 +14,8 @@ mod error;
 pub mod events;
 /// Execution of a claimed run through a runtime.
 pub mod exec;
+/// Who may do what: operation classes and identities (SPEC-05 X12, X13).
+pub mod gate;
 mod model;
 /// Limits and the rule that a higher layer only narrows them.
 pub mod narrow;

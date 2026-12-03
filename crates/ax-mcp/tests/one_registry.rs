@@ -1030,3 +1030,113 @@ async fn a_failed_refresh_is_shown_with_the_answer() {
         "{answer}"
     );
 }
+
+/// SPEC-05 scenario 21: a remote credential changes project agents only, is
+/// written to the audit trail as itself, and a client key cannot change
+/// anything an author or operator decides.
+#[tokio::test]
+async fn a_remote_credential_changes_project_agents_only_as_itself() {
+    use ax_orchestrator::gate::Identity;
+    isolate();
+    // The module is on for this machine (the other tests here pass their own
+    // module switch to the registry).
+    let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
+    std::fs::create_dir_all(&machine).unwrap();
+    std::fs::write(
+        machine.join("config.json"),
+        r#"{"orchestration":{"enabled":true}}"#,
+    )
+    .unwrap();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let registry = p.registry().await;
+    let global_id = format!("machine-{}", uuid::Uuid::new_v4().simple());
+    registry
+        .create(
+            Scope::Global,
+            definition(json!({"id": global_id, "name": "machine helper", "vendor": "claude"})),
+            "gary",
+        )
+        .await
+        .unwrap();
+    let admin = Identity::ProjectAdmin {
+        actor: "key-7".into(),
+    };
+    for args in [
+        json!({"action": "agentEnable", "id": global_id}),
+        json!({"action": "agentDisable", "id": global_id}),
+        json!({"action": "agentSave", "body": {"id": global_id, "name": "x", "vendor": "claude"}}),
+    ] {
+        let refused = ax_mcp::remote::orchestration::remote_tool(root, &args, &admin)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.contains("global agents are changed on the machine"),
+            "{args}: {refused}"
+        );
+    }
+    // The machine's own interface still changes it.
+    ax_mcp::remote::orchestration::tool(
+        root,
+        &json!({"action": "agentEnable", "id": global_id}),
+        "gary",
+    )
+    .await
+    .unwrap();
+    // A project agent: created and enabled, audited as the credential.
+    let saved = ax_mcp::remote::orchestration::remote_tool(
+        root,
+        &json!({"action": "templateInstall", "id": "code-reviewer"}),
+        &admin,
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved["enabled"], json!(false), "{saved}");
+    ax_mcp::remote::orchestration::remote_tool(
+        root,
+        &json!({"action": "agentEnable", "id": "code-reviewer"}),
+        &admin,
+    )
+    .await
+    .unwrap();
+    assert!(registry.get("code-reviewer").await.unwrap().enabled);
+    let actors: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT actor FROM orch_audit WHERE subject = 'code-reviewer'",
+    )
+    .fetch_all(p.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(actors, vec!["key-7".to_string()]);
+    // A client key reads and stops, nothing more; the refusal is audited.
+    let client = Identity::Client {
+        actor: "client-3".into(),
+    };
+    ax_mcp::remote::orchestration::remote_tool(root, &json!({"action": "agents"}), &client)
+        .await
+        .unwrap();
+    let refused = ax_mcp::remote::orchestration::remote_tool(
+        root,
+        &json!({"action": "killSwitch", "state": "off"}),
+        &client,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.contains("this credential cannot turn the kill switch off"),
+        "{refused}"
+    );
+    ax_mcp::remote::orchestration::remote_tool(
+        root,
+        &json!({"action": "killSwitch", "state": "on"}),
+        &client,
+    )
+    .await
+    .unwrap();
+    let audited: Vec<String> = sqlx::query_scalar(
+        "SELECT actor FROM orch_audit WHERE action = 'gate.refused'",
+    )
+    .fetch_all(p.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(audited, vec!["client-3".to_string()]);
+}

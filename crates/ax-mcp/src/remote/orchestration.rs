@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use ax_orchestrator::gate::{Identity, Operation};
 use ax_orchestrator::runs::{self, NewRun};
 use ax_orchestrator::{
     events, schedule, vendor, workflow, Access, ConfigFiles, ModuleSource, ModuleStatus, Registry,
@@ -136,9 +137,46 @@ fn module_text(status: &ModuleStatus) -> String {
     }
 }
 
-/// Runs one `ax_orchestration` action for the project at `root`. `actor` is
-/// written to the audit trail of every change.
+/// The gate operation of one action (SPEC-05 X13).
+fn operation(action: &str, args: &Value) -> Operation {
+    match action {
+        "agentSave" | "agentMigrate" | "templateInstall" => Operation::ChangeAgent,
+        "agentEnable" => Operation::EnableAgent,
+        "agentDisable" => Operation::DisableAgent,
+        "scheduleSave" | "schedulePause" | "scheduleResume" => Operation::ChangeSchedule,
+        "scheduleTrigger" | "runStart" | "runRetry" | "workflowStart" => Operation::StartRun,
+        "runCancel" | "workflowCancel" => Operation::Cancel,
+        "runApprove" | "workflowApprove" => Operation::Approve,
+        "killSwitch" if args.get("state").and_then(Value::as_str) == Some("on") => {
+            Operation::KillSwitchOn
+        }
+        "killSwitch" => Operation::KillSwitchOff,
+        "limitsSet" => Operation::SetBudget,
+        "workflowSave" => Operation::ChangeWorkflow,
+        _ => Operation::Read,
+    }
+}
+
+/// Runs one `ax_orchestration` action for the project at `root`, as the
+/// machine's owner. `actor` is written to the audit trail of every change.
 pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, String> {
+    tool_as(root, args, &Identity::Owner, actor).await
+}
+
+/// Runs one `ax_orchestration` action for a remote credential: the gate
+/// checks its operation class, global agents are refused (SPEC-05 X18), and
+/// the credential's id is the audit actor.
+pub async fn remote_tool(root: &Path, args: &Value, identity: &Identity) -> Result<Value, String> {
+    let actor = identity.actor("remote");
+    tool_as(root, args, identity, &actor).await
+}
+
+async fn tool_as(
+    root: &Path,
+    args: &Value,
+    identity: &Identity,
+    actor: &str,
+) -> Result<Value, String> {
     let arguments = args.as_object().ok_or("Tool arguments must be an object")?;
     const KNOWN: &[&str] = &[
         "action", "id", "node", "body", "prompt", "state", "limit", "resolved", "vendor", "session",
@@ -157,6 +195,33 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
     }
     module.require(access(action, args)).map_err(err)?;
     let (registry, pool, warning) = open(root).await?;
+    ax_orchestrator::gate::check(Some(&pool), identity, operation(action, args))
+        .await
+        .map_err(err)?;
+    let remote = matches!(
+        identity,
+        Identity::ProjectAdmin { .. } | Identity::Client { .. }
+    );
+    if remote && matches!(action, "agentSave" | "agentEnable" | "agentDisable") {
+        // Global agents belong to the machine: no remote credential writes
+        // them. A new id is created in the project.
+        let id = match action {
+            "agentSave" => args
+                .get("body")
+                .and_then(|body| body.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            _ => text(args, "id")?.to_string(),
+        };
+        if let Ok(current) = registry.get(&id).await {
+            if current.scope == ax_orchestrator::Scope::Global {
+                return Err(format!(
+                    "{id}: global agents are changed on the machine (ax agent …)"
+                ));
+            }
+        }
+    }
     // Agent definitions are policy agents and exist whatever the module
     // state, so their reads go on; they create no table either.
     let reads_policy = matches!(action, "agents" | "agent" | "agentHistory");

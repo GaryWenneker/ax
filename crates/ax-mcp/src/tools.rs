@@ -89,7 +89,11 @@ impl ToolHandler {
             "ax_status" => status(ax).await,
             "ax_budget" => budget_tool(ax, params).await,
             "ax_logs" => logs_tool(ax, params).await,
-            "ax_settings" => crate::settings_tool::settings_tool(ax.project_root(), &params),
+            "ax_settings" => {
+                // An MCP server an agent run started is part of that run.
+                let identity = ax_orchestrator::gate::detect_local(Some(ax.db_pool())).await;
+                crate::settings_tool::settings_tool_as(ax.project_root(), &params, &identity)
+            }
             "ax_index" => index_tool(ax, params).await,
             "ax_sync" => sync_tool(ax).await,
             "ax_lsp" => lsp_tool(ax, params).await,

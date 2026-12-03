@@ -647,6 +647,13 @@ async fn move_run(
     .bind(id)
     .execute(&mut **tx)
     .await?;
+    if !to.is_active() {
+        // The run's token stops counting when it is no longer active.
+        sqlx::query("DELETE FROM orch_run_tokens WHERE run_id = ?1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+    }
     add_event(tx, id, Some(from), to, message).await
 }
 
@@ -723,6 +730,17 @@ pub async fn record_group(pool: &SqlitePool, fence: &Fence, pid: u32) -> Result<
         .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// A worker gives its run process a new run token (SPEC-05 X12) and gets it
+/// back to pass on. Only the token's hash is stored.
+pub async fn issue_token(pool: &SqlitePool, fence: &Fence) -> Result<String> {
+    let token = crate::gate::new_token();
+    let mut tx = pool.begin().await?;
+    hold(&mut tx, fence).await?;
+    crate::gate::store_token(&mut tx, &fence.run_id, &token).await?;
+    tx.commit().await?;
+    Ok(token)
 }
 
 /// A worker forgets the process group of its run once the group is stopped.
@@ -1341,6 +1359,10 @@ pub async fn recover_expired(pool: &SqlitePool) -> Result<Vec<Run>> {
             continue;
         }
         add_event(&mut tx, &id, Some(from), to, "the worker's lease expired").await?;
+        sqlx::query("DELETE FROM orch_run_tokens WHERE run_id = ?1")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         recovered.push(get_run(pool, &id).await?);
     }

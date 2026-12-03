@@ -47,6 +47,9 @@ pub enum Error {
     /// the run is queued (SPEC-05 X5).
     #[error("failed: {0}")]
     NoRuntime(String),
+    /// The gate refused the caller this operation (SPEC-05 X13).
+    #[error("{0}")]
+    Refused(String),
 }
 
 impl From<sqlx::Error> for Error {

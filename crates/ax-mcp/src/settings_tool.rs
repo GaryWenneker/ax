@@ -73,15 +73,27 @@ const PROVIDERS: &[(&str, &str)] = &[("azure_devops", "Azure DevOps"), ("github"
 /// One `set` at a time: each reads both files, changes them and writes them back.
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Runs `ax_settings` for the project at `root`.
+/// Runs `ax_settings` for the project at `root`, for a caller with no
+/// project store open: a run is told from its variables and (Unix) its
+/// process group.
 pub fn settings_tool(root: &Path, params: &Value) -> Result<Value, String> {
+    let identity = ax_orchestrator::gate::detect_without_store();
+    settings_tool_as(root, params, &identity)
+}
+
+/// Runs `ax_settings` for `identity`. A run may read the settings but not
+/// change the orchestration module (SPEC-05 X13: an operator operation).
+pub fn settings_tool_as(
+    root: &Path,
+    params: &Value,
+    identity: &ax_orchestrator::gate::Identity,
+) -> Result<Value, String> {
     // The same home the enforcing code reads (`AX_HOME_DIR` first), so the
     // page shows and changes the config that actually applies.
     let machine = Machine {
         path: ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json")),
         text: None,
-        // A process an agent run started (its MCP server, its CLI) carries AX_RUN_ID.
-        in_run: std::env::var_os("AX_RUN_ID").is_some(),
+        in_run: !identity.allows(ax_orchestrator::gate::Operation::ChangeModule.class()),
     };
     settings_with(root, params, &machine)
 }

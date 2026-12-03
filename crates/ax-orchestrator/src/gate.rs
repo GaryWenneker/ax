@@ -1,0 +1,378 @@
+//! Who may do what to orchestration (SPEC-05 X12, X13).
+//!
+//! Every operation has a class. Each identity is allowed some classes:
+//!
+//! | Identity | Allowed |
+//! |---|---|
+//! | local owner | every class |
+//! | remote project admin key | every class, for its own project |
+//! | remote client key | `read` (and stops) |
+//! | a run (its token, `AX_RUN_ID`, or its process group or job) | `read`, `run-self` (and stops) |
+//!
+//! A stop (the kill switch on, a cancel) is never refused. The CLI and the MCP
+//! surfaces ask the same [`check`]. A refusal is audited.
+//!
+//! This guards against an agent, or a prompt injected into it, using ax's own
+//! commands to lift its gates. It is not a sandbox: a process running as the
+//! same OS user can still edit the store directly.
+
+use crate::error::{Error, Result};
+use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
+
+/// The class of an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    Read,
+    Author,
+    Operator,
+    /// A run reporting about itself: its events.
+    RunSelf,
+    /// Stopping work. Never refused.
+    Stop,
+}
+
+/// Every orchestration operation an interface offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Read,
+    ChangeAgent,
+    ChangeWorkflow,
+    StartRun,
+    EmitEvent,
+    Approve,
+    KillSwitchOn,
+    KillSwitchOff,
+    SetBudget,
+    EnableAgent,
+    DisableAgent,
+    ChangeSchedule,
+    ChangeModule,
+    ChangeGrant,
+    AcceptUnenforced,
+    Prune,
+    Cancel,
+}
+
+impl Operation {
+    pub const ALL: [Operation; 17] = [
+        Operation::Read,
+        Operation::ChangeAgent,
+        Operation::ChangeWorkflow,
+        Operation::StartRun,
+        Operation::EmitEvent,
+        Operation::Approve,
+        Operation::KillSwitchOn,
+        Operation::KillSwitchOff,
+        Operation::SetBudget,
+        Operation::EnableAgent,
+        Operation::DisableAgent,
+        Operation::ChangeSchedule,
+        Operation::ChangeModule,
+        Operation::ChangeGrant,
+        Operation::AcceptUnenforced,
+        Operation::Prune,
+        Operation::Cancel,
+    ];
+
+    pub fn class(self) -> Class {
+        use Operation::*;
+        match self {
+            Read => Class::Read,
+            ChangeAgent | ChangeWorkflow | StartRun => Class::Author,
+            EmitEvent => Class::RunSelf,
+            Approve | KillSwitchOff | SetBudget | EnableAgent | DisableAgent | ChangeSchedule
+            | ChangeModule | ChangeGrant | AcceptUnenforced | Prune => Class::Operator,
+            KillSwitchOn | Cancel => Class::Stop,
+        }
+    }
+
+    /// What the operation does, as the end of "a run cannot …".
+    pub fn name(self) -> &'static str {
+        use Operation::*;
+        match self {
+            Read => "read",
+            ChangeAgent => "change an agent",
+            ChangeWorkflow => "change a workflow",
+            StartRun => "start a run",
+            EmitEvent => "emit an event",
+            Approve => "approve",
+            KillSwitchOn => "turn the kill switch on",
+            KillSwitchOff => "turn the kill switch off",
+            SetBudget => "set the budget",
+            EnableAgent => "enable an agent",
+            DisableAgent => "disable an agent",
+            ChangeSchedule => "change a schedule",
+            ChangeModule => "change the orchestration module",
+            ChangeGrant => "change a grant",
+            AcceptUnenforced => "accept unenforced controls",
+            Prune => "prune",
+            Cancel => "cancel",
+        }
+    }
+}
+
+/// Who is asking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Identity {
+    /// The person at this machine.
+    Owner,
+    /// A remote credential with the project admin grant; `actor` is its id.
+    ProjectAdmin { actor: String },
+    /// A remote client key; `actor` is its client id.
+    Client { actor: String },
+    /// A process inside an agent run. `run` is its run id, when known.
+    Run { run: Option<String> },
+}
+
+impl Identity {
+    pub fn allows(&self, class: Class) -> bool {
+        match self {
+            Identity::Owner | Identity::ProjectAdmin { .. } => true,
+            Identity::Client { .. } => matches!(class, Class::Read | Class::Stop),
+            Identity::Run { .. } => matches!(class, Class::Read | Class::RunSelf | Class::Stop),
+        }
+    }
+
+    /// The run this identity is, when it is one.
+    pub fn run_id(&self) -> Option<&str> {
+        match self {
+            Identity::Run { run } => run.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The name written as the audit actor.
+    pub fn actor(&self, owner: &str) -> String {
+        match self {
+            Identity::Owner => owner.to_string(),
+            Identity::ProjectAdmin { actor } | Identity::Client { actor } => actor.clone(),
+            Identity::Run { run } => format!("run:{}", run.as_deref().unwrap_or("unknown")),
+        }
+    }
+}
+
+/// Refuse `operation` when `identity` may not do it. A refusal is audited
+/// with the operation and the run, when the project stores orchestration data.
+pub async fn check(pool: Option<&SqlitePool>, identity: &Identity, operation: Operation) -> Result<()> {
+    if identity.allows(operation.class()) {
+        return Ok(());
+    }
+    let message = match identity {
+        Identity::Run { .. } => format!("a run cannot {}; ask an operator", operation.name()),
+        _ => format!("this credential cannot {}; ask an operator", operation.name()),
+    };
+    if let Some(pool) = pool {
+        if crate::schema::has_tables(pool).await.unwrap_or(false) {
+            let _ = crate::runs::audit(
+                pool,
+                &identity.actor("ax"),
+                "gate.refused",
+                operation.name(),
+                identity.run_id().unwrap_or_default(),
+            )
+            .await;
+        }
+    }
+    Err(Error::Refused(message))
+}
+
+/// The environment variable that carries a run's token.
+pub const TOKEN_VAR: &str = "AX_RUN_TOKEN";
+
+fn hash(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A new token for a run: 32 random bytes, hex. Only its SHA-256 is stored;
+/// it is removed when the run leaves the active states.
+pub(crate) fn new_token() -> String {
+    let bytes = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+    bytes
+        .iter()
+        .flat_map(|id| id.as_bytes().to_vec())
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Store the hash of `token` for `run_id`, replacing an earlier one.
+pub(crate) async fn store_token(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    run_id: &str,
+    token: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO orch_run_tokens (run_id, hash, issued_at) VALUES (?1, ?2, ?3)",
+    )
+    .bind(run_id)
+    .bind(hash(token))
+    .bind(crate::runs::now_ms())
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// The run a token belongs to, while that run is active.
+pub async fn run_of_token(pool: &SqlitePool, token: &str) -> Result<Option<String>> {
+    if !crate::schema::has_tables(pool).await? {
+        return Ok(None);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT t.run_id FROM orch_run_tokens t JOIN orch_runs r ON r.id = t.run_id
+         WHERE t.hash = ?1 AND r.state IN ('preparing', 'running', 'cancelling')",
+    )
+    .bind(hash(token))
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Who this process is, at this machine: a run when it carries a run token
+/// or `AX_RUN_ID`, or when (Unix) its process group is led by a run's
+/// runtime, or (Windows) it is in the job object of an active run. Otherwise
+/// the owner. Unsetting the variables does not leave the run. `pool` is the
+/// project store, when one is open.
+pub async fn detect_local(pool: Option<&SqlitePool>) -> Identity {
+    if let Ok(token) = std::env::var(TOKEN_VAR) {
+        let run = match pool {
+            Some(pool) => run_of_token(pool, &token).await.ok().flatten(),
+            None => None,
+        };
+        return Identity::Run {
+            run: run.or_else(|| std::env::var("AX_RUN_ID").ok()),
+        };
+    }
+    if let Ok(run) = std::env::var("AX_RUN_ID") {
+        return Identity::Run { run: Some(run) };
+    }
+    if let Some(run) = run_of_this_process(pool).await {
+        return Identity::Run { run };
+    }
+    Identity::Owner
+}
+
+/// `Some` when this process belongs to a run's process tree, with the run id
+/// when it can be told.
+async fn run_of_this_process(pool: Option<&SqlitePool>) -> Option<Option<String>> {
+    #[cfg(unix)]
+    {
+        let group = ax_utils::group::own_group()?;
+        // A recorded group of an active run, on this machine.
+        if let Some(pool) = pool {
+            if crate::schema::has_tables(pool).await.unwrap_or(false) {
+                let record = crate::exec::group_record(group).await;
+                let run: Option<String> = sqlx::query_scalar(
+                    "SELECT r.id FROM orch_flags f JOIN orch_runs r ON f.key = 'pgroup:' || r.id
+                     WHERE f.value = ?1 AND r.state IN ('preparing', 'running', 'cancelling')",
+                )
+                .bind(&record)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten();
+                if run.is_some() {
+                    return Some(run);
+                }
+            }
+        }
+        // Without the store: the leader of this group is a run's runtime when
+        // it was started with a run id (its environment as it started).
+        run_of_group(group).map(Some)
+    }
+    #[cfg(windows)]
+    {
+        let pool = pool?;
+        if !crate::schema::has_tables(pool).await.unwrap_or(false) {
+            return None;
+        }
+        let active: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM orch_runs WHERE state IN ('preparing', 'running', 'cancelling')",
+        )
+        .fetch_all(pool)
+        .await
+        .ok()?;
+        active
+            .into_iter()
+            .find(|id| ax_utils::group::in_named_job(&crate::exec::job_name(id)))
+            .map(Some)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pool;
+        None
+    }
+}
+
+/// Who this process is, without the project store: a run when it carries
+/// a run token or `AX_RUN_ID`, or (Unix) when its process group is led by a
+/// run's runtime. For callers that have no store open; Windows can tell only
+/// from the variables there.
+pub fn detect_without_store() -> Identity {
+    if let Ok(run) = std::env::var("AX_RUN_ID") {
+        return Identity::Run { run: Some(run) };
+    }
+    if std::env::var_os(TOKEN_VAR).is_some() {
+        return Identity::Run { run: None };
+    }
+    #[cfg(unix)]
+    if let Some(run) = ax_utils::group::own_group().and_then(run_of_group) {
+        return Identity::Run { run: Some(run) };
+    }
+    Identity::Owner
+}
+
+/// The run whose runtime leads process group `group`, read from the
+/// environment that process started with (`AX_RUN_ID`). Linux reads /proc:
+/// the leader, or any live member when the leader is gone. macOS and the other
+/// Unix systems ask `ps -E` about the leader.
+#[cfg(unix)]
+fn run_of_group(group: u32) -> Option<String> {
+    let run_in = |environ: &[u8]| {
+        environ.split(|b| *b == 0).find_map(|entry| {
+            let entry = std::str::from_utf8(entry).ok()?;
+            entry.strip_prefix("AX_RUN_ID=").map(str::to_string)
+        })
+    };
+    if std::path::Path::new("/proc/self/stat").exists() {
+        if let Ok(environ) = std::fs::read(format!("/proc/{group}/environ")) {
+            return run_in(&environ);
+        }
+        return std::fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let stat = std::fs::read_to_string(format!("/proc/{name}/stat")).ok()?;
+            let member = stat
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().nth(2)?.parse::<u32>().ok())
+                == Some(group);
+            if !member {
+                return None;
+            }
+            run_in(&std::fs::read(format!("/proc/{name}/environ")).ok()?)
+        });
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-E", "-ww", "-o", "command=", "-p", &group.to_string()])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("AX_RUN_ID=").map(str::to_string))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_is_32_random_bytes_and_only_its_hash_is_kept() {
+        let token = new_token();
+        assert_eq!(token.len(), 64);
+        assert_ne!(token, new_token());
+        assert_eq!(hash(&token).len(), 64);
+        assert_ne!(hash(&token), token);
+    }
+}

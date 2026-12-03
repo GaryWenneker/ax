@@ -45,7 +45,7 @@ Switching it off stops what runs:
 
 When it is switched on again, a run that was queued before is cancelled instead of started by surprise.
 
-A process that an agent run started (it has `AX_RUN_ID` set) can read these settings but cannot change them.
+A process that an agent run started can read these settings but cannot change them (see [What a run may change](#what-a-run-may-change)).
 
 ## The orchestration service
 
@@ -353,7 +353,7 @@ An agent cannot trigger itself forever:
 - `cooldownSecs` after a run, further events are ignored.
 - `debounceSecs` folds a burst of events into one run.
 
-Every ignored event is written to the audit trail with the reason. When an agent's own commit calls `ax event emit` from inside its run, ax links the event to that run through `AX_RUN_ID`.
+Every ignored event is written to the audit trail with the reason. When an agent's own commit calls `ax event emit` from inside its run, ax links the event to that run. The link comes from the run's identity (below), not from a variable the process could change.
 
 ## What a run is given
 
@@ -376,11 +376,31 @@ ax run prune --auto-days 30
 
 `replay` runs a finished run again: `original` uses the agent exactly as that run was given it, `latest` the agent as it is now. A replay never has push or deployment permission, and a runtime that cannot enforce that may not replay. The context is reproduced; a model may still answer differently. `prune` removes logs, snapshots (with their hash) and output of runs that ended long ago, and their kept worktrees, and keeps the run rows and their state changes. A replay of a pruned run is refused when you ask for it: `run <id> has no snapshot (pruned)`.
 
+## What a run may change
+
+Every orchestration change passes one gate, in the CLI, the remote tool and `ax_settings`. Each operation has a class, and who asks decides which classes are allowed:
+
+| Class | Operations | Owner, remote admin | Remote client key | Agent run |
+|---|---|---|---|---|
+| Read | list, show, logs | yes | yes | yes |
+| Stop | kill switch on, cancel | yes | yes | yes |
+| Run self | emit an event | yes | no | yes |
+| Author | change an agent or workflow, start a run | yes | no | no |
+| Operator | approve, kill switch off, budgets, enable or disable an agent, schedules, the module switch, grants, accept unenforced restrictions, prune | yes | no | no |
+
+A refusal names the operation (`a run cannot turn the kill switch off; ask an operator`) and is written to the audit trail with the run.
+
+ax knows a process is part of a run without trusting its variables. Each run's process gets `AX_RUN_TOKEN`, a random token whose SHA-256 is stored while the run is active and removed when it ends. A process that unsets the token and `AX_RUN_ID` is still found: on Linux and macOS by the process group the run started it in, on Windows by the run's named job object. A process that leaves its run's process group on purpose (`setsid`) is not found this way.
+
+This is a gate, not a sandbox. It stops an agent from changing orchestration through ax. It does not stop a process from changing files the operating system lets it write.
+
 ## ax-admin and remote MCP
 
 A remote ax offers the tool `ax_orchestration` to a credential with the admin grant. ax-admin uses it for six pages under **Agents**: Agents, Schedules, Workflows, Runs, Workers and Vendors. The pages list and sort, show a run's state changes and output, and offer the switches: enable, run, pause, resume, approve, cancel, retry and the kill switch. An agent opens in ten tabs that show what it resolves to. Agents are edited as their JSON definition or installed from a template; a schedule is made in a form that describes the cron expression in words and previews the next fire times and a calendar; a workflow is edited as its source with the graph drawn beside it.
 
 The server records runs, and the orchestration service in that same server executes them.
+
+A remote credential with the admin grant is audited as itself (`key:<id>`, or the member it was issued to), not as a shared name. It changes project agents only: enabling, disabling or saving a global agent is refused with `global agents are changed on the machine (ax agent …)`.
 
 ## What is not there yet
 

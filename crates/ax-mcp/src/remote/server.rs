@@ -1205,8 +1205,21 @@ fn orchestration_allowed(
 }
 
 /// Runs `ax_orchestration`. The server records; a scheduler on the machine executes.
-async fn orchestration_call(id: Option<Value>, project: &Project, args: Value) -> Response {
-    let result = match super::orchestration::tool(&project.root, &args, "admin").await {
+async fn orchestration_call(
+    id: Option<Value>,
+    project: &Project,
+    principal: &Principal,
+    args: Value,
+) -> Response {
+    // The credential's own identity is the actor (SPEC-05 X18): the member it
+    // was issued to, else the key's id.
+    let identity = ax_orchestrator::gate::Identity::ProjectAdmin {
+        actor: principal
+            .subject
+            .clone()
+            .unwrap_or_else(|| principal.id.clone()),
+    };
+    let result = match super::orchestration::remote_tool(&project.root, &args, &identity).await {
         Ok(mut value) => {
             let text = value
                 .as_object_mut()
@@ -2006,7 +2019,7 @@ async fn post(
                     )),
                 );
             }
-            return orchestration_call(request.id, &project, args).await;
+            return orchestration_call(request.id, &project, &principal, args).await;
         }
         if name == "ax_plugins" {
             if !plugins_allowed(client.as_ref(), admin) {
