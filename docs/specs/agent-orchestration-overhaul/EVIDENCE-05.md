@@ -20,7 +20,7 @@ The review rounds are `67f114d5` and `1625d1b6` (round 1), `8d242f76` (round 2),
 
 | Suite | Result |
 |---|---|
-| `cargo test --no-fail-fast -p ax-orchestrator -p ax-mcp -p ax-utils -p ax-usage -p ax-policy` | **FINALNUMBERS** (one fresh run on `ca4690fb`, the code the last review round read). The failure is `ax-policy` `a_policy_file_that_cannot_be_removed_is_named`. It predates this phase and fails because the container runs as root, so a read-only folder does not stop a delete. |
+| `cargo test --no-fail-fast -p ax-orchestrator -p ax-mcp -p ax-utils -p ax-usage -p ax-policy` | **1863 passed, 1 failed** (one fresh run on `ca4690fb`, the code the last review round read). The failure is `ax-policy` `a_policy_file_that_cannot_be_removed_is_named`. It predates this phase and fails because the container runs as root, so a read-only folder does not stop a delete. |
 | `cargo clippy --all-targets -D warnings` on ax-orchestrator and ax-utils | clean (`ca4690fb`) |
 | clippy on ax-mcp and the slim ax-cli | stopped by the clippy error in `ax-neural` (`drop` of a non-`Drop` value). It is outside this phase. The phase 05 files have no clippy warnings in the output that was produced. |
 | Slim `ax` build | compiles (`ca4690fb`); smoke-05 below ran on this binary |
