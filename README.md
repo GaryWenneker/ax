@@ -101,7 +101,7 @@ The site is the product guide. This README follows that map.
 - [Headless ax](https://getax.wenneker.io/guides/headless-ax/) — a smaller CLI + MCP binary for Linux, macOS, Windows, WSL2, sandboxes and containers (`slim/`)
 - [Deployment Center](https://getax.wenneker.io/deploy/) — every way to run ax (Docker, Podman, Kubernetes, Helm, VMs, NAS, Azure, AWS, Google Cloud and more) with its compatibility status, templates in [`deploy/`](deploy/README.md) and a configurator
 - [Remote MCP and OAuth](https://getax.wenneker.io/guides/remote-mcp/)
-- [Remote admin (ax-admin)](https://getax.wenneker.io/guides/remote-admin/) — a standalone interface that manages any Ax, also headless ax, through its remote MCP address
+- [Remote admin (ax-admin)](https://getax.wenneker.io/guides/remote-admin/) — a standalone interface that manages any Ax, also headless ax, through its remote MCP address; with agent orchestration on, its Orchestration group shows an overview of what can run, the runs, events, budgets and the audit trail
 - [Expose Command Center with Cloudflare](https://getax.wenneker.io/guides/cloudflare/)
 - [Agent budget](https://getax.wenneker.io/guides/budget/)
 - [Pi integration](https://getax.wenneker.io/guides/pi/)

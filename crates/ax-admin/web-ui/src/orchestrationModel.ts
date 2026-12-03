@@ -2,7 +2,7 @@
 // without React: how an `ax_orchestration` answer reads, and how rows sort.
 
 export type Cell = string | number | null;
-export type Row = Record<string, Cell>;
+export type Row = { id: string } & Record<string, Cell>;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');

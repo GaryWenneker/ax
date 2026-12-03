@@ -198,6 +198,27 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .orch-calendar { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; }
 .orch-calendar li { display: grid; grid-template-columns: minmax(150px, 200px) 1fr; gap: 12px; }
 .orch-edge { stroke: var(--border); stroke-width: 1; }
+/* SPEC-07 U7: the one table of the orchestration pages. */
+.data-table { display: grid; gap: 8px; min-width: 0; }
+.data-table-tools { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.data-table-search { flex: 1 1 220px; min-width: 0; max-width: 360px; }
+.data-table-filter { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.data-table-foot { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; }
+.data-table-pages { display: inline-flex; gap: 6px; align-items: center; }
+/* SPEC-07 U8: overview figures and readiness. Text keeps the body colour. */
+.orch-figures { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); margin: 0; }
+.orch-figure { padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--border); border-radius: 6px; }
+.orch-figure--warn { border-left-color: var(--warn); }
+.orch-figure--danger { border-left-color: var(--danger); }
+.orch-figure--ok { border-left-color: var(--ok); }
+.orch-figure dt { font-size: var(--fs-xs); }
+.orch-figure dd { margin: 2px 0 0; font-size: 1.15em; font-weight: 600; overflow-wrap: anywhere; }
+.orch-ready { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.orch-ready li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.orch-clip { display: inline-block; max-width: 280px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.orch-limits { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.orch-limits .admin-actions, .orch-limits .orch-problems { grid-column: 1 / -1; }
+.orch-problems { margin: 0; padding: 8px 12px 8px 26px; border-left: 3px solid var(--danger); }
 .orch-node { fill: transparent; stroke: var(--accent-text); stroke-width: 1; }
 .orch-node--approval { stroke: var(--warn); }
 .orch-node--wait { stroke: var(--border); }

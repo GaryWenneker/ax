@@ -278,7 +278,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Ship | Target branch, test runner, index scope |
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
 | Policy | Policy sync, review required, the default storage for new rules and skills, and the name of the rules folder |
-| Optional modules | Agent orchestration: the master switch and its machine settings (automatic start, maximum concurrent runs, default runtime, timeout, turn limit and cost limits), and what a project restricts. Machine rows are marked **whole machine**. Switching it off asks first. The Agents, Schedules, Workflows, Runs, Workers and Vendors pages appear only while it is on |
+| Optional modules | Agent orchestration: the master switch and its machine settings (automatic start, maximum concurrent runs, default runtime, timeout, turn limit and cost limits), and what a project restricts. Machine rows are marked **whole machine**. Switching it off asks first. The **Orchestration** group (Overview, Schedules, Workflows, Runs, Events, Workers, Vendors, Budgets, Audit trail and Agents; see [Agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp)) appears only while it is on |
 | Review | Rules and skills received from a replication Primary or a policy pack: see both versions, approve or reject |
 | Policy pack | Export and import the policy pack of the project, and create or restore a zip package of rules and skills |
 | Policy sharing | Share rules, skills and memories through OneDrive or a git repository: settings, sync now, and the Microsoft sign-in of the server |
