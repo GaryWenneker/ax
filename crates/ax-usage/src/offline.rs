@@ -388,6 +388,12 @@ fn record_run(root: &Path, trigger: &str, result: &SyncResult, engine_error: Opt
     let Ok(spool) = Spool::open(root, Limits::default()) else {
         return;
     };
+    // An idle check is preflight's common case; writing the state file each
+    // time would put an fsync on every turn (Phase H, PERF-001). It is
+    // recorded only when it ends a failure streak, so the recovery is logged.
+    if outcome == "idle" && error.is_none() && ax_offline::metrics::load(&spool).consecutive_failures == 0 {
+        return;
+    }
     let run = SyncRun {
         trigger: trigger.to_string(),
         outcome,

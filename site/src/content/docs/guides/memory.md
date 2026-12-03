@@ -347,7 +347,8 @@ zero.
 
 Every import that reaches a spool leaves its metrics in
 `.ax/offline/sync-state.json`: when it ran, how long it took, its outcome and
-trigger, the last success and how many failed in a row. A failure is logged
+trigger, the last success and how many failed in a row. A check that finds nothing
+waiting writes nothing, so an idle preflight stays under a millisecond. A failure is logged
 the first time, when its message changes, and after 2, 4, 8 and more repeats,
 so a stuck store does not flood the log; the first success after failures is
 logged once. The **Offline & recovery** page of

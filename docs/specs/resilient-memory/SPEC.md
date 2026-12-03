@@ -323,7 +323,9 @@ Every import that reaches a spool (not `disabled`, not `no_spool`) is folded
 into `sync-state.json`: runs, failures, failures in a row, last attempt, last
 success, last failure, duration, trigger, outcome (`done`, `partial`, `idle`,
 `store_unavailable`, `project_mismatch`, `error`), the last error (at most
-300 characters) and the counts of the last run. Logging is rate-limited on
+300 characters) and the counts of the last run. An idle run (nothing waiting)
+is folded in only when it ends a failure streak, so preflight's common case
+writes nothing (Phase H, PERF-001). Logging is rate-limited on
 that state: a failure is logged the first time, when its text changes, and
 at 2, 4, 8, … repeats, each line saying how many were held back; the first
 success after failures is logged once (`ax::offline` target). Nothing is

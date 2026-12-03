@@ -1,19 +1,19 @@
 {
  "spec_id": "AX-SPEC-RESILIENT-MEMORY",
  "registry_spec_id": "ax-spec-resilient-memory",
- "current_phase": "G",
- "current_step": "G.8",
+ "current_phase": "H",
+ "current_step": "H.8",
  "overall_status": "IN_PROGRESS",
  "counters": {
-  "implemented": 56,
-  "tested": 42,
+  "implemented": 64,
+  "tested": 49,
   "verified": 5,
   "blocked": 0,
   "failed": 0,
   "not_applicable": 0,
   "e2e_passed": 0,
   "e2e_total": 76,
-  "perf_verified": 0,
+  "perf_verified": 5,
   "perf_total": 12
  },
  "updated": "2026-12-03",
@@ -1472,69 +1472,111 @@
   {
    "id": "H.1",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "a_credential_is_quarantined_and_never_copied_outside_its_file",
+    "imported_text_is_stored_as_data_not_followed",
+    "malformed_oversized_and_unknown_events_never_reach_the_store"
+   ],
+   "modified_files": [
+    "crates/ax-usage/tests/offline_hardening.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "H.2",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "an_event_of_another_project_is_quarantined_in_this_one",
+    "an_authorized_delete_applies_only_to_the_bytes_that_were_authorized",
+    "the_server_refuses_events_of_another_project_and_oversized_batches",
+    "a_disabled_project_imports_nothing_and_creates_no_spool"
+   ],
+   "modified_files": [
+    "crates/ax-usage/tests/offline_hardening.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "H.3",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "an_unavailable_database_keeps_every_event_and_recovers_later",
+    "a_worker_that_died_mid_import_loses_nothing_and_duplicates_nothing",
+    "a_lost_acknowledgement_is_recognised_as_already_imported",
+    "storage_pressure_refuses_without_deleting"
+   ],
+   "modified_files": [
+    "crates/ax-usage/tests/offline_hardening.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "H.4",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "two_importers_and_online_writes_together_import_each_event_once",
+    "concurrent_workers_claim_each_event_once",
+    "ten_agents_publish_concurrently"
+   ],
+   "modified_files": [
+    "crates/ax-usage/tests/offline_hardening.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "H.5",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
-   "status": "NOT_STARTED",
+   "status": "PARTIAL",
    "acceptance_criteria": [],
-   "tests": [],
+   "tests": [
+    "all suites on macOS aarch64",
+    "slim ax-cli check"
+   ],
    "modified_files": [],
-   "blockers": [],
+   "blockers": [
+    "Linux and Windows not run: CI workflow_dispatch needs the owner's OK"
+   ],
    "decisions": []
   },
   {
    "id": "H.6",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "offline_benchmarks (ignored, debug)",
+    "an_idle_preflight_writes_nothing_to_disk"
+   ],
+   "modified_files": [
+    "crates/ax-usage/tests/offline_perf.rs",
+    "crates/ax-usage/src/offline.rs",
+    "docs/specs/resilient-memory/PERFORMANCE.md"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "H.7",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
+   "tests": [
+    "ax-offline, ax-db, ax-memory, ax-usage: 1103 passed, 0 failed",
+    "ax-mcp: 595 of 596 then lib 461 of 461 (flaky preflight_is_unchanged_by_agents)",
+    "slim ax-cli check clean"
+   ],
    "modified_files": [],
    "blockers": [],
    "decisions": []
@@ -1542,10 +1584,16 @@
   {
    "id": "H.8",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "PLAN-H.md actual results and limitations",
+    "PERFORMANCE.md"
+   ],
+   "modified_files": [
+    "docs/specs/resilient-memory/plans/PLAN-H.md",
+    "docs/specs/resilient-memory/PERFORMANCE.md"
+   ],
    "blockers": [],
    "decisions": []
   },
