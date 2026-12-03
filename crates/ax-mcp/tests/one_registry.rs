@@ -843,3 +843,74 @@ async fn an_import_never_mixes_histories_and_a_failed_one_leaves_nothing() {
     .unwrap();
     assert_eq!(versions, vec![1, 2]);
 }
+
+/// Review round 4: an import whose history cannot be written takes the agent
+/// back out, so the next run imports it whole.
+#[tokio::test]
+async fn a_failed_history_import_keeps_nothing() {
+    isolate();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let global_pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let old = Registry::new(global_pool, Some(p.db.pool().clone()))
+        .with_module(Arc::new(ModuleStatus::on()));
+    let mut agent = definition(json!({"id": "f-agent", "name": "F", "description": "d",
+                                      "instructions": "one"}));
+    old.create(Scope::Project, agent.clone(), "gary")
+        .await
+        .unwrap();
+    agent.instructions = Some("two".into());
+    old.save("f-agent", agent, 1, "gary").await.unwrap();
+    // The history insert fails, after the agent itself was saved.
+    sqlx::query(
+        "CREATE TRIGGER fail_import BEFORE INSERT ON policy_revisions
+         WHEN NEW.source = 'import' BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )
+    .execute(p.db.pool())
+    .await
+    .unwrap();
+    let registry = p.registry().await;
+    let failed = ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, false)
+        .await
+        .unwrap_err();
+    assert!(failed.contains("nothing was kept"), "{failed}");
+    assert!(p.file("f-agent").is_none());
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM policy_agents WHERE name = 'f-agent')
+              + (SELECT COUNT(*) FROM policy_revisions WHERE item_id = 'f-agent')",
+    )
+    .fetch_one(p.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+    sqlx::query("DROP TRIGGER fail_import")
+        .execute(p.db.pool())
+        .await
+        .unwrap();
+    ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, false)
+        .await
+        .unwrap();
+    assert_eq!(registry.get("f-agent").await.unwrap().version, 2);
+    assert_eq!(registry.history("f-agent").await.unwrap().len(), 2);
+}
+
+/// Review round 4: when `.agents/agents` cannot be read in, the remote tool
+/// says so with its answer instead of looking like "no agents".
+#[tokio::test]
+async fn a_failed_refresh_is_shown_with_the_answer() {
+    isolate();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    // A lock path that cannot be opened as a file.
+    std::fs::create_dir_all(root.join(".ax/agents.lock")).unwrap();
+    let answer = ax_mcp::remote::orchestration::tool(root, &json!({"action": "agents"}), "gary")
+        .await
+        .unwrap();
+    assert!(answer["warning"].is_string(), "{answer}");
+    assert!(
+        answer["text"].as_str().unwrap().contains("Warning"),
+        "{answer}"
+    );
+}

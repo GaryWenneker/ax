@@ -1209,16 +1209,38 @@ pub async fn import_agent_with_history(
     // The agent first: a file in the way or a failed write leaves nothing
     // behind. Then its history and its own number, in one transaction.
     let mut saved = save_locked(pool, project_root, frontmatter, body, Some(0)).await?;
+    if let Err(error) = import_history_tx(pool, &name, history, version).await {
+        // The agent is taken back out, so a second run imports it whole.
+        undo_import(pool, project_root, &name).await;
+        return Err(format!(
+            "agent {name}: its history could not be imported ({error}); nothing was kept"
+        ));
+    }
+    saved.created = true;
+    Ok(saved)
+}
+
+/// The history and the version of an imported agent, in one transaction.
+async fn import_history_tx(
+    pool: &SqlitePool,
+    name: &str,
+    history: &[ImportedRevision],
+    version: i64,
+) -> Result<(), String> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
-    sqlx::query("UPDATE policy_revisions SET version = ?1 WHERE kind = 'agent' AND item_id = ?2")
-        .bind(version)
-        .bind(&name)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
+    // Only the revision the save just wrote: the newest of this name.
+    sqlx::query(
+        "UPDATE policy_revisions SET version = ?1
+         WHERE id = (SELECT MAX(id) FROM policy_revisions WHERE kind = 'agent' AND item_id = ?2)",
+    )
+    .bind(version)
+    .bind(name)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
     sqlx::query("UPDATE policy_agents SET version = ?1 WHERE name = ?2")
         .bind(version)
-        .bind(&name)
+        .bind(name)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -1227,7 +1249,7 @@ pub async fn import_agent_with_history(
             "INSERT INTO policy_revisions (kind, item_id, content_hash, body, source, created_at, version)
              VALUES ('agent', ?, ?, ?, 'import', ?, ?)",
         )
-        .bind(&name)
+        .bind(name)
         .bind(crate::revisions::content_hash(&old.raw))
         .bind(&old.raw)
         .bind(old.created_at)
@@ -1237,8 +1259,29 @@ pub async fn import_agent_with_history(
         .map_err(db_err)?;
     }
     tx.commit().await.map_err(db_err)?;
-    saved.created = true;
-    Ok(saved)
+    Ok(())
+}
+
+/// Take back an agent whose import failed after it was saved: its row, its
+/// revisions, its policy file and its IDE copy, as far as Ax wrote them.
+async fn undo_import(pool: &SqlitePool, project_root: &Path, name: &str) {
+    if let Ok(Some(existing)) = select_one(pool, name).await {
+        let _ = sync_export(project_root, name, None, existing.export_hash.as_deref());
+    }
+    let path = agent_file(project_root, name);
+    let owned = file_states(pool)
+        .await
+        .ok()
+        .and_then(|mut states| states.remove(name))
+        .and_then(|(hash, _)| hash);
+    if !is_symlink(&path) && owned.is_some() && hash_on_disk(&path) == owned {
+        let _ = std::fs::remove_file(&path);
+    }
+    let _ = delete_row(pool, name).await;
+    let _ = sqlx::query("DELETE FROM policy_revisions WHERE kind = 'agent' AND item_id = ?")
+        .bind(name)
+        .execute(pool)
+        .await;
 }
 
 /// The number of revisions kept for agent `name`.

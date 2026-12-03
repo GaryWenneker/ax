@@ -92,7 +92,7 @@ fn value(item: &impl serde::Serialize) -> Result<Value, String> {
     serde_json::to_value(item).map_err(err)
 }
 
-async fn open(root: &Path) -> Result<(Registry, sqlx::SqlitePool), String> {
+async fn open(root: &Path) -> Result<(Registry, sqlx::SqlitePool, Option<String>), String> {
     let global_path = ax_global_db::global_db_path().map_err(err)?;
     let global = ax_global_db::open_and_init(&global_path)
         .await
@@ -101,11 +101,11 @@ async fn open(root: &Path) -> Result<(Registry, sqlx::SqlitePool), String> {
         .await
         .map_err(err)?;
     let pool = database.pool().clone();
-    crate::orchestration_host::refresh_policy_agents(&pool, root).await;
+    let warning = crate::orchestration_host::refresh_policy_agents(&pool, root).await;
     let registry = Registry::new(global, Some(pool.clone()))
         .with_module(module_source(root))
         .with_definitions(crate::orchestration_host::policy_definitions(&pool, root));
-    Ok((registry, pool))
+    Ok((registry, pool, warning))
 }
 
 /// The machine config and the project's `ax.json`, read again for every check.
@@ -156,7 +156,7 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
         return Ok(json!({ "text": module_text(&module), "module": value(&module)? }));
     }
     module.require(access(action, args)).map_err(err)?;
-    let (registry, pool) = open(root).await?;
+    let (registry, pool, warning) = open(root).await?;
     // Agent definitions are policy agents and exist whatever the module
     // state, so their reads go on; they create no table either.
     let reads_policy = matches!(action, "agents" | "agent" | "agentHistory");
@@ -647,5 +647,10 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
         other => json!({ "value": other }),
     };
     result["text"] = json!(summary);
+    if let Some(warning) = warning {
+        // The answer stands on the agents indexed before; say so.
+        result["text"] = json!(format!("{summary}. Warning: {warning}"));
+        result["warning"] = json!(warning);
+    }
     Ok(result)
 }

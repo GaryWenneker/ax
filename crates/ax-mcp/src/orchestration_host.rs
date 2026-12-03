@@ -204,12 +204,12 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
 
 /// Read `.agents/agents` into policy before the orchestration interfaces
 /// read agents, so a file added or changed by hand (or by a pull) is the
-/// agent they see. The same index pass `ax policy index` runs; an error is
-/// returned, never shown as "no agents".
+/// agent they see. The same index pass `ax policy index` runs.
 ///
 /// A failed pass does not stop orchestration: it goes on with the agents
-/// policy holds already, and the failure is logged and returned as a warning
-/// for the caller to show.
+/// policy holds already. The failure is logged and returned as a warning,
+/// which every interface shows with its answer, so a list read after a failed
+/// pass is never taken for "no agents".
 pub async fn refresh_policy_agents(pool: &sqlx::SqlitePool, root: &Path) -> Option<String> {
     match ax_policy::list_agents(pool, root).await {
         Ok(_) => None,

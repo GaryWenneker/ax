@@ -93,6 +93,21 @@ pub(crate) async fn agent_file_lock_for_read(
             Ok(None)
         }
         Err(e) => Err(format!("{}: {e}", path.display())),
-        Ok(_) => agent_file_lock(project_root).await.map(Some),
+        Ok(file) => {
+            // A file system without advisory locks (some network shares)
+            // reads on under the in-process lock, as before this lock existed.
+            tokio::task::spawn_blocking(move || match fs2::FileExt::lock_exclusive(&file) {
+                Ok(()) => Ok(Some(AgentFileLock(file))),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::Unsupported
+                        || e.raw_os_error() == Some(37) /* ENOLCK */ =>
+                {
+                    Ok(None)
+                }
+                Err(e) => Err(format!("{}: {e}", path.display())),
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
     }
 }
