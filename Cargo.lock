@@ -531,6 +531,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]
@@ -850,6 +852,7 @@ dependencies = [
 name = "ax-mcp"
 version = "2026.3.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "ax-context",
  "ax-core",

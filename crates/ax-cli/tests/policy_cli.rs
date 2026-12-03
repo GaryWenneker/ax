@@ -31,7 +31,21 @@ fn text(out: &Output) -> String {
     )
 }
 
+/// A project after `ax init --profile recommended`, so bundled rules and the
+/// startup skill are there. See `clean_project` for the default.
 fn fresh_project(ides: &str) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    init_project(ides, &["init", "--profile", "recommended"])
+}
+
+/// A project after a plain `ax init`: clean, no bundled skill or rule.
+fn clean_project() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    init_project("none", &["init"])
+}
+
+fn init_project(
+    ides: &str,
+    args: &[&str],
+) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let project = dir.path().join("proj");
@@ -39,7 +53,7 @@ fn fresh_project(ides: &str) -> (tempfile::TempDir, std::path::PathBuf, std::pat
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("main.rs"), "fn main() {}\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_ax"))
-        .arg("init")
+        .args(args)
         .current_dir(&project)
         .env("HOME", &home)
         .env("AX_HOME_DIR", &home)
@@ -77,6 +91,29 @@ fn policy_test_passes_on_a_fresh_project_without_ides() {
     assert!(names.contains(&"ensure_policy_ready"), "{names:?}");
     assert!(names.contains(&"guard_utf8_bom_blocked"), "{names:?}");
     assert!(!names.contains(&"match_release_trigger"), "{names:?}");
+}
+
+#[test]
+fn policy_test_passes_on_a_clean_project() {
+    let (_dir, home, project) = clean_project();
+    assert!(!project.join(".agents/skills/startup").exists());
+    let out = ax(&project, &home, &["policy", "test", "--json"]);
+    assert!(
+        out.status.success(),
+        "ax policy test failed:\n{}",
+        text(&out)
+    );
+    let results: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let startup = results
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "startup_skill")
+        .unwrap();
+    assert!(
+        startup["detail"].as_str().unwrap().contains("not selected"),
+        "{startup}"
+    );
 }
 
 #[test]

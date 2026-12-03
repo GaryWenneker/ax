@@ -18,6 +18,10 @@ struct Cli {
     /// Do not open the browser
     #[arg(long)]
     no_open: bool,
+    /// Log ax-admin's own debug diagnostics (default: WARN and ERROR only).
+    /// AX_ADMIN_LOG takes a full filter, such as `ax_admin=trace`.
+    #[arg(long)]
+    verbose: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -105,7 +109,10 @@ async fn main() {
             Ok(())
         }
         Some(Command::Connections) => list_connections(),
-        None => serve(cli.port, !cli.no_open).await,
+        None => {
+            ax_admin::diagnostics::init(cli.verbose);
+            serve(cli.port, !cli.no_open).await
+        }
     };
     if let Err(message) = result {
         eprintln!("ax-admin: {message}");

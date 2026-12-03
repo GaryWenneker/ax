@@ -182,7 +182,7 @@ pub use spec_registry::{
 pub use store::{open_pool, usage_db_path};
 pub use tokenizer::{
     count_file_tokens, count_tokens, token_cache_status, tokenize_text, tokenizer_available,
-    truncate_utf8, TokenCacheStatus, TokenizeResult, FILE_TOKEN_CACHE_CAPACITY,
+    truncate_utf8, warm_tokenizer, TokenCacheStatus, TokenizeResult, FILE_TOKEN_CACHE_CAPACITY,
     TOKENIZE_MAX_INPUT_BYTES, TOKENIZE_MAX_TOKENS,
 };
 pub use tool_trace::{log_tool_error, log_tool_inbound, log_tool_outbound, ToolTrace};

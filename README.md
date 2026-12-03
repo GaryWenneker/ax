@@ -17,6 +17,7 @@ Open source, MIT, native Rust. No cloud index and no API keys. The source stays 
 | **Knowledge graph** | Tree-sitter parsing into a SQLite index of symbols, calls, imports, and routes |
 | **Memory** | Working notes, named long-term memories, and a permanent archive bound to the code graph. [Memory](#memory) |
 | **Policy engine** | IDE-agnostic rules and skills in `.agents/`, matched and injected each turn; agent definitions in `.agents/agents/`, written to `.claude/agents/` for Claude Code (`ax policy agents`, MCP `ax_agents`) |
+| **Optional skills and rules** | Bundled skills and rules are opt-in: a new project starts clean. Pick a profile (clean, recommended, full) or items one by one in `ax init`, `ax configure`, `ax skills` / `ax rules`, ax-admin or MCP `ax_seeding`; switching off never deletes your own changes ([guide](https://getax.wenneker.io/guides/skills-and-rules/)) |
 | **Command Center** | Policy, memory, graph, quality gates, token savings, MCP Logging and Quality, draft PRs |
 | **CLI-only mode** | Same preflight/session/durable/turn engines without MCP, plugins, hooks, or daemons (`ax install --mode cli-only`) |
 

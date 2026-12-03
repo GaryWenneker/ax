@@ -1,7 +1,4 @@
 <!-- AX_START -->
-
-DO NOTHING HERE. RETURN
-
 ## ax
 
 Call `ax_preflight` exactly once per turn **before all other work** whenever the `user-ax` MCP server is available. Team policy arrives via MCP inject — do not Read `.agents/` or `.ax/policy/` files when ax MCP tools are available.

@@ -313,9 +313,12 @@ fn write_package_files(
     project_rules: &[ProjectRule],
     dry_run: bool,
 ) -> Result<(usize, usize), String> {
+    // The seed's rules and skills are optional content: only the ones the
+    // project's seeding selection enables are written (see `seeding`).
+    let enabled = crate::seeding::enabled_keys(project);
     let mut rule_count = 0;
     for rule in rules() {
-        if rule.package != package {
+        if rule.package != package || !enabled.contains(&format!("rule:{}", rule.id)) {
             continue;
         }
         if write_rule(project, &rule, dry_run)? {
@@ -332,7 +335,7 @@ fn write_package_files(
     }
     let mut skill_count = 0;
     for skill in skills() {
-        if skill.package != package {
+        if skill.package != package || !enabled.contains(&format!("skill:{}", skill.id)) {
             continue;
         }
         if write_skill(project, &skill, dry_run)? {
@@ -362,12 +365,50 @@ fn render_project_rule(rule: &ProjectRule) -> String {
     )
 }
 
-fn write_skill(project: &Path, skill: &SkillSeed, dry_run: bool) -> Result<bool, String> {
-    let path = agents_skills(project).join(skill.id).join("SKILL.md");
-    let body = format!(
+fn render_skill(skill: &SkillSeed) -> String {
+    format!(
         "---\nname: {}\ndescription: {}\n---\n\n{}\n\n{SEED_MARKER}\nseedVersion: {AX_SEED_VERSION}\n",
         skill.id, skill.description, skill.body
-    );
+    )
+}
+
+/// One rule or skill the architecture seed can write, for the seeding catalog.
+pub(crate) struct SeededPolicyFile {
+    pub(crate) kind: &'static str,
+    pub(crate) id: &'static str,
+    pub(crate) description: &'static str,
+    /// Path under the policy folder: `rules/<id>.mdc` or `skills/<id>/SKILL.md`.
+    pub(crate) rel: String,
+    pub(crate) body: String,
+}
+
+/// The rules and skills of the architecture seed, rendered as written.
+pub(crate) fn seeded_policy_files() -> Vec<SeededPolicyFile> {
+    let mut out = Vec::new();
+    for rule in rules() {
+        out.push(SeededPolicyFile {
+            kind: "rule",
+            id: rule.id,
+            description: rule.description,
+            rel: format!("rules/{}.mdc", rule.id),
+            body: render_rule(&rule),
+        });
+    }
+    for skill in skills() {
+        out.push(SeededPolicyFile {
+            kind: "skill",
+            id: skill.id,
+            description: skill.description,
+            rel: format!("skills/{}/SKILL.md", skill.id),
+            body: render_skill(&skill),
+        });
+    }
+    out
+}
+
+fn write_skill(project: &Path, skill: &SkillSeed, dry_run: bool) -> Result<bool, String> {
+    let path = agents_skills(project).join(skill.id).join("SKILL.md");
+    let body = render_skill(skill);
     write_if_changed(&path, &body, dry_run)
 }
 
@@ -480,6 +521,7 @@ fn verify_graph(graph: &DomainFile) -> Result<Vec<String>, String> {
 }
 
 fn verify_required(graph: &DomainFile, project: &Path) -> Result<(), String> {
+    let enabled = crate::seeding::enabled_keys(project);
     for id in [
         "ax",
         "pi",
@@ -520,6 +562,10 @@ fn verify_required(graph: &DomainFile, project: &Path) -> Result<(), String> {
             "Do not automatically replace a tool",
         ),
     ] {
+        // A seed rule the user did not enable is optional content, not a defect.
+        if !enabled.contains(&format!("rule:{id}")) {
+            continue;
+        }
         let path = agents_rules(project).join(format!("{id}.mdc"));
         let body = fs::read_to_string(&path).unwrap_or_default();
         if !body.contains(needle) {
@@ -531,6 +577,9 @@ fn verify_required(graph: &DomainFile, project: &Path) -> Result<(), String> {
         "ax-context-optimization",
         "tool-economics",
     ] {
+        if !enabled.contains(&format!("skill:{id}")) {
+            continue;
+        }
         let path = agents_skills(project).join(id).join("SKILL.md");
         let body = fs::read_to_string(&path).unwrap_or_default();
         if !body.contains("purpose:") {
@@ -1609,6 +1658,16 @@ fn skills() -> Vec<SkillSeed> {
 mod tests {
     use super::*;
 
+    /// The seed's rules and skills are optional; tests that read them
+    /// select every component first.
+    fn select_full(dir: &Path) {
+        crate::seeding::select_profile(
+            &crate::seeding::Target::project(dir),
+            crate::seeding::Profile::Full,
+        )
+        .unwrap();
+    }
+
     /// A project seeded before triggers existed gets the fixed rule on the next
     /// apply; a rule the user edited (seed marker removed) stays as it is.
     #[test]
@@ -1624,6 +1683,7 @@ mod tests {
         let edited =
             "---\nid: memory-retrieval\nlevel: INFO\nalwaysApply: true\n---\n\nOur own wording.\n";
         fs::write(rules_dir.join("memory-retrieval.mdc"), edited).unwrap();
+        select_full(&dir);
 
         apply(&dir, false).unwrap();
 
@@ -1674,6 +1734,7 @@ mod tests {
     fn fresh_install_seeds_required_facts() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
+        select_full(&dir);
         let report = apply(&dir, false).unwrap();
         assert_eq!(report.seed_version, "2.0.0");
         assert!(report.entities_created > 0);
@@ -1701,6 +1762,27 @@ mod tests {
         assert!(answer(&dir, "Can Ax failure terminate Pi?")
             .unwrap()
             .contains("No"));
+    }
+
+    #[test]
+    fn a_clean_project_gets_the_graph_but_no_seed_rules_or_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let report = apply(&dir, false).unwrap();
+        assert!(report.entities_created > 0);
+        verify(&dir).unwrap();
+        assert_eq!(
+            answer(&dir, "What owns the agent execution loop?").unwrap(),
+            "Pi"
+        );
+        let rules = fs::read_dir(agents_rules(&dir))
+            .map(|d| d.count())
+            .unwrap_or(0);
+        assert_eq!(rules, 0, "a clean project got seed rules");
+        assert_eq!(
+            answer(&dir, "Can Ax failure terminate Pi?").unwrap(),
+            "unresolved"
+        );
     }
 
     #[test]

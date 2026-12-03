@@ -54,6 +54,13 @@ pub async fn indexed_project(dir: &Path, id: &str) -> Project {
         "pub fn remote_fixture() -> u32 { 1 }\n",
     )
     .unwrap();
+    // Bundled skills and rules are optional (a new project is clean); these
+    // fixtures stand for a project that uses all of them.
+    ax_policy::seeding::select_profile(
+        &ax_policy::seeding::Target::project(&root),
+        ax_policy::seeding::Profile::Full,
+    )
+    .unwrap();
     let mut ax = ax_core::Ax::init(&root).await.unwrap();
     ax.index_all(
         ax_extraction::orchestrator::IndexOptions {

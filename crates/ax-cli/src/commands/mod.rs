@@ -53,6 +53,7 @@ pub mod read_guard;
 pub mod replay;
 pub mod report;
 pub mod savings;
+pub mod seeding_cmd;
 pub mod session_cmd;
 pub mod session_hook;
 pub mod settings_cmd;

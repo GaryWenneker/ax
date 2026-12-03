@@ -55,6 +55,7 @@ const CONTEXT_TOOLS: &[&str] = &[
     "ax_durable",
     "ax_affected",
     "ax_insights",
+    "ax_graph",
     "ax_report",
     "ax_status",
     "ax_recall",
@@ -87,6 +88,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_optimization_advice",
     "ax_logs",
     "ax_policy_manage",
+    "ax_seeding",
     "ax_sessions",
     "ax_specs",
     "ax_settings",
@@ -101,6 +103,7 @@ const ADMIN_MUTATING_TOOLS: &[&str] = &[
     "ax_index",
     "ax_policy_index",
     "ax_policy_manage",
+    "ax_seeding",
     "ax_specs",
     "ax_budget",
 ];
@@ -1604,10 +1607,23 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
     if name == "ax_specs" && !specs_writes(args) {
         return false;
     }
+    if name == "ax_seeding" && !seeding_writes(args) {
+        return false;
+    }
     if name == "ax_budget" && !budget_writes(args) {
         return false;
     }
     ADMIN_MUTATING_TOOLS.contains(&name)
+}
+
+/// Whether an `ax_seeding` call changes files: apply, and an import that is
+/// not a dry run.
+fn seeding_writes(args: &Value) -> bool {
+    match args.get("action").and_then(Value::as_str) {
+        Some("apply") => true,
+        Some("import") => args.get("dryRun").and_then(Value::as_bool) != Some(true),
+        _ => false,
+    }
 }
 
 fn client_tool_permitted(
@@ -1655,6 +1671,8 @@ fn client_tool_permitted(
             "share:write"
         }
         "ax_specs" if specs_writes(args) => "share:write",
+        "ax_seeding" if seeding_writes(args) => "share:write",
+        "ax_seeding" => "share:read",
         "ax_specs" => "share:read",
         "ax_rules" | "ax_skill" | "ax_agents" | "ax_guard" | "ax_policy_capture"
         | "ax_policy_manage" => "share:read",
@@ -1693,6 +1711,12 @@ async fn post(
     if let Err(response) = check_transport(&headers) {
         return *response;
     }
+    // ax-admin marks its requests: its reads are monitoring, not AX activity.
+    let event_source = crate::event_source::EventSource::from_header(
+        headers
+            .get(crate::event_source::EVENT_SOURCE_HEADER)
+            .and_then(|v| v.to_str().ok()),
+    );
     let mut request = match parse_request(&body) {
         Ok(request) => request,
         Err(response) => return *response,
@@ -1739,6 +1763,8 @@ async fn post(
             (guard, permit)
         }
     };
+    // Per request: one MCP session may mix both, and only the header decides.
+    engine.engine.set_event_source(event_source);
     let owner: HandleOwner = (principal.id.clone(), project.id.clone());
     let mut settings_call = false;
     if request.method == "tools/call" {
@@ -2171,6 +2197,17 @@ async fn post(
                 "Remote policy writes must remain project-local",
             );
         }
+        if name == "ax_seeding"
+            && args
+                .get("scope")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s != "project")
+        {
+            return error(
+                StatusCode::FORBIDDEN,
+                "Remote seeding changes must remain project-local",
+            );
+        }
         let mut args = match validated_call_args(&request.id, &project, args) {
             Ok(args) => args,
             Err(response) => return *response,
@@ -2581,7 +2618,8 @@ fn rewrite_tool_list(
                 && client_tool_permitted(client, t["name"].as_str().unwrap_or(""), &Value::Null)
         });
         // Outside the local default catalog, but context tools remotely.
-        for name in ["ax_memory_manage", "ax_agents"] {
+        // ax_graph feeds the admin's Architecture map (docs/specs/architecture-restore).
+        for name in ["ax_memory_manage", "ax_agents", "ax_graph"] {
             if tool_permitted(name, &Value::Null, write)
                 && client_tool_permitted(client, name, &Value::Null)
                 && !tools.iter().any(|t| t["name"] == name)
@@ -2918,6 +2956,8 @@ async fn serve_with_launch(
         None => verifier,
     };
     let listener = bind_on(host, port).await?;
+    // Every preflight counts tokens: build the encoder now, not in the first one.
+    ax_usage::warm_tokenizer();
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let bridge = start_socket_bridge(socket.as_deref(), addr).await?;
     let instance =
@@ -3333,6 +3373,37 @@ mod bind_tests {
 #[cfg(test)]
 mod client_scope_tests {
     use super::*;
+    #[test]
+    fn seeding_reads_need_share_read_and_changes_need_share_write() {
+        let reader = ax_global_db::access::ClientPrincipal {
+            member_id: "m1".into(),
+            client_id: "c1".into(),
+            role: ax_global_db::access::MemberRole::Readonly,
+            scopes: vec!["share:read".into()],
+        };
+        for args in [
+            json!({}),
+            json!({"action": "list"}),
+            json!({"action": "plan", "profile": "full"}),
+            json!({"action": "export"}),
+            json!({"action": "import", "dryRun": true}),
+        ] {
+            assert!(
+                client_tool_permitted(Some(&reader), "ax_seeding", &args),
+                "{args}"
+            );
+            assert!(!admin_call_mutates("ax_seeding", &args), "{args}");
+        }
+        for args in [json!({"action": "apply"}), json!({"action": "import"})] {
+            assert!(
+                !client_tool_permitted(Some(&reader), "ax_seeding", &args),
+                "{args}"
+            );
+            assert!(admin_call_mutates("ax_seeding", &args), "{args}");
+        }
+        assert!(ADMIN_TOOLS.contains(&"ax_seeding"));
+    }
+
     #[test]
     fn client_scopes_apply_to_each_tool_and_policy_action() {
         let client = ax_global_db::access::ClientPrincipal {

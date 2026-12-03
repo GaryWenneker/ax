@@ -65,6 +65,7 @@ impl ToolHandler {
             "ax_skill" => skill(ax, params).await,
             "ax_policy_capture" => policy_capture(ax, params).await,
             "ax_policy_manage" => policy_manage(ax, params).await,
+            "ax_seeding" => seeding_tool(ax, params).await,
             "ax_agents" => agents(ax, params).await,
             "ax_memory_manage" => memory_manage(ax, params).await,
             "ax_sessions" => sessions_tool(ax, params).await,
@@ -406,6 +407,7 @@ impl ToolHandler {
             "ax_stash" => stash_tool(ax, params).await,
             "ax_cache_status" => cache_status_tool(params).await,
             "ax_insights" => insights(ax, params).await,
+            "ax_graph" => crate::graph_view::tool(ax, params).await,
             "ax_report" => report(ax, params).await,
             name if name.starts_with("ax_neural_") => {
                 ax_neural::dispatch::handle(ax.project_root(), name, &params, Some(ax.db_pool()))
@@ -1066,6 +1068,10 @@ fn resolve_preflight_cwd(ax: &Ax, params: &Value) -> Result<PathBuf, String> {
 }
 
 async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    // Per-stage timings: `timings` in the reply, `preflight.<stage>`
+    // percentiles in `ax_status.performance`, and a warning naming the slowest
+    // stages when a preflight takes longer than `perf::SLOW_CALL`.
+    let mut stages = crate::perf::Stages::new("preflight");
     let prompt = params
         .get("prompt")
         .and_then(|v| v.as_str())
@@ -1082,6 +1088,7 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     // Preflight must always return a payload. Policy match/status failures
     // degrade to an empty inject + error note — never MCP isError.
     let mut policy_error: Option<String> = None;
+    stages.lap("input");
     let mut result = match ax.match_policy(input).await {
         Ok(r) => r,
         Err(e) => {
@@ -1097,6 +1104,7 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
             }
         }
     };
+    stages.lap("policy_match");
     let status = match ax.policy_status().await {
         Ok(s) => s,
         Err(e) => {
@@ -1113,11 +1121,13 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
             }
         }
     };
+    stages.lap("policy_status");
     // Durable memories ride along with the policy inject. Failures here must
     // never break preflight — memories are additive context.
     let mut memories = ax_memory::recall_for_prompt_near(ax.db_pool(), &prompt, &files, 3)
         .await
         .unwrap_or_default();
+    stages.lap("memories");
     // The policy rows are read at most once per preflight: link expansion
     // and the provenance list below both use them.
     let mut policy_rows = None;
@@ -1140,6 +1150,7 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
             policy_rows = Some((rules, skills));
         }
     }
+    stages.lap("links");
     let meta = ax_policy::build_preflight_meta(&status, &result);
     let session_delivered: Option<std::collections::HashMap<String, u64>> = params
         .get(crate::server::SESSION_ARG)
@@ -1182,10 +1193,13 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         meta.mode
     ));
 
+    stages.lap("policy_blocks");
     // Index snapshot rides along with policy inject — failures must never
     // break preflight; stats are additive context.
     let index_stats = ax.get_stats().await.ok();
+    stages.lap("index_stats");
     let pending = ax.get_pending_files().await;
+    stages.lap("pending_files");
 
     let mut optional_blocks: Vec<ax_usage::ContextBlock> = policy_blocks;
     let mut inject = format!(
@@ -1202,7 +1216,9 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         optional_blocks.push(block);
     }
     optional_blocks.extend(memory_blocks(ax, &prompt, &files, &memories).await);
+    stages.lap("memory_blocks");
     optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
+    stages.lap("turn_history");
     if ax_memory::is_history_question(&prompt) {
         if !inject.is_empty() {
             inject.push('\n');
@@ -1225,6 +1241,7 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
     }
 
+    stages.lap("review_language");
     session_context(
         ax,
         &params,
@@ -1234,9 +1251,11 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         &mut optional_blocks,
     )
     .await;
+    stages.lap("session_context");
 
     let spec_text =
         ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat_of(&params)).await;
+    stages.lap("spec");
     if !spec_text.is_empty() {
         if !inject.is_empty() {
             inject.push('\n');
@@ -1253,6 +1272,7 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
     }
 
+    stages.lap("budget_check");
     let has_directive = detect_directive(&prompt);
 
     // When the prompt carries a durable directive, build the rule proposal
@@ -1309,7 +1329,9 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     }
     // ICE is opt-in until retrieval quality and budget gates are verified.
     // It cannot call ax_reasoning, an external model, or read the working tree.
+    stages.lap("directive");
     let (ice_context, ice_error) = source_context(ax, &params, &prompt, &files, &result).await;
+    stages.lap("source_context");
     let settings = ax_usage::load_settings(Some(ax.project_root()));
     let budget = settings.context_budget_tokens;
     let reserve = settings
@@ -1341,6 +1363,7 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         Some(rows) => Ok(rows),
         None => ax.policy_rows().await,
     };
+    stages.lap("assemble");
     let (rule_rows, skill_rows) = match rows {
         Ok(rows) => rows,
         Err(error) => {
@@ -1400,12 +1423,14 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
             obj.insert("policyError".to_string(), Value::String(err));
         }
     }
+    stages.lap("policy_rows");
     if let Some(block) =
         crate::neural_tool::predicted_block(ax.project_root(), ax.db_pool(), &prompt).await
     {
         blocks.push(block);
     }
     let ranked = crate::neural_tool::maybe_reorder(ax.project_root(), &prompt, &mut blocks);
+    stages.lap("neural");
     out = match &ranked {
         Some(outcome) => crate::context_budget::finish_with_neural(
             out,
@@ -1440,6 +1465,10 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if !delivered.is_empty() {
         out[crate::server::DELIVERED_KEY] = json!(delivered);
     }
+    stages.lap("context_budget");
+    let timings = stages.finish();
+    crate::verbose::push_line(format!("preflight timings {timings}"));
+    out["timings"] = timings;
     Ok(out)
 }
 
@@ -2664,11 +2693,13 @@ async fn skill(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or("name required")?;
-    let row = ax
-        .get_policy_skill(name)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("skill not found: {name}"))?;
+    let Some(row) = ax.get_policy_skill(name).await.map_err(|e| e.to_string())? else {
+        // A core answer for the startup fallback when the optional skill is off.
+        if let Some(body) = ax_policy::seeding::core_skill_notice(name) {
+            return Ok(json!({ "name": name, "core": true, "enabled": false, "body": body }));
+        }
+        return Err(format!("skill not found: {name}"));
+    };
     let key = format!("skill_full:{name}");
     let hash = ax_policy::format::delivered_body_hash(&row.body, &row.properties);
     let session = params.get(crate::server::SESSION_ARG);
@@ -3089,6 +3120,73 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
 /// way the Command Center does through `PolicyStore`. Each store write updates
 /// the policy index row itself, so the next `ax_rules`, `ax_skill` and
 /// `ax_preflight` see the change.
+/// `ax_seeding`: the optional skills and rules of this project (or this
+/// machine) through the same service as `ax configure` and ax-admin.
+async fn seeding_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    use ax_policy::seeding::{self, ComponentKind, Request, Target};
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list");
+    let target = match params.get("scope").and_then(Value::as_str) {
+        None | Some("project") => Target::project(ax.project_root()),
+        Some("machine") => Target::machine().ok_or("no home directory")?,
+        Some(other) => return Err(format!("scope must be project or machine, not '{other}'")),
+    };
+    let kind = match params.get("kind").and_then(Value::as_str) {
+        None => None,
+        Some(k) => Some(ComponentKind::parse(k).ok_or("kind must be rule or skill")?),
+    };
+    match action {
+        "list" => {
+            let mut status = seeding::status(&target)?;
+            if let Some(kind) = kind {
+                status.components.retain(|c| c.component.kind == kind);
+            }
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        }
+        "export" => serde_json::to_value(seeding::export(&target)?).map_err(|e| e.to_string()),
+        "plan" | "apply" | "import" => {
+            let (request, unknown) = if action == "import" {
+                let selection = params
+                    .get("selection")
+                    .cloned()
+                    .ok_or("selection is required: the object export returned")?;
+                let export: seeding::SelectionExport =
+                    serde_json::from_value(selection).map_err(|e| format!("selection: {e}"))?;
+                let (desired, unknown) = seeding::desired_from_export(target.scope(), &export)?;
+                let request = Request {
+                    select: Some(desired.into_iter().collect()),
+                    with_deps: true,
+                    ..Default::default()
+                };
+                (request, unknown)
+            } else {
+                let request: Request =
+                    serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+                (request, Vec::new())
+            };
+            let plan = seeding::plan_request(&target, &request, kind)?;
+            let dry = action == "plan"
+                || (action == "import"
+                    && params.get("dryRun").and_then(Value::as_bool) == Some(true));
+            if dry || plan.is_blocked() {
+                return Ok(json!({ "plan": plan, "applied": false, "unknown": unknown }));
+            }
+            let report = match &target {
+                Target::Project(root) => {
+                    seeding::apply_and_index(ax.db_pool(), root, &plan).await?
+                }
+                Target::Machine { .. } => seeding::apply(&target, &plan)?,
+            };
+            Ok(json!({ "plan": plan, "applied": true, "report": report, "unknown": unknown }))
+        }
+        other => Err(format!(
+            "unknown action '{other}': use list, plan, apply, export or import"
+        )),
+    }
+}
+
 async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let action = params
         .get("action")
@@ -6542,6 +6640,44 @@ mod tests {
         (dir, ax)
     }
 
+    #[tokio::test]
+    async fn preflight_reports_its_stage_timings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let out = ToolHandler::call_tool(&mut ax, "ax_preflight", json!({ "prompt": "timings" }))
+            .await
+            .unwrap();
+        let stages = out["timings"]["stages"]
+            .as_object()
+            .expect("timings.stages");
+        for stage in [
+            "policy_match",
+            "memories",
+            "index_stats",
+            "source_context",
+            "context_budget",
+        ] {
+            assert!(
+                stages.contains_key(stage),
+                "{stage} missing from {stages:?}"
+            );
+        }
+        let total = out["timings"]["totalMs"].as_f64().unwrap();
+        let sum: f64 = stages.values().filter_map(Value::as_f64).sum();
+        // Each stage is rounded to 0.1 ms; the stages cover the whole call.
+        assert!(
+            (total - sum).abs() <= 0.1 * stages.len() as f64 + 1.0,
+            "{total} vs {sum}"
+        );
+        let snap = crate::perf::snapshot();
+        assert!(
+            snap["latency"]["preflight.total"]["count"]
+                .as_u64()
+                .unwrap()
+                >= 1
+        );
+    }
+
     async fn preflight_inject(ax: &mut Ax, params: Value) -> String {
         let out = ToolHandler::call_tool(ax, "ax_preflight", params)
             .await
@@ -6735,5 +6871,104 @@ mod tests {
             preflight["inputSchema"]["properties"]["known_context"]["type"],
             "string"
         );
+    }
+
+    fn rule_ids(rules: &Value) -> Vec<String> {
+        rules["rules"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|r| r["id"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn seeding_switches_bundled_items_in_and_out_of_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let list = ToolHandler::call_tool(&mut ax, "ax_seeding", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(list["counts"]["rulesEnabled"], 0, "a new project is clean");
+        assert_eq!(list["counts"]["skillsEnabled"], 0);
+        let startup = ToolHandler::call_tool(&mut ax, "ax_skill", json!({"name": "startup"}))
+            .await
+            .unwrap();
+        assert_eq!(startup["core"], true, "{startup}");
+
+        let plan = ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "plan", "enable": ["skill:startup", "rule:utf8-no-bom"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan["applied"], false);
+        assert!(
+            !dir.path().join(".agents/skills/startup").exists(),
+            "plan writes nothing"
+        );
+
+        let applied = ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "apply", "enable": ["skill:startup", "rule:utf8-no-bom"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(applied["applied"], true, "{applied}");
+        let startup = ToolHandler::call_tool(&mut ax, "ax_skill", json!({"name": "startup"}))
+            .await
+            .unwrap();
+        assert!(
+            startup.get("core").is_none(),
+            "the real skill is served: {startup}"
+        );
+        let rules = ToolHandler::call_tool(&mut ax, "ax_rules", json!({}))
+            .await
+            .unwrap();
+        assert!(
+            rule_ids(&rules).iter().any(|id| id == "utf8-no-bom"),
+            "{rules}"
+        );
+
+        ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "apply", "disable": ["skill:startup", "rule:utf8-no-bom"]}),
+        )
+        .await
+        .unwrap();
+        let rules = ToolHandler::call_tool(&mut ax, "ax_rules", json!({}))
+            .await
+            .unwrap();
+        assert!(
+            !rule_ids(&rules).iter().any(|id| id == "utf8-no-bom"),
+            "a disabled rule leaks: {:?}",
+            rule_ids(&rules)
+        );
+        let startup = ToolHandler::call_tool(&mut ax, "ax_skill", json!({"name": "startup"}))
+            .await
+            .unwrap();
+        assert_eq!(startup["core"], true);
+
+        let exported = ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "export"}))
+            .await
+            .unwrap();
+        assert_eq!(exported["format"], "ax-seeding");
+        assert!(
+            ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "nope"}))
+                .await
+                .is_err()
+        );
+        assert!(ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "apply", "enable": ["rule:not-bundled"]})
+        )
+        .await
+        .is_err());
     }
 }

@@ -72,6 +72,7 @@ Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror hig
 | `ax_policy_index` | Re-index / import rules and skills from `.agents/` (`force` optional) |
 | `ax_diagnostics` | Correlate editor/linter diagnostics with the graph |
 | `ax_policy_manage` | Manage this project's own rules, skills and agents (see [Managing rules and skills](#managing-rules-and-skills-ax_policy_manage) and [Agents](#agents-ax_agents)) |
+| `ax_seeding` | Which optional bundled skills and rules the project uses: list, plan, apply, export, import (see [Optional skills and rules](#optional-skills-and-rules-ax_seeding)) |
 | `ax_agents` | The project's agent definitions: list them without bodies, or load one with its body (see [Agents](#agents-ax_agents)) |
 | `ax_memory_manage` | Browse, edit, switch off and forget this project's memories (see [Managing memories](#managing-memories-ax_memory_manage)) |
 | `ax_sessions` | The agents' sessions in this project: working context, memories and activity (see [Sessions](#sessions-ax_sessions)) |
@@ -111,7 +112,9 @@ ax_settings({ "action": "set", "values": { "ship.target_branch": "main", "review
 
 ### Management tools over remote MCP
 
-The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins`, `ax_vault_folders`, `ax_server`, `ax_policy_review`, `ax_policy_pack`, `ax_policy_share` and `ax_login`, whatever `AX_MCP_TOOLS` is set to. A server with the built-in sign-in also offers it `ax_sign_ins`. An `ax` built with replication (headless ax and the full ax) also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts `action: "index"`, `"history"` (what was removed from and restored to this project) and `"restore"` (writes one removed bundled rule or skill of this project back; never a rule of the machine's global policy, and the answer names no path). One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index`, `ax_policy_manage` except `action: "get"`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/). A credential with the admin grant is also offered `ax_orchestration`.
+The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_seeding`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins`, `ax_vault_folders`, `ax_server`, `ax_policy_review`, `ax_policy_pack`, `ax_policy_share` and `ax_login`, whatever `AX_MCP_TOOLS` is set to. A server with the built-in sign-in also offers it `ax_sign_ins`. An `ax` built with replication (headless ax and the full ax) also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts `action: "index"`, `"history"` (what was removed from and restored to this project) and `"restore"` (writes one removed bundled rule or skill of this project back; never a rule of the machine's global policy, and the answer names no path). One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index` except `action: "history"`, `ax_policy_manage` except `action: "get"`, `ax_seeding` with `apply` or a non-dry-run `import`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/). A credential with the admin grant is also offered `ax_orchestration`.
+
+A monitoring client marks its requests with the header `x-ax-event-source: observer` (`ax-admin` always does). The server then writes no call log row, session index entry, transcript note, telemetry or verbose trace line for that client's read-only calls. A call that changes something, or a tool or action the server does not know as read-only, is recorded as usual, so the header cannot hide a change. Security audit rows do not depend on it. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
 
 ## Policy tools
 
@@ -135,6 +138,28 @@ Call `ax_guard` with the target file path before editing project files. See [Pol
 **Not policy:** `ax_context` builds code-graph task context. Use `ax_preflight` for rules and skills.
 
 `ax_policy_capture` with `action: "save"` decides where the rule file goes itself. It refuses a `frontmatter.source` the caller sets or changes (an existing rule keeps the external source it already has), and a `frontmatter.id` that is empty, longer than 128 characters, has leading or trailing spaces, or contains `/`, `\` or `..`. Locally and over remote MCP alike, a save can therefore only write inside the project's policy folder.
+
+### Optional skills and rules: `ax_seeding`
+
+The same service as [`ax configure`](/reference/cli/#ax-configure-path) and the ax-admin **Settings → Skills & rules** page. See [Optional skills and rules](/guides/skills-and-rules/).
+
+| Action | What it does |
+|---|---|
+| `list` (default) | Every bundled item: `key`, `kind`, `id`, `description`, `category`, `requires`, `requiredBy`, `recommended`, `state` (`enabled`, `disabled`, `available`), `modified`, `missing`, `conflict`, `new`; plus `profile` and counts. `kind` narrows it |
+| `plan` | What a request would change (`activate`, `deactivate`, `addedDependencies`, `cascaded`, `blocked`, `enabledAfter`). Changes nothing |
+| `apply` | Carry the request out: write or remove files, re-index. A blocked plan changes nothing |
+| `export` | The selection as JSON (`format: "ax-seeding"`) |
+| `import` | Plan (`dryRun: true`) or apply an exported `selection`. Ids this ax does not bundle are returned in `unknown` |
+
+A request is `profile` (`clean`, `recommended`, `full`, `custom`, `existing`) or `select` (exact ids), then `enable` / `disable` ids, `enableAll` / `disableAll` (`rule`, `skill`, `all`), `withDeps` and `cascade`. `scope: "machine"` acts on this machine's `~/.ax`; the remote server refuses it.
+
+```json
+ax_seeding({ "action": "plan", "profile": "recommended" })
+ax_seeding({ "action": "apply", "enable": ["tdd"], "disable": ["utf8-no-bom"], "withDeps": true })
+ax_seeding({ "action": "list", "kind": "skill" })
+```
+
+`list`, `plan`, `export` and a dry-run `import` only read. Remotely `ax_seeding` is an admin tool: reading needs `share:read`, `apply` and `import` need `share:write`.
 
 ### Managing rules and skills: `ax_policy_manage`
 
@@ -169,7 +194,7 @@ An agent definition is the third kind of policy, next to rules and skills. It is
 
 | Call | Result |
 |---|---|
-| `ax_agents({})` | `agents`: every agent as `{ name, description, model, tools, maxTurns, enabled, status, scope, export }`, no bodies. `unmanaged`: files in `.claude/agents/` that no agent is named after, as `{ name, path }` |
+| `ax_agents({})` | `agents`: every agent as `{ name, description, model, tools, maxTurns, enabled, status, scope, export }`, no bodies. `unmanaged`: files in `.claude/agents/` that no agent is named after and that could be imported, as `{ name, path }`. `problems`: policy files Ax could not use, as `{ path, reason }`, with paths inside the project |
 | `ax_agents({ "name": "spec-validator" })` | That agent with its `body`. An unknown name answers `agent not found: <name>` |
 
 `export` says what the copy in the IDE folder is:
@@ -187,10 +212,10 @@ Agents are changed with `ax_policy_manage` and `kind: "agent"`:
 | `get` | `id` | `item`: `frontmatter`, `body`, `raw`; and `export` |
 | `save` | `item: { frontmatter, body }` | Creates or replaces `.agents/agents/<name>.md`. An enabled agent is also written to `.claude/agents/<name>.md` when that file is absent or was written by Ax |
 | `set_enabled` | `id`, `enabled` | A disabled agent keeps its policy file with `enabled: false`; the IDE file Ax wrote is removed |
-| `delete` | `id` | Removes the policy file and the IDE file Ax wrote |
+| `delete` | `id` | Removes the agent, its policy file and the IDE file Ax wrote. A file that was changed outside Ax, or cannot be removed, stays; `policyFileLeft` and the text name it |
 | `import` | `id` | Makes an agent from the unmanaged file `.claude/agents/<id>.md`. The file is not changed; Ax owns it from then on. A name that is already in policy is refused |
 
-Refused: a `name` that is not 1 to 64 characters of `a-z`, `0-9` and `-`; a missing `description`; a `maxTurns` that is not a positive whole number; a `scope` other than `project`; a `rootId`. Ax never reads or writes through a symbolic link in `.claude/agents/`. A save whose IDE file is a conflict still saves the policy file and says which path it left alone.
+Refused: a `name` that is not 1 to 64 characters of `a-z`, `0-9` and `-`; a missing `description`; a `maxTurns` that is not a positive whole number; a `scope` other than `project`; a `rootId`; a save over a policy file that was changed outside Ax and cannot be read as this agent. Ax never reads or writes through a symbolic link in `.claude/agents/` or `.agents/agents/`. A save whose IDE file is a conflict, or cannot be written, still saves the agent and says which path it left alone.
 
 ```json
 ax_agents({})
@@ -647,8 +672,8 @@ By default ax uses **[Smart Output](/guides/smart-output/)**. Agent-facing bodie
 | Tool | `content.text` | Lean `structuredContent` |
 |---|---|---|
 | `ax_explore` | Numbered source + caller/callee spine | `query`, `summary`, `blastRadius`, compact `entries` (name/file/lines/score) — no source or neighbor duplication |
-| `ax_preflight` | Project-scoped Markdown, complete required rules, required working context and budget-selected memory/history/index blocks; directive proposal and questions visible in text | existing counts/action fields + `project`, `session`, `contextBudget`; no rule/skill/memory bodies |
-| `ax_status` | Markdown status summary + doc breakdown | `stats`, `lastIndexedAt`, `pendingFiles`, `policy` — no `text` duplication |
+| `ax_preflight` | Project-scoped Markdown, complete required rules, required working context and budget-selected memory/history/index blocks; directive proposal and questions visible in text | existing counts/action fields + `project`, `session`, `contextBudget`, `policyFreshness`, `timings` (milliseconds per preflight stage and in total); no rule/skill/memory bodies |
+| `ax_status` | Markdown status summary + doc breakdown | `stats`, `lastIndexedAt`, `pendingFiles`, `policy`, `performance` (latency percentiles per tool, per preflight stage and for engine queueing, and repeated-warning counts for this server process) — no `text` duplication |
 | `ax_context` | Markdown task context | `query`, `summary`, `stats`, `relatedFiles` — no `subgraph`/`codeBlocks` duplication |
 | `ax_skill` | Skill body | metadata envelope (no `body`, `text` or `inject`) |
 | `ax_recall` | Ranked IDs and summaries; `id` retrieves full content | IDs, kind, score, files and source, without memory bodies |
@@ -706,6 +731,7 @@ For whole-graph understanding — subsystems, hot spots, and unexpected coupling
 | Tool | Purpose |
 |---|---|
 | `ax_insights` | Leiden **communities** (subsystems), **god nodes** (most-connected concepts), **surprising connections**, and **suggestedQuestions** (same templates as `ax report`). Params: `resolution`, `godLimit`, `surprisingLimit`, `communityLimit` (only the N largest communities; `numCommunities` still counts all, and `communitiesTruncated` is set when the list was cut). |
+| `ax_graph` | The force-directed graph the admin's Architecture map draws: the top nodes by degree with their Leiden community and the semantic edges between them. `action`: `slice` (default; `limit` 1–3000, default 600; `origin` for a replicated system; `recompute` to recompute communities first), `as_of` (`at`, unix ms: nodes valid then, from graph history), `recent` (`since`, unix ms: nodes created since, at most 200), `domain` (the `.ax/domain-graph.json` overlay), `export` (`format`: json, dot, graphml, gexf, cypher, mermaid or plantuml; returns `filename`, `contentType` and `content`), `node` (`id`: the node, up to 50 callers and callees, and its source from the source store). Read only; listed for the remote server's context grant. |
 | `ax_report` | Full Markdown architecture report (god nodes, communities, surprising links, dead code, unresolved refs, suggested questions). Returns `{ markdown }`. Param: `resolution`. |
 
 Every edge also carries a **confidence** tag — `extracted` (read straight from the AST), `inferred` (resolved by a heuristic/name-matching pass), or `ambiguous` (one of several candidate targets was picked) — surfaced in `ax_node` / `ax_callers` / `ax_callees` output. Markdown docs (`.md`/`.mdx`) are indexed as `Doc` nodes with full parsing; PDF, Office, and other opaque formats appear as `Doc` nodes (presence only, no content extraction). Counts by extension are auto-injected via `ax_preflight` and available in `ax status --json` as `stats.docsByExtension`.

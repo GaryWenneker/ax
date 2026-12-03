@@ -399,7 +399,9 @@ An agent is not matched to a prompt, and `ax_preflight` does not inject it. It r
 
 A file that is already in `.claude/agents/` and has no agent of that name in policy is shown as not managed. Importing it (`ax_policy_manage` with `action: "import"`, or **Import** in ax-admin) copies it into `.agents/agents/` and makes Ax its owner. Nothing is imported without that action.
 
-With policy storage `database`, agents are kept in `ax.db` like rules and skills, and no file is written in `.agents/agents/`.
+With policy storage `database`, agents are kept in `ax.db` like rules and skills, and no file is written in `.agents/agents/`. After a switch back to `files`, each agent changed in the database is written to its file, however the setting was changed.
+
+Ax treats the policy file the way it treats the IDE file: it writes, replaces or removes `.agents/agents/<name>.md` only while that file is absent or still exactly what Ax last wrote or read. A file somebody else changed (a pull, a hand edit) is read in when it is a valid agent, and its new text also reaches `.claude/agents/`. When the database and the file both changed, Ax keeps both and reports it; delete the file to keep the database text, or delete the agent to keep the file. A file that cannot be read keeps the agent as it was indexed before and is never written over. A symbolic link in `.agents/agents/` is not followed, and a folder that cannot be listed removes no agent. `ax_agents`, `ax policy agents` and the Agents page in ax-admin list every such file with the reason.
 
 ### Linking rules, skills and memories
 

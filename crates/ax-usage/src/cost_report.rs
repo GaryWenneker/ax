@@ -763,9 +763,29 @@ pub async fn collect_report(
     let range = resolve_period(query.period, query.from.as_deref(), query.to.as_deref())?;
     let rows = load_events(range.from_ms, range.to_ms).await?;
     let summary = query_savings_summary(query).await?;
+    let month_range = resolve_period(UsagePeriod::MonthToDate, None, None)?;
+    let same_range = range.from_ms == month_range.from_ms && range.to_ms == month_range.to_ms;
+    // Month to date (every preflight's budget check) reads its events once.
+    let (other_month_rows, month_sessions) = if same_range {
+        (None, summary.session_cost.clone())
+    } else {
+        let rows = load_events(month_range.from_ms, month_range.to_ms).await?;
+        let sessions = query_savings_summary(&SavingsQuery {
+            period: UsagePeriod::MonthToDate,
+            from: None,
+            to: None,
+        })
+        .await?
+        .session_cost;
+        (Some(rows), sessions)
+    };
+    let month_rows = other_month_rows.as_deref().unwrap_or(&rows);
+
+    let prices = PriceMemo::default();
+    let price_of = |model: Option<&str>| prices.price(model);
     let mut report = build_report(
         &rows,
-        |model| model.and_then(|name| price_for_cost(name).map(|(pricing, _)| pricing)),
+        price_of,
         summary.tokens_saved_est,
         summary.cost_saved_usd_est,
     );
@@ -774,30 +794,37 @@ pub async fn collect_report(
     apply_session_cost(&mut report, &summary.session_cost);
     let today = Local::now().date_naive();
     let month = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
-    let month_range = resolve_period(UsagePeriod::MonthToDate, None, None)?;
-    let month_rows = load_events(month_range.from_ms, month_range.to_ms).await?;
-    let month_sessions = if range.from_ms == month_range.from_ms && range.to_ms == month_range.to_ms
-    {
-        summary.session_cost
-    } else {
-        query_savings_summary(&SavingsQuery {
-            period: UsagePeriod::MonthToDate,
-            from: None,
-            to: None,
-        })
-        .await?
-        .session_cost
-    };
     let snapshot = month_budget(
         &settings,
         month,
         today,
         month_range.from_ms,
-        &month_rows,
+        month_rows,
         &month_sessions,
-        |model| model.and_then(|name| price_for_cost(name).map(|(pricing, _)| pricing)),
+        price_of,
     );
     Ok((report, snapshot, settings))
+}
+
+/// [`price_for_cost`] once per model name. A lookup compares the name with
+/// every catalog id (613 on a synced machine), and a month holds a thousand or
+/// more events of a handful of models: pricing each event on its own made the
+/// budget check, which runs in every preflight, cost about 0.2 s.
+#[derive(Default)]
+struct PriceMemo {
+    seen: std::cell::RefCell<std::collections::HashMap<String, Option<ModelPricing>>>,
+}
+
+impl PriceMemo {
+    fn price(&self, model: Option<&str>) -> Option<ModelPricing> {
+        let name = model?;
+        if let Some(hit) = self.seen.borrow().get(name) {
+            return *hit;
+        }
+        let pricing = price_for_cost(name).map(|(pricing, _)| pricing);
+        self.seen.borrow_mut().insert(name.to_string(), pricing);
+        pricing
+    }
 }
 
 /// A cost report as the `usage` block of `ax_cost`: model calls, tokens and
@@ -1036,6 +1063,19 @@ mod database_tests {
 mod usage_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_price_memo_answers_like_the_catalog_once_per_model() {
+        let memo = PriceMemo::default();
+        assert_eq!(memo.price(None), None);
+        for model in ["claude-opus-5-5", "claude-opus-5-5", "no-such-model-xyz"] {
+            assert_eq!(
+                memo.price(Some(model)),
+                price_for_cost(model).map(|(pricing, _)| pricing)
+            );
+        }
+        assert_eq!(memo.seen.borrow().len(), 2, "one lookup per distinct model");
+    }
 
     fn priced(model: Option<&str>) -> Option<ModelPricing> {
         (model == Some("big") || model == Some("small")).then_some(ModelPricing {

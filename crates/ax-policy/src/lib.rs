@@ -7,6 +7,7 @@ pub mod builtin_packs;
 pub mod capture;
 pub mod config;
 pub mod format;
+pub mod freshness;
 pub mod global_level;
 pub mod guard;
 pub mod hierarchy;
@@ -24,6 +25,7 @@ pub mod provenance;
 pub mod review;
 pub mod revisions;
 pub mod seed;
+pub mod seeding;
 pub mod skill_groups;
 pub mod stack_catalog;
 pub mod stacks;
@@ -64,6 +66,7 @@ pub use config::{
     PolicyRoot, PolicyStorage, PolicyStorageStatus, DEFAULT_AGENTS_DIR,
 };
 pub use format::{build_preflight_meta, format_inject_block};
+pub use freshness::{ensure_policy_fresh, PolicyFreshness};
 pub use guard::{guard_operation, guard_operation_with_extra_skills, guard_with_context};
 pub use hierarchy::{
     ensure_private_gitignore, ensure_scope_dirs, find_workspace_root, policy_dir_for_scope,
@@ -114,12 +117,12 @@ pub use revisions::{
     record_restore_writes, AgentRevision, PolicyRevision, SOURCE_RESTORE, SOURCE_SAVE,
 };
 pub use seed::{
-    check_cursor_rule_duplicates, global_db_seed_skills, restore_removed_item,
-    restore_removed_project_item, seed_cursor_skills, seed_default_policy,
-    seed_global_cursor_skills, seed_global_policy, seed_global_policy_skills,
-    seed_global_policy_with_force, seed_project_cursor_skills, sync_instructions,
-    sync_instructions_with_force, verify_content, verify_instructions, InstructionCheck,
-    RestoredItem, SeedResult, SyncResult,
+    check_cursor_rule_duplicates, global_db_seed_skills, global_db_seed_skills_disabled,
+    global_db_seed_skills_enabled, restore_removed_item, restore_removed_project_item,
+    seed_cursor_skills, seed_default_policy, seed_global_cursor_skills, seed_global_policy,
+    seed_global_policy_skills, seed_global_policy_with_force, seed_project_cursor_skills,
+    sync_instructions, sync_instructions_with_force, verify_content, verify_instructions,
+    InstructionCheck, RestoredItem, SeedResult, SyncResult,
 };
 pub use skill_groups::{
     catalog as skill_group_catalog, catalog_json as skill_groups_json, resolve_skill_group,

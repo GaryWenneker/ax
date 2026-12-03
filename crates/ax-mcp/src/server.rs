@@ -210,7 +210,9 @@ pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value)
                     return RequestOutcome::invalid_params(message);
                 }
             }
-            let verbose = verbose_enabled(project_root.as_deref());
+            // An observer's reads leave no trace: they are not AX activity.
+            let verbose = verbose_enabled(project_root.as_deref())
+                && crate::event_source::records_activity(engine.event_source(), &name, &args);
             if verbose {
                 // Resolved once per call; remote callers never get the host's Cursor session.
                 let session = if engine.is_remote() {
@@ -416,16 +418,12 @@ async fn call_tool_and_wrap_as(
     mode: StructuredMode,
 ) -> Result<Value, String> {
     // handle_request already removed private keys and validated the arguments.
-    if is_policy_tool(name) {
-        if let Err(e) = engine.ensure_policy_fresh().await {
-            tracing::warn!("ensure_policy_fresh failed (tool {name} continues): {e}");
-            engine.ensure_initialized().await?;
-            engine.reopen_if_replaced().await?;
-        }
-    } else {
-        engine.ensure_initialized().await?;
-        engine.reopen_if_replaced().await?;
-    }
+    let request_started = std::time::Instant::now();
+    let policy = prepare_engine_for(engine, name).await?;
+    // Whether this call is AX activity. A monitoring client's reads
+    // (`EventSource::Observer`) write no call log row, session event,
+    // transcript note or telemetry; its operations are recorded as usual.
+    let records = crate::event_source::records_activity(engine.event_source(), name, &args);
     if verbose {
         push_inbound(name, &args);
     }
@@ -457,23 +455,25 @@ async fn call_tool_and_wrap_as(
             if verbose {
                 push_outbound(name, &wrapped, false, started.elapsed().as_millis() as i64);
             }
-            spawn_record_mcp_call(McpCallRecord {
-                tool: name.to_string(),
-                project: project_root.map(|p| p.display().to_string()),
-                response_chars: text.len() as i64,
-                response_tokens_est: sent,
-                counterfactual_files: None,
-                counterfactual_exact_files: None,
-                counterfactual_tokens_est: Some(hit.original_tokens),
-                tokens_saved_est: Some(avoided),
-                duration_ms: Some(started.elapsed().as_millis() as i64),
-                ok: true,
-                savings_eligible: true,
-                response_preview: Some(text),
-                counterfactual_preview: None,
-                transport: "mcp".into(),
-                session_id: Some(conversation.clone()),
-            });
+            if records {
+                spawn_record_mcp_call(McpCallRecord {
+                    tool: name.to_string(),
+                    project: project_root.map(|p| p.display().to_string()),
+                    response_chars: text.len() as i64,
+                    response_tokens_est: sent,
+                    counterfactual_files: None,
+                    counterfactual_exact_files: None,
+                    counterfactual_tokens_est: Some(hit.original_tokens),
+                    tokens_saved_est: Some(avoided),
+                    duration_ms: Some(started.elapsed().as_millis() as i64),
+                    ok: true,
+                    savings_eligible: true,
+                    response_preview: Some(text),
+                    counterfactual_preview: None,
+                    transport: "mcp".into(),
+                    session_id: Some(conversation.clone()),
+                });
+            }
             return Ok(wrapped);
         }
     }
@@ -495,7 +495,10 @@ async fn call_tool_and_wrap_as(
     engine.wait_for_catch_up(name).await;
     // Calls on one engine run one at a time: they share its single Ax handle.
     let result = {
+        // Time spent queued behind another call on this engine, per tool.
+        let queued = std::time::Instant::now();
         let mut guard = engine.lock_ax().await;
+        crate::perf::record_since(&format!("tool.{name}.engine_wait"), queued);
         if let Some(ax) = guard.as_mut() {
             ToolHandler::call_tool(ax, name, args).await
         } else {
@@ -505,7 +508,7 @@ async fn call_tool_and_wrap_as(
     if session_write && result.is_ok() {
         engine.turns().on_write(&conversation);
     }
-    if let Ok(value) = result.as_ref() {
+    if let (true, Ok(value)) = (records, result.as_ref()) {
         if name != "ax_durable" && !conversation.is_empty() {
             let summary: String = tool_result_text(value).chars().take(160).collect();
             if let Some(root) = project_root {
@@ -516,12 +519,17 @@ async fn call_tool_and_wrap_as(
         }
     }
     // Record in memory only; the background flush persists the queue off this task.
-    if let Ok(mut t) = telemetry().lock() {
-        t.record_usage("mcp_tool", name, result.is_ok(), None);
+    if records {
+        if let Ok(mut t) = telemetry().lock() {
+            t.record_usage("mcp_tool", name, result.is_ok(), None);
+        }
+        ax_telemetry::trigger_background_flush();
     }
-    ax_telemetry::trigger_background_flush();
     let result = result.map(|value| record_policy_delivery(engine, value));
     let result = result.map(|value| engine.note_catch_up(name, value));
+    let result = result.map(|value| policy.annotate(value));
+    let result = result.map(|value| annotate_performance(name, value));
+    crate::perf::record_since(&format!("tool.{name}"), request_started);
     let duration_ms = started.elapsed().as_millis() as i64;
     let project = project_root.map(|p| p.display().to_string());
     match &result {
@@ -628,46 +636,48 @@ async fn call_tool_and_wrap_as(
                 ax_usage::CacheOutcome::Stubbed { id, .. } => Some(id.clone()),
                 ax_usage::CacheOutcome::Passthrough => None,
             };
-            ax_usage::spawn_note_session_event(
-                Some(conversation.clone()),
-                name.to_string(),
-                annotated,
-                cache_id,
-                project_root.map(std::path::Path::to_path_buf),
-            );
-            spawn_record_mcp_call(McpCallRecord {
-                tool: name.to_string(),
-                project,
-                response_chars,
-                response_tokens_est: response_tokens,
-                counterfactual_files: if est.savings_eligible {
-                    Some(est.counterfactual_files)
-                } else {
-                    None
-                },
-                counterfactual_exact_files: if est.savings_eligible {
-                    Some(est.counterfactual_exact_files)
-                } else {
-                    None
-                },
-                counterfactual_tokens_est: if est.savings_eligible {
-                    Some(est.counterfactual_tokens_est)
-                } else {
-                    None
-                },
-                tokens_saved_est: if est.savings_eligible {
-                    Some(tokens_saved)
-                } else {
-                    None
-                },
-                duration_ms: Some(duration_ms),
-                ok: !is_error,
-                savings_eligible: est.savings_eligible,
-                response_preview: est.response_preview.clone(),
-                counterfactual_preview: est.counterfactual_preview.clone(),
-                transport: "mcp".into(),
-                session_id: Some(conversation.clone()),
-            });
+            if records {
+                ax_usage::spawn_note_session_event(
+                    Some(conversation.clone()),
+                    name.to_string(),
+                    annotated,
+                    cache_id,
+                    project_root.map(std::path::Path::to_path_buf),
+                );
+                spawn_record_mcp_call(McpCallRecord {
+                    tool: name.to_string(),
+                    project,
+                    response_chars,
+                    response_tokens_est: response_tokens,
+                    counterfactual_files: if est.savings_eligible {
+                        Some(est.counterfactual_files)
+                    } else {
+                        None
+                    },
+                    counterfactual_exact_files: if est.savings_eligible {
+                        Some(est.counterfactual_exact_files)
+                    } else {
+                        None
+                    },
+                    counterfactual_tokens_est: if est.savings_eligible {
+                        Some(est.counterfactual_tokens_est)
+                    } else {
+                        None
+                    },
+                    tokens_saved_est: if est.savings_eligible {
+                        Some(tokens_saved)
+                    } else {
+                        None
+                    },
+                    duration_ms: Some(duration_ms),
+                    ok: !is_error,
+                    savings_eligible: est.savings_eligible,
+                    response_preview: est.response_preview.clone(),
+                    counterfactual_preview: est.counterfactual_preview.clone(),
+                    transport: "mcp".into(),
+                    session_id: Some(conversation.clone()),
+                });
+            }
             Ok(wrapped)
         }
         Err(msg) => {
@@ -676,27 +686,29 @@ async fn call_tool_and_wrap_as(
             }
             let err_val = json!({ "error": msg });
             let text = tool_result_text(&err_val);
-            spawn_record_mcp_call(McpCallRecord {
-                tool: name.to_string(),
-                project,
-                response_chars: text.len() as i64,
-                response_tokens_est: ax_usage::count_tokens(&text) as i64,
-                counterfactual_files: None,
-                counterfactual_exact_files: None,
-                counterfactual_tokens_est: None,
-                tokens_saved_est: None,
-                duration_ms: Some(duration_ms),
-                ok: false,
-                savings_eligible: false,
-                response_preview: if text.is_empty() {
-                    None
-                } else {
-                    Some(ax_usage::truncate_utf8(&text, ax_usage::PREVIEW_MAX_BYTES))
-                },
-                counterfactual_preview: None,
-                transport: "mcp".into(),
-                session_id: Some(conversation.clone()),
-            });
+            if records {
+                spawn_record_mcp_call(McpCallRecord {
+                    tool: name.to_string(),
+                    project,
+                    response_chars: text.len() as i64,
+                    response_tokens_est: ax_usage::count_tokens(&text) as i64,
+                    counterfactual_files: None,
+                    counterfactual_exact_files: None,
+                    counterfactual_tokens_est: None,
+                    tokens_saved_est: None,
+                    duration_ms: Some(duration_ms),
+                    ok: false,
+                    savings_eligible: false,
+                    response_preview: if text.is_empty() {
+                        None
+                    } else {
+                        Some(ax_usage::truncate_utf8(&text, ax_usage::PREVIEW_MAX_BYTES))
+                    },
+                    counterfactual_preview: None,
+                    transport: "mcp".into(),
+                    session_id: Some(conversation.clone()),
+                });
+            }
             Ok(wrap_call_tool_result(err_val, true))
         }
     }
@@ -876,6 +888,8 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
             "contextBudget": value.get("contextBudget"),
             "policySources": value.get("policySources"),
             "policyError": value.get("policyError"),
+            "policyFreshness": value.get("policyFreshness"),
+            "timings": value.get("timings"),
         })),
         // Summary text is in content.text; keep structured stats for scripts.
         "ax_status" => Some(json!({
@@ -885,6 +899,7 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
             "pendingFilesTotal": value.get("pendingFilesTotal"),
             "integrity": value.get("integrity"),
             "policy": value.get("policy"),
+            "performance": value.get("performance"),
         })),
         // The markdown context is in content.text; drop the heavy graph payload.
         "ax_context" => Some(json!({
@@ -981,11 +996,39 @@ fn tool_result_text(value: &Value) -> String {
     crate::smart_output::model_text(value)
 }
 
-fn is_policy_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "ax_preflight" | "ax_rules" | "ax_skill" | "ax_policy_capture" | "ax_guard" | "ax_status"
-    )
+/// Opens (or reopens) the engine's handle for `name` and, for a tool that reads
+/// policy, brings the policy up to date ([`crate::engine::policy_need`]). A
+/// failed refresh is reported, aggregated over repeats, and the tool runs on
+/// the policy as last stored. Shared by the stdio server, the remote server and
+/// in-process calls.
+pub(crate) async fn prepare_engine_for(
+    engine: &mut McpEngine,
+    name: &str,
+) -> Result<crate::engine::PolicyRefresh, String> {
+    let need = crate::engine::policy_need(name);
+    match engine.refresh_policy(need).await {
+        Ok(refresh) => Ok(refresh),
+        Err(e) => {
+            crate::perf::warn_repeated(
+                "ensure_policy_fresh",
+                &format!("ensure_policy_fresh failed (tool {name} continues): {e}"),
+            );
+            engine.ensure_initialized().await?;
+            engine.reopen_if_replaced().await?;
+            Ok(crate::engine::PolicyRefresh::NotNeeded)
+        }
+    }
+}
+
+/// `ax_status` reports this process's latency percentiles and repeated
+/// warnings as `performance` (structured only; the text stays the same).
+fn annotate_performance(name: &str, mut value: Value) -> Value {
+    if name == "ax_status" {
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("performance".into(), crate::perf::snapshot());
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -3021,6 +3064,11 @@ mod reuse_integration {
             r#"{"context":{"budgetTokens":1}}"#,
         )
         .unwrap();
+        // Bundled rules are optional: pick the ones that carry a CRITICAL rule.
+        let target = ax_policy::seeding::Target::project(dir.path());
+        ax_policy::seeding::select_profile(&target, ax_policy::seeding::Profile::Full).unwrap();
+        ax_policy::seeding::reconcile(&target).unwrap();
+        call(&mut engine, "ax_policy_index", json!({"action":"index"})).await;
         let reply = call(
             &mut engine,
             "ax_preflight",
@@ -3068,5 +3116,149 @@ mod error_codes {
         }
         let unknown = handle_request(&mut engine, "resources/list", json!({})).await;
         assert_eq!(unknown.error_code, METHOD_NOT_FOUND);
+    }
+}
+
+/// ax-admin observes AX: its reads are not AX activity (`event_source`).
+#[cfg(test)]
+mod event_source_integration {
+    use super::*;
+    use crate::event_source::EventSource;
+
+    async fn fixture() -> (tempfile::TempDir, McpEngine) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub fn observed_fixture() -> u32 { 1 }\n",
+        )
+        .unwrap();
+        {
+            let mut ax = ax_core::Ax::init(&root).await.unwrap();
+            ax.index_all(
+                ax_extraction::orchestrator::IndexOptions {
+                    quiet: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let mut engine = McpEngine::with_project_root(root);
+        handle_request(
+            &mut engine,
+            "initialize",
+            json!({ "clientInfo": { "name": "ax-admin" } }),
+        )
+        .await;
+        (dir, engine)
+    }
+
+    async fn call(engine: &mut McpEngine, name: &str, args: Value) {
+        let outcome = handle_request(
+            engine,
+            "tools/call",
+            json!({ "name": name, "arguments": args }),
+        )
+        .await;
+        assert!(outcome.result.is_ok(), "{name}: {:?}", outcome.result);
+    }
+
+    async fn pool() -> sqlx::SqlitePool {
+        let db = std::env::var("AX_USAGE_DB").expect("isolated usage db");
+        sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db))
+            .await
+            .unwrap()
+    }
+
+    /// (tool, session) of every call log row of this project, oldest first.
+    async fn call_log(root: &std::path::Path) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT tool, COALESCE(session_id, '') FROM mcp_call_log WHERE project = ? ORDER BY id",
+        )
+        .bind(root.display().to_string())
+        .fetch_all(&pool().await)
+        .await
+        .unwrap_or_default()
+    }
+
+    async fn session_events(session: &str) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM mcp_session_index WHERE session_id = ?")
+            .bind(session)
+            .fetch_one(&pool().await)
+            .await
+            .unwrap_or(0)
+    }
+
+    /// Rows are written by spawned tasks. Waits for the agent's control call,
+    /// which was made last, then a little longer for anything spawned earlier.
+    async fn settle(root: &std::path::Path, control: &str) -> Vec<(String, String)> {
+        for _ in 0..200 {
+            if call_log(root).await.iter().any(|(_, s)| s == control) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        call_log(root).await
+    }
+
+    #[tokio::test]
+    async fn observer_reads_leave_no_activity_and_its_operations_are_recorded_once() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = fixture().await;
+        let root = engine.project_root().unwrap().to_path_buf();
+        let observer = crate::chat_session::mint_session();
+        let operation = crate::chat_session::mint_session();
+        let agent = crate::chat_session::mint_session();
+
+        engine.set_event_source(EventSource::Observer);
+        // Dashboards and polling, many times over.
+        for _ in 0..5 {
+            for (name, args) in [
+                ("ax_status", json!({})),
+                ("ax_logs", json!({"limit": 100})),
+                ("ax_cache_status", json!({})),
+                ("ax_settings", json!({})),
+                ("ax_memory_manage", json!({"action": "list"})),
+                ("ax_search", json!({"query": "observed_fixture"})),
+            ] {
+                let mut args = args;
+                args["session"] = json!(observer);
+                call(&mut engine, name, args).await;
+            }
+        }
+        // An operation started from ax-admin.
+        call(&mut engine, "ax_sync", json!({"session": operation})).await;
+
+        // An agent's read on the same engine is AX activity.
+        engine.set_event_source(EventSource::Agent);
+        call(
+            &mut engine,
+            "ax_search",
+            json!({"query": "observed_fixture", "session": agent}),
+        )
+        .await;
+
+        let rows = settle(&root, &agent).await;
+        assert!(
+            !rows.iter().any(|(_, s)| s == &observer),
+            "observer reads are not in the call log: {rows:?}"
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|(_, s)| s == &operation)
+                .collect::<Vec<_>>(),
+            vec![&("ax_sync".to_string(), operation.clone())],
+            "the operation is recorded exactly once: {rows:?}"
+        );
+        assert_eq!(
+            rows.iter().filter(|(_, s)| s == &agent).count(),
+            1,
+            "agent calls are still recorded: {rows:?}"
+        );
+        assert_eq!(session_events(&observer).await, 0, "no session events");
     }
 }
