@@ -15,7 +15,7 @@ Base: `8216255e` (end of phase 04). The slices are these commits:
 | 05-F | `3ad7a220` | Run context from the preflight engine, sealed manifest, replay modes |
 | 05-G | `aafb3d96` | Leak suite over answers and exports, `runSnapshot` on the remote tool |
 
-The review rounds are `67f114d5` and `1625d1b6` (round 1), `8d242f76` (round 2) and `94ba0ef2` (round 3). Everything was built in this cloud container under the owner's "Allow all". The slim `ax-cli` is the headless build (`--no-default-features --features "minimal-grammars mimalloc replication"`). Nothing was published or deployed.
+The review rounds are `67f114d5` and `1625d1b6` (round 1), `8d242f76` (round 2), `94ba0ef2` (round 3), `5187d155` (round 4), `4b5a708a` (round 5) and ROUND6COMMIT (round 6). Everything was built in this cloud container under the owner's "Allow all". The slim `ax-cli` is the headless build (`--no-default-features --features "minimal-grammars mimalloc replication"`). Nothing was published or deployed.
 
 ## Tests
 
@@ -26,6 +26,8 @@ The review rounds are `67f114d5` and `1625d1b6` (round 1), `8d242f76` (round 2) 
 | `cargo clippy --all-targets -D warnings` on ax-orchestrator and ax-utils | clean |
 | clippy on ax-mcp and the slim ax-cli | stopped by the clippy error in `ax-neural` (`drop` of a non-`Drop` value). It is outside this phase. The phase 05 files have no clippy warnings in the output that was produced. |
 | Slim `ax` build | compiles |
+
+One full run on `4b5a708a` had two service timeouts, `l3_a_long_run_does_not_delay_the_scheduler` and `l11_a_slow_preparation_keeps_its_lease`, waiting 20 s for a run to finish while the machine was loaded. The service tests then passed 3 times alone (7.3 s each). The next full run, on the same commit, gave 1861 passed with only the known failure. Neither test touches the round-4 change on its run path. They are timing-sensitive under load.
 
 New test files:
 
@@ -92,6 +94,7 @@ Ten run contexts wrote no row anywhere in the project database. An interactive p
 | 3 | independent read-only subagent, the round-2 fixes | 1 | 1 (`94ba0ef2`) |
 | 4 | independent read-only subagent, the round-3 fix and the whole local gate | 2 (minor) | 2 (`5187d155`) |
 | 5 | independent read-only subagent, the round-4 fix | 1 (minor: the guide's wording) | 1 |
+| 6 | independent read-only subagent, the round-5 fix and all phase 05 docs against the code | 4 (1 major, 3 minor) | 4 |
 
 Round 1 fixes:
 1. **A run could change agents through the policy tools.** `ax_policy_manage` for agents, and `ax policy enable|disable agent:<id>`, go through the same gate as `ax agent`.
@@ -116,6 +119,12 @@ Round 4 fixes:
 1. **Windows: a store error in the job check gave the owner.** A failed table or active-run lookup now gives a run with an unknown id.
 2. **Unix: a store error in the group check could give the owner** when the group leader named no run, for example after the leader was reaped and the remaining members cleared `AX_RUN_ID`. The error is remembered, and the result is a run with an unknown id. `a_store_that_cannot_be_read_is_never_the_owner` uses a closed store; it fails with the round-3 code. The cost: while the store cannot be read, the owner may only read and stop, and trying again works. The guide says so. The Windows branch was checked by reading: `cargo check` for the Windows target cannot build `libsqlite3-sys` in this container.
 
+Round 6 fixes:
+1. **Major: on Windows, `ax settings` found a run from its variables only.** `ax settings` used `detect_without_store`, which on Windows cannot see the run's job. A run that cleared both variables could change the `orchestration.*` settings. `ax settings` now opens the project store when there is one and uses `detect_local`, like every other interface. A store that exists but cannot be opened gives a run with an unknown id. `a_project_store_that_cannot_be_opened_is_never_the_owner` fails when that case gives the owner. The Windows path itself is checked by reading only.
+2. **The guide's gate table had a column for a remote client key**, which is never offered the orchestration tool. The column is gone, and the guide says so.
+3. **A run with an unknown id could emit an event with no cause**, at depth 0, which resets the loop guard. It may now only read and stop; `ax event emit` is refused with "try again once the project store can be read". `a_run_with_an_unknown_id_emits_no_event` fails without the change.
+4. **This evidence overstated the Windows check** (row 09 and deviation 3 are corrected), and the guide now says the Windows paths have not been tested on Windows.
+
 ## Plan rows
 
 | Row | State | Evidence or reason |
@@ -128,7 +137,7 @@ Round 4 fixes:
 | AOO-05-06 | ticked | `a_vendor_without_a_runtime_is_refused_when_queued`: no run in `preparing`, one space in the message |
 | AOO-05-07 | ticked | `a_slow_context_keeps_the_lease_and_nothing_blocks`; `grep -n "std::process::Command" crates/ax-orchestrator/src/exec.rs` returns nothing |
 | AOO-05-08 | ticked | `the_prompt_goes_through_stdin_only` (argv and environment hold no prompt; 1 MB context whole) |
-| AOO-05-09 | **not ticked: Unix only** | `the_process_group_goes_on_every_way_out` passes on Linux. The Windows job object and its test were type-checked for the MSVC target only; nothing ran on Windows. |
+| AOO-05-09 | **not ticked: Unix only** | `the_process_group_goes_on_every_way_out` passes on Linux. On Windows, only `ax_utils::group` (the job object) was type-checked for `x86_64-pc-windows-msvc`, through a copy in a scratch crate. The Windows code in `ax-orchestrator` (the job lookup in `gate.rs`, the job fields and `taskkill` in `exec.rs`) has never been compiled for Windows: `libsqlite3-sys` cannot be built for that target in this container. Nothing ran on Windows. |
 | AOO-05-10 | ticked | `logs_are_stored_whole_in_batches` (20,000 rows, contiguous), `a_log_store_that_fails_fails_the_run` |
 | AOO-05-11 | ticked | `only_kept_worktrees_are_left_and_prune_removes_them` |
 | AOO-05-12 | ticked | `the_manifest_is_sealed_and_pruned_with_the_snapshot`; replay of a pruned run is refused at request time |
@@ -153,7 +162,7 @@ Round 4 fixes:
 
 1. **`StaleWorker`, not `Fenced`.** The existing error was kept for a refused worker write.
 2. **No `blocked` state.** A stranded run whose gates refuse is `cancelled` with the message `blocked: <reason>`.
-3. **Windows is type-checked only.** The job object, the named job used to find a run, and their tests have never run.
+3. **Windows is barely checked.** `ax_utils::group` was type-checked for Windows through a copy. The `ax-orchestrator` Windows code was never compiled for Windows. Nothing Windows-specific has run.
 4. **A fifth operation class, `stop`.** A stop (cancel, kill switch on) is never refused for any caller.
 5. **Worktrees are kept** when the run did not complete and left changes. The spec says "failed"; a cancelled or timed-out run with changes is kept too.
 6. **Unsafe code lives in `ax-utils`** (`ax_utils::group`), because `ax-orchestrator` forbids unsafe code. `ax-utils` depends on `windows-sys` on Windows only.

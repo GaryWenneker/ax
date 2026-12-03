@@ -130,7 +130,12 @@ impl Identity {
         match self {
             Identity::Owner | Identity::ProjectAdmin { .. } => true,
             Identity::Client { .. } => matches!(class, Class::Read | Class::Stop),
-            Identity::Run { .. } => matches!(class, Class::Read | Class::RunSelf | Class::Stop),
+            // A run reports its own events only when it is known which run
+            // it is: an event with no cause would start a chain at depth 0.
+            Identity::Run { run } => {
+                matches!(class, Class::Read | Class::Stop)
+                    || (class == Class::RunSelf && run.is_some())
+            }
         }
     }
 
@@ -163,6 +168,10 @@ pub async fn check(
         return Ok(());
     }
     let message = match identity {
+        Identity::Run { run: None } if operation.class() == Class::RunSelf => format!(
+            "a run whose id cannot be told cannot {}; try again once the project store can be read",
+            operation.name()
+        ),
         Identity::Run { .. } => format!("a run cannot {}; ask an operator", operation.name()),
         _ => format!(
             "this credential cannot {}; ask an operator",
@@ -472,6 +481,25 @@ mod tests {
             detect_local(Some(&pool)).await,
             Identity::Run { run: None }
         ));
+    }
+
+    /// Review round 6: a run whose id cannot be told reads and stops, and
+    /// emits nothing, so no event of it starts a chain at depth 0.
+    #[tokio::test]
+    async fn a_run_with_an_unknown_id_emits_no_event() {
+        let unknown = Identity::Run { run: None };
+        let known = Identity::Run {
+            run: Some("r1".into()),
+        };
+        assert!(known.allows(Operation::EmitEvent.class()));
+        assert!(!unknown.allows(Operation::EmitEvent.class()));
+        assert!(unknown.allows(Class::Read));
+        assert!(unknown.allows(Class::Stop));
+        let refused = check(None, &unknown, Operation::EmitEvent)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("try again"), "{refused}");
     }
 
     #[test]

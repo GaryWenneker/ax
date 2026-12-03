@@ -196,7 +196,7 @@ ax resolves the agent, stores a snapshot of what the run was given with its hash
 - **The environment is an allowlist.** The runtime's process gets `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `SHELL`, the runtime's own variables, `AX_RUN_ID` and `AX_RUN_TOKEN`. Tokens and keys in the environment of ax itself (`GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY`, …) are not passed. A variable is added only when the agent names it in `executionPolicy.env` and holds the grant `env:<NAME>` (see [Restrictions ax cannot enforce](#restrictions-ax-cannot-enforce-block-the-run)).
 - **The prompt goes through standard input.** The prompt and the project context are written to the runtime's standard input, which is then closed. They are never in its arguments or its environment, where other users of the machine could read them. Claude Code gets the prompt with `claude -p` and the agent's instructions in a temporary file only you can read (`--append-system-prompt-file`), removed when the run ends.
 - **The lease holds from the claim.** The worker renews its lease from the moment it claims a run, so slow context or a slow worktree cannot make recovery take a run that is still being prepared.
-- **The process group is stopped on every way out.** A cancel, a timeout, the module going off and the end of the run stop the runtime's whole process group: SIGTERM, a 10-second grace period, then SIGKILL. When the worker returns early with an error, or its task is dropped, the group is killed at once. On Windows the runtime runs in a job object that kills every process in it when the run ends; a process the runtime starts in the instant before it is put in the job is not in it. A run moves through recorded states (`queued`, `preparing`, `running`, `completed`, `failed`, `timed_out`, `cancelled` and others); a move that is not allowed is refused.
+- **The process group is stopped on every way out.** A cancel, a timeout, the module going off and the end of the run stop the runtime's whole process group: SIGTERM, a 10-second grace period, then SIGKILL. When the worker returns early with an error, or its task is dropped, the group is killed at once. On Windows the runtime runs in a job object that kills every process in it when the run ends; a process the runtime starts in the instant before it is put in the job is not in it. The Windows job object has not been tested on Windows yet. A run moves through recorded states (`queued`, `preparing`, `running`, `completed`, `failed`, `timed_out`, `cancelled` and others); a move that is not allowed is refused.
 
 ### Restrictions ax cannot enforce block the run
 
@@ -224,7 +224,7 @@ executionPolicy:
 | `deploy` | Deploying (with `permissions.deploy`), and runs although the deployment restriction is not enforced. Without it, an agent cannot deploy. |
 | `env:<NAME>` | The run gets the variable `<NAME>` from the environment of the process that runs it, when `executionPolicy.env` names it. |
 
-`grants` is an orchestration key of the agent's policy file. It is never written to the `.claude/agents` copy, and it is not inherited from a parent agent. Only an operator adds a grant (the owner at this machine, or a remote admin credential for its own project). A save by a run or a client key that adds one is refused, naming the grant, and written to the audit trail; removing a grant is allowed to anyone who may save the agent. Every change of grants is in the audit trail (`agent.grants`) when the project has orchestration tables. A grant is read from the stored agent only: a field such as `grants` or `acceptUnenforced` in an event payload, a webhook or a prompt changes nothing. A replay uses none of the agent's grants, so it never pushes or deploys and is given none of the agent's variables. The snapshot of each run lists the grants it used, the controls that went unenforced and the variables it was given or refused.
+`grants` is an orchestration key of the agent's policy file. It is never written to the `.claude/agents` copy, and it is not inherited from a parent agent. Only an operator adds a grant (the owner at this machine, or a remote admin credential for its own project). A save by a run that adds one is refused, naming the grant, and written to the audit trail; removing a grant is allowed to anyone who may save the agent. Every change of grants is in the audit trail (`agent.grants`) when the project has orchestration tables. A grant is read from the stored agent only: a field such as `grants` or `acceptUnenforced` in an event payload, a webhook or a prompt changes nothing. A replay uses none of the agent's grants, so it never pushes or deploys and is given none of the agent's variables. The snapshot of each run lists the grants it used, the controls that went unenforced and the variables it was given or refused.
 
 An agent that allowed pushing or deployment before grants existed now needs the `git` or `deploy` grant for that.
 
@@ -411,17 +411,19 @@ ax run prune --auto-days 30
 
 Every orchestration change passes one gate: in `ax agent`, `ax run`, `ax schedule`, `ax workflow` and `ax event`, in the remote tool, in `ax_settings`, in `ax_policy_manage` for agents and in `ax policy enable` and `disable` for an agent. Each operation has a class, and who asks decides which classes are allowed:
 
-| Class | Operations | Owner, remote admin | Remote client key | Agent run |
-|---|---|---|---|---|
-| Read | list, show, logs | yes | yes | yes |
-| Stop | kill switch on, cancel | yes | yes | yes |
-| Run self | emit an event | yes | no | yes |
-| Author | change an agent or workflow, start a run | yes | no | no |
-| Operator | approve, kill switch off, budgets, enable or disable an agent, schedules, the module switch, grants, accept unenforced restrictions, prune | yes | no | no |
+| Class | Operations | Owner, remote admin | Agent run |
+|---|---|---|---|
+| Read | list, show, logs | yes | yes |
+| Stop | kill switch on, cancel | yes | yes |
+| Run self | emit an event | yes | yes, when its run is known |
+| Author | change an agent or workflow, start a run | yes | no |
+| Operator | approve, kill switch off, budgets, enable or disable an agent, schedules, the module switch, grants, accept unenforced restrictions, prune | yes | no |
+
+A remote credential without the admin grant is not offered the orchestration tool at all.
 
 A refusal names the operation (`a run cannot turn the kill switch off; ask an operator`) and is written to the audit trail with the run.
 
-ax knows a process is part of a run without trusting its variables. Each run's process gets `AX_RUN_TOKEN`, a random token whose SHA-256 is stored while the run is active and removed when it ends. A process that unsets the token and `AX_RUN_ID` is still found: on Linux and macOS by the process group the run started it in, on Windows by the run's named job object. A process that leaves its run's process group on purpose (`setsid`) is not found this way. The run a process belongs to comes from its token, then from its process group or job; `AX_RUN_ID` alone names a run only while that run is active, so a process cannot borrow a finished run's id to reset the depth of the events it emits. When the project store cannot be read during this check, the process is treated as a run whose id is unknown, never as the owner: only reading, reporting its own events and stopping are allowed. Any store error counts, such as a lock or an unreadable file, and trying again once the store can be read works.
+ax knows a process is part of a run without trusting its variables. Each run's process gets `AX_RUN_TOKEN`, a random token whose SHA-256 is stored while the run is active and removed when it ends. A process that unsets the token and `AX_RUN_ID` is still found: on Linux and macOS by the process group the run started it in, on Windows by the run's named job object (this Windows path has not been tested on Windows yet). A process that leaves its run's process group on purpose (`setsid`) is not found this way. The run a process belongs to comes from its token, then from its process group or job; `AX_RUN_ID` alone names a run only while that run is active, so a process cannot borrow a finished run's id to reset the depth of the events it emits. When the project store cannot be read during this check, the process is treated as a run whose id is unknown, never as the owner: only reading and stopping are allowed. It cannot emit an event, because an event without its run as the cause would start a new chain at depth 0. Any store error counts, such as a lock or an unreadable file, and trying again once the store can be read works.
 
 This is a gate, not a sandbox. It stops an agent from changing orchestration through ax. It does not stop a process from changing files the operating system lets it write.
 

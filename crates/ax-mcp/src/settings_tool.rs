@@ -74,10 +74,21 @@ const PROVIDERS: &[(&str, &str)] = &[("azure_devops", "Azure DevOps"), ("github"
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Runs `ax_settings` for the project at `root`, for a caller with no
-/// project store open: a run is told from its variables and (Unix) its
-/// process group.
-pub fn settings_tool(root: &Path, params: &Value) -> Result<Value, String> {
-    let identity = ax_orchestrator::gate::detect_without_store();
+/// project store open (`ax settings`). The store is opened when the project
+/// has one, so a run is found the same way as on every other interface: its
+/// token, its process group (Unix) or its job (Windows). A store that exists
+/// but cannot be opened gives a run whose id is unknown, never the owner, as
+/// any store error does in the gate.
+pub async fn settings_tool(root: &Path, params: &Value) -> Result<Value, String> {
+    let database = root.join(".ax").join("ax.db");
+    let identity = if database.is_file() {
+        match ax_db::Database::open(&database).await {
+            Ok(opened) => ax_orchestrator::gate::detect_local(Some(opened.pool())).await,
+            Err(_) => ax_orchestrator::gate::Identity::Run { run: None },
+        }
+    } else {
+        ax_orchestrator::gate::detect_local(None).await
+    };
     settings_tool_as(root, params, &identity)
 }
 
@@ -2069,6 +2080,23 @@ mod tests {
             &in_run,
         )
         .unwrap();
+    }
+
+    /// Review round 6: `ax settings` finds a run through the project store.
+    /// A store that exists but cannot be opened is never the owner.
+    #[tokio::test]
+    async fn a_project_store_that_cannot_be_opened_is_never_the_owner() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join(".ax")).unwrap();
+        std::fs::write(root.path().join(".ax").join("ax.db"), "not a database").unwrap();
+        let problem = settings_tool(
+            root.path(),
+            &json!({ "action": "set", "values": { ORCH_PROJECT_MAX: 2 } }),
+        )
+        .await
+        .unwrap_err();
+        assert!(problem.contains("agent run"), "{problem}");
+        assert!(!root.path().join("ax.json").exists());
     }
 
     #[test]

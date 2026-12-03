@@ -2684,8 +2684,8 @@ async fn async_main() {
             }
         },
         Some(Commands::Settings { action }) => match action {
-            SettingsCommands::Get { json } => commands::settings_cmd::run_get(json),
-            SettingsCommands::Set { values, json } => commands::settings_cmd::run_set(&values, json),
+            SettingsCommands::Get { json } => commands::settings_cmd::run_get(json).await,
+            SettingsCommands::Set { values, json } => commands::settings_cmd::run_set(&values, json).await,
         },
         Some(Commands::Specs { action }) => match action {
             SpecsCommands::List { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "list"}), json).await,
