@@ -1,0 +1,76 @@
+name: Sign a Windows program
+description: >-
+  Authenticode-signs one .exe in place with Azure Trusted Signing and checks the
+  signature. Without a signing account it warns and leaves the program unsigned, unless
+  `require` is true, which fails the job instead.
+inputs:
+  file:
+    description: Path of the .exe to sign.
+    required: true
+  endpoint:
+    description: Trusted Signing endpoint, for example https://weu.codesigning.azure.net/ (variable AZURE_SIGNING_ENDPOINT).
+    default: ""
+  account:
+    description: Trusted Signing account name (variable AZURE_SIGNING_ACCOUNT). Empty skips signing.
+    default: ""
+  profile:
+    description: Certificate profile name (variable AZURE_SIGNING_PROFILE).
+    default: ""
+  tenant-id:
+    description: Entra tenant of the signing app registration (secret AZURE_TENANT_ID).
+    default: ""
+  client-id:
+    description: Client id of the signing app registration (secret AZURE_CLIENT_ID).
+    default: ""
+  client-secret:
+    description: Client secret of the signing app registration (secret AZURE_CLIENT_SECRET).
+    default: ""
+  require:
+    description: "\"true\" fails the job when signing is not set up (variable AX_REQUIRE_SIGNING)."
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Check the signing setup
+      id: setup
+      shell: pwsh
+      env:
+        FILE: ${{ inputs.file }}
+        ACCOUNT: ${{ inputs.account }}
+        REQUIRE: ${{ inputs.require }}
+      run: |
+        if (-not (Test-Path -LiteralPath $env:FILE)) { throw "No program to sign at $env:FILE" }
+        if (-not $env:ACCOUNT) {
+          if ($env:REQUIRE -eq 'true') { throw "AX_REQUIRE_SIGNING is true, but Azure Trusted Signing is not set up (variable AZURE_SIGNING_ACCOUNT is empty)." }
+          Write-Output "::warning title=Unsigned Windows program::$env:FILE is not Authenticode-signed; set up Azure Trusted Signing (docs/PRODUCTION.md, Code signing)."
+          "sign=false" >> $env:GITHUB_OUTPUT
+          exit 0
+        }
+        $folder = Split-Path -Parent (Resolve-Path -LiteralPath $env:FILE)
+        "sign=true" >> $env:GITHUB_OUTPUT
+        "folder=$folder" >> $env:GITHUB_OUTPUT
+    - name: Sign with Azure Trusted Signing
+      if: steps.setup.outputs.sign == 'true'
+      uses: azure/trusted-signing-action@v0.5.1
+      with:
+        azure-tenant-id: ${{ inputs.tenant-id }}
+        azure-client-id: ${{ inputs.client-id }}
+        azure-client-secret: ${{ inputs.client-secret }}
+        endpoint: ${{ inputs.endpoint }}
+        trusted-signing-account-name: ${{ inputs.account }}
+        certificate-profile-name: ${{ inputs.profile }}
+        files-folder: ${{ steps.setup.outputs.folder }}
+        files-folder-filter: exe
+        file-digest: SHA256
+        timestamp-rfc3161: http://timestamp.acs.microsoft.com
+        timestamp-digest: SHA256
+    - name: Check the signature
+      if: steps.setup.outputs.sign == 'true'
+      shell: pwsh
+      env:
+        FILE: ${{ inputs.file }}
+      run: |
+        $sig = Get-AuthenticodeSignature -LiteralPath $env:FILE
+        if ($sig.Status -ne 'Valid') { throw "Signature of $env:FILE is $($sig.Status): $($sig.StatusMessage)" }
+        if (-not $sig.TimeStamperCertificate) { throw "Signature of $env:FILE has no timestamp" }
+        Write-Output "Signed: $env:FILE by $($sig.SignerCertificate.Subject)"
