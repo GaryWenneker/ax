@@ -91,7 +91,7 @@ Ten run contexts wrote no row anywhere in the project database. An interactive p
 | 2 | independent read-only subagent, the round-1 fixes | 3 | 3 (`8d242f76`) |
 | 3 | independent read-only subagent, the round-2 fixes | 1 | 1 (`94ba0ef2`) |
 | 4 | independent read-only subagent, the round-3 fix and the whole local gate | 2 (minor) | 2 (`5187d155`) |
-| 5 | independent read-only subagent, the round-4 fix | in progress | |
+| 5 | independent read-only subagent, the round-4 fix | 1 (minor: the guide's wording) | 1 |
 
 Round 1 fixes:
 1. **A run could change agents through the policy tools.** `ax_policy_manage` for agents, and `ax policy enable|disable agent:<id>`, go through the same gate as `ax agent`.
@@ -114,7 +114,7 @@ Round 3 fix:
 
 Round 4 fixes:
 1. **Windows: a store error in the job check gave the owner.** A failed table or active-run lookup now gives a run with an unknown id.
-2. **Unix: a store error in the group check could give the owner** when the group leader named no run, for example after the leader was reaped and the remaining members cleared `AX_RUN_ID`. The error is remembered, and the result is a run with an unknown id. `a_store_that_cannot_be_read_is_never_the_owner` uses a closed store; it fails with the round-3 code. The cost: while the store cannot be read, an operator operation from the owner is refused too, and trying again works. The guide says so. The Windows branch was checked by reading: `cargo check` for the Windows target cannot build `libsqlite3-sys` in this container.
+2. **Unix: a store error in the group check could give the owner** when the group leader named no run, for example after the leader was reaped and the remaining members cleared `AX_RUN_ID`. The error is remembered, and the result is a run with an unknown id. `a_store_that_cannot_be_read_is_never_the_owner` uses a closed store; it fails with the round-3 code. The cost: while the store cannot be read, the owner may only read and stop, and trying again works. The guide says so. The Windows branch was checked by reading: `cargo check` for the Windows target cannot build `libsqlite3-sys` in this container.
 
 ## Plan rows
 
