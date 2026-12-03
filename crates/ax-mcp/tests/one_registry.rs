@@ -182,3 +182,60 @@ async fn one_store_for_both_interfaces() {
         Err(Error::NotFound(_))
     ));
 }
+
+#[tokio::test]
+async fn files_the_old_writer_left_are_adopted_and_edited_ones_are_left_alone() {
+    isolate();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
+    for name in ["kept", "edited"] {
+        let frontmatter = ax_policy::AgentFrontmatter::from_json(
+            &json!({"name": name, "description": "Old", "enabled": false}),
+        )
+        .unwrap();
+        ax_policy::save_agent(p.db.pool(), root, frontmatter, "x")
+            .await
+            .unwrap();
+    }
+    // What the orchestrator's writer left: two files and its ownership rows.
+    ax_orchestrator::ensure_schema(p.db.pool()).await.unwrap();
+    for (name, written, now) in [
+        (
+            "kept",
+            "---\nname: kept\n---\nold body\n",
+            "---\nname: kept\n---\nold body\n",
+        ),
+        (
+            "edited",
+            "---\nname: edited\n---\nold body\n",
+            "hand edited\n",
+        ),
+    ] {
+        std::fs::write(root.join(format!(".claude/agents/{name}.md")), now).unwrap();
+        sqlx::query(
+            "INSERT INTO orch_vendor_files (vendor, agent_id, path, content_hash, agent_version, written_at)
+             VALUES ('claude', ?1, ?2, ?3, 1, 1)",
+        )
+        .bind(name)
+        .bind(format!(".claude/agents/{name}.md"))
+        .bind(ax_orchestrator::content_hash(written))
+        .execute(p.db.pool())
+        .await
+        .unwrap();
+    }
+    let adopted = ax_mcp::orchestration_host::adopt_orchestrator_files(p.db.pool(), root)
+        .await
+        .unwrap();
+    assert_eq!(adopted, vec!["kept".to_string()]);
+    // Both agents are off: Ax removes the file it owns and leaves the other.
+    let items =
+        ax_mcp::orchestration_host::sync_claude_agents(p.db.pool(), root, &[], false, false)
+            .await
+            .unwrap();
+    assert!(!root.join(".claude/agents/kept.md").exists(), "{items:?}");
+    assert_eq!(
+        std::fs::read_to_string(root.join(".claude/agents/edited.md")).unwrap(),
+        "hand edited\n"
+    );
+}

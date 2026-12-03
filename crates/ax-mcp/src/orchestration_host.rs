@@ -195,6 +195,60 @@ pub async fn agent_usages(
     Ok(found)
 }
 
+/// `ax agent sync` for Claude Code: policy export is the one writer of
+/// `.claude/agents` (SPEC-04 R9). A file the orchestrator's old writer
+/// recorded, still with the content it wrote, becomes policy's first (R10).
+pub async fn sync_claude_agents(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    names: &[String],
+    force: bool,
+    dry_run: bool,
+) -> Result<Vec<ax_policy::ExportItem>, String> {
+    if !dry_run {
+        adopt_orchestrator_files(pool, root).await?;
+    }
+    ax_policy::export_agents(pool, root, names, force, dry_run).await
+}
+
+/// Make every Claude Code file the orchestrator wrote, and nobody changed
+/// since, a policy-owned file. Returns the agents adopted.
+pub async fn adopt_orchestrator_files(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+) -> Result<Vec<String>, String> {
+    let exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'orch_vendor_files'",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if exists.is_none() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT agent_id, content_hash FROM orch_vendor_files WHERE vendor = 'claude'",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut adopted = Vec::new();
+    for (agent, hash) in rows {
+        let owned = |bytes: &[u8]| {
+            std::str::from_utf8(bytes).is_ok_and(|text| ax_orchestrator::content_hash(text) == hash)
+        };
+        if ax_policy::adopt_export(pool, root, &agent, owned).await? {
+            sqlx::query("DELETE FROM orch_vendor_files WHERE vendor = 'claude' AND agent_id = ?1")
+                .bind(&agent)
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            adopted.push(agent);
+        }
+    }
+    Ok(adopted)
+}
+
 /// The machine config and the project's `ax.json`, read again for every check.
 pub fn module_source(root: &Path) -> Arc<dyn ModuleSource> {
     ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root)).shared()

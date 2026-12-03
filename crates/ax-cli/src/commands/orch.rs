@@ -487,6 +487,56 @@ async fn open() -> Result<Session, String> {
     Ok(Session { root, registry })
 }
 
+/// `ax agent sync --vendor claude`: policy export writes `.claude/agents`,
+/// the one writer of those files (agent-orchestration-overhaul SPEC-04 R9).
+async fn sync_claude(
+    session: &Session,
+    agents: &[String],
+    force: bool,
+    dry_run: bool,
+    json: bool,
+) -> Result<(), String> {
+    let pool = session
+        .registry
+        .project()
+        .ok_or("no ax database in this project; run `ax init` first")?;
+    let items =
+        ax_mcp::orchestration_host::sync_claude_agents(pool, &session.root, agents, force, dry_run)
+            .await?;
+    if json {
+        let rows: Vec<serde_json::Value> = items
+            .iter()
+            .map(|item| {
+                let mut row = serde_json::to_value(item).unwrap_or_default();
+                row["vendor"] = "claude".into();
+                row
+            })
+            .collect();
+        return print_json(&rows);
+    }
+    for item in &items {
+        println!(
+            "{:<10} {} {}",
+            item.status,
+            item.path,
+            if item.written { "(written)" } else { "" }
+        );
+        for line in &item.diff {
+            println!("    {line}");
+        }
+        if let Some(reason) = &item.reason {
+            println!("    {reason}");
+        }
+    }
+    if items
+        .iter()
+        .any(|item| item.status == "conflict" && !item.written)
+    {
+        return Err("some files are not owned by ax or were edited; nothing was written to them. Use --force to overwrite a regular file, or `ax agent import --vendor claude` to take it in.".into());
+    }
+    Ok(())
+}
+
 /// The machine config and this project's `ax.json`, read again for every check.
 fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
     ax_mcp::orchestration_host::module_source(root)
@@ -906,6 +956,9 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             force,
             json,
         } => {
+            if vendor == "claude" {
+                return sync_claude(&session, &agents, force, dry_run, json).await;
+            }
             let options = SyncOptions {
                 dry_run,
                 force,

@@ -32,6 +32,32 @@ const KNOWN_KEYS: &[&str] = &[
     "scope",
 ];
 
+/// Frontmatter keys only Ax orchestration reads (agent-orchestration-overhaul
+/// SPEC-04 R9). They stay in the policy file and are never written to the
+/// IDE copy: no vendor reads them, and permissions, budgets and parents are
+/// Ax's own business.
+pub const ORCHESTRATION_ONLY_KEYS: &[&str] = &[
+    "displayName",
+    "kind",
+    "parent",
+    "overrides",
+    "vendor",
+    "fallbacks",
+    "budget",
+    "permissions",
+    "executionPolicy",
+    "rules",
+    "specs",
+    "plans",
+    "memory",
+    "vendorOverrides",
+    "listMode",
+    "tags",
+    "owner",
+    "extra",
+    "importedFrom",
+];
+
 /// True when `name` can name an agent and its files.
 pub fn is_valid_agent_name(name: &str) -> bool {
     !name.is_empty()
@@ -198,8 +224,15 @@ pub fn serialize_agent(fm: &AgentFrontmatter, body: &str, policy_fields: bool) -
     if let Some(turns) = fm.max_turns {
         lines.push(format!("maxTurns: {turns}"));
     }
-    if !fm.properties.is_empty() {
-        if let Ok(yaml) = serde_yaml::to_string(&fm.properties) {
+    // The IDE copy leaves out what only Ax orchestration reads.
+    let properties: PolicyProperties = fm
+        .properties
+        .iter()
+        .filter(|(key, _)| policy_fields || !ORCHESTRATION_ONLY_KEYS.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if !properties.is_empty() {
+        if let Ok(yaml) = serde_yaml::to_string(&properties) {
             // Blank lines stay: they may be part of a multi-line value.
             lines.extend(
                 yaml.trim_end()
@@ -741,6 +774,160 @@ async fn sync_and_record(
     Ok(outcome.export)
 }
 
+/// What `ax agent sync` did to the IDE copy of one agent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportItem {
+    pub agent: String,
+    /// The IDE file, relative to the project root.
+    pub path: String,
+    /// `create`, `update`, `unchanged`, `remove` or `conflict`.
+    pub status: &'static str,
+    pub written: bool,
+    /// Lines only in the file on disk (`-`) and only in the new copy (`+`).
+    pub diff: Vec<String>,
+    /// Why a conflict was not written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+fn line_diff(old: &str, new: &str) -> Vec<String> {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    let mut diff: Vec<String> = old_lines
+        .iter()
+        .filter(|line| !new_lines.contains(line))
+        .map(|line| format!("-{line}"))
+        .collect();
+    diff.extend(
+        new_lines
+            .iter()
+            .filter(|line| !old_lines.contains(line))
+            .map(|line| format!("+{line}")),
+    );
+    diff
+}
+
+/// Bring the IDE copies in step with the agents, as policy does after every
+/// save, and report each one: the one writer of `.claude/agents` (SPEC-04
+/// R9). `names` empty means every agent. A file Ax does not own is a
+/// conflict; `force` overwrites such a regular file and never a link.
+/// `dry_run` writes nothing.
+pub async fn export_agents(
+    pool: &SqlitePool,
+    project_root: &Path,
+    names: &[String],
+    force: bool,
+    dry_run: bool,
+) -> Result<Vec<ExportItem>, String> {
+    let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    index_agents_locked(pool, project_root, false).await?;
+    let agents = select_all(pool).await?;
+    for name in names {
+        if !agents.iter().any(|agent| &agent.frontmatter.name == name) {
+            return Err(format!("agent not found: {name}"));
+        }
+    }
+    let mut items = Vec::new();
+    for agent in agents
+        .iter()
+        .filter(|agent| names.is_empty() || names.contains(&agent.frontmatter.name))
+    {
+        let name = agent.frontmatter.name.as_str();
+        let path = crate::agent_export::ide_rel_path(name);
+        let file = project_root.join(&path);
+        let content = agent
+            .frontmatter
+            .enabled
+            .then(|| serialize_agent(&agent.frontmatter, &agent.body, false));
+        let on_disk = if is_symlink(&file) {
+            None
+        } else {
+            std::fs::read_to_string(&file).ok()
+        };
+        let state = export_state(project_root, name, agent.export_hash.as_deref());
+        let linked = state.state == "conflict"
+            && crate::agent_export::reached_through_link(project_root, name);
+        let (status, reason) = match (state.state, &content, &on_disk) {
+            ("conflict", _, _) => ("conflict", state.reason.clone()),
+            (_, Some(new), Some(old)) if old == new => ("unchanged", None),
+            (_, Some(_), Some(_)) => ("update", None),
+            (_, Some(_), None) => ("create", None),
+            (_, None, Some(_)) => ("remove", None),
+            (_, None, None) => ("unchanged", None),
+        };
+        if state.reason.as_deref() == Some(crate::agent_export::NO_IDE_FOLDER_REASON) {
+            items.push(ExportItem {
+                agent: name.to_string(),
+                path,
+                status: "unchanged",
+                written: false,
+                diff: Vec::new(),
+                reason: state.reason.clone(),
+            });
+            continue;
+        }
+        let diff = line_diff(
+            on_disk.as_deref().unwrap_or(""),
+            content.as_deref().unwrap_or(""),
+        );
+        let mut written = false;
+        if !dry_run && status != "unchanged" {
+            let mut agent = agent.clone();
+            if status == "conflict" {
+                if force && !linked && content.is_some() {
+                    // The explicit authorization: take the file over.
+                    agent.export_hash = on_disk
+                        .as_deref()
+                        .map(|text| crate::agent_export::bytes_hash(text.as_bytes()));
+                    record_export(pool, name, agent.export_hash.as_deref()).await?;
+                    let export = sync_and_record(pool, project_root, &mut agent).await?;
+                    written = export.state == "written";
+                }
+            } else {
+                let export = sync_and_record(pool, project_root, &mut agent).await?;
+                written = export.state != "conflict";
+            }
+        }
+        items.push(ExportItem {
+            agent: name.to_string(),
+            path,
+            status,
+            written,
+            diff,
+            reason,
+        });
+    }
+    Ok(items)
+}
+
+/// Take over the IDE copy of `name` when `owned_by_ax` accepts its bytes: a
+/// file another Ax writer wrote and nobody changed since (SPEC-04 R10). A
+/// link, a missing file or bytes it does not accept are left alone.
+pub async fn adopt_export(
+    pool: &SqlitePool,
+    project_root: &Path,
+    name: &str,
+    owned_by_ax: impl Fn(&[u8]) -> bool,
+) -> Result<bool, String> {
+    let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    if select_one(pool, name).await?.is_none() {
+        return Ok(false);
+    }
+    let file = project_root.join(crate::agent_export::ide_rel_path(name));
+    if crate::agent_export::reached_through_link(project_root, name) || !file.is_file() {
+        return Ok(false);
+    }
+    let Ok(bytes) = std::fs::read(&file) else {
+        return Ok(false);
+    };
+    if !owned_by_ax(&bytes) {
+        return Ok(false);
+    }
+    record_export(pool, name, Some(&crate::agent_export::bytes_hash(&bytes))).await?;
+    Ok(true)
+}
+
 /// Write the policy file (files mode) and the row, and record a revision.
 /// The IDE copy is not touched. Returns the agent and whether it is new.
 async fn store_locked(
@@ -1016,6 +1203,122 @@ mod tests {
         root.join(".claude")
             .join("agents")
             .join(format!("{name}.md"))
+    }
+
+    /// SPEC-04 R9: the IDE copy holds what the vendor reads, never what only
+    /// Ax orchestration reads.
+    #[tokio::test]
+    async fn e1_the_ide_copy_leaves_out_orchestration_keys() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        let mut fm = validator();
+        for (key, value) in [
+            ("vendor", json!("claude-code")),
+            ("permissions", json!({"filesystem": "read"})),
+            ("budget", json!({"maxCostUsd": 1})),
+            ("parent", json!("base")),
+            ("disallowedTools", json!(["Bash"])),
+            ("color", json!("blue")),
+        ] {
+            fm.properties.insert(key.into(), value);
+        }
+        save_agent(&pool, root, fm, "Body.").await.unwrap();
+        let ide = std::fs::read_to_string(ide_path(root, "spec-validator")).unwrap();
+        for gone in ["vendor:", "permissions:", "budget:", "parent:"] {
+            assert!(!ide.contains(gone), "{gone} in {ide}");
+        }
+        for kept in ["disallowedTools:", "color: blue", "maxTurns: 30"] {
+            assert!(ide.contains(kept), "{kept} not in {ide}");
+        }
+        let policy =
+            std::fs::read_to_string(root.join(".agents/agents/spec-validator.md")).unwrap();
+        assert!(policy.contains("vendor: claude-code") && policy.contains("parent: base"));
+    }
+
+    /// SPEC-04 R9 and R10: one writer. A hand-edited file is a conflict and
+    /// keeps every byte; `force` takes over a regular file and never a link;
+    /// a dry run writes nothing; a file another Ax writer left is adopted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2_sync_writes_only_what_ax_owns() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
+        let other = |name: &str| frontmatter(json!({"name": name, "description": "An agent"}));
+        // Saved while the folder had a hand-written file in the way.
+        std::fs::write(ide_path(root, "edited"), "my own words\n").unwrap();
+        save_agent(&pool, root, other("edited"), "Body.")
+            .await
+            .unwrap();
+        save_agent(&pool, root, other("mine"), "Body.")
+            .await
+            .unwrap();
+        let elsewhere = root.join("elsewhere.md");
+        std::fs::write(&elsewhere, "the link target\n").unwrap();
+        std::fs::remove_file(ide_path(root, "mine")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, ide_path(root, "mine")).unwrap();
+
+        let dry = export_agents(&pool, root, &[], false, true).await.unwrap();
+        assert!(dry.iter().all(|item| !item.written), "{dry:?}");
+        let items = export_agents(&pool, root, &[], false, false).await.unwrap();
+        let status = |items: &[ExportItem], name: &str| {
+            items
+                .iter()
+                .find(|i| i.agent == name)
+                .map(|i| (i.status, i.written))
+                .unwrap()
+        };
+        assert_eq!(status(&items, "edited"), ("conflict", false));
+        assert_eq!(status(&items, "mine"), ("conflict", false));
+        assert_eq!(
+            std::fs::read_to_string(ide_path(root, "edited")).unwrap(),
+            "my own words\n",
+            "0 bytes changed in the hand-edited file"
+        );
+
+        let forced = export_agents(&pool, root, &[], true, false).await.unwrap();
+        assert_eq!(status(&forced, "edited"), ("conflict", true));
+        assert_eq!(
+            status(&forced, "mine"),
+            ("conflict", false),
+            "a link is never forced"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&elsewhere).unwrap(),
+            "the link target\n"
+        );
+        assert!(std::fs::read_to_string(ide_path(root, "edited"))
+            .unwrap()
+            .contains("name: edited"));
+        let again = export_agents(&pool, root, &["edited".into()], false, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            status(&again, "edited"),
+            ("unchanged", false),
+            "now Ax owns it"
+        );
+
+        // Adoption: a file with the expected bytes becomes Ax's.
+        save_agent(&pool, root, other("old"), "Body.")
+            .await
+            .unwrap();
+        std::fs::write(ide_path(root, "old"), "written by the old writer\n").unwrap();
+        assert!(
+            !adopt_export(&pool, root, "old", |b| b == b"something else")
+                .await
+                .unwrap()
+        );
+        assert!(
+            adopt_export(&pool, root, "old", |b| b == b"written by the old writer\n")
+                .await
+                .unwrap()
+        );
+        let adopted = export_agents(&pool, root, &["old".into()], false, false)
+            .await
+            .unwrap();
+        assert_eq!(status(&adopted, "old"), ("update", true));
     }
 
     #[tokio::test]

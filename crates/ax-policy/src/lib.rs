@@ -34,10 +34,10 @@ pub mod zip_package;
 
 pub use agent_export::{AgentExport, UnmanagedAgent, IDE_AGENTS_DIR};
 pub use agents::{
-    agent_export_state, agents_folder, delete_agent, get_agent, import_agent, index_agents,
-    is_valid_agent_name, list_agents, parse_agent, save_agent, serialize_agent, set_agent_enabled,
-    AgentFrontmatter, AgentIndexResult, AgentList, DeletedAgent, PolicyAgent, SavedAgent,
-    AGENT_NAME_RULE,
+    adopt_export, agent_export_state, agents_folder, delete_agent, export_agents, get_agent,
+    import_agent, index_agents, is_valid_agent_name, list_agents, parse_agent, save_agent,
+    serialize_agent, set_agent_enabled, AgentFrontmatter, AgentIndexResult, AgentList,
+    DeletedAgent, ExportItem, PolicyAgent, SavedAgent, AGENT_NAME_RULE, ORCHESTRATION_ONLY_KEYS,
 };
 pub use agents_share::{
     agents_dir, agents_share_violations, ensure_ax_share_gitignore, inactive_dir,
