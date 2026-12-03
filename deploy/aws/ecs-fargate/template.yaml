@@ -65,7 +65,7 @@ Parameters:
     Description: Project ID in the MCP URL (AX_PROJECT_ID). Letters, digits, - and _.
   AxVersion:
     Type: String
-    Default: 2026.2.0
+    Default: 2026.3.0
     AllowedPattern: ^\d+\.\d+\.\d+$
     Description: ax release; the image is ghcr.io/garywenneker/ax-slim:<AxVersion>-server. Never latest.
   CpuArchitecture:
