@@ -158,6 +158,8 @@ A website change is no application change, so it does not wait for workspace CI.
 ### What a website-only change runs
 
 - **CI** (`ci.yml`, started by hand) compares the commit against the newest commit that already passed CI, through `scripts/ci-changes.py`, and runs only the jobs for what changed since: Rust (`backend`), the admin and web UI (`frontend`), the installers (`installers`). A change under `site/` alone runs none of them. When no earlier passing commit is found, everything runs.
+- **Rust tests** run with `cargo nextest` on the shipped programs: headless ax (`--no-default-features --features ax-cli/replication`), ax-admin and the library crates, on Linux, macOS and Windows. `ax-web` and `ax-desktop-client` are excluded; clippy still compiles the full build with its tests on Linux. Settings are in `.config/nextest.toml` (profile `ci`).
+- **Release gate**: `release.yml` accepts a green CI run on main HEAD or on any commit with the same source tree. Run CI on a pull request branch that is up to date with main; after the merge the release can start without another CI run.
 - **Dependency Policy** runs only on pull requests that change a lockfile or manifest, a workflow or Dockerfile (PHP pins), or its own scripts. A website change to `site/package.json` or `site/package-lock.json` is a dependency change and still runs it.
 - **CodeQL** uses GitHub's default setup and scans every pull request and push, the site's JavaScript included.
 
@@ -269,8 +271,8 @@ Deploy `site/dist` to Netlify, Cloudflare Pages, or GitHub Pages.
 
 | Step | Command / action |
 |------|------------------|
-| Tests green | `cargo test --workspace` |
-| Release validated main | Automatic after main CI; retry with `gh workflow run release.yml --ref main` |
+| Tests green | CI on the up-to-date PR branch (`cargo nextest run --workspace --exclude ax-web --exclude ax-desktop-client --no-default-features --features ax-cli/replication`) |
+| Release validated main | `gh workflow run release.yml --ref main`; it accepts CI on main HEAD or on a commit with the same tree |
 | Verify all 6 assets | `bash scripts/verify-release-assets.sh dist/` |
 | Verify GH + getax URLs | Each `https://getax.wenneker.io/releases/<tag>/ax-*` returns 200 |
 | Docs updated | installation.md, PRODUCTION.md, README, npm docs |

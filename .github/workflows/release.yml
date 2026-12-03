@@ -55,8 +55,18 @@ jobs:
             echo "publish=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          CI=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$SHA" --limit 20 --json status,conclusion --jq '[.[] | select(.status=="completed" and .conclusion=="success")] | length')
-          [ "$CI" -ge 1 ] || { echo "::error::main CI must pass before release"; exit 1; }
+          # CI must have passed on this commit, or on a commit with the same source tree:
+          # a pull request branch that was up to date with main has the tree of its merge
+          # commit, so its green CI run counts and main needs no second run.
+          TREE=$(git rev-parse "$SHA^{tree}")
+          VERIFIED=""
+          for c in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --status success --limit 100 --json headSha --jq '.[].headSha' | awk '!seen[$0]++'); do
+            if [ "$c" = "$SHA" ]; then VERIFIED="$c"; break; fi
+            t=$(gh api "repos/$GITHUB_REPOSITORY/commits/$c" --jq '.commit.tree.sha' 2>/dev/null || true)
+            if [ "$t" = "$TREE" ]; then VERIFIED="$c"; break; fi
+          done
+          [ -n "$VERIFIED" ] || { echo "::error::CI must pass on main HEAD, or on a commit with the same source tree ($TREE), before release"; exit 1; }
+          echo "CI passed on $VERIFIED (source tree $TREE)"
           VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/ax-cli/Cargo.toml | head -1)
           TAG="v$VERSION"
           [ -z "$REQUESTED_TAG" ] || [ "$REQUESTED_TAG" = "$TAG" ] || { echo "::error::Requested tag differs from main version"; exit 1; }
