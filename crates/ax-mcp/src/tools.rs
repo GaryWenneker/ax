@@ -89,6 +89,7 @@ impl ToolHandler {
             }
             "ax_status" => status(ax).await,
             "ax_budget" => budget_tool(ax, params).await,
+            "ax_offline" => crate::offline_tool::offline_tool(ax, params).await,
             "ax_logs" => logs_tool(ax, params).await,
             "ax_settings" => crate::settings_tool::settings_tool(ax.project_root(), &params),
             "ax_index" => index_tool(ax, params).await,
@@ -1484,19 +1485,19 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
 /// to report (no spool, or nothing pending); otherwise the counts, so an
 /// agent sees that offline work arrived or is waiting.
 async fn offline_sync_report(ax: &Ax) -> Option<Value> {
-    use ax_memory::offline::{SyncBudget, SyncOutcome};
-    let result = ax_usage::offline::sync(
+    use ax_memory::offline::SyncOutcome;
+    // `"offline"` in ax.json decides whether preflight imports, and its budget.
+    let result = ax_usage::offline::sync_for(
         ax.project_root(),
         ax.db_pool(),
-        "preflight",
-        SyncBudget::PREFLIGHT,
+        ax_offline::Trigger::Preflight,
     )
-    .await;
+    .await?;
     if let Some(error) = &result.snapshot_error {
         crate::verbose::push_line(format!("offline snapshot: {error}"));
     }
     match result.outcome {
-        SyncOutcome::NoSpool | SyncOutcome::Idle => None,
+        SyncOutcome::NoSpool | SyncOutcome::Idle | SyncOutcome::Disabled => None,
         SyncOutcome::ProjectMismatch { manifest, database } => {
             crate::verbose::push_line(format!(
                 "offline sync skipped: manifest project {manifest} is not this database ({database})"

@@ -203,6 +203,23 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ax_offline",
+            "description": "Offline event spool (.ax/offline): status, list, inspect, validate, conflicts and doctor read; sync imports pending events now; import takes events a client uploads (a remote ax cannot read client files) and returns their receipts; retry and resolve (retry or dismiss) handle conflicts; prune deletes acknowledged events past retention. Applying a destructive event is CLI-only (ax offline resolve --apply --yes).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "list", "inspect", "validate", "conflicts", "doctor", "sync", "import", "retry", "resolve", "prune"], "description": "Default status" },
+                    "folder": { "type": "string", "enum": ["pending", "processing", "conflicts", "rejected", "synced"], "description": "list: folder (default pending)" },
+                    "eventId": { "type": "string", "description": "inspect, retry, resolve: the event" },
+                    "resolution": { "type": "string", "enum": ["retry", "dismiss"], "description": "resolve: retry queues it again; dismiss keeps ax as it is" },
+                    "note": { "type": "string", "description": "resolve: why, kept in the audit trail" },
+                    "events": { "type": "array", "items": { "type": "object", "properties": { "eventId": { "type": "string" }, "body": { "type": "string", "description": "The event file's exact JSON text" } }, "required": ["eventId", "body"] }, "description": "import: at most 100 events" },
+                    "dryRun": { "type": "boolean", "description": "prune: only list" },
+                    "limit": { "type": "number", "description": "list, validate, conflicts: at most this many (default 50, maximum 500)" }
+                }
+            }
+        }),
+        json!({
             "name": "ax_settings",
             "description": "Read or change the project settings an admin manages: MCP output, context budget, timezone, review comment language, and the ship target branch, test runner, index scope and PR provider, the Command Center dashboard port, policy sync, review and default storage, the name of the rules folder (saving another name moves that folder on the server), and (read-only) the git repositories it found. get returns every value with its schema. set changes only the keys in values and writes nothing when one value is invalid.",
             "inputSchema": {

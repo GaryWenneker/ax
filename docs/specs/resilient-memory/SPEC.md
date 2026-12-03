@@ -267,6 +267,50 @@ are relied on. `protocol.md` section 6 tells agents this.
 the timestamp `imported_at`; `decided_at` is used because a receipt also
 records decisions that imported nothing.)
 
+### 5.3 Remote upload
+
+A remote ax cannot read the client's files. The client (`ax offline sync
+--remote URL`, `ax_offline::ops::upload`) asks the remote's `ax_offline`
+`status` for its project id, records it in a manifest that has none (a
+manifest naming another project stops the upload), then sends ready events in
+batches of `max_batch_size` (at most 100 per call) as `ax_offline` `import`
+with `{eventId, body}` pairs, `body` being the event file's exact text. The
+server publishes each into its own spool as untrusted input, imports with the
+same engine, and answers with one receipt per event. The client applies a
+receipt only when its `content_hash` matches the bytes it sent; anything else
+stays pending (`no_remote_receipt`). A transport error returns every claimed
+event to `pending/` (`remote_unreachable`). A resend after a lost answer gets
+the stored receipt back, so nothing is imported twice. Events that could
+never be accepted (invalid, unresolved project) are decided locally and never
+sent. A remote without `ax_offline` (an older ax) fails the call; the events
+stay pending.
+
+Remotely, `status` and `import` need the write grant (an OAuth client:
+`memory:write`); every other action needs the admin grant.
+
+### 5.4 Manual resolution and triggers
+
+`ax offline resolve ID --retry` (or `retry`) moves an event from `conflicts/`
+or `rejected/` back to `pending/`. `--dismiss` moves a conflict to `rejected/`
+with reason `dismissed`: ax stays as it is and the event file is kept.
+`--apply --yes` is the authorization for a destructive event
+(`memory.deleted`): it stores `offline_authorized:<event_id>` = the event's
+content hash in `project_metadata` and queues the event; the importer applies
+it only for exactly those bytes. Applying is CLI-only; `ax_offline resolve`
+refuses it. Every decision is appended to `.ax/offline/resolutions.jsonl`
+(event id, action, folders, previous reason, actor, note, time).
+
+Triggers: preflight (bounded by `preflight_budget_ms` and
+`preflight_max_events`); a local MCP server once after it opens the project
+and its index catch-up is done (an agent's reconnect starts a new stdio
+server, so startup and reconnect are the same moment; `sync_on_reconnect`
+applies when `sync_on_startup` is off); every `sync_interval_seconds` while
+that server runs; `ax offline sync`; `ax_offline sync`. The server worker
+runs only when `pending/` or `processing/` holds an entry, so an idle project
+costs one directory read per round. Every trigger except preflight prunes
+acknowledged events past `retention_days` afterwards (right away when
+`archive_synced_events` is false).
+
 ## 6. Validation and security
 
 Every event is untrusted. In this order, the first failure decides:
@@ -297,13 +341,25 @@ of agent-written memory and never becomes a rule.
 
 ## 7. Limits and configuration
 
-Defaults (configurable through the existing `ax.json` under `"offline"`, Phase
-F): `enabled` true, `max_event_size_bytes` 1,048,576, `max_storage_mb` 100,
-`max_batch_size` 100, `preflight_budget_ms` 50, `claim_timeout_seconds` 300,
-`malformed_grace_seconds` 60, `retention_days` 30. When a publish would exceed
-`max_storage_mb` it fails with `storage_pressure`; nothing is deleted to make
-room. A policy that forbids local plaintext memory sets `enabled` false and the
-agent reports `AX: BLOCKED`.
+Under `"offline"` in `ax.json` (or `.ax.json`) and `~/.ax/config.json`
+(`ax_offline::config`): `enabled` true, `auto_sync` true, `sync_on_startup`
+true, `sync_on_preflight` true, `sync_on_reconnect` true,
+`sync_interval_seconds` 30 (0 = off, else 5 to 86,400), `preflight_budget_ms`
+50 (1 to 5,000), `preflight_max_events` 25, `max_batch_size` 100,
+`max_event_size_bytes` 1,048,576 (1 KiB to 16 MiB), `max_storage_mb` 100,
+`archive_synced_events` true, `retention_days` 30, `export_context_snapshots`
+true, `conflict_policy` `"defer"` (the only value), `claim_timeout_seconds`
+300, `malformed_grace_seconds` 60.
+
+Precedence: project file, then user file, then default, with two security
+exceptions: `enabled: false` in either file wins, and the smaller
+`max_event_size_bytes` and `max_storage_mb` apply. Out-of-range values are
+clamped, unknown keys and unreadable files reported (`ax offline status`,
+`doctor`); none is fatal. `enabled` false stops every trigger, manual sync
+and remote import. When a publish would exceed `max_storage_mb` it fails with
+`storage_pressure`; nothing is deleted to make room. A policy that forbids
+local plaintext memory sets `enabled` false and the agent reports
+`AX: BLOCKED`.
 
 ## 8. Agent status lines
 
@@ -321,4 +377,6 @@ per turn when the mode changes.
 | `imported_at` in receipts | `decided_at` | Receipts also record non-imports |
 | `.gitignore` extended | unchanged | `.ax/` is already ignored; the spool is inside it |
 | Unsupported events kept "explicitly classified" | kept in `rejected/` with `unsupported_event_type`, retryable | `rejected/` is the inspected quarantine; `retry` moves them back |
+| MCP tools `ax_offline_status`, `_import`, `_validate`, `_receipts`, `_conflicts`, `_resolve` | One tool `ax_offline` with an `action`, hidden from the default list (`AX_MCP_TOOLS=offline`) | The request asks not to grow the default tool footprint; one grouped, opt-in tool costs one schema (under 3 KB). `receipts` is `inspect` |
+| CLI startup trigger | Not done; MCP server start, preflight (`ax preflight` too) and `ax offline sync` | A short-lived CLI command would pay for an import on every invocation |
 | Full edition support | Slim and headless only | Rule `slim-ax-only` forbids writing old ax; Full links the same crates, so the shared code reaches it without changes there |

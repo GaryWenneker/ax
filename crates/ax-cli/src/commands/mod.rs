@@ -38,6 +38,7 @@ pub mod memory;
 pub mod memory_manage;
 pub mod neural;
 pub mod node;
+pub mod offline;
 pub mod offload;
 pub mod orch;
 pub mod path;

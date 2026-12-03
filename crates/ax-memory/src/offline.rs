@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ax_offline::{
-    AppliedRecord, Decision, EventType, ImportError, Importer, Limits, RunOptions, RunReport,
+    AppliedRecord, Decision, EventType, ImportError, Importer, RunOptions, RunReport,
     Spool, SpoolDir, Validated,
 };
 use serde_json::Value;
@@ -77,6 +77,45 @@ pub async fn project_identity(pool: &SqlitePool) -> Result<String, AxError> {
         .fetch_one(pool)
         .await
         .map_err(|e| crate::store::db_err_pub(pool, e))
+}
+
+/// `project_metadata` key prefix of a person's authorization to apply one
+/// destructive offline event; the value is the event's content hash.
+const AUTHORIZED_PREFIX: &str = "offline_authorized:";
+
+/// Record that a person authorized applying the destructive event
+/// `event_id` with exactly `content_hash`. Other bytes under the same id stay
+/// unauthorized.
+pub async fn authorize_destructive(
+    pool: &SqlitePool,
+    event_id: &str,
+    content_hash: &str,
+) -> Result<(), AxError> {
+    let key = format!("{AUTHORIZED_PREFIX}{event_id}");
+    retry_locked(|| {
+        sqlx::query(
+            "INSERT INTO project_metadata (key, value, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(&key)
+        .bind(content_hash)
+        .bind(now_ms_pub())
+        .execute(pool)
+    })
+    .await
+    .map_err(|e| crate::store::db_err_pub(pool, e))?;
+    Ok(())
+}
+
+async fn is_authorized(pool: &SqlitePool, event_id: &str, content_hash: &str) -> Result<bool, sqlx::Error> {
+    let key = format!("{AUTHORIZED_PREFIX}{event_id}");
+    let value: Option<String> = retry_locked(|| {
+        sqlx::query_scalar("SELECT value FROM project_metadata WHERE key = ?")
+            .bind(&key)
+            .fetch_optional(pool)
+    })
+    .await?;
+    Ok(value.as_deref() == Some(content_hash))
 }
 
 /// Applies offline events to the memory vault of one database.
@@ -719,9 +758,34 @@ impl Importer for DbImporter<'_> {
     async fn apply(&mut self, event: &Validated) -> Result<Decision, ImportError> {
         let pool = self.pool;
         match event.event_type {
-            EventType::MemoryDeleted => Ok(Decision::Conflict {
-                reason: "destructive_change_needs_review".into(),
-            }),
+            EventType::MemoryDeleted => {
+                // Applied only after a person authorized exactly these bytes
+                // (`ax offline resolve <id> --apply --yes`).
+                if !is_authorized(pool, &event.event.event_id, &event.content_hash)
+                    .await
+                    .map_err(store_error)?
+                {
+                    return Ok(Decision::Conflict {
+                        reason: "destructive_change_needs_review".into(),
+                    });
+                }
+                let Some(memory_id) = text(&event.event.payload, "memory_id") else {
+                    return Ok(Decision::Conflict {
+                        reason: "memory_not_found".into(),
+                    });
+                };
+                let existed = crate::store::delete(pool, &memory_id)
+                    .await
+                    .map_err(store_error)?;
+                let mut ids = BTreeMap::from([("memory_id".to_string(), memory_id)]);
+                if !existed {
+                    ids.insert("note".into(), "already_absent".into());
+                }
+                record_applied_pool(pool, event, &ids)
+                    .await
+                    .map_err(store_error)?;
+                Ok(Decision::Accepted { canonical_ids: ids })
+            }
             EventType::MemoryUpdated => {
                 let payload = &event.event.payload;
                 let Some(memory_id) = text(payload, "memory_id") else {
@@ -886,6 +950,13 @@ impl SyncBudget {
         max_events: 25,
         max_duration: Duration::from_millis(250),
     };
+    /// The preflight budget `ax.json` configures.
+    pub fn preflight(config: &ax_offline::OfflineConfig) -> Self {
+        Self {
+            max_events: config.preflight_max_events,
+            max_duration: Duration::from_millis(config.preflight_budget_ms),
+        }
+    }
     /// For startup and explicit sync: the whole spool, bounded in time.
     pub const FULL: Self = Self {
         max_events: usize::MAX,
@@ -903,6 +974,8 @@ pub enum SyncOutcome {
     /// The manifest names another project than this database; nothing was
     /// imported.
     ProjectMismatch { manifest: String, database: String },
+    /// `"offline": {"enabled": false}` in `ax.json` or `~/.ax/config.json`.
+    Disabled,
     Ran(RunReport),
 }
 
@@ -938,7 +1011,11 @@ pub async fn sync_offline_with<I: Importer>(
     if !Spool::root_for(project_root).is_dir() {
         return Ok(SyncOutcome::NoSpool);
     }
-    let spool = Spool::open(project_root, Limits::default())
+    let config = ax_offline::config::load(project_root).config;
+    if !config.enabled {
+        return Ok(SyncOutcome::Disabled);
+    }
+    let spool = Spool::open(project_root, config.limits())
         .map_err(|e| AxError::Other(format!("offline spool: {e}")))?;
     if !spool_has_work(&spool) {
         return Ok(SyncOutcome::Idle);

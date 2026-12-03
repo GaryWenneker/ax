@@ -327,6 +327,50 @@ Rule bodies and secrets are never in it.
 idempotent: the same id stores one memory, and an offline copy of the same
 operation is recognised as already imported.
 
+### Recovering and configuring offline events
+
+`ax offline status` and `ax offline doctor` show what waits and what is wrong;
+`ax offline conflicts` lists what needs a person, and `ax offline resolve`
+decides it (see the [CLI reference](/reference/cli/#ax-offline)). A
+`memory.deleted` event is applied only after `ax offline resolve ID --apply --yes`.
+
+Besides preflight, a local MCP server imports waiting events once after it
+opens the project (an agent that reconnects starts a new server) and then
+every 30 seconds while it runs. `ax offline sync` imports on demand, and
+`ax offline sync --remote URL` uploads the events to a remote ax, which cannot
+read your files itself.
+
+All of it is set under `"offline"` in `ax.json` (or `~/.ax/config.json` for
+every project):
+
+```json
+{
+  "offline": {
+    "enabled": true,
+    "auto_sync": true,
+    "sync_on_startup": true,
+    "sync_on_preflight": true,
+    "sync_on_reconnect": true,
+    "sync_interval_seconds": 30,
+    "preflight_budget_ms": 50,
+    "preflight_max_events": 25,
+    "max_batch_size": 100,
+    "max_event_size_bytes": 1048576,
+    "max_storage_mb": 100,
+    "archive_synced_events": true,
+    "retention_days": 30,
+    "export_context_snapshots": true,
+    "conflict_policy": "defer"
+  }
+}
+```
+
+The project file wins over the user file, except that `"enabled": false` in
+either one switches offline import off, and the smaller of two size limits
+applies. Values outside their range are clamped and reported by
+`ax offline status`. `conflict_policy` has one value, `defer`: a conflict
+always waits for a person.
+
 ## Git auto-capture
 
 After `ax init`, git hooks are installed that capture memories automatically:

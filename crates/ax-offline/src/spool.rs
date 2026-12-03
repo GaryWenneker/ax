@@ -18,6 +18,9 @@ use crate::limits::Limits;
 use crate::model::{now_rfc3339, Event, Manifest, Publication, ReadyMarker, Receipt};
 use crate::validate::RejectionCode;
 
+/// Audit trail of manual resolutions, one JSON object per line.
+pub const AUDIT_FILE: &str = "resolutions.jsonl";
+
 const PROTOCOL_MD: &str = include_str!("../templates/protocol.md");
 const EVENT_SCHEMA: &str = include_str!("../templates/event-v1.schema.json");
 const RECEIPT_SCHEMA: &str = include_str!("../templates/receipt-v1.schema.json");
@@ -272,6 +275,17 @@ impl Spool {
             }
         }
         Ok((spool, report))
+    }
+
+    /// The same spool with no cap on how many events one discovery returns.
+    pub(crate) fn unbounded(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            limits: Limits {
+                max_batch_size: usize::MAX,
+                ..self.limits.clone()
+            },
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -674,9 +688,20 @@ impl Spool {
     /// older than `retention`. Never touches any other folder. Returns how
     /// many events were removed.
     pub fn prune(&self, now: SystemTime) -> Result<usize> {
+        Ok(self.prune_with(now, self.limits.retention, false)?.len())
+    }
+
+    /// The synced events `prune` would delete with `retention`, deleting them
+    /// unless `dry_run`. Returns their ids.
+    pub fn prune_with(
+        &self,
+        now: SystemTime,
+        retention: Duration,
+        dry_run: bool,
+    ) -> Result<Vec<String>> {
         let synced = self.dir(SpoolDir::Synced);
         ensure_real_dir(&synced)?;
-        let mut removed = 0;
+        let mut removed = Vec::new();
         for entry in fs::read_dir(&synced).map_err(io_at(&synced))? {
             let Ok(entry) = entry else { continue };
             let Some(id) = event_stem(&entry.file_name()) else {
@@ -685,7 +710,7 @@ impl Spool {
             let Ok(meta) = fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            if !meta.file_type().is_file() || age(&meta, now) < self.limits.retention {
+            if !meta.file_type().is_file() || age(&meta, now) < retention {
                 continue;
             }
             let Ok(Some(receipt)) = self.receipt(&id) else {
@@ -694,11 +719,103 @@ impl Spool {
             if !receipt.status.permits_cleanup() {
                 continue;
             }
-            fs::remove_file(entry.path()).map_err(io_at(&entry.path()))?;
-            let _ = fs::remove_file(synced.join(format!("{id}.ready.json")));
-            removed += 1;
+            if !dry_run {
+                fs::remove_file(entry.path()).map_err(io_at(&entry.path()))?;
+                let _ = fs::remove_file(synced.join(format!("{id}.ready.json")));
+            }
+            removed.push(id);
         }
+        removed.sort();
         Ok(removed)
+    }
+
+    /// Move an event out of `rejected/` or `conflicts/`: back to `pending/`
+    /// for another attempt, or from `conflicts/` to `rejected/` when a person
+    /// dismisses it. The event bytes never change and nothing is deleted;
+    /// the reason of the old folder is returned for the audit record. A
+    /// `reason` is written next to the event at its destination.
+    pub fn relocate(
+        &self,
+        event_id: &str,
+        from: SpoolDir,
+        to: SpoolDir,
+        reason: Option<(&str, &str)>,
+    ) -> Result<Option<String>> {
+        if !is_valid_event_id(event_id) {
+            return Err(SpoolError::InvalidEventId);
+        }
+        assert!(
+            matches!(
+                (from, to),
+                (SpoolDir::Rejected | SpoolDir::Conflicts, SpoolDir::Pending)
+                    | (SpoolDir::Conflicts, SpoolDir::Rejected)
+            ),
+            "relocate() moves rejected or conflicts to pending, or conflicts to rejected"
+        );
+        let from_dir = self.dir(from);
+        let to_dir = self.dir(to);
+        ensure_real_dir(&from_dir)?;
+        ensure_real_dir(&to_dir)?;
+        let src = from_dir.join(format!("{event_id}.json"));
+        let meta = fs::symlink_metadata(&src).map_err(io_at(&src))?;
+        if !meta.file_type().is_file() {
+            return Err(SpoolError::UnsafePath(src));
+        }
+        let reason_path = from_dir.join(format!("{event_id}.reason.json"));
+        let previous = read_regular(&reason_path, 64 * 1024)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<ReasonFile>(&b).ok())
+            .map(|r| r.code);
+        if let Some((code, detail)) = reason {
+            let file = ReasonFile {
+                code: code.into(),
+                detail: detail.into(),
+                decided_at: now_rfc3339(),
+            };
+            self.write_atomic(
+                &to_dir.join(format!("{event_id}.reason.json")),
+                &serde_json::to_vec_pretty(&file)?,
+            )?;
+        }
+        move_keeping_both(&src, &to_dir.join(format!("{event_id}.json")))?;
+        let marker = from_dir.join(format!("{event_id}.ready.json"));
+        if marker.exists() {
+            move_keeping_both(&marker, &to_dir.join(format!("{event_id}.ready.json")))?;
+        }
+        let _ = fs::remove_file(&reason_path);
+        sync_dir(&to_dir);
+        Ok(previous)
+    }
+
+    /// The reason recorded next to an event in `rejected/` or `conflicts/`:
+    /// `(code, detail)`. The detail names fields, never values.
+    pub fn reason(&self, event_id: &str, dir: SpoolDir) -> Option<(String, String)> {
+        if !is_valid_event_id(event_id) {
+            return None;
+        }
+        let bytes = read_regular(&self.dir(dir).join(format!("{event_id}.reason.json")), 64 * 1024).ok()?;
+        let file: ReasonFile = serde_json::from_slice(&bytes).ok()?;
+        Some((file.code, file.detail))
+    }
+
+    /// Append one line to `resolutions.jsonl`, the audit trail of manual
+    /// retries, dismissals and authorizations.
+    pub fn append_audit(&self, entry: &Value) -> Result<()> {
+        let path = self.root.join(AUDIT_FILE);
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if !meta.file_type().is_file() {
+                return Err(SpoolError::UnsafePath(path));
+            }
+        }
+        let mut line = serde_json::to_vec(entry)?;
+        line.push(b'\n');
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(io_at(&path))?;
+        file.write_all(&line).map_err(io_at(&path))?;
+        file.sync_all().map_err(io_at(&path))
     }
 
     pub fn status(&self, now: SystemTime) -> Result<SpoolStatus> {

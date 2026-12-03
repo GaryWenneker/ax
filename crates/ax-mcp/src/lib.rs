@@ -28,6 +28,7 @@ pub mod proxy_pump;
 pub mod remote;
 pub mod request_context;
 pub mod server;
+pub mod offline_tool;
 pub mod settings_tool;
 pub mod smart_output;
 pub mod staleness;

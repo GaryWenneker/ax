@@ -1,12 +1,12 @@
 {
  "spec_id": "AX-SPEC-RESILIENT-MEMORY",
  "registry_spec_id": "ax-spec-resilient-memory",
- "current_phase": "E",
- "current_step": "E.8",
+ "current_phase": "F",
+ "current_step": "F.8",
  "overall_status": "IN_PROGRESS",
  "counters": {
-  "implemented": 40,
-  "tested": 28,
+  "implemented": 48,
+  "tested": 35,
   "verified": 5,
   "blocked": 0,
   "failed": 0,
@@ -996,17 +996,16 @@
   {
    "id": "D.5",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
-   "status": "PARTIAL",
+   "status": "TESTED",
    "acceptance_criteria": [],
    "tests": [
-    "an_update_checks_the_revision_and_a_delete_waits_for_review"
+    "an_update_checks_the_revision_and_a_delete_waits_for_review",
+    "a_delete_waits_until_a_person_authorizes_exactly_that_event"
    ],
    "modified_files": [
     "crates/ax-memory/src/offline.rs"
    ],
-   "blockers": [
-    "authorized manual resolution is Phase F (ax offline resolve)"
-   ],
+   "blockers": [],
    "decisions": []
   },
   {
@@ -1027,17 +1026,16 @@
   {
    "id": "D.7",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
-   "status": "PARTIAL",
+   "status": "TESTED",
    "acceptance_criteria": [],
    "tests": [
-    "nothing_to_do_is_cheap_and_creates_nothing"
+    "nothing_to_do_is_cheap_and_creates_nothing",
+    "auto_sync_off_leaves_events_for_a_manual_sync"
    ],
    "modified_files": [
     "crates/ax-mcp/src/tools.rs"
    ],
-   "blockers": [
-    "startup, periodic, transport-recovery and session-boundary triggers are Phase F; preflight wiring compile-checked only"
-   ],
+   "blockers": [],
    "decisions": []
   },
   {
@@ -1190,59 +1188,109 @@
   {
    "id": "F.1",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "list_shows_metadata_without_payload_and_is_bounded",
+    "inspect_withholds_a_payload_with_a_credential",
+    "validate_reports_without_moving_anything",
+    "status_reports_counts_project_and_config_warnings"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/ops.rs",
+    "crates/ax-cli/src/commands/offline.rs",
+    "crates/ax-usage/src/offline.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "F.2",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "a_conflict_is_retried_or_dismissed_with_an_audit_record",
+    "prune_dry_run_lists_only_acknowledged_events",
+    "doctor_names_problems_and_says_healthy_otherwise",
+    "a_delete_waits_until_a_person_authorizes_exactly_that_event",
+    "only_destructive_conflicts_can_be_applied"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/spool.rs",
+    "crates/ax-offline/src/ops.rs",
+    "crates/ax-memory/src/offline.rs",
+    "crates/ax-cli/src/commands/offline.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "F.3",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "ax_offline_is_opt_in_and_its_schema_stays_small",
+    "remotely_a_writer_may_only_learn_the_project_and_upload"
+   ],
+   "modified_files": [
+    "crates/ax-mcp/src/offline_tool.rs",
+    "crates/ax-mcp/src/tool_schemas.rs",
+    "crates/ax-mcp/src/tool_filter.rs",
+    "crates/ax-mcp/src/remote/server.rs",
+    "crates/ax-mcp/src/event_source.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "F.4",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
-   "status": "NOT_STARTED",
+   "status": "PARTIAL",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
-   "blockers": [],
+   "tests": [
+    "upload_applies_remote_receipts_in_bounded_batches",
+    "an_interrupted_upload_keeps_everything_and_a_resend_is_safe",
+    "a_receipt_for_other_bytes_or_no_receipt_keeps_the_event_pending",
+    "a_client_uploads_to_a_remote_project_and_a_lost_answer_is_safe",
+    "the_server_refuses_events_of_another_project_and_oversized_batches"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/ops.rs",
+    "crates/ax-usage/src/offline.rs",
+    "crates/ax-cli/src/commands/offline.rs"
+   ],
+   "blockers": [
+    "the HTTP upload client has not run against a real remote server"
+   ],
    "decisions": []
   },
   {
    "id": "F.5",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
+   "tests": [
+    "config::tests (5)",
+    "a_disabled_project_imports_nothing_and_creates_no_spool",
+    "auto_sync_off_leaves_events_for_a_manual_sync",
+    "without_archiving_an_explicit_sync_prunes_what_it_imported"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/config.rs"
+   ],
    "blockers": [],
    "decisions": []
   },
   {
    "id": "F.6",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
-   "status": "NOT_STARTED",
+   "status": "TESTED",
    "acceptance_criteria": [],
-   "tests": [],
+   "tests": [
+    "cargo check -p ax-cli slim"
+   ],
    "modified_files": [],
    "blockers": [],
    "decisions": []
@@ -1250,21 +1298,35 @@
   {
    "id": "F.7",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
-   "status": "NOT_STARTED",
+   "status": "PARTIAL",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
-   "blockers": [],
+   "tests": [
+    "ax_offline_is_opt_in_and_its_schema_stays_small",
+    "doctor_names_problems_and_says_healthy_otherwise"
+   ],
+   "modified_files": [
+    "crates/ax-offline/src/ops.rs"
+   ],
+   "blockers": [
+    "older clients against this server not tested"
+   ],
    "decisions": []
   },
   {
    "id": "F.8",
    "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
-   "status": "NOT_STARTED",
+   "status": "PARTIAL",
    "acceptance_criteria": [],
-   "tests": [],
-   "modified_files": [],
-   "blockers": [],
+   "tests": [
+    "a_client_uploads_to_a_remote_project_and_a_lost_answer_is_safe"
+   ],
+   "modified_files": [
+    "crates/ax-usage/tests/offline_recovery.rs",
+    "crates/ax-mcp/src/engine.rs"
+   ],
+   "blockers": [
+    "CLI binary, MCP stdio session and real remote HTTP not run"
+   ],
    "decisions": []
   },
   {

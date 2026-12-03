@@ -25,7 +25,7 @@ use ax_memory::offline::{
 };
 use ax_offline::{
     AppliedRecord, Decision, EventType, ImportError, Importer, Limits, Snapshot, Spool, SpoolDir,
-    Validated,
+    Trigger, Validated,
 };
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -347,11 +347,19 @@ pub struct SyncResult {
 /// within `budget`, refresh the snapshot when it is older than
 /// [`SNAPSHOT_INTERVAL`].
 pub async fn sync(root: &Path, pool: &SqlitePool, worker: &str, budget: SyncBudget) -> SyncResult {
+    let config = ax_offline::config::load(root).config;
+    if !config.enabled {
+        return SyncResult {
+            outcome: SyncOutcome::Disabled,
+            snapshot: None,
+            snapshot_error: None,
+        };
+    }
     let mut snapshot_error = None;
     if root.join(".ax").is_dir() && !Spool::root_for(root).is_dir() {
         match project_identity(pool).await {
             Ok(project) => {
-                if let Err(e) = Spool::init(root, Some(&project), Limits::default()) {
+                if let Err(e) = Spool::init(root, Some(&project), config.limits()) {
                     snapshot_error = Some(format!("spool: {e}"));
                 }
             }
@@ -370,7 +378,10 @@ pub async fn sync(root: &Path, pool: &SqlitePool, worker: &str, budget: SyncBudg
         }
     };
     let mut snapshot = None;
-    if snapshot_due(root) && !matches!(outcome, SyncOutcome::ProjectMismatch { .. }) {
+    if config.export_context_snapshots
+        && snapshot_due(root)
+        && !matches!(outcome, SyncOutcome::ProjectMismatch { .. } | SyncOutcome::Disabled)
+    {
         match export_snapshot(root, pool).await {
             Ok(path) => snapshot = Some(path),
             Err(e) => snapshot_error = Some(e),
@@ -381,6 +392,238 @@ pub async fn sync(root: &Path, pool: &SqlitePool, worker: &str, budget: SyncBudg
         snapshot,
         snapshot_error,
     }
+}
+
+/// A sync started by `trigger`, as `ax.json` allows it: `None` when the
+/// configuration switches this trigger off. Preflight uses the configured
+/// preflight budget; every other trigger imports the whole spool (bounded in
+/// time) and then prunes acknowledged events past retention, or right away
+/// when `archive_synced_events` is false.
+pub async fn sync_for(root: &Path, pool: &SqlitePool, trigger: Trigger) -> Option<SyncResult> {
+    let config = ax_offline::config::load(root).config;
+    if !config.trigger_allowed(trigger) {
+        return None;
+    }
+    let budget = match trigger {
+        Trigger::Preflight => SyncBudget::preflight(&config),
+        _ => SyncBudget::FULL,
+    };
+    let result = sync(root, pool, trigger.as_str(), budget).await;
+    if trigger != Trigger::Preflight {
+        if let Ok(spool) = Spool::open(root, config.limits()) {
+            let retention = if config.archive_synced_events {
+                config.limits().retention
+            } else {
+                Duration::ZERO
+            };
+            let _ = spool.prune_with(SystemTime::now(), retention, false);
+        }
+    }
+    Some(result)
+}
+
+/// Authorize a destructive event waiting in `conflicts/` (today only
+/// `memory.deleted`) and queue it again; the next import applies it. Only
+/// for a person's explicit decision: the CLI asks for `--yes`, the MCP tool
+/// refuses it.
+pub async fn authorize_destructive(
+    root: &Path,
+    pool: &SqlitePool,
+    event_id: &str,
+    actor: &str,
+    note: Option<&str>,
+) -> Result<ax_offline::ops::Resolved, String> {
+    let config = ax_offline::config::load(root).config;
+    let spool = Spool::open(root, config.limits()).map_err(|e| e.to_string())?;
+    let found = ax_offline::ops::inspect(&spool, event_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no event {event_id}"))?;
+    if found.folder != SpoolDir::Conflicts.name() {
+        return Err(format!("event {event_id} is in {}/, not in conflicts/", found.folder));
+    }
+    let event_type = found
+        .envelope
+        .as_ref()
+        .and_then(|e| e.get("event_type"))
+        .and_then(Value::as_str)
+        .and_then(EventType::parse);
+    if !event_type.is_some_and(EventType::is_destructive) {
+        return Err(format!(
+            "event {event_id} is not destructive; use resolve retry or dismiss"
+        ));
+    }
+    ax_memory::offline::authorize_destructive(pool, event_id, &found.content_hash)
+        .await
+        .map_err(|e| e.to_string())?;
+    let previous = spool
+        .relocate(event_id, SpoolDir::Conflicts, SpoolDir::Pending, None)
+        .map_err(|e| e.to_string())?;
+    spool
+        .append_audit(&json!({
+            "event_id": event_id,
+            "action": "apply",
+            "from": "conflicts",
+            "to": "pending",
+            "previous_reason": previous,
+            "content_hash": found.content_hash,
+            "actor": actor,
+            "note": note,
+            "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        }))
+        .map_err(|e| e.to_string())?;
+    Ok(ax_offline::ops::Resolved {
+        event_id: event_id.to_string(),
+        from: SpoolDir::Conflicts.name(),
+        to: SpoolDir::Pending.name(),
+        previous_reason: previous,
+    })
+}
+
+/// Most events one remote import call accepts.
+pub const MAX_SUBMITTED_EVENTS: usize = 100;
+
+/// Server side of a remote upload (SPEC.md section 5.3): the client sent
+/// `(event_id, event JSON)` pairs because this server cannot read its files.
+/// Each is published into this project's spool as untrusted input, the
+/// spool is imported, and the receipt of every submitted event is returned.
+/// An event decided before (a resend after a lost answer) gets its stored
+/// receipt back without being imported twice.
+pub async fn import_submitted(
+    root: &Path,
+    pool: &SqlitePool,
+    events: &[(String, String)],
+) -> Result<Vec<ax_offline::Receipt>, String> {
+    use ax_offline::{PublishOutcome, Receipt, ReceiptStatus, SpoolError};
+    if events.len() > MAX_SUBMITTED_EVENTS {
+        return Err(format!("at most {MAX_SUBMITTED_EVENTS} events per call"));
+    }
+    let config = ax_offline::config::load(root).config;
+    if !config.enabled {
+        return Err("offline import is disabled for this project".into());
+    }
+    let project = project_identity(pool).await.map_err(|e| e.to_string())?;
+    let (spool, _) =
+        Spool::init(root, Some(&project), config.limits()).map_err(|e| e.to_string())?;
+    let mut receipts: BTreeMap<String, Receipt> = BTreeMap::new();
+    let mut queued = Vec::new();
+    for (event_id, body) in events {
+        let hash = ax_offline::validate::content_hash(body.as_bytes());
+        if let Ok(Some(previous)) = spool.receipt(event_id) {
+            if previous.content_hash == hash && previous.status != ReceiptStatus::Deferred {
+                receipts.insert(event_id.clone(), previous);
+                continue;
+            }
+        }
+        let refuse = |status: ReceiptStatus, reason: &str| {
+            let mut r = Receipt::new(event_id, &project, status, &hash);
+            r.reason = Some(reason.into());
+            r
+        };
+        match spool.publish_bytes(event_id, body.as_bytes()) {
+            Ok(PublishOutcome::Published | PublishOutcome::AlreadyPublished) => {
+                queued.push(event_id.clone())
+            }
+            Err(SpoolError::InvalidEventId) => {
+                receipts.insert(event_id.clone(), refuse(ReceiptStatus::Rejected, "invalid_envelope"));
+            }
+            Err(SpoolError::TooLarge { .. }) => {
+                receipts.insert(event_id.clone(), refuse(ReceiptStatus::Rejected, "too_large"));
+            }
+            Err(SpoolError::Collision { .. }) => {
+                receipts.insert(event_id.clone(), refuse(ReceiptStatus::Conflict, "event_id_reused"));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if !queued.is_empty() {
+        let mut importer = FullImporter::new(pool, root);
+        sync_offline_with(root, pool, "remote-import", SyncBudget::FULL, &mut importer)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    for event_id in queued {
+        let hash = events
+            .iter()
+            .find(|(id, _)| *id == event_id)
+            .map(|(_, b)| ax_offline::validate::content_hash(b.as_bytes()))
+            .unwrap_or_default();
+        let receipt = match spool.receipt(&event_id) {
+            Ok(Some(r)) if r.content_hash == hash => r,
+            _ => {
+                let mut r = Receipt::new(&event_id, &project, ReceiptStatus::Deferred, &hash);
+                r.reason = Some("queued".into());
+                r
+            }
+        };
+        receipts.insert(event_id, receipt);
+    }
+    Ok(events
+        .iter()
+        .filter_map(|(id, _)| receipts.get(id).cloned())
+        .collect())
+}
+
+/// A sync result as JSON for `ax offline sync`, `ax_offline sync` and the
+/// `offline` field of preflight.
+pub fn result_json(result: &SyncResult) -> Value {
+    let import = match &result.outcome {
+        SyncOutcome::NoSpool => json!({"status": "no_spool"}),
+        SyncOutcome::Idle => json!({"status": "idle"}),
+        SyncOutcome::Disabled => json!({"status": "disabled"}),
+        SyncOutcome::ProjectMismatch { manifest, database } => {
+            json!({"status": "project_mismatch", "manifest": manifest, "database": database})
+        }
+        SyncOutcome::Ran(r) => json!({
+            "status": if r.store_error.is_some() { "store_unavailable" } else if r.budget_exhausted { "partial" } else { "done" },
+            "accepted": r.accepted,
+            "alreadyImported": r.already_imported,
+            "deferred": r.deferred,
+            "conflicts": r.conflicts,
+            "rejected": r.rejected,
+        }),
+    };
+    json!({
+        "import": import,
+        "snapshot": result.snapshot.as_ref().map(|p| p.display().to_string()),
+        "snapshotError": result.snapshot_error,
+    })
+}
+
+/// Status of the spool for `ax offline status` and `ax_offline status`.
+pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
+    let loaded = ax_offline::config::load(root);
+    let database = match pool {
+        Some(pool) => project_identity(pool).await.ok(),
+        None => None,
+    };
+    let spool = match Spool::open(root, loaded.config.limits()) {
+        Ok(spool) => spool,
+        Err(e) => {
+            return json!({
+                "spool": Value::Null,
+                "error": e.to_string(),
+                "enabled": loaded.config.enabled,
+                "databaseProject": database,
+                "configWarnings": loaded.warnings,
+            })
+        }
+    };
+    let now = SystemTime::now();
+    let status = spool.status(now).map_err(|e| e.to_string());
+    let view = ax_offline::reconstruct(&spool, now).ok();
+    json!({
+        "spool": spool.root().display().to_string(),
+        "enabled": loaded.config.enabled,
+        "databaseProject": database,
+        "status": status.as_ref().ok(),
+        "statusError": status.as_ref().err(),
+        "snapshot": view.as_ref().map(|v| json!({
+            "present": v.snapshot.is_some(),
+            "stale": v.stale,
+            "validUntil": v.snapshot.as_ref().and_then(|s| s.data.get("valid_until").cloned()),
+        })),
+        "configWarnings": loaded.warnings,
+    })
 }
 
 fn snapshot_path(root: &Path) -> PathBuf {

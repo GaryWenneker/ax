@@ -9,10 +9,12 @@
 //!
 //! Specification: `docs/specs/resilient-memory/SPEC.md`.
 
+pub mod config;
 pub mod engine;
 pub mod ids;
 pub mod limits;
 pub mod model;
+pub mod ops;
 pub mod reconstruct;
 pub mod spool;
 pub mod transport;
@@ -20,6 +22,7 @@ pub mod validate;
 pub mod writer;
 
 pub use engine::{run, AppliedRecord, ONLINE_CONTENT_HASH, Decision, ImportError, Importer, RunOptions, RunReport};
+pub use config::{LoadedConfig, OfflineConfig, Trigger};
 pub use limits::Limits;
 pub use reconstruct::{reconstruct, Reconstruction};
 pub use model::{
