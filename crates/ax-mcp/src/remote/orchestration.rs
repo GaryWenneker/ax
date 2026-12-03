@@ -160,6 +160,9 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
     // Agent definitions are policy agents and exist whatever the module
     // state, so their reads go on; they create no table either.
     let reads_policy = matches!(action, "agents" | "agent" | "agentHistory");
+    // Every answer, an error too, carries a failed refresh: the agents it
+    // speaks of are the ones indexed before.
+    let answered: Result<Value, String> = async {
     let stored = ax_orchestrator::has_tables(&pool).await.map_err(err)?;
     if !module.enabled && !reads_policy && !stored {
         // Off, with nothing stored: answer without creating a table.
@@ -647,10 +650,17 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
         other => json!({ "value": other }),
     };
     result["text"] = json!(summary);
-    if let Some(warning) = warning {
-        // The answer stands on the agents indexed before; say so.
-        result["text"] = json!(format!("{summary}. Warning: {warning}"));
-        result["warning"] = json!(warning);
-    }
     Ok(result)
+    }
+    .await;
+    match (answered, warning) {
+        (answer, None) => answer,
+        (Ok(mut result), Some(warning)) => {
+            let summary = result["text"].as_str().unwrap_or_default().to_string();
+            result["text"] = json!(format!("{summary}. Warning: {warning}"));
+            result["warning"] = json!(warning);
+            Ok(result)
+        }
+        (Err(error), Some(warning)) => Err(format!("{error}. Warning: {warning}")),
+    }
 }

@@ -98,16 +98,49 @@ pub(crate) async fn agent_file_lock_for_read(
             // reads on under the in-process lock, as before this lock existed.
             tokio::task::spawn_blocking(move || match fs2::FileExt::lock_exclusive(&file) {
                 Ok(()) => Ok(Some(AgentFileLock(file))),
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::Unsupported
-                        || e.raw_os_error() == Some(37) /* ENOLCK */ =>
-                {
-                    Ok(None)
-                }
+                Err(e) if no_advisory_locks(&e) => Ok(None),
                 Err(e) => Err(format!("{}: {e}", path.display())),
             })
             .await
             .map_err(|e| e.to_string())?
+        }
+    }
+}
+
+/// True when the file system offers no advisory locks: the lock call is not
+/// supported, or it fails with this platform's ENOLCK.
+fn no_advisory_locks(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(libc::ENOLCK)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+mod lock_error_tests {
+    use super::no_advisory_locks;
+
+    #[test]
+    fn no_locks_is_this_platforms_enolck_or_unsupported() {
+        assert!(no_advisory_locks(&std::io::Error::from(
+            std::io::ErrorKind::Unsupported
+        )));
+        #[cfg(unix)]
+        {
+            assert!(no_advisory_locks(&std::io::Error::from_raw_os_error(
+                libc::ENOLCK
+            )));
+            // EACCES is a real refusal, not a missing lock facility.
+            assert!(!no_advisory_locks(&std::io::Error::from_raw_os_error(
+                libc::EACCES
+            )));
         }
     }
 }

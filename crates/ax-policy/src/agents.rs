@@ -1206,18 +1206,58 @@ pub async fn import_agent_with_history(
              mix the two histories"
         ));
     }
-    // The agent first: a file in the way or a failed write leaves nothing
-    // behind. Then its history and its own number, in one transaction.
-    let mut saved = save_locked(pool, project_root, frontmatter, body, Some(0)).await?;
-    if let Err(error) = import_history_tx(pool, &name, history, version).await {
-        // The agent is taken back out, so a second run imports it whole.
-        undo_import(pool, project_root, &name).await;
-        return Err(format!(
-            "agent {name}: its history could not be imported ({error}); nothing was kept"
-        ));
+    // What this import may write, noted before it writes: undo removes a
+    // file only when it was not there before and holds exactly this text.
+    let before = ImportWrites {
+        policy: (!present(&agent_file(project_root, &name))).then(|| {
+            crate::agent_export::bytes_hash(serialize_agent(&frontmatter, body, true).as_bytes())
+        }),
+        ide: (!present(&project_root.join(crate::agent_export::ide_rel_path(&name)))).then(|| {
+            crate::agent_export::bytes_hash(
+                serialize_agent(&frontmatter, body.trim(), false).as_bytes(),
+            )
+        }),
+    };
+    // The agent first, then its history and its own number in one
+    // transaction. A failure at any step takes back what this import wrote,
+    // so a second run imports the agent whole.
+    let saved = match save_locked(pool, project_root, frontmatter, body, Some(0)).await {
+        Ok(saved) => Ok(saved),
+        Err(error) => Err(format!("agent {name} could not be saved ({error})")),
+    };
+    let outcome = match saved {
+        Ok(saved) => match import_history_tx(pool, &name, history, version).await {
+            Ok(()) => Ok(saved),
+            Err(error) => Err(format!(
+                "agent {name}: its history could not be imported ({error})"
+            )),
+        },
+        Err(error) => Err(error),
+    };
+    match outcome {
+        Ok(mut saved) => {
+            saved.created = true;
+            Ok(saved)
+        }
+        Err(error) => match undo_import(pool, project_root, &name, &before).await {
+            Ok(()) => Err(format!("{error}; nothing was kept")),
+            Err(undo) => Err(format!(
+                "{error}; what was written could not be taken back ({undo}). Remove agent {name} \
+                 before the next run"
+            )),
+        },
     }
-    saved.created = true;
-    Ok(saved)
+}
+
+/// The files an import may create: the hash of the text it would write, or
+/// None when a file was already there (it is then not this import's).
+struct ImportWrites {
+    policy: Option<String>,
+    ide: Option<String>,
+}
+
+fn present(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
 }
 
 /// The history and the version of an imported agent, in one transaction.
@@ -1262,26 +1302,77 @@ async fn import_history_tx(
     Ok(())
 }
 
-/// Take back an agent whose import failed after it was saved: its row, its
-/// revisions, its policy file and its IDE copy, as far as Ax wrote them.
-async fn undo_import(pool: &SqlitePool, project_root: &Path, name: &str) {
-    if let Ok(Some(existing)) = select_one(pool, name).await {
-        let _ = sync_export(project_root, name, None, existing.export_hash.as_deref());
-    }
-    let path = agent_file(project_root, name);
+/// Take back an agent whose import failed: its row, its revisions, its
+/// policy file and its IDE copy, as far as this import wrote them. A file is
+/// removed only when Ax owns it, or when it was not there before the import
+/// and holds exactly the text the import writes; a link is never followed.
+async fn undo_import(
+    pool: &SqlitePool,
+    project_root: &Path,
+    name: &str,
+    before: &ImportWrites,
+) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let existing = select_one(pool, name).await;
     let owned = file_states(pool)
         .await
-        .ok()
-        .and_then(|mut states| states.remove(name))
-        .and_then(|(hash, _)| hash);
-    if !is_symlink(&path) && owned.is_some() && hash_on_disk(&path) == owned {
-        let _ = std::fs::remove_file(&path);
+        .map(|mut states| states.remove(name).and_then(|(hash, _)| hash));
+    // The IDE copy.
+    let ide = project_root.join(crate::agent_export::ide_rel_path(name));
+    match &existing {
+        Ok(Some(agent)) if agent.export_hash.is_some() => {
+            if let Err(e) = sync_export(project_root, name, None, agent.export_hash.as_deref()) {
+                problems.push(e);
+            }
+        }
+        _ => {
+            if before.ide.is_some() && !is_symlink(&ide) && hash_on_disk(&ide) == before.ide {
+                if let Err(e) = std::fs::remove_file(&ide) {
+                    problems.push(format!("{}: {e}", ide.display()));
+                }
+            }
+        }
     }
-    let _ = delete_row(pool, name).await;
-    let _ = sqlx::query("DELETE FROM policy_revisions WHERE kind = 'agent' AND item_id = ?")
-        .bind(name)
-        .execute(pool)
-        .await;
+    if let Err(e) = &existing {
+        problems.push(e.clone());
+    }
+    // The policy file.
+    let path = agent_file(project_root, name);
+    let ours = match &owned {
+        Ok(Some(hash)) => Some(hash.clone()),
+        _ => before.policy.clone(),
+    };
+    if let Err(e) = &owned {
+        problems.push(e.clone());
+    }
+    if ours.is_some() && !is_symlink(&path) && hash_on_disk(&path) == ours {
+        if let Err(e) = std::fs::remove_file(&path) {
+            problems.push(format!("{}: {e}", path.display()));
+        }
+    }
+    // The row and its revisions, together.
+    let rows = async {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+        sqlx::query("DELETE FROM policy_agents WHERE name = ?")
+            .bind(name)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query("DELETE FROM policy_revisions WHERE kind = 'agent' AND item_id = ?")
+            .bind(name)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)
+    };
+    if let Err(e) = rows.await {
+        problems.push(e);
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
 }
 
 /// The number of revisions kept for agent `name`.

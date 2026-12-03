@@ -896,6 +896,94 @@ async fn a_failed_history_import_keeps_nothing() {
     assert_eq!(registry.history("f-agent").await.unwrap().len(), 2);
 }
 
+/// Review round 5: a failure in any step of the save itself (the row, the
+/// save revision, the IDE copy's record) takes back what the import wrote,
+/// and a second run imports the agent whole.
+#[tokio::test]
+async fn a_failed_save_step_keeps_nothing_and_the_next_run_imports() {
+    isolate();
+    let failures = [
+        "BEFORE INSERT ON policy_agents",
+        "BEFORE INSERT ON policy_revisions WHEN NEW.source = 'save'",
+        "BEFORE UPDATE OF export_hash ON policy_agents WHEN NEW.export_hash IS NOT NULL",
+    ];
+    for (n, failure) in failures.iter().enumerate() {
+        let p = Project::new().await;
+        let root = p.dir.path();
+        // Policy exports into an existing Claude Code agents folder.
+        std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
+        let global_pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+            .await
+            .unwrap();
+        let old = Registry::new(global_pool, Some(p.db.pool().clone()))
+            .with_module(Arc::new(ModuleStatus::on()));
+        let id = format!("s{n}-agent");
+        let agent = definition(json!({"id": id, "name": "S", "description": "d",
+                                      "instructions": "one"}));
+        old.create(Scope::Project, agent, "gary").await.unwrap();
+        old.set_enabled(&id, true).await.unwrap();
+        // The trigger text is one of the fixed strings above.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TRIGGER fail_save {failure} BEGIN SELECT RAISE(ABORT, 'injected'); END"
+        )))
+        .execute(p.db.pool())
+        .await
+        .unwrap();
+        let registry = p.registry().await;
+        let failed = ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, false)
+            .await
+            .unwrap_err();
+        assert!(failed.contains("nothing was kept"), "{failure}: {failed}");
+        assert!(p.file(&id).is_none(), "{failure}: the policy file is left");
+        assert!(
+            !root.join(format!(".claude/agents/{id}.md")).exists(),
+            "{failure}: the IDE copy is left"
+        );
+        let left: i64 = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM policy_agents WHERE name = ?1)
+                  + (SELECT COUNT(*) FROM policy_revisions WHERE item_id = ?1)",
+        )
+        .bind(&id)
+        .fetch_one(p.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "{failure}");
+        sqlx::query("DROP TRIGGER fail_save")
+            .execute(p.db.pool())
+            .await
+            .unwrap();
+        let report = ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, false)
+            .await
+            .unwrap();
+        assert_eq!(report.items[0].outcome, "imported", "{failure}");
+        assert!(p.file(&id).is_some(), "{failure}");
+        assert!(
+            root.join(format!(".claude/agents/{id}.md")).exists(),
+            "{failure}: {:?}",
+            p.file(&id)
+        );
+        assert_eq!(registry.get(&id).await.unwrap().version, 1, "{failure}");
+    }
+}
+
+/// Review round 5: an error answer carries the failed refresh too, so an
+/// agent that was not read in does not just look missing.
+#[tokio::test]
+async fn an_error_answer_carries_the_failed_refresh() {
+    isolate();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    std::fs::create_dir_all(root.join(".ax/agents.lock")).unwrap();
+    let failed = ax_mcp::remote::orchestration::tool(
+        root,
+        &json!({"action": "agent", "id": "by-hand"}),
+        "gary",
+    )
+    .await
+    .unwrap_err();
+    assert!(failed.contains("Warning"), "{failed}");
+}
+
 /// Review round 4: when `.agents/agents` cannot be read in, the remote tool
 /// says so with its answer instead of looking like "no agents".
 #[tokio::test]

@@ -1005,6 +1005,7 @@ dependencies = [
  "dirs",
  "fs2",
  "globset",
+ "libc",
  "regex",
  "serde",
  "serde_json",
