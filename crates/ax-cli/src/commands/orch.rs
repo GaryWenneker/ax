@@ -121,7 +121,11 @@ pub enum AgentCommand {
     Migrate {
         #[arg(long, help = "Show what would happen; write nothing")]
         dry_run: bool,
-        #[arg(long, help = "Undo the last migration from its backup")]
+        #[arg(
+            long,
+            conflicts_with = "dry_run",
+            help = "Undo the last migration from its backup"
+        )]
         rollback: bool,
         #[arg(long, help = "JSON output")]
         json: bool,
@@ -974,12 +978,14 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
                 .ok_or("no ax database in this project; run `ax init` first")?
                 .clone();
             if rollback {
-                let restored =
-                    ax_mcp::agent_migration::rollback(&pool, &session.root, None).await?;
+                let report = ax_mcp::agent_migration::rollback(&pool, &session.root, None).await?;
                 if json {
-                    return print_json(&serde_json::json!({ "restored": restored }));
+                    return print_json(&report);
                 }
-                println!("Rolled back: {} agents.", restored.len());
+                println!("Rolled back: {} agents.", report.restored.len());
+                for line in &report.left {
+                    println!("not restored: {line}");
+                }
                 return Ok(());
             }
             let report =

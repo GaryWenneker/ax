@@ -5460,9 +5460,13 @@ async fn orchestration_follows_the_module_switch_and_creates_nothing_while_off()
             "{refused}"
         );
     }
+    // Agents are policy agents: listing them answers whatever the module
+    // state, and creates no orchestration table (SPEC-04 R8).
+    let answer = ask("ax_orchestration", json!({"action":"agents"})).await;
+    assert_eq!(answer["isError"], json!(false), "{answer}");
+    assert_eq!(answer["structuredContent"]["agents"], json!([]), "{answer}");
     // Reading and stopping answer, with nothing stored.
     for args in [
-        json!({"action":"agents"}),
         json!({"action":"runs"}),
         json!({"action":"overview"}),
         json!({"action":"killSwitch","state":"on"}),

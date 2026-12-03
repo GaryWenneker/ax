@@ -130,7 +130,7 @@ fn inspect(project_root: &Path, name: &str, recorded_hash: Option<&str>) -> IdeF
 }
 
 /// Whether `.claude`, `.claude/agents` or the file itself is a link.
-pub(crate) fn reached_through_link(project_root: &Path, name: &str) -> bool {
+pub fn reached_through_link(project_root: &Path, name: &str) -> bool {
     inspect(project_root, name, None) == IdeFile::Link
 }
 

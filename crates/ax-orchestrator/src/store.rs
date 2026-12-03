@@ -803,7 +803,7 @@ impl Registry {
         check(&view, &id)?;
         if let Some(writer) = self.policy_writer(scope, None)? {
             // A new agent waits to be switched on, as it always did (R7).
-            writer.save(&definition, false).await?;
+            writer.save(&definition, Some(false), Some(0)).await?;
             return self.get(&id).await;
         }
         self.write(
@@ -869,7 +869,9 @@ impl Registry {
         );
         check(&view, id)?;
         if let Some(writer) = self.policy_writer(current.scope, Some(&current))? {
-            writer.save(&definition, current.enabled).await?;
+            // The stored switch stays: `current.enabled` is the run gate,
+            // which is also off while the agent waits for review.
+            writer.save(&definition, None, Some(based_on)).await?;
             return self.get(id).await;
         }
         self.write(
@@ -909,6 +911,9 @@ impl Registry {
     /// Every stored revision of one agent, oldest first.
     pub async fn history(&self, id: &str) -> Result<Vec<AgentRecord>> {
         let current = self.get(id).await?;
+        if current.source == "policy" {
+            return self.policy_history(&current).await;
+        }
         sqlx::query(
             "SELECT a.enabled, a.archived_at, a.cloned_from, r.version, r.body, r.content_hash,
                     r.based_on, r.source, r.actor, r.created_at
@@ -921,6 +926,26 @@ impl Registry {
         .iter()
         .map(|row| record(row, current.scope))
         .collect()
+    }
+
+    /// The revisions of a policy agent, from policy (SPEC-04 R6).
+    async fn policy_history(&self, current: &AgentRecord) -> Result<Vec<AgentRecord>> {
+        let writer = self.definitions.as_ref().ok_or_else(|| {
+            Error::Storage("the history of a policy agent needs the policy store".into())
+        })?;
+        writer
+            .revisions(&current.definition.id)
+            .await?
+            .into_iter()
+            .map(|revision| {
+                let mut record = crate::policy_view::record_from_policy(&revision.row)?;
+                record.version = revision.version;
+                record.source = revision.source;
+                record.created_at = revision.created_at;
+                record.enabled = current.enabled;
+                Ok(record)
+            })
+            .collect()
     }
 
     /// The agents this registry sees, by id. Archived agents only on request.
@@ -937,6 +962,17 @@ impl Registry {
     /// Write the body of an earlier version as a new revision.
     pub async fn restore(&self, id: &str, version: i64, actor: &str) -> Result<AgentRecord> {
         let current = self.get(id).await?;
+        if current.source == "policy" {
+            let old = self
+                .policy_history(&current)
+                .await?
+                .into_iter()
+                .find(|record| record.version == version)
+                .ok_or_else(|| Error::NotFound(format!("{id}@{version}")))?;
+            return self
+                .revise(id, old.definition, current.version, actor, "restore")
+                .await;
+        }
         let body: Option<String> = sqlx::query_scalar(
             "SELECT body FROM orch_agent_revisions WHERE agent_id = ?1 AND version = ?2",
         )
@@ -982,8 +1018,13 @@ impl Registry {
         if enabled && current.definition.kind == AgentKind::Template {
             return Err(Error::Invalid("a template cannot be enabled".into()));
         }
-        if let Some(writer) = self.policy_writer(current.scope, Some(&current))? {
-            return writer.set_enabled(id, enabled).await;
+        // Switching off is a stop, and a stop is never refused: an agent the
+        // old tables still hold is switched off there (R13).
+        let stop_in_old_tables = !enabled && current.source != "policy";
+        if !stop_in_old_tables {
+            if let Some(writer) = self.policy_writer(current.scope, Some(&current))? {
+                return writer.set_enabled(id, enabled).await;
+            }
         }
         sqlx::query("UPDATE orch_agents SET enabled = ?1, updated_at = ?2 WHERE id = ?3")
             .bind(i64::from(enabled))
@@ -997,9 +1038,12 @@ impl Registry {
     /// Archive: disabled, hidden from the default list, still readable.
     pub async fn archive(&self, id: &str) -> Result<()> {
         let current = self.get(id).await?;
-        if let Some(writer) = self.policy_writer(current.scope, Some(&current))? {
-            // A policy agent has no archived state: archiving switches it off.
-            return writer.set_enabled(id, false).await;
+        // Archiving stops the agent, so the old tables accept it too (R13).
+        if current.source == "policy" {
+            if let Some(writer) = self.policy_writer(current.scope, Some(&current))? {
+                // A policy agent has no archived state: archiving switches it off.
+                return writer.set_enabled(id, false).await;
+            }
         }
         sqlx::query(
             "UPDATE orch_agents

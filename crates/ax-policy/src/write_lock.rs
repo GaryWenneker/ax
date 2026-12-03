@@ -35,3 +35,36 @@ pub(crate) async fn policy_write_lock(project_root: &Path) -> OwnedMutexGuard<()
         .clone();
     lock.lock_owned().await
 }
+
+/// An exclusive lock on `.ax/agents.lock`, held while an agent is written.
+/// The lock above covers this process; this one covers the CLI and a server
+/// writing the same project at once, so a save that names the version it was
+/// based on cannot pass its check in two processes (SPEC-04 R6).
+pub(crate) struct AgentFileLock(std::fs::File);
+
+impl Drop for AgentFileLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
+/// Waits for, then holds, the agent file lock of `project_root`.
+pub(crate) async fn agent_file_lock(project_root: &Path) -> Result<AgentFileLock, String> {
+    let dir = project_root.join(".ax");
+    let path = dir.join("agents.lock");
+    tokio::task::spawn_blocking(move || {
+        use fs2::FileExt;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        file.lock_exclusive()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(AgentFileLock(file))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

@@ -93,10 +93,12 @@ async fn plan(registry: &Registry, pool: &SqlitePool) -> Result<Vec<MigrationIte
         .map_err(|e| e.to_string())?
     {
         let id = record.definition.id.clone();
+        let stored = ax_orchestrator::policy_view::as_stored(&record.definition)
+            .map_err(|e| format!("agent {id}: {e}"))?;
         let (outcome, reason) = match policy_row(pool, &id).await? {
             None => ("imported", None),
             Some(row) => match ax_orchestrator::policy_view::definition_from_policy(&row) {
-                Ok(existing) if existing == record.definition => ("merged", None),
+                Ok(existing) if existing == stored => ("merged", None),
                 Ok(_) => (
                     "conflict",
                     Some("a policy agent with this id holds a different definition".to_string()),
@@ -165,6 +167,17 @@ async fn import_history(
     current: &AgentRecord,
 ) -> Result<(), String> {
     let id = &current.definition.id;
+    // The save just recorded the current revision as version 1 of a new
+    // agent; it is the stored current version.
+    sqlx::query(
+        "UPDATE policy_revisions SET version = ?1
+         WHERE id = (SELECT MAX(id) FROM policy_revisions WHERE kind = 'agent' AND item_id = ?2)",
+    )
+    .bind(current.version)
+    .bind(id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     for old in registry
         .stored_history(id)
         .await
@@ -177,13 +190,14 @@ async fn import_history(
         let frontmatter = ax_policy::AgentFrontmatter::from_json(&frontmatter)?;
         let text = ax_policy::serialize_agent(&frontmatter, &body, true);
         sqlx::query(
-            "INSERT INTO policy_revisions (kind, item_id, content_hash, body, source, created_at)
-             VALUES ('agent', ?1, ?2, ?3, 'import', ?4)",
+            "INSERT INTO policy_revisions (kind, item_id, content_hash, body, source, created_at, version)
+             VALUES ('agent', ?1, ?2, ?3, 'import', ?4, ?5)",
         )
         .bind(id)
         .bind(blake3::hash(text.as_bytes()).to_hex().to_string())
         .bind(&text)
         .bind(old.created_at)
+        .bind(old.version)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -325,14 +339,26 @@ pub async fn rollback(
     pool: &SqlitePool,
     root: &Path,
     backup: Option<&Path>,
-) -> Result<Vec<String>, String> {
+) -> Result<RollbackReport, String> {
     let path = match backup {
         Some(path) => path.to_path_buf(),
         None => latest_backup(root).ok_or("no migration backup to roll back")?,
     };
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let backup: Backup = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let mut restored = Vec::new();
+    // A name from the backup becomes a path: check them all before any change.
+    if let Some(bad) = backup
+        .saved
+        .iter()
+        .find(|saved| !ax_policy::is_valid_agent_name(&saved.agent))
+    {
+        return Err(format!(
+            "{}: agent name {:?} is not valid; nothing was rolled back",
+            path.display(),
+            bad.agent
+        ));
+    }
+    let mut report = RollbackReport::default();
     for saved in &backup.saved {
         ax_policy::delete_agent(pool, root, &saved.agent).await?;
         sqlx::query("DELETE FROM policy_revisions WHERE kind = 'agent' AND item_id = ?1")
@@ -340,16 +366,39 @@ pub async fn rollback(
             .execute(pool)
             .await
             .map_err(|e| e.to_string())?;
-        let file = root
-            .join(ax_policy::IDE_AGENTS_DIR)
-            .join(format!("{}.md", saved.agent));
+        let rel = format!("{}/{}.md", ax_policy::IDE_AGENTS_DIR, saved.agent);
+        let file = root.join(&rel);
+        // The old file comes back only where nothing else stands: not through
+        // a link, and not over a file someone wrote since the migration.
+        let mut file_back = true;
         if let Some(content) = &saved.ide_file {
-            if let Some(dir) = file.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            if ax_policy::reached_through_link(root, &saved.agent) {
+                report.left.push(format!(
+                    "{rel} is reached through a symbolic link; it was not written"
+                ));
+                file_back = false;
+            } else {
+                match std::fs::read(&file) {
+                    Ok(now) if now == content.as_bytes() => {}
+                    Ok(_) => {
+                        report.left.push(format!(
+                            "{rel} was changed after the migration; it was left as it is"
+                        ));
+                        file_back = false;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if let Some(dir) = file.parent() {
+                            std::fs::create_dir_all(dir)
+                                .map_err(|e| format!("{}: {e}", dir.display()))?;
+                        }
+                        std::fs::write(&file, content)
+                            .map_err(|e| format!("{}: {e}", file.display()))?;
+                    }
+                    Err(e) => return Err(format!("{}: {e}", file.display())),
+                }
             }
-            std::fs::write(&file, content).map_err(|e| format!("{}: {e}", file.display()))?;
         }
-        if let Some((rel, hash, version, at)) = &saved.vendor_row {
+        if let (true, Some((rel, hash, version, at))) = (file_back, &saved.vendor_row) {
             sqlx::query(
                 "INSERT OR REPLACE INTO orch_vendor_files
                      (vendor, agent_id, path, content_hash, agent_version, written_at)
@@ -364,9 +413,19 @@ pub async fn rollback(
             .await
             .map_err(|e| e.to_string())?;
         }
-        restored.push(saved.agent.clone());
+        report.restored.push(saved.agent.clone());
     }
     let done = path.with_extension("rolled-back");
     std::fs::rename(&path, &done).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(restored)
+    Ok(report)
+}
+
+/// What a rollback did.
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackReport {
+    /// The agents back in the orchestrator's store.
+    pub restored: Vec<String>,
+    /// Claude Code files that were not put back, with the reason.
+    pub left: Vec<String>,
 }

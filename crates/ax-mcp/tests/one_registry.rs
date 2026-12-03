@@ -278,6 +278,17 @@ async fn a_project_override_of_a_global_agent_is_a_policy_file() {
         .iter()
         .any(|layer| layer.kind == ax_orchestrator::LayerKind::ProjectOverride));
     assert_eq!(registry.get(&id).await.unwrap().scope, Scope::Global);
+    // Switching the override file on through policy exports nothing: a patch
+    // is not an agent (review round 1).
+    std::fs::create_dir_all(p.dir.path().join(".claude")).unwrap();
+    ax_policy::set_agent_enabled(p.db.pool(), p.dir.path(), &id, true)
+        .await
+        .unwrap();
+    assert!(!p
+        .dir
+        .path()
+        .join(format!(".claude/agents/{id}.md"))
+        .exists());
     // A wider override is refused on both interfaces.
     let wider: ax_orchestrator::Patch =
         serde_json::from_value(json!({"permissions": {"network": "any"}})).unwrap();
@@ -375,11 +386,19 @@ async fn migrate_moves_stored_agents_into_policy_and_rollback_puts_them_back() {
 
     let registry = p.registry().await;
     // Before the migration the one registry refuses to write a stored agent.
-    let refused = registry.set_enabled("m-worker", false).await.unwrap_err();
+    let mut edit = registry.get("m-worker").await.unwrap();
+    edit.definition.instructions = Some("v4".into());
+    let refused = registry
+        .save("m-worker", edit.definition, 3, "gary")
+        .await
+        .unwrap_err();
     assert!(
         refused.to_string().contains("ax agent migrate"),
         "{refused}"
     );
+    // A stop is never refused (finding R1-7): it still reaches the old tables.
+    registry.set_enabled("m-retired", false).await.unwrap();
+    registry.archive("m-retired").await.unwrap();
 
     // Dry run: every agent with its outcome, nothing written.
     let dry = ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, true)
@@ -441,6 +460,19 @@ async fn migrate_moves_stored_agents_into_policy_and_rollback_puts_them_back() {
         .await
         .unwrap()
         .contains(&"schedule m-nightly".to_string()));
+    // Its history is the stored one, numbered as before (finding R1-1).
+    let history = registry.history("m-worker").await.unwrap();
+    let seen: Vec<(i64, Option<String>)> = history
+        .iter()
+        .map(|r| (r.version, r.definition.instructions.clone()))
+        .collect();
+    assert_eq!(
+        history.iter().map(|r| r.version).collect::<Vec<_>>(),
+        vec![1, 2, 3],
+        "{seen:?}"
+    );
+    assert_eq!(history[0].definition.instructions.as_deref(), Some("v1"));
+    assert_eq!(history[2].definition.instructions.as_deref(), Some("v3"));
     // Now the registry writes it, through policy.
     registry.set_enabled("m-worker", false).await.unwrap();
     registry.set_enabled("m-worker", true).await.unwrap();
@@ -450,8 +482,10 @@ async fn migrate_moves_stored_agents_into_policy_and_rollback_puts_them_back() {
         .await
         .unwrap();
     assert!(again.backup.is_none());
+    // Every agent, including those with an empty description, is the same
+    // agent in policy: merged, not a conflict (finding R1-5).
     assert!(
-        again.items.iter().all(|item| item.outcome != "imported"),
+        again.items.iter().all(|item| item.outcome == "merged"),
         "{again:?}"
     );
 
@@ -459,7 +493,8 @@ async fn migrate_moves_stored_agents_into_policy_and_rollback_puts_them_back() {
     let restored = ax_mcp::agent_migration::rollback(p.db.pool(), root, None)
         .await
         .unwrap();
-    assert_eq!(restored.len(), 4, "{restored:?}");
+    assert_eq!(restored.restored.len(), 4, "{restored:?}");
+    assert!(restored.left.is_empty(), "{restored:?}");
     assert!(p.file("m-worker").is_none());
     assert_eq!(std::fs::read_to_string(&ide).unwrap(), old_ide);
     let back = registry.get("m-worker").await.unwrap();
@@ -510,4 +545,180 @@ async fn migrate_reports_a_conflict_and_leaves_both_alone() {
     assert_eq!(report.items[0].outcome, "conflict");
     assert!(report.backup.is_none());
     assert_eq!(p.file("c-agent").unwrap(), before);
+}
+
+/// Review round 1, findings 1 to 3: a policy agent's history and restore
+/// come from policy; a stale save is a conflict even when the registry's own
+/// check has passed; an edit keeps the stored switch of an agent that waits
+/// for review.
+#[tokio::test]
+async fn history_restore_conflicts_and_the_stored_switch() {
+    isolate();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let registry = p.registry().await;
+    let mut agent = definition(json!({"id": "h-agent", "name": "H", "description": "d",
+                                      "instructions": "one"}));
+    registry
+        .create(Scope::Project, agent.clone(), "gary")
+        .await
+        .unwrap();
+    agent.instructions = Some("two".into());
+    registry
+        .save("h-agent", agent.clone(), 1, "gary")
+        .await
+        .unwrap();
+    let history = registry.history("h-agent").await.unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|r| (
+                r.version,
+                r.definition.instructions.as_deref().unwrap_or_default()
+            ))
+            .collect::<Vec<_>>(),
+        vec![(1, "one"), (2, "two")]
+    );
+    let restored = registry.restore("h-agent", 1, "gary").await.unwrap();
+    assert_eq!(
+        (
+            restored.version,
+            restored
+                .definition
+                .instructions
+                .as_deref()
+                .unwrap_or_default()
+        ),
+        (3, "one")
+    );
+    assert_eq!(registry.history("h-agent").await.unwrap().len(), 3);
+
+    // The writer checks the version under its own lock: a save based on
+    // version 2 is refused although the agent exists, as a second process
+    // would see it after the first one wrote.
+    let writer = policy_definitions(p.db.pool(), root);
+    agent.instructions = Some("stale".into());
+    let stale = writer.save(&agent, None, Some(2)).await.unwrap_err();
+    assert!(
+        matches!(
+            stale,
+            Error::Conflict {
+                current: 3,
+                based_on: 2
+            }
+        ),
+        "{stale:?}"
+    );
+    assert!(p.file("h-agent").unwrap().contains("one"));
+    // And through the policy interface.
+    let fm =
+        ax_policy::AgentFrontmatter::from_json(&json!({"name": "h-agent", "description": "d"}))
+            .unwrap();
+    let refused = ax_policy::save_agent_based_on(p.db.pool(), root, fm, "x", 1)
+        .await
+        .unwrap_err();
+    assert_eq!(ax_policy::parse_version_conflict(&refused), Some((3, 1)));
+
+    // An enabled agent that waits for review keeps `enabled: true` through
+    // an orchestration edit.
+    let text = std::fs::read_to_string(root.join(".agents/agents/h-agent.md")).unwrap();
+    let fm = ax_policy::AgentFrontmatter::from_json(&json!({"name": "h-agent", "description": "d",
+                                                           "enabled": true, "status": "pending"}))
+    .unwrap();
+    let (_, body) = ax_policy::parse_agent(&text).unwrap();
+    ax_policy::save_agent(p.db.pool(), root, fm, &body)
+        .await
+        .unwrap();
+    let current = registry.get("h-agent").await.unwrap();
+    assert!(!current.enabled, "pending review: not runnable");
+    agent.instructions = Some("edited".into());
+    registry
+        .save("h-agent", agent, current.version, "gary")
+        .await
+        .unwrap();
+    let after = ax_policy::get_agent(p.db.pool(), root, "h-agent")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(after.frontmatter.enabled, "the stored switch stays on");
+    assert_eq!(after.frontmatter.status, "pending");
+}
+
+/// Review round 1, finding 4: rollback puts an old Claude Code file back only
+/// where nothing else stands, never through a link, and refuses a backup
+/// whose agent names are not names.
+#[cfg(unix)]
+#[tokio::test]
+async fn rollback_leaves_edited_files_and_links_alone() {
+    isolate();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let global_pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let old = Registry::new(global_pool, Some(p.db.pool().clone()))
+        .with_module(Arc::new(ModuleStatus::on()));
+    for id in ["k-edited", "k-linked"] {
+        old.create(
+            Scope::Project,
+            definition(json!({"id": id, "name": id, "description": "d"})),
+            "gary",
+        )
+        .await
+        .unwrap();
+        old.set_enabled(id, true).await.unwrap();
+    }
+    std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
+    let options = ax_orchestrator::sync::SyncOptions {
+        dry_run: false,
+        force: false,
+        agents: vec!["k-edited".into(), "k-linked".into()],
+    };
+    ax_orchestrator::sync::sync(&old, root, "claude", &options)
+        .await
+        .unwrap();
+    let registry = p.registry().await;
+    ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, false)
+        .await
+        .unwrap();
+    // After the migration: one file edited by hand, and the other replaced
+    // by a link to a file outside the project.
+    let edited = root.join(".claude/agents/k-edited.md");
+    std::fs::write(&edited, "mine\n").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("target.md");
+    std::fs::write(&target, "outside\n").unwrap();
+    let linked = root.join(".claude/agents/k-linked.md");
+    let _ = std::fs::remove_file(&linked);
+    std::os::unix::fs::symlink(&target, &linked).unwrap();
+
+    let report = ax_mcp::agent_migration::rollback(p.db.pool(), root, None)
+        .await
+        .unwrap();
+    assert_eq!(report.restored.len(), 2, "{report:?}");
+    assert_eq!(report.left.len(), 2, "{report:?}");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "outside\n",
+        "not written through the link"
+    );
+    assert_eq!(std::fs::read_to_string(&edited).unwrap(), "mine\n");
+    let owned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orch_vendor_files")
+        .fetch_one(p.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(owned, 0, "no ownership of files that are not the old ones");
+
+    // A backup with a name that would leave the folder is refused whole.
+    let dir = root.join(".ax/backups");
+    std::fs::write(
+        dir.join("agent-migrate-9999999999999.json"),
+        r#"{"createdAt":9999999999999,"saved":[{"agent":"../../evil","ideFile":"x","vendorRow":null}]}"#,
+    )
+    .unwrap();
+    let refused = ax_mcp::agent_migration::rollback(p.db.pool(), root, None)
+        .await
+        .unwrap_err();
+    assert!(refused.contains("not valid"), "{refused}");
+    assert!(!root.join("evil").exists() && !root.join("../evil").exists());
 }

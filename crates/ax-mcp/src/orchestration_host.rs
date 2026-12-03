@@ -55,26 +55,45 @@ fn policy_error(error: String) -> ax_orchestrator::Error {
     ax_orchestrator::Error::Invalid(error)
 }
 
+/// A version conflict from policy is the registry's conflict.
+fn save_error(error: String) -> ax_orchestrator::Error {
+    match ax_policy::parse_version_conflict(&error) {
+        Some((current, based_on)) => ax_orchestrator::Error::Conflict { current, based_on },
+        None => policy_error(error),
+    }
+}
+
 impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
     fn save<'a>(
         &'a self,
         definition: &'a ax_orchestrator::AgentDefinition,
-        enabled: bool,
+        enabled: Option<bool>,
+        based_on: Option<i64>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
     {
         Box::pin(async move {
+            let existing = ax_policy::get_agent(&self.pool, &self.root, &definition.id)
+                .await
+                .map_err(policy_error)?;
+            // `None` keeps the stored switch, not the run gate (which is also
+            // off while the agent waits for review).
+            let enabled = enabled
+                .or_else(|| existing.as_ref().map(|e| e.frontmatter.enabled))
+                .unwrap_or(false);
             let (frontmatter, body) =
                 ax_orchestrator::policy_view::policy_from_definition(definition, enabled)?;
             let mut frontmatter = frontmatter;
             // Keys the orchestrator does not know stay as they are, and so
             // does the review status.
-            if let Some(existing) = ax_policy::get_agent(&self.pool, &self.root, &definition.id)
-                .await
-                .map_err(policy_error)?
-            {
+            if let Some(existing) = &existing {
                 let map = frontmatter.as_object_mut().expect("an object");
                 for (key, value) in &existing.frontmatter.properties {
-                    if !ax_orchestrator::policy_view::ORCHESTRATION_KEYS.contains(&key.as_str()) {
+                    // Claude Code's `memory` (text) is not the orchestrator's
+                    // selector (a map), so it is kept like an unknown key.
+                    let vendor_memory = key == "memory" && value.is_string();
+                    if vendor_memory
+                        || !ax_orchestrator::policy_view::ORCHESTRATION_KEYS.contains(&key.as_str())
+                    {
                         map.entry(key.clone()).or_insert_with(|| value.clone());
                     }
                 }
@@ -82,10 +101,56 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
             }
             let frontmatter =
                 ax_policy::AgentFrontmatter::from_json(&frontmatter).map_err(policy_error)?;
-            ax_policy::save_agent(&self.pool, &self.root, frontmatter, &body)
+            match based_on {
+                Some(based_on) => ax_policy::save_agent_based_on(
+                    &self.pool,
+                    &self.root,
+                    frontmatter,
+                    &body,
+                    based_on,
+                )
                 .await
-                .map_err(policy_error)?;
+                .map_err(save_error)?,
+                None => ax_policy::save_agent(&self.pool, &self.root, frontmatter, &body)
+                    .await
+                    .map_err(policy_error)?,
+            };
             Ok(())
+        })
+    }
+
+    fn revisions<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = ax_orchestrator::Result<
+                        Vec<ax_orchestrator::policy_view::PolicyRevision>,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let revisions = ax_policy::agent_revisions(&self.pool, id)
+                .await
+                .map_err(|e| ax_orchestrator::Error::Storage(e.to_string()))?;
+            revisions
+                .into_iter()
+                .map(|revision| {
+                    let (frontmatter, body) =
+                        ax_policy::parse_agent(&revision.body).map_err(|e| {
+                            policy_error(format!("revision {} of {id}: {e}", revision.version))
+                        })?;
+                    Ok(ax_orchestrator::policy_view::PolicyRevision {
+                        version: revision.version,
+                        source: revision.source,
+                        created_at: revision.created_at,
+                        row: policy_row(&frontmatter, &body, revision.version),
+                    })
+                })
+                .collect()
         })
     }
 
@@ -153,7 +218,16 @@ pub fn definition_of(
     frontmatter: &ax_policy::AgentFrontmatter,
     body: &str,
 ) -> ax_orchestrator::Result<ax_orchestrator::AgentDefinition> {
-    let row = ax_orchestrator::policy_view::PolicyRow {
+    ax_orchestrator::policy_view::definition_from_policy(&policy_row(frontmatter, body, 1))
+}
+
+/// The row policy keeps for an agent with this frontmatter and body.
+fn policy_row(
+    frontmatter: &ax_policy::AgentFrontmatter,
+    body: &str,
+    version: i64,
+) -> ax_orchestrator::policy_view::PolicyRow {
+    ax_orchestrator::policy_view::PolicyRow {
         name: frontmatter.name.clone(),
         description: frontmatter.description.clone(),
         model: frontmatter.model.clone(),
@@ -163,10 +237,9 @@ pub fn definition_of(
         enabled: frontmatter.enabled,
         status: frontmatter.status.clone(),
         properties: serde_json::to_string(&frontmatter.properties).unwrap_or_else(|_| "{}".into()),
-        version: 1,
+        version,
         updated_at: 0,
-    };
-    ax_orchestrator::policy_view::definition_from_policy(&row)
+    }
 }
 
 async fn registry_over(pool: &sqlx::SqlitePool, root: &Path) -> Result<Registry, String> {
@@ -210,13 +283,13 @@ pub async fn agent_usages(
 ) -> Result<Vec<String>, String> {
     let registry = registry_over(pool, root).await?;
     let mut found = registry.usages(id).await.map_err(|e| e.to_string())?;
-    if let Ok(list) = registry.list(true).await {
-        found.extend(
-            list.into_iter()
-                .filter(|record| record.definition.parent.as_deref() == Some(id))
-                .map(|record| format!("agent {}", record.definition.id)),
-        );
-    }
+    // A list that cannot be read is an error, not "no child agents".
+    let list = registry.list(true).await.map_err(|e| e.to_string())?;
+    found.extend(
+        list.into_iter()
+            .filter(|record| record.definition.parent.as_deref() == Some(id))
+            .map(|record| format!("agent {}", record.definition.id)),
+    );
     Ok(found)
 }
 

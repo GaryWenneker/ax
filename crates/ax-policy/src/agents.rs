@@ -35,9 +35,11 @@ const KNOWN_KEYS: &[&str] = &[
 /// Frontmatter keys only Ax orchestration reads (agent-orchestration-overhaul
 /// SPEC-04 R9). They stay in the policy file and are never written to the
 /// IDE copy: no vendor reads them, and permissions, budgets and parents are
-/// Ax's own business.
+/// Ax's own business. Metadata (`displayName`, `tags`, `owner`, `extra`,
+/// `importedFrom`) is not on the list: an unknown key reaches the IDE copy as
+/// it always did. `memory` is Ax's only as a map (a selector); as text it is
+/// Claude Code's own key and is exported.
 pub const ORCHESTRATION_ONLY_KEYS: &[&str] = &[
-    "displayName",
     "kind",
     "parent",
     "overrides",
@@ -52,11 +54,12 @@ pub const ORCHESTRATION_ONLY_KEYS: &[&str] = &[
     "memory",
     "vendorOverrides",
     "listMode",
-    "tags",
-    "owner",
-    "extra",
-    "importedFrom",
 ];
+
+/// Whether `key: value` stays out of the IDE copy.
+fn orchestration_only(key: &str, value: &Value) -> bool {
+    ORCHESTRATION_ONLY_KEYS.contains(&key) && !(key == "memory" && value.is_string())
+}
 
 /// True when `name` can name an agent and its files.
 pub fn is_valid_agent_name(name: &str) -> bool {
@@ -228,7 +231,7 @@ pub fn serialize_agent(fm: &AgentFrontmatter, body: &str, policy_fields: bool) -
     let properties: PolicyProperties = fm
         .properties
         .iter()
-        .filter(|(key, _)| policy_fields || !ORCHESTRATION_ONLY_KEYS.contains(&key.as_str()))
+        .filter(|(key, value)| policy_fields || !orchestration_only(key, value))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     if !properties.is_empty() {
@@ -343,8 +346,8 @@ async fn upsert(
     body: &str,
     raw: &str,
     source_path: &str,
-) -> Result<(), String> {
-    sqlx::query(
+) -> Result<i64, String> {
+    sqlx::query_scalar(
         "INSERT INTO policy_agents (name, description, model, tools, max_turns, body, source_path, content_hash, updated_at, enabled, status, scope, properties)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(name) DO UPDATE SET
@@ -354,7 +357,8 @@ async fn upsert(
                         THEN policy_agents.version ELSE policy_agents.version + 1 END,
            content_hash=excluded.content_hash, updated_at=excluded.updated_at,
            enabled=excluded.enabled, status=excluded.status, scope=excluded.scope,
-           properties=excluded.properties",
+           properties=excluded.properties
+         RETURNING version",
     )
     .bind(&fm.name)
     .bind(&fm.description)
@@ -369,10 +373,9 @@ async fn upsert(
     .bind(&fm.status)
     .bind(&fm.scope)
     .bind(serde_json::to_string(&fm.properties).unwrap_or_else(|_| "{}".into()))
-    .execute(pool)
+    .fetch_one(pool)
     .await
-    .map_err(db_err)?;
-    Ok(())
+    .map_err(db_err)
 }
 
 async fn record_export(pool: &SqlitePool, name: &str, hash: Option<&str>) -> Result<(), String> {
@@ -466,6 +469,7 @@ pub async fn index_agents(
     force: bool,
 ) -> Result<AgentIndexResult, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, force).await
 }
 
@@ -645,7 +649,14 @@ async fn index_agents_locked(
                 });
             match parsed {
                 Ok((fm, body, text)) => {
-                    upsert(pool, &fm, &body, &text, &path.to_string_lossy()).await?;
+                    let version = upsert(pool, &fm, &body, &text, &path.to_string_lossy()).await?;
+                    // A file changed outside Ax is a new version too, and its
+                    // history keeps it (SPEC-04 R6).
+                    crate::revisions::record_agent_revision(
+                        pool, &fm.name, &text, version, "index",
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
                     record_file(pool, &fm.name, &path.to_string_lossy(), Some(&hash)).await?;
                     // The IDE copy follows the file (C2, C3): a change that
                     // came by a pull reaches Claude Code too.
@@ -699,6 +710,7 @@ fn shown_path(project_root: &Path, path: &Path) -> String {
 /// belong to no agent, and the policy files Ax could not use.
 pub async fn list_agents(pool: &SqlitePool, project_root: &Path) -> Result<AgentList, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     let index = index_agents_locked(pool, project_root, false).await?;
     let agents = select_all(pool).await?;
     let names: Vec<String> = agents.iter().map(|a| a.frontmatter.name.clone()).collect();
@@ -724,6 +736,7 @@ pub async fn get_agent(
     name: &str,
 ) -> Result<Option<PolicyAgent>, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, false).await?;
     select_one(pool, name).await
 }
@@ -748,16 +761,21 @@ pub struct SavedAgent {
 /// Write the agent's IDE copy (or remove it when disabled) and record it. The
 /// agent is already saved: a file that cannot be changed is reported in the
 /// answer, not as a failed save.
+/// Whether the agent has an IDE copy: it is enabled and it is an agent, not
+/// a project's override of a global agent (`overrides: global`), which is a
+/// patch and never exported (SPEC-04 R4).
+fn exported(agent: &PolicyAgent) -> bool {
+    agent.frontmatter.enabled
+        && agent.frontmatter.properties.get("overrides") != Some(&Value::String("global".into()))
+}
+
 async fn sync_and_record(
     pool: &SqlitePool,
     project_root: &Path,
     agent: &mut PolicyAgent,
 ) -> Result<AgentExport, String> {
     let name = agent.frontmatter.name.clone();
-    let content = agent
-        .frontmatter
-        .enabled
-        .then(|| serialize_agent(&agent.frontmatter, &agent.body, false));
+    let content = exported(agent).then(|| serialize_agent(&agent.frontmatter, &agent.body, false));
     let outcome = match sync_export(
         project_root,
         &name,
@@ -821,6 +839,7 @@ pub async fn export_agents(
     dry_run: bool,
 ) -> Result<Vec<ExportItem>, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, false).await?;
     let agents = select_all(pool).await?;
     for name in names {
@@ -836,10 +855,8 @@ pub async fn export_agents(
         let name = agent.frontmatter.name.as_str();
         let path = crate::agent_export::ide_rel_path(name);
         let file = project_root.join(&path);
-        let content = agent
-            .frontmatter
-            .enabled
-            .then(|| serialize_agent(&agent.frontmatter, &agent.body, false));
+        let content =
+            exported(agent).then(|| serialize_agent(&agent.frontmatter, &agent.body, false));
         let on_disk = if is_symlink(&file) {
             None
         } else {
@@ -911,6 +928,7 @@ pub async fn adopt_export(
     owned_by_ax: impl Fn(&[u8]) -> bool,
 ) -> Result<bool, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     if select_one(pool, name).await?.is_none() {
         return Ok(false);
     }
@@ -935,12 +953,25 @@ async fn store_locked(
     project_root: &Path,
     frontmatter: AgentFrontmatter,
     body: &str,
+    based_on: Option<i64>,
 ) -> Result<(PolicyAgent, bool), String> {
     let name = frontmatter.name.clone();
     if !is_valid_agent_name(&name) {
         return Err(AGENT_NAME_RULE.into());
     }
     let existing = select_one(pool, &name).await?;
+    if let Some(based_on) = based_on {
+        let current: Option<i64> =
+            sqlx::query_scalar("SELECT version FROM policy_agents WHERE name = ?")
+                .bind(&name)
+                .fetch_optional(pool)
+                .await
+                .map_err(db_err)?;
+        let current = current.unwrap_or(0);
+        if current != based_on {
+            return Err(version_conflict(current, based_on));
+        }
+    }
     let raw = serialize_agent(&frontmatter, body, true);
     let path = agent_file(project_root, &name);
     let files = load_policy_config(project_root).storage == PolicyStorage::Files;
@@ -989,16 +1020,22 @@ async fn store_locked(
     } else {
         String::new()
     };
-    upsert(pool, &frontmatter, &body, &raw, &source).await?;
+    let version = upsert(pool, &frontmatter, &body, &raw, &source).await?;
     if files {
         record_file(pool, &name, &source, file_hash.as_deref()).await?;
     } else {
         // The file stays as it was; only the source path says it is behind.
         record_file(pool, &name, "", kept.as_deref()).await?;
     }
-    crate::revisions::record_if_changed(pool, "agent", &name, &raw, crate::revisions::SOURCE_SAVE)
-        .await
-        .map_err(|e| e.to_string())?;
+    crate::revisions::record_agent_revision(
+        pool,
+        &name,
+        &raw,
+        version,
+        crate::revisions::SOURCE_SAVE,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let agent = PolicyAgent {
         frontmatter,
         body,
@@ -1014,8 +1051,10 @@ async fn save_locked(
     project_root: &Path,
     frontmatter: AgentFrontmatter,
     body: &str,
+    based_on: Option<i64>,
 ) -> Result<SavedAgent, String> {
-    let (mut agent, created) = store_locked(pool, project_root, frontmatter, body).await?;
+    let (mut agent, created) =
+        store_locked(pool, project_root, frontmatter, body, based_on).await?;
     let export = sync_and_record(pool, project_root, &mut agent).await?;
     Ok(SavedAgent {
         agent,
@@ -1032,8 +1071,39 @@ pub async fn save_agent(
     body: &str,
 ) -> Result<SavedAgent, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, false).await?;
-    save_locked(pool, project_root, frontmatter, body).await
+    save_locked(pool, project_root, frontmatter, body, None).await
+}
+
+/// Like [`save_agent`], but refused with a version conflict unless the
+/// agent is still at version `based_on` (0: it must not exist yet). The check
+/// and the write happen under one lock that other processes honour too.
+pub async fn save_agent_based_on(
+    pool: &SqlitePool,
+    project_root: &Path,
+    frontmatter: AgentFrontmatter,
+    body: &str,
+    based_on: i64,
+) -> Result<SavedAgent, String> {
+    let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
+    index_agents_locked(pool, project_root, false).await?;
+    save_locked(pool, project_root, frontmatter, body, Some(based_on)).await
+}
+
+const CONFLICT_PREFIX: &str = "version conflict: the agent is at version ";
+
+fn version_conflict(current: i64, based_on: i64) -> String {
+    format!("{CONFLICT_PREFIX}{current}, the save was based on version {based_on}")
+}
+
+/// The current and the based-on version of a conflict error from
+/// [`save_agent_based_on`].
+pub fn parse_version_conflict(error: &str) -> Option<(i64, i64)> {
+    let rest = error.strip_prefix(CONFLICT_PREFIX)?;
+    let (current, rest) = rest.split_once(", the save was based on version ")?;
+    Some((current.parse().ok()?, rest.trim().parse().ok()?))
 }
 
 /// Switch an agent on or off. `None` when no agent has that name.
@@ -1044,13 +1114,14 @@ pub async fn set_agent_enabled(
     enabled: bool,
 ) -> Result<Option<SavedAgent>, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, false).await?;
     let Some(existing) = select_one(pool, name).await? else {
         return Ok(None);
     };
     let mut frontmatter = existing.frontmatter;
     frontmatter.enabled = enabled;
-    save_locked(pool, project_root, frontmatter, &existing.body)
+    save_locked(pool, project_root, frontmatter, &existing.body, None)
         .await
         .map(Some)
 }
@@ -1071,6 +1142,7 @@ pub async fn delete_agent(
     name: &str,
 ) -> Result<Option<DeletedAgent>, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, false).await?;
     let Some(existing) = select_one(pool, name).await? else {
         return Ok(None);
@@ -1133,6 +1205,7 @@ pub async fn import_agent(
         return Err(AGENT_NAME_RULE.into());
     }
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, false).await?;
     if select_one(pool, name).await?.is_some() {
         return Err(format!("agent already in policy: {name}"));
@@ -1152,13 +1225,13 @@ pub async fn import_agent(
         ));
     }
     // The IDE file stays as it is. Ax records its hash and owns it from now on.
-    let (mut agent, _) = store_locked(pool, project_root, frontmatter, &body).await?;
+    let (mut agent, _) = store_locked(pool, project_root, frontmatter, &body, None).await?;
     let owned = crate::agent_export::bytes_hash(&bytes);
     record_export(pool, name, Some(&owned)).await?;
     agent.export_hash = Some(owned);
     // A disabled agent does not belong in the IDE folder (C3): the file Ax
     // now owns is removed. An enabled one is left exactly as it was.
-    let export = if agent.frontmatter.enabled {
+    let export = if exported(&agent) {
         agent_export_state(project_root, &agent)
     } else {
         sync_and_record(pool, project_root, &mut agent).await?
@@ -1252,6 +1325,9 @@ mod tests {
             ("parent", json!("base")),
             ("disallowedTools", json!(["Bash"])),
             ("color", json!("blue")),
+            ("memory", json!("project")),
+            ("tags", json!(["quality"])),
+            ("owner", json!("team")),
         ] {
             fm.properties.insert(key.into(), value);
         }
@@ -1260,12 +1336,28 @@ mod tests {
         for gone in ["vendor:", "permissions:", "budget:", "parent:"] {
             assert!(!ide.contains(gone), "{gone} in {ide}");
         }
-        for kept in ["disallowedTools:", "color: blue", "maxTurns: 30"] {
+        // Claude Code's own `memory` (text) and metadata reach the IDE copy,
+        // as before orchestration read these files (review round 1).
+        for kept in [
+            "disallowedTools:",
+            "color: blue",
+            "maxTurns: 30",
+            "memory: project",
+            "owner: team",
+            "tags:",
+        ] {
             assert!(ide.contains(kept), "{kept} not in {ide}");
         }
         let policy =
             std::fs::read_to_string(root.join(".agents/agents/spec-validator.md")).unwrap();
         assert!(policy.contains("vendor: claude-code") && policy.contains("parent: base"));
+        // The orchestrator's memory selector (a map) stays out.
+        let mut fm = validator();
+        fm.properties
+            .insert("memory".into(), json!({"tags": ["a"]}));
+        save_agent(&pool, root, fm, "Body.").await.unwrap();
+        let ide = std::fs::read_to_string(ide_path(root, "spec-validator")).unwrap();
+        assert!(!ide.contains("memory"), "{ide}");
     }
 
     /// SPEC-04 R9 and R10: one writer. A hand-edited file is a conflict and

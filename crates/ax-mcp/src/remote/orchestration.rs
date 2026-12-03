@@ -156,7 +156,11 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
     }
     module.require(access(action, args)).map_err(err)?;
     let (registry, pool) = open(root).await?;
-    if !module.enabled && !ax_orchestrator::has_tables(&pool).await.map_err(err)? {
+    // Agent definitions are policy agents and exist whatever the module
+    // state, so their reads go on; they create no table either.
+    let reads_policy = matches!(action, "agents" | "agent" | "agentHistory");
+    let stored = ax_orchestrator::has_tables(&pool).await.map_err(err)?;
+    if !module.enabled && !reads_policy && !stored {
         // Off, with nothing stored: answer without creating a table.
         return Ok(json!({
             "text": format!("{}. Nothing is stored for it in this project.", module_text(&module)),
@@ -208,8 +212,16 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
         }
         "agents" => {
             let agents = registry.list(true).await.map_err(err)?;
-            let schedules = schedule::list(&pool).await.map_err(err)?;
-            let recent = runs::list_runs(&pool, None, None, 500).await.map_err(err)?;
+            // Without orchestration tables there are no schedules or runs,
+            // and reading must not create the tables.
+            let (schedules, recent) = if stored {
+                (
+                    schedule::list(&pool).await.map_err(err)?,
+                    runs::list_runs(&pool, None, None, 500).await.map_err(err)?,
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
             let rows: Vec<Value> = agents
                 .iter()
                 .map(|agent| {
@@ -247,7 +259,11 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
                 "agent": value(&record)?,
                 "resolved": resolved.clone().ok().transpose()?,
                 "resolveError": resolved.err(),
-                "runs": value(&runs::list_runs(&pool, Some(id), None, limit).await.map_err(err)?)?,
+                "runs": value(&if stored {
+                    runs::list_runs(&pool, Some(id), None, limit).await.map_err(err)?
+                } else {
+                    Vec::new()
+                })?,
             });
             (format!("{id} v{}", record.version), data)
         }
@@ -293,8 +309,8 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
                     value(&report)?
                 }
                 "rollback" => {
-                    let restored = crate::agent_migration::rollback(&pool, root, None).await?;
-                    json!({ "restored": restored })
+                    let report = crate::agent_migration::rollback(&pool, root, None).await?;
+                    value(&report)?
                 }
                 other => {
                     return Err(format!(

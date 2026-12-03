@@ -197,7 +197,10 @@ ax_agents({})
 ax_policy_manage({ "action": "save", "kind": "agent", "item": { "frontmatter": { "name": "spec-validator", "description": "Validates implementation against specifications.", "tools": "Read, Grep, Glob", "model": "sonnet", "maxTurns": 30 }, "body": "You are ..." } })
 ax_policy_manage({ "action": "import", "kind": "agent", "id": "website-maintainer" })
 ax_policy_manage({ "action": "set_enabled", "kind": "agent", "id": "spec-validator", "enabled": false })
+ax_policy_manage({ "action": "save", "kind": "agent", "basedOn": 3, "item": { ... } })
 ```
+
+An agent save runs the same checks as `ax agent` and `ax_orchestration`: orchestration keys must be valid, references must exist, and the agent may not widen what its parent or the global agent allows. `import` checks the file the same way. `basedOn` is the version you read; a save is refused with a version conflict when the agent has moved on. With orchestration off, `ax_orchestration` still lists and reads agents (`agents`, `agent`, `agentHistory`), because they are policy agents.
 
 ### Managing memories: `ax_memory_manage`
 

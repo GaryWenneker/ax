@@ -333,3 +333,66 @@ mod tests {
         assert_eq!(rows[0].source, SOURCE_SAVE);
     }
 }
+
+/// One revision of an agent, with the version it holds (SPEC-04 R6).
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRevision {
+    pub version: i64,
+    /// The whole policy file text: frontmatter and body.
+    pub body: String,
+    pub source: String,
+    pub created_at: i64,
+}
+
+/// Record `raw` as revision `version` of agent `name` when its content
+/// differs from the newest revision. Agent revisions are never pruned.
+pub async fn record_agent_revision(
+    pool: &SqlitePool,
+    name: &str,
+    raw: &str,
+    version: i64,
+    source: &str,
+) -> Result<bool, AxError> {
+    let hash = content_hash(raw);
+    let latest: Option<String> = sqlx::query_scalar(
+        "SELECT content_hash FROM policy_revisions
+         WHERE kind = 'agent' AND item_id = ?
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1",
+    )
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
+    if latest.as_deref() == Some(hash.as_str()) {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO policy_revisions (kind, item_id, content_hash, body, source, created_at, version)
+         VALUES ('agent', ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(name)
+    .bind(&hash)
+    .bind(raw)
+    .bind(source)
+    .bind(now_ms())
+    .bind(version)
+    .execute(pool)
+    .await
+    .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
+    Ok(true)
+}
+
+/// Every numbered revision of agent `name`, oldest first.
+pub async fn agent_revisions(pool: &SqlitePool, name: &str) -> Result<Vec<AgentRevision>, AxError> {
+    sqlx::query_as(
+        "SELECT version, body, source, created_at FROM policy_revisions
+         WHERE kind = 'agent' AND item_id = ? AND version IS NOT NULL
+         ORDER BY version, id",
+    )
+    .bind(name)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))
+}

@@ -3000,7 +3000,18 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             let id = frontmatter.name.clone();
             // The same rules as the orchestration interfaces (SPEC-04 R3).
             crate::orchestration_host::check_policy_agent(&pool, &root, &frontmatter, body).await?;
-            let saved = ax_policy::save_agent(&pool, &root, frontmatter, body).await?;
+            // `basedOn`: the version the caller read; a save on an older one
+            // is a conflict (SPEC-04 R6), checked under the writer's lock.
+            let saved = match params.get("basedOn").filter(|v| !v.is_null()) {
+                Some(based_on) => {
+                    let based_on = based_on
+                        .as_i64()
+                        .ok_or("basedOn must be a version number")?;
+                    ax_policy::save_agent_based_on(&pool, &root, frontmatter, body, based_on)
+                        .await?
+                }
+                None => ax_policy::save_agent(&pool, &root, frontmatter, body).await?,
+            };
             let verb = if saved.created { "created" } else { "updated" };
             Ok(answer(format!("agent {id} {verb}"), &id, Some(&saved)))
         }
@@ -3049,6 +3060,22 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
         }
         "import" => {
             let id = id_param()?;
+            // The file is held to the same rules as a save (SPEC-04 R3).
+            let file = root
+                .join(ax_policy::IDE_AGENTS_DIR)
+                .join(format!("{id}.md"));
+            if ax_policy::is_valid_agent_name(&id) && !ax_policy::reached_through_link(&root, &id) {
+                if let Ok(text) = std::fs::read_to_string(&file) {
+                    let (frontmatter, body) = ax_policy::parse_agent(&text)?;
+                    crate::orchestration_host::check_policy_agent(
+                        &pool,
+                        &root,
+                        &frontmatter,
+                        &body,
+                    )
+                    .await?;
+                }
+            }
             let saved = ax_policy::import_agent(&pool, &root, &id).await?;
             Ok(answer(format!("agent {id} imported"), &id, Some(&saved)))
         }

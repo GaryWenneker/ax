@@ -146,6 +146,10 @@ pub fn definition_from_policy(row: &PolicyRow) -> Result<AgentDefinition> {
     }
     for key in PASS_THROUGH {
         if let Some(value) = properties.get(*key).filter(|v| !v.is_null()) {
+            // `memory` as text is Claude Code's own key, not a selector.
+            if *key == "memory" && value.is_string() {
+                continue;
+            }
             out.insert((*key).into(), value.clone());
         }
     }
@@ -234,13 +238,33 @@ pub fn policy_from_definition(
 /// Writes definitions to the one store: the host gives the registry a writer
 /// over `ax-policy` (SPEC-04 R1). The orchestrator never writes policy rows
 /// itself.
+/// One revision of a policy agent, as its writer reads it back.
+#[derive(Debug, Clone)]
+pub struct PolicyRevision {
+    pub version: i64,
+    pub source: String,
+    pub created_at: i64,
+    pub row: PolicyRow,
+}
+
 pub trait DefinitionWriter: Send + Sync + std::fmt::Debug {
-    /// Create or replace the agent, with its stored switch.
+    /// Create or replace the agent.
+    ///
+    /// - `enabled`: the switch to write; `None` keeps the stored one.
+    /// - `based_on`: the version the caller read (0 for a new agent). The
+    ///   writer checks it under its lock and returns [`Error::Conflict`] when
+    ///   the agent has moved on.
     fn save<'a>(
         &'a self,
         definition: &'a AgentDefinition,
-        enabled: bool,
+        enabled: Option<bool>,
+        based_on: Option<i64>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
+    /// Every numbered revision of the agent, oldest first.
+    fn revisions<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<PolicyRevision>>> + Send + 'a>>;
     /// Switch the agent on or off.
     fn set_enabled<'a>(
         &'a self,
@@ -259,6 +283,44 @@ pub trait DefinitionWriter: Send + Sync + std::fmt::Debug {
         &'a self,
         id: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
+}
+
+/// `definition` as policy stores it and reads it back. Policy fills an empty
+/// description from the display name and keeps the instructions trimmed, so
+/// two definitions hold the same agent exactly when their stored forms are
+/// equal.
+pub fn as_stored(definition: &AgentDefinition) -> Result<AgentDefinition> {
+    let (frontmatter, body) = policy_from_definition(definition, true)?;
+    let map = frontmatter.as_object().cloned().unwrap_or_default();
+    let text = |key: &str| map.get(key).and_then(Value::as_str).map(str::to_string);
+    let properties: Map<String, Value> = map
+        .iter()
+        .filter(|(key, _)| {
+            ![
+                "name",
+                "description",
+                "model",
+                "tools",
+                "maxTurns",
+                "enabled",
+            ]
+            .contains(&key.as_str())
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    definition_from_policy(&PolicyRow {
+        name: definition.id.clone(),
+        description: text("description").unwrap_or_default(),
+        model: text("model"),
+        tools: map.get("tools").map(Value::to_string),
+        max_turns: map.get("maxTurns").and_then(Value::as_i64),
+        body,
+        enabled: true,
+        status: "approved".into(),
+        properties: Value::Object(properties).to_string(),
+        version: 1,
+        updated_at: 0,
+    })
 }
 
 /// Whether a policy row is this project's override of a global agent.
@@ -450,31 +512,7 @@ mod tests {
 
     /// The definition read back after writing it as policy frontmatter and body.
     fn round_trip(original: &AgentDefinition) -> AgentDefinition {
-        let (frontmatter, body) = policy_from_definition(original, true).unwrap();
-        let map = frontmatter.as_object().unwrap();
-        let mut back = row(json!({}));
-        back.description = map["description"].as_str().unwrap().into();
-        back.model = map.get("model").and_then(Value::as_str).map(str::to_string);
-        back.tools = map.get("tools").map(Value::to_string);
-        back.max_turns = map.get("maxTurns").and_then(Value::as_i64);
-        back.body = body;
-        let rest: Map<String, Value> = map
-            .iter()
-            .filter(|(k, _)| {
-                ![
-                    "name",
-                    "description",
-                    "model",
-                    "tools",
-                    "maxTurns",
-                    "enabled",
-                ]
-                .contains(&k.as_str())
-            })
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        back.properties = Value::Object(rest).to_string();
-        definition_from_policy(&back).unwrap()
+        as_stored(original).unwrap()
     }
 
     mod property {
