@@ -163,9 +163,9 @@ export default function NodeDetailPanel({
               <div>
                 <div className="detail-section-title">Callers ({detail.callers.length})</div>
                 <div className="edge-list">
-                  {detail.callers.map((c) => (
+                  {detail.callers.map((c, i) => (
                     <button
-                      key={`${c.id}-${c.edge_kind}`}
+                      key={`${c.id}-${c.edge_kind}-${i}`}
                       type="button"
                       className="edge-item"
                       onClick={() => onNavigate(c.id)}
@@ -192,9 +192,9 @@ export default function NodeDetailPanel({
               <div>
                 <div className="detail-section-title">Callees ({detail.callees.length})</div>
                 <div className="edge-list">
-                  {detail.callees.map((c) => (
+                  {detail.callees.map((c, i) => (
                     <button
-                      key={`${c.id}-${c.edge_kind}`}
+                      key={`${c.id}-${c.edge_kind}-${i}`}
                       type="button"
                       className="edge-item"
                       onClick={() => onNavigate(c.id)}

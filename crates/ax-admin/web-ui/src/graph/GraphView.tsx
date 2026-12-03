@@ -44,7 +44,7 @@ import { edgeMarker, planSparks, sparkPhase } from './live';
 import { ResizableBlade } from './BladeResize';
 import { loadGraphSettings, saveGraphSettings, type GraphSettings } from './graphSettings';
 import { filterGraph, groupColor } from './graphFilter';
-import { buildNeighbors, highlightFor, selectionPulseDone, selectionRing, type Highlight, type NeighborIndex } from './graphHover';
+import { buildNeighbors, highlightFor, selectionLook, type Highlight, type NeighborIndex } from './graphHover';
 import { forceParams, seedCluster } from './graphForces';
 import { LabelWidths, labelAlpha, labelPx, placeLabels, type LabelBox } from './graphLabels';
 import SettingsSelect from './SettingsSelect';
@@ -986,6 +986,57 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
     });
   }
 
+  /**
+   * The selected node, in its own shape: a glowing outline that breathes
+   * slowly just outside the node, and a dotted outline further out whose dots
+   * orbit counter-clockwise. On selection the dotted outline closes in from
+   * wide (the lock-on). Sizes are screen pixels, whatever the zoom.
+   */
+  function drawSelection(
+    ctx: CanvasRenderingContext2D,
+    n: SimNode,
+    scale: number,
+    accent: string,
+    look: { lock: number; orbit: number; glow: number },
+  ) {
+    const shape = shapeFor(n.kind);
+    const r = worldRadius(n);
+    // Half the shape's width in world units; the domain plate has a fixed size.
+    const extent = shape === 'roundRect' ? 13 : r * 1.2;
+    const outline = (gapPx: number, widthPx: number, dash: number[] | null, dashOffset = 0) => {
+      const f = (extent + gapPx / scale) / extent;
+      const unit = 1 / (scale * f);
+      ctx.save();
+      ctx.translate(n.x, n.y);
+      ctx.scale(f, f);
+      ctx.beginPath();
+      traceShape(ctx, shape, 0, 0, r);
+      ctx.lineWidth = widthPx * unit;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      if (dash) {
+        ctx.setLineDash(dash.map((d) => d * unit));
+        ctx.lineDashOffset = dashOffset * unit;
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
+    ctx.strokeStyle = accent;
+    // Inner outline with a breathing glow.
+    ctx.save();
+    ctx.globalAlpha = 0.95;
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 4 + look.glow * 12;
+    outline(3.5, 2, null);
+    ctx.restore();
+    // Outer dotted outline: dots of 2 px every 7 px, 12 dot lengths per lap.
+    const period = 7;
+    ctx.save();
+    ctx.globalAlpha = 0.85 * (1 - look.lock * 0.7);
+    outline(9 + look.lock * 26, 2, [0.01, period], look.orbit * period * 12);
+    ctx.restore();
+  }
+
   function drawArrow(ctx: CanvasRenderingContext2D, a: SimNode, b: SimNode, size: number) {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
@@ -1162,22 +1213,7 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
     const sel = selectedRef.current == null ? undefined : idIndexRef.current.get(selectedRef.current);
     const selNode = sel == null ? null : nodes[sel];
     if (selNode && (!vis || vis.nodes.has(sel!))) {
-      const { grow, alpha } = reduceMotion
-        ? selectionRing(Number.POSITIVE_INFINITY)
-        : selectionRing(performance.now() - selectedAtRef.current);
-      const base = worldRadius(selNode);
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = 2 / scale;
-      ctx.beginPath();
-      ctx.arc(selNode.x, selNode.y, base + 3 / scale, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.globalAlpha = alpha;
-      ctx.lineWidth = 1.5 / scale;
-      ctx.beginPath();
-      ctx.arc(selNode.x, selNode.y, base + (4 + grow * 18) / scale, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.globalAlpha = 1;
+      drawSelection(ctx, selNode, scale, accent, selectionLook(performance.now() - selectedAtRef.current, reduceMotion));
     }
 
     const now = performance.now();
@@ -1311,19 +1347,23 @@ export default function GraphView({ toolbarStart }: { toolbarStart?: ReactNode }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Redraw while the selection ring pulses; it holds still after a few cycles,
-  // and under reduced motion it never pulses.
+  // Redraw while a node is selected: the selection keeps moving for as long as
+  // it lasts. About 30 frames a second is smooth for the slow orbit and halves
+  // the cost on a big map; under reduced motion it is drawn once and holds.
   useEffect(() => {
     selectedAtRef.current = performance.now();
     if (!selected || (paletteRef.current ??= readCanvasPalette()).reduceMotion) {
       requestDraw();
       return;
     }
-    const start = selectedAtRef.current;
     let raf = 0;
-    const tick = () => {
-      requestDraw();
-      if (!selectionPulseDone(performance.now() - start)) raf = requestAnimationFrame(tick);
+    let last = 0;
+    const tick = (now: number) => {
+      if (now - last >= 32) {
+        last = now;
+        requestDraw();
+      }
+      raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
