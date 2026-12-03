@@ -69,12 +69,30 @@ pub(crate) async fn agent_file_lock(project_root: &Path) -> Result<AgentFileLock
     .map_err(|e| e.to_string())?
 }
 
-/// The agent file lock for a read that indexes. Reads never fail for want of
-/// it: without an `.ax` folder, or where the file cannot be opened (a
-/// read-only checkout), they go on under the in-process lock alone.
-pub(crate) async fn agent_file_lock_for_read(project_root: &Path) -> Option<AgentFileLock> {
+/// The agent file lock for a read that indexes. A read goes on without it
+/// only where the lock cannot exist: no `.ax` folder, or a lock file the
+/// process may not open (a read-only checkout, or one owned by another
+/// user). Any other error is returned.
+pub(crate) async fn agent_file_lock_for_read(
+    project_root: &Path,
+) -> Result<Option<AgentFileLock>, String> {
     if !project_root.join(".ax").is_dir() {
-        return None;
+        return Ok(None);
     }
-    agent_file_lock(project_root).await.ok()
+    let path = project_root.join(".ax").join("agents.lock");
+    let opened = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path);
+    match opened {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::PermissionDenied
+                || e.kind() == std::io::ErrorKind::ReadOnlyFilesystem =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(format!("{}: {e}", path.display())),
+        Ok(_) => agent_file_lock(project_root).await.map(Some),
+    }
 }

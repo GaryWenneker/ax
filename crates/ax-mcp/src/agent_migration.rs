@@ -96,6 +96,14 @@ async fn plan(registry: &Registry, pool: &SqlitePool) -> Result<Vec<MigrationIte
         let stored = ax_orchestrator::policy_view::as_stored(&record.definition)
             .map_err(|e| format!("agent {id}: {e}"))?;
         let (outcome, reason) = match policy_row(pool, &id).await? {
+            None if ax_policy::earlier_revisions(pool, &id).await? > 0 => (
+                "conflict",
+                Some(
+                    "policy keeps revisions of an earlier agent with this id; their version \
+                     numbers are taken"
+                        .to_string(),
+                ),
+            ),
             None => ("imported", None),
             Some(row) => match ax_orchestrator::policy_view::definition_from_policy(&row) {
                 Ok(existing) if existing == stored => ("merged", None),

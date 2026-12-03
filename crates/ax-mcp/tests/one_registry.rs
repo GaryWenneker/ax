@@ -764,3 +764,82 @@ async fn two_migrations_at_once_import_once() {
     assert_eq!(versions, vec![1, 2, 3]);
     assert_eq!(first.get("t-agent").await.unwrap().version, 3);
 }
+
+/// Review round 3: an import never mixes histories and leaves nothing behind
+/// when it fails.
+#[tokio::test]
+async fn an_import_never_mixes_histories_and_a_failed_one_leaves_nothing() {
+    isolate();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let global_pool = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let old = Registry::new(global_pool, Some(p.db.pool().clone()))
+        .with_module(Arc::new(ModuleStatus::on()));
+    for id in ["x-mixed", "x-blocked"] {
+        let mut agent = definition(json!({"id": id, "name": id, "description": "d",
+                                          "instructions": "s1"}));
+        old.create(Scope::Project, agent.clone(), "gary")
+            .await
+            .unwrap();
+        agent.instructions = Some("s2".into());
+        old.save(id, agent, 1, "gary").await.unwrap();
+    }
+    // A policy agent with the first id lived and was deleted: its v1 and v2
+    // stay in policy.
+    for body in ["p1", "p2"] {
+        let fm =
+            ax_policy::AgentFrontmatter::from_json(&json!({"name": "x-mixed", "description": "d"}))
+                .unwrap();
+        ax_policy::save_agent(p.db.pool(), root, fm, body)
+            .await
+            .unwrap();
+    }
+    ax_policy::delete_agent(p.db.pool(), root, "x-mixed")
+        .await
+        .unwrap();
+    // A file that cannot be read as an agent stands where the second goes.
+    let blocked = root.join(".agents/agents/x-blocked.md");
+    std::fs::write(&blocked, "not an agent\n").unwrap();
+
+    let registry = p.registry().await;
+    let plan = ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, true)
+        .await
+        .unwrap();
+    let mixed = plan.items.iter().find(|i| i.agent == "x-mixed").unwrap();
+    assert_eq!(mixed.outcome, "conflict", "{plan:?}");
+    let failed = ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, false).await;
+    assert!(failed.is_err(), "{failed:?}");
+    let count = |id: &'static str| {
+        let pool = p.db.pool().clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM policy_revisions WHERE kind = 'agent' AND item_id = ?1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(count("x-mixed").await, 2, "the earlier history only");
+    assert_eq!(
+        count("x-blocked").await,
+        0,
+        "nothing left by the failed import"
+    );
+    // Once the file is out of the way, the retry imports the history once.
+    std::fs::remove_file(&blocked).unwrap();
+    ax_mcp::agent_migration::migrate(&registry, p.db.pool(), root, false)
+        .await
+        .unwrap();
+    let versions: Vec<i64> = sqlx::query_scalar(
+        "SELECT version FROM policy_revisions WHERE kind = 'agent' AND item_id = 'x-blocked'
+         ORDER BY version",
+    )
+    .fetch_all(p.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(versions, vec![1, 2]);
+}

@@ -206,8 +206,21 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
 /// read agents, so a file added or changed by hand (or by a pull) is the
 /// agent they see. The same index pass `ax policy index` runs; an error is
 /// returned, never shown as "no agents".
-pub async fn refresh_policy_agents(pool: &sqlx::SqlitePool, root: &Path) -> Result<(), String> {
-    ax_policy::list_agents(pool, root).await.map(|_| ())
+///
+/// A failed pass does not stop orchestration: it goes on with the agents
+/// policy holds already, and the failure is logged and returned as a warning
+/// for the caller to show.
+pub async fn refresh_policy_agents(pool: &sqlx::SqlitePool, root: &Path) -> Option<String> {
+    match ax_policy::list_agents(pool, root).await {
+        Ok(_) => None,
+        Err(error) => {
+            let warning = format!(
+                "the agent files in .agents/agents could not be read in ({error}); using the agents indexed before"
+            );
+            tracing::warn!("{warning}");
+            Some(warning)
+        }
+    }
 }
 
 /// The policy writer for the project at `root`, over its store.
@@ -375,7 +388,7 @@ pub async fn open_registry(root: &Path) -> Result<Option<Registry>, String> {
     let project = ax_db::Database::open(&database)
         .await
         .map_err(|e| e.to_string())?;
-    refresh_policy_agents(project.pool(), root).await?;
+    refresh_policy_agents(project.pool(), root).await;
     Ok(Some(
         Registry::new(global, Some(project.pool().clone()))
             .with_module(module_source(root))

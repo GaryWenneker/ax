@@ -496,7 +496,10 @@ async fn open() -> Result<Session, String> {
     if let Some(pool) = &project {
         // Project agents are policy agents (SPEC-04): files changed by hand
         // are read in first.
-        ax_mcp::orchestration_host::refresh_policy_agents(pool, &root).await?;
+        if let Some(warning) = ax_mcp::orchestration_host::refresh_policy_agents(pool, &root).await
+        {
+            eprintln!("warning: {warning}");
+        }
         registry =
             registry.with_definitions(ax_mcp::orchestration_host::policy_definitions(pool, &root));
     }

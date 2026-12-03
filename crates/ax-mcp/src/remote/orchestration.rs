@@ -101,7 +101,7 @@ async fn open(root: &Path) -> Result<(Registry, sqlx::SqlitePool), String> {
         .await
         .map_err(err)?;
     let pool = database.pool().clone();
-    crate::orchestration_host::refresh_policy_agents(&pool, root).await?;
+    crate::orchestration_host::refresh_policy_agents(&pool, root).await;
     let registry = Registry::new(global, Some(pool.clone()))
         .with_module(module_source(root))
         .with_definitions(crate::orchestration_host::policy_definitions(&pool, root));
