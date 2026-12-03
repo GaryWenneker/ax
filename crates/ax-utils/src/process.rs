@@ -256,9 +256,133 @@ pub fn with_holders(detail: &str, holders: &[FileHolder]) -> String {
     format!("{detail}; holders: {listed}")
 }
 
+/// The environment of process `pid` as `KEY=value` entries, read with
+/// `sysctl(KERN_PROCARGS2)`. macOS only (its `ps -E` no longer prints the
+/// environment). `None` when it cannot be read: the process is gone or a
+/// zombie, or belongs to another user. macOS returns no environment for its
+/// own platform binaries (`/bin/sh`, `/bin/sleep`, ...) when another process
+/// asks: those come back as an empty list.
+#[cfg(target_os = "macos")]
+pub fn process_environment(pid: u32) -> Option<Vec<Vec<u8>>> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut argmax: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `mib` names two levels and `argmax`/`size` describe a writable
+    // c_int; nothing is written to the kernel.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&mut argmax as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || argmax <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; usize::try_from(argmax).ok()?];
+    let mut size = buf.len();
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: `buf` is `size` writable bytes; the kernel writes at most that
+    // many and sets `size` to the count written.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    parse_procargs2_environment(&buf)
+}
+
+/// The environment entries of a `KERN_PROCARGS2` buffer: `argc` (native
+/// i32), the executable path, NUL padding, `argc` arguments, then the
+/// environment, each NUL-terminated, ending at an empty string or the buffer
+/// end.
+#[cfg(any(target_os = "macos", test))]
+fn parse_procargs2_environment(buf: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?);
+    let argc = usize::try_from(argc).ok()?;
+    let rest = &buf[4..];
+    // The executable path, then the padding after it.
+    let path_end = rest.iter().position(|b| *b == 0)?;
+    let mut at = path_end;
+    while rest.get(at) == Some(&0) {
+        at += 1;
+    }
+    let mut fields = rest[at..].split(|b| *b == 0);
+    for _ in 0..argc {
+        fields.next()?;
+    }
+    Some(
+        fields
+            .take_while(|field| !field.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn procargs2(argv: &[&str], env: &[&str]) -> Vec<u8> {
+        let mut buf = i32::try_from(argv.len()).unwrap().to_ne_bytes().to_vec();
+        buf.extend_from_slice(b"/bin/sh\0\0\0\0");
+        for field in argv.iter().chain(env) {
+            buf.extend_from_slice(field.as_bytes());
+            buf.push(0);
+        }
+        buf.extend_from_slice(b"\0\0ptr_munge=junk\0");
+        buf
+    }
+
+    #[test]
+    fn procargs2_environment_skips_path_padding_and_arguments() {
+        let buf = procargs2(
+            &["sh", "-c", "AX_RUN_ID=fake"],
+            &["HOME=/h", "AX_RUN_ID=r1"],
+        );
+        assert_eq!(
+            parse_procargs2_environment(&buf).unwrap(),
+            vec![b"HOME=/h".to_vec(), b"AX_RUN_ID=r1".to_vec()],
+            "an argument that looks like an entry is not part of the environment"
+        );
+    }
+
+    #[test]
+    fn procargs2_environment_rejects_a_short_buffer() {
+        assert_eq!(parse_procargs2_environment(&[1, 0]), None);
+        let buf = procargs2(&["sh", "-c"], &[]);
+        assert_eq!(
+            parse_procargs2_environment(&buf[..14]),
+            None,
+            "arguments cut off"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn process_environment_reads_a_process_of_this_user() {
+        // This test binary is not a platform binary, so its environment is
+        // readable; PATH was set before it started and is left unchanged.
+        let path = std::env::var("PATH").unwrap();
+        let env = process_environment(std::process::id()).expect("own environment is readable");
+        assert!(env
+            .iter()
+            .any(|entry| *entry == format!("PATH={path}").into_bytes()));
+        assert_eq!(process_environment(999_999_999), None);
+    }
 
     #[test]
     fn current_process_is_alive() {
