@@ -54,6 +54,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_optimization_advice",
     "ax_logs",
     "ax_policy_manage",
+    "ax_seeding",
     "ax_sessions",
     "ax_specs",
     "ax_settings",
@@ -89,6 +90,8 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_durable",
     "ax_expand",
     "ax_explore",
+    // docs/specs/architecture-restore: the graph the Architecture map draws.
+    "ax_graph",
     "ax_guard",
     "ax_history",
     "ax_impact",
@@ -2072,7 +2075,8 @@ async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
         json!("main"),
         "{body}"
     );
-    assert_eq!(got["schema"].as_array().map(Vec::len), Some(18), "{body}");
+    // 18 project rows and 10 rows of the optional orchestration module.
+    assert_eq!(got["schema"].as_array().map(Vec::len), Some(28), "{body}");
 
     let (status, body) = call(
         &app,
@@ -2099,7 +2103,10 @@ async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
         .unwrap()
         .contains("\"commentLanguage\": \"nl\""));
     assert!(!beta.join(".ax/ship.toml").exists());
-    assert!(!beta.join("ax.json").exists());
+    // beta's ax.json holds only its skills-and-rules selection, never alpha's settings.
+    assert!(!std::fs::read_to_string(beta.join("ax.json"))
+        .unwrap_or_default()
+        .contains("commentLanguage"));
 
     // A wrong value is a tool error that names the key, and nothing is written.
     let (status, body) = call(
@@ -5263,10 +5270,27 @@ async fn command_center_sign_ins_are_listed_and_revoked_by_the_admin_grant() {
     );
 }
 
+/// Switches the optional orchestration module on for this test process. The
+/// machine config is shared by every test here, so it is only ever switched
+/// on; a test that needs it off restricts its own project (`ax.json`).
+fn orchestration_on_for_the_machine() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let home = common::isolate_process().join("home").join(".ax");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("config.json"),
+            r#"{"orchestration":{"enabled":true}}"#,
+        )
+        .unwrap();
+    });
+}
+
 /// `ax_orchestration` is an admin tool: it lists and changes agents for the
 /// project of the connection, and a weaker credential cannot reach it.
 #[tokio::test]
 async fn orchestration_is_listed_and_callable_with_the_admin_grant_only() {
+    orchestration_on_for_the_machine();
     let (_dir, app) = fixture().await;
     let session = open(&app, "alpha", ADMIN_KEY).await;
     let (status, body) = call(
@@ -5323,6 +5347,7 @@ async fn orchestration_is_listed_and_callable_with_the_admin_grant_only() {
 /// stored, and a template installs disabled.
 #[tokio::test]
 async fn orchestration_previews_validates_and_installs_templates() {
+    orchestration_on_for_the_machine();
     let (_dir, app) = fixture().await;
     let session = open(&app, "alpha", ADMIN_KEY).await;
     let ask = |args: Value| {
@@ -5376,6 +5401,114 @@ async fn orchestration_previews_validates_and_installs_templates() {
         json!(5),
         "{limits}"
     );
+}
+
+/// Agent orchestration as an optional module (agent-orchestration-overhaul
+/// SPEC-02): `module` reports it without opening a database; switched off for
+/// the project, nothing starts, reading and stopping still answer, and no
+/// orchestration table is created; the switch is changed through `ax_settings`.
+#[tokio::test]
+async fn orchestration_follows_the_module_switch_and_creates_nothing_while_off() {
+    orchestration_on_for_the_machine();
+    let (dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let ask = |tool: &'static str, args: Value| {
+        let (app, session) = (&app, &session);
+        async move {
+            let (status, body) = call(app, "alpha", ADMIN_KEY, session, tool, args).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["result"].clone()
+        }
+    };
+    let module = ask("ax_orchestration", json!({"action":"module"})).await;
+    assert_eq!(
+        module["structuredContent"]["module"]["enabled"],
+        json!(true),
+        "{module}"
+    );
+
+    // The project switches it off for itself through the settings tool.
+    let saved = ask(
+        "ax_settings",
+        json!({"action":"set","values":{"orchestration.project.enabled":false}}),
+    )
+    .await;
+    assert_eq!(saved["isError"], json!(false), "{saved}");
+    assert_eq!(
+        saved["structuredContent"]["status"]["modules"]["orchestration"]["enabled"],
+        json!(false),
+        "{saved}"
+    );
+    let module = ask("ax_orchestration", json!({"action":"module"})).await;
+    assert_eq!(
+        module["structuredContent"]["module"]["enabled"],
+        json!(false)
+    );
+    assert_eq!(
+        module["structuredContent"]["module"]["reason"],
+        json!("agent orchestration is off for this project")
+    );
+    // Nothing that starts or changes work is accepted.
+    for args in [
+        json!({"action":"runStart","id":"code-reviewer"}),
+        json!({"action":"scheduleTrigger","id":"nightly"}),
+        json!({"action":"runRetry","id":"r1"}),
+        json!({"action":"runApprove","id":"r1"}),
+        json!({"action":"workflowStart","id":"flow"}),
+        json!({"action":"workflowApprove","id":"w1","node":"n"}),
+        json!({"action":"templateInstall","id":"code-reviewer"}),
+        json!({"action":"killSwitch","state":"off"}),
+    ] {
+        let refused = ask("ax_orchestration", args.clone()).await;
+        assert_eq!(refused["isError"], json!(true), "{args}: {refused}");
+        assert!(
+            refused.to_string().contains("Optional modules"),
+            "{refused}"
+        );
+    }
+    // Agents are policy agents: listing them answers whatever the module
+    // state, and creates no orchestration table (SPEC-04 R8).
+    let answer = ask("ax_orchestration", json!({"action":"agents"})).await;
+    assert_eq!(answer["isError"], json!(false), "{answer}");
+    assert_eq!(answer["structuredContent"]["agents"], json!([]), "{answer}");
+    // Reading and stopping answer, with nothing stored.
+    for args in [
+        json!({"action":"runs"}),
+        json!({"action":"overview"}),
+        json!({"action":"killSwitch","state":"on"}),
+    ] {
+        let answer = ask("ax_orchestration", args.clone()).await;
+        assert_eq!(answer["isError"], json!(false), "{args}: {answer}");
+        assert_eq!(
+            answer["structuredContent"]["empty"],
+            json!(true),
+            "{answer}"
+        );
+    }
+    let database = dir.path().join("alpha").join(".ax").join("ax.db");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display()))
+        .await
+        .unwrap();
+    let tables: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'orch_%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(tables, 0, "an off module creates no orchestration table");
+
+    // Back on: the same project starts work again.
+    ask(
+        "ax_settings",
+        json!({"action":"set","values":{"orchestration.project.enabled":true}}),
+    )
+    .await;
+    let installed = ask(
+        "ax_orchestration",
+        json!({"action":"templateInstall","id":"code-reviewer"}),
+    )
+    .await;
+    assert_eq!(installed["isError"], json!(false), "{installed}");
 }
 
 /// alpha and beta behind a server that runs the built-in sign-in.

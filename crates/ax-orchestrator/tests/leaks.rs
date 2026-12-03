@@ -1,0 +1,207 @@
+//! SPEC-05 X1, scenario 1: no secret reaches the orchestrator's storage.
+//! A run whose prompt, output, error and events carry ten secret shapes, plus
+//! every public writer of free text called directly, leave not one of them in
+//! any text column of any `orch_*` table.
+
+use ax_orchestrator::events::{self, NewEvent};
+use ax_orchestrator::exec::{self, Enforced, ExecOptions, ShellRuntime};
+use ax_orchestrator::runs::{self, NewRun, RunState};
+use ax_orchestrator::workflow::{self, Workflow};
+use ax_orchestrator::{AgentDefinition, Registry, Scope};
+use serde_json::json;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::Row;
+use std::time::Duration;
+
+/// Ten secret shapes, each written as it appears in text, with the part that
+/// must never be stored.
+const SECRETS: [(&str, &str); 10] = [
+    (
+        "ghp_R8xKq2mZ7vLp4Ns9Tc3Wd6Yb1Hf5Jg0Ae2Q",
+        "R8xKq2mZ7vLp4Ns9Tc3Wd6Yb1Hf5Jg0Ae2Q",
+    ),
+    ("AKIAIOSFODNN7EXAMPLE", "IOSFODNN7EXAMPLE"),
+    (
+        "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+        "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+    ),
+    (
+        "Authorization: Bearer abcDEF123456ghiJKL789",
+        "abcDEF123456ghiJKL789",
+    ),
+    (
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAx3k9keymaterialQ\n-----END RSA PRIVATE KEY-----",
+        "MIIEowIBAAKCAQEAx3k9keymaterialQ",
+    ),
+    ("password=hunter2hunter2", "hunter2hunter2"),
+    (
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+    ),
+    (
+        // Split so that no complete token sits in the source.
+        concat!("xox", "b-1234567890-0987654321-AbCdEfGhIjKlMnOpQrStUv"),
+        "AbCdEfGhIjKlMnOpQrStUv",
+    ),
+    (
+        "https://deploy:Sup3rS3cretPw@example.com/repo.git",
+        "Sup3rS3cretPw",
+    ),
+    (concat!("glpat", "-xY7zQ2wV9uT4sR1pN6mK"), "xY7zQ2wV9uT4sR1pN6mK"),
+];
+
+fn all_secrets() -> String {
+    SECRETS
+        .iter()
+        .map(|(text, _)| *text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Every text cell of every `orch_*` table that holds one of the secrets:
+/// (table, column, secret).
+async fn leaks(pool: &sqlx::SqlitePool) -> Vec<(String, String, String)> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'orch_%'",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let mut found = Vec::new();
+    for table in tables {
+        let columns: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM pragma_table_info('{table}')"
+        )))
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<String, _>(0))
+        .collect();
+        for column in columns {
+            let cells: Vec<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT CAST(\"{column}\" AS TEXT) FROM \"{table}\""
+            )))
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            for cell in cells.into_iter().flatten() {
+                for (_, secret) in SECRETS {
+                    if cell.contains(secret) {
+                        found.push((table.clone(), column.clone(), secret.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn no_secret_reaches_the_orchestrator_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str| {
+        SqlitePoolOptions::new().connect_with(
+            SqliteConnectOptions::new()
+                .filename(dir.path().join(name))
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal),
+        )
+    };
+    let pool = open("ax.db").await.unwrap();
+    let registry = Registry::new(open("global.db").await.unwrap(), Some(pool.clone()))
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+    let definition: AgentDefinition = serde_json::from_value(json!({
+        "id": "leaky", "name": "leaky", "vendor": "mock",
+        "permissions": { "filesystem": "write", "network": "any" } }))
+    .unwrap();
+    registry
+        .create(Scope::Project, definition, "gary")
+        .await
+        .unwrap();
+    registry.set_enabled("leaky", true).await.unwrap();
+
+    // A run: the secrets are in its prompt, its output, its stderr and the
+    // failure message made from the last stderr line.
+    let secrets = all_secrets();
+    runs::create_run(
+        &registry,
+        NewRun {
+            agent_id: "leaky".into(),
+            prompt: format!("deploy with these\n{secrets}"),
+            trigger_kind: "manual".into(),
+            ..NewRun::default()
+        },
+    )
+    .await
+    .unwrap();
+    let runtime = ShellRuntime {
+        vendor: "mock".into(),
+        script: "printf '%s\\n' \"$AX_PROMPT\"; printf '%s\\n' \"$AX_PROMPT\" >&2; \
+                 echo 'failed with password=hunter2hunter2' >&2; exit 1"
+            .into(),
+        enforced: Enforced::all(),
+    };
+    let options = ExecOptions {
+        poll: Duration::from_millis(50),
+        ..ExecOptions::local(dir.path(), true)
+    };
+    let done = exec::work_once(&registry, &options, Some(&runtime))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.state, RunState::Failed, "{done:?}");
+    // The run really ran: it stored output and logs, and failed on its exit.
+    assert!(done.started_at.is_some(), "{done:?}");
+    assert!(!runs::logs(&pool, &done.id, 0).await.unwrap().is_empty());
+
+    // Every public writer of free text, called with the secrets.
+    events::emit(
+        &pool,
+        NewEvent {
+            r#type: "deploy.done".into(),
+            source: "ci".into(),
+            payload: json!({ "log": secrets, "token": "plain-token-value-123" }),
+            ..NewEvent::default()
+        },
+    )
+    .await
+    .unwrap();
+    runs::audit(&pool, "gary", "test.detail", "leaky", &secrets)
+        .await
+        .unwrap();
+    // A worker's log batch, written with the fence of a fresh claim.
+    let logged = runs::create_run(
+        &registry,
+        NewRun {
+            agent_id: "leaky".into(),
+            prompt: "log".into(),
+            trigger_kind: "manual".into(),
+            ..NewRun::default()
+        },
+    )
+    .await
+    .unwrap();
+    let claimed = runs::claim(&pool, &logged.id, "w", 60_000).await.unwrap();
+    runs::append_logs(
+        &pool,
+        &runs::Fence::of(&claimed).unwrap(),
+        &[("stdout".into(), secrets.clone())],
+    )
+    .await
+    .unwrap();
+
+    // A workflow started with the secrets as its input; its first node's run
+    // gets them in its prompt.
+    let flow: Workflow = serde_json::from_value(json!({ "id": "ship", "name": "Ship", "nodes": [
+        { "id": "plan", "kind": "agent", "agent": "leaky", "prompt": "plan {{input}}" }
+    ]}))
+    .unwrap();
+    workflow::save(&registry, flow, "gary").await.unwrap();
+    workflow::start(&registry, "ship", &secrets, "gary")
+        .await
+        .unwrap();
+
+    let found = leaks(&pool).await;
+    assert!(found.is_empty(), "secrets stored: {found:#?}");
+}

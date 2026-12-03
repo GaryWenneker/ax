@@ -59,8 +59,24 @@ The Release workflow also signs every release, for free:
 - **Sigstore signature** for every archive and `SHA256SUMS` (`cosign sign-blob`, keyless through the workflow's OIDC identity): `<file>.sigstore.json` is published next to it, and the publish step fails when one is missing. The installers check `SHA256SUMS.sigstore.json` (`AX_VERIFY`; `scripts/test-install-signature.sh` tests that).
 - **Self-check**: before upload the job verifies every signature (`cosign verify-blob`) and a sample of attestations (`gh attestation verify`); before publishing it downloads the uploaded `SHA256SUMS`, its signature and one archive and checks them again. A failure stops the release.
 - **Images**: `publish-slim-image` signs each pushed image by digest (`cosign sign`, permission `id-token: write`) and verifies it.
-- Windows programs carry no Authenticode signature; the attestation and the Sigstore signature are their provenance.
-- macOS programs carry an ad-hoc signature only: a Gatekeeper-trusted signature needs a paid Apple Developer ID.
+- **Operating-system signatures**, so ax installs on managed laptops (App Control, AppLocker, Smart App Control, Gatekeeper, MDM): Windows programs (`ax.exe`, `ax-admin.exe`) through Azure Trusted Signing (`.github/actions/sign-windows`), macOS programs through a Developer ID with notarization (`.github/actions/sign-macos`). Each runs once its account is set up (below); until then Windows programs stay unsigned and macOS programs get an ad-hoc signature, with a warning in the job. Set the repository variable `AX_REQUIRE_SIGNING` to `true` once both are set up: a release then fails instead of shipping an unsigned program.
+
+#### Code signing setup (once)
+
+Windows, Azure Trusted Signing (about $10 a month, Basic plan):
+
+1. In an Azure subscription, create a Trusted Signing account (region, for example West Europe) and complete identity validation (Public Trust). Check first that Microsoft accepts you: individual developers have been limited to some countries; otherwise validate as an organization.
+2. Create a certificate profile of type Public Trust.
+3. Create an app registration in Entra ID with a client secret, and give it the role **Trusted Signing Certificate Profile Signer** on the account.
+4. Repository variables: `AZURE_SIGNING_ENDPOINT` (the account's endpoint, for example `https://weu.codesigning.azure.net/`), `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`. Repository secrets: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`.
+
+macOS, Apple Developer Program ($99 a year):
+
+1. Join the Apple Developer Program and create a **Developer ID Application** certificate. Export it with its private key as `.p12`.
+2. Create an app-specific password for the Apple ID at appleid.apple.com.
+3. Repository variable: `MACOS_SIGNING_IDENTITY`, the full name, for example `Developer ID Application: Your Name (TEAMID)`. Repository secrets: `MACOS_CERTIFICATE_P12` (`base64 -i cert.p12`), `MACOS_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`.
+
+After the first signed release, update `site/src/content/docs/reference/code-signing.md` (Signatures per platform) and the Signatures section of the installation guide, which until then say that the Windows programs carry no Authenticode signature. Check a download with `Get-AuthenticodeSignature ax.exe` on Windows, and `codesign -dv --verbose=2 ax` and `spctl --assess --type install -vv ax` on macOS.
 
 The verifier fails when an asset is missing, or when a migration bundle holds anything other than the headless binary of the matching `ax-slim-*` archive. Partial uploads break installs: **never** bump `site/public/releases/latest.txt` until every asset passes verification.
 

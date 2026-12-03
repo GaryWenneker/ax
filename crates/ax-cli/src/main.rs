@@ -106,6 +106,20 @@ enum Commands {
             help = "Find projects under the home directory and initialize each one, without prompts"
         )]
         all: bool,
+        #[command(flatten)]
+        seeding: commands::seeding_cmd::InitSeeding,
+    },
+    /// Choose which optional skills and rules a project (or --machine) uses
+    Configure(commands::seeding_cmd::ConfigureArgs),
+    /// Optional bundled skills: list, enable, disable
+    Skills {
+        #[command(subcommand)]
+        action: commands::seeding_cmd::ItemCommands,
+    },
+    /// Optional bundled rules: list, enable, disable
+    Rules {
+        #[command(subcommand)]
+        action: commands::seeding_cmd::ItemCommands,
     },
     /// Remove .ax directory
     #[command(long_about = help_text::UNINIT_LONG)]
@@ -394,6 +408,11 @@ enum Commands {
     Specs {
         #[command(subcommand)]
         action: SpecsCommands,
+    },
+    /// Project and machine settings, optional modules included (same engine as ax_settings MCP)
+    Settings {
+        #[command(subcommand)]
+        action: SettingsCommands,
     },
     /// Durable transcript and tasks (same engine as ax_durable MCP)
     Durable {
@@ -1508,6 +1527,22 @@ enum SessionsCommands {
 }
 
 #[derive(Subcommand)]
+enum SettingsCommands {
+    /// Every setting with its value; machine settings are marked
+    Get {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change settings: KEY=VALUE pairs, e.g. orchestration.enabled=true. Nothing is saved when one value is refused
+    Set {
+        #[arg(required = true)]
+        values: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum SpecsCommands {
     /// Registered specs, newest first (same as ax_specs list)
     List {
@@ -2491,7 +2526,15 @@ async fn async_main() {
             path,
             workspace,
             all,
-        }) => commands::init::run(path, workspace, all).await,
+            seeding,
+        }) => commands::init::run(path, workspace, all, seeding).await,
+        Some(Commands::Configure(args)) => commands::seeding_cmd::run_configure(args).await,
+        Some(Commands::Skills { action }) => {
+            commands::seeding_cmd::run_items(ax_policy::seeding::ComponentKind::Skill, action).await
+        }
+        Some(Commands::Rules { action }) => {
+            commands::seeding_cmd::run_items(ax_policy::seeding::ComponentKind::Rule, action).await
+        }
         Some(Commands::Uninit { path, yes }) => commands::uninit::run(path, yes).await,
         Some(Commands::Index {
             path,
@@ -2661,6 +2704,10 @@ async fn async_main() {
             MemoryCommands::Forget { id, yes, json } => {
                 commands::memory_manage::run_forget(id, yes, json).await
             }
+        },
+        Some(Commands::Settings { action }) => match action {
+            SettingsCommands::Get { json } => commands::settings_cmd::run_get(json),
+            SettingsCommands::Set { values, json } => commands::settings_cmd::run_set(&values, json),
         },
         Some(Commands::Specs { action }) => match action {
             SpecsCommands::List { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "list"}), json).await,
@@ -3380,6 +3427,7 @@ async fn async_main() {
                     }
                 }
                 RemoteMcpAction::Serve { config: config_path, port, bind, socket } => {
+                    let config_path = ax_mcp::remote::config::resolve_config_path(&config_path);
                     match ax_mcp::remote::RemoteConfig::load(&config_path) {
                         Ok(config) => {
                             for project in &config.projects {
@@ -3628,6 +3676,9 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Install { .. }) => Some("install".into()),
         Some(Commands::Uninstall) => Some("uninstall".into()),
         Some(Commands::Init { .. }) => Some("init".into()),
+        Some(Commands::Configure(_)) => Some("configure".into()),
+        Some(Commands::Skills { .. }) => Some("skills".into()),
+        Some(Commands::Rules { .. }) => Some("rules".into()),
         Some(Commands::Uninit { .. }) => Some("uninit".into()),
         Some(Commands::Index { .. }) => Some("index".into()),
         Some(Commands::Sync { .. }) => Some("sync".into()),
@@ -3669,6 +3720,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Session { .. }) => Some("session".into()),
         Some(Commands::Sessions { .. }) => Some("sessions".into()),
         Some(Commands::Specs { .. }) => Some("specs".into()),
+        Some(Commands::Settings { .. }) => Some("settings".into()),
         Some(Commands::Durable { .. }) => Some("durable".into()),
         Some(Commands::Turn { .. }) => Some("turn".into()),
         Some(Commands::Cache { .. }) => Some("cache".into()),

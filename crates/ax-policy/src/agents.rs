@@ -32,6 +32,35 @@ const KNOWN_KEYS: &[&str] = &[
     "scope",
 ];
 
+/// Frontmatter keys only Ax orchestration reads (agent-orchestration-overhaul
+/// SPEC-04 R9). They stay in the policy file and are never written to the
+/// IDE copy: no vendor reads them, and permissions, budgets and parents are
+/// Ax's own business. Metadata (`displayName`, `tags`, `owner`, `extra`,
+/// `importedFrom`) is not on the list: an unknown key reaches the IDE copy as
+/// it always did. `memory` is Ax's only as a map (a selector); as text it is
+/// Claude Code's own key and is exported.
+pub const ORCHESTRATION_ONLY_KEYS: &[&str] = &[
+    "kind",
+    "parent",
+    "overrides",
+    "vendor",
+    "fallbacks",
+    "budget",
+    "permissions",
+    "executionPolicy",
+    "rules",
+    "specs",
+    "plans",
+    "memory",
+    "vendorOverrides",
+    "listMode",
+];
+
+/// Whether `key: value` stays out of the IDE copy.
+fn orchestration_only(key: &str, value: &Value) -> bool {
+    ORCHESTRATION_ONLY_KEYS.contains(&key) && !(key == "memory" && value.is_string())
+}
+
 /// True when `name` can name an agent and its files.
 pub fn is_valid_agent_name(name: &str) -> bool {
     !name.is_empty()
@@ -198,8 +227,15 @@ pub fn serialize_agent(fm: &AgentFrontmatter, body: &str, policy_fields: bool) -
     if let Some(turns) = fm.max_turns {
         lines.push(format!("maxTurns: {turns}"));
     }
-    if !fm.properties.is_empty() {
-        if let Ok(yaml) = serde_yaml::to_string(&fm.properties) {
+    // The IDE copy leaves out what only Ax orchestration reads.
+    let properties: PolicyProperties = fm
+        .properties
+        .iter()
+        .filter(|(key, value)| policy_fields || !orchestration_only(key, value))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if !properties.is_empty() {
+        if let Ok(yaml) = serde_yaml::to_string(&properties) {
             // Blank lines stay: they may be part of a multi-line value.
             lines.extend(
                 yaml.trim_end()
@@ -310,16 +346,22 @@ async fn upsert(
     body: &str,
     raw: &str,
     source_path: &str,
-) -> Result<(), String> {
-    sqlx::query(
-        "INSERT INTO policy_agents (name, description, model, tools, max_turns, body, source_path, content_hash, updated_at, enabled, status, scope, properties)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) -> Result<i64, String> {
+    sqlx::query_scalar(
+        "INSERT INTO policy_agents (name, description, model, tools, max_turns, body, source_path, content_hash, updated_at, enabled, status, scope, properties, version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                 (SELECT COALESCE(MAX(version), 0) + 1 FROM policy_revisions
+                  WHERE kind = 'agent' AND item_id = ?1))
          ON CONFLICT(name) DO UPDATE SET
            description=excluded.description, model=excluded.model, tools=excluded.tools,
            max_turns=excluded.max_turns, body=excluded.body, source_path=excluded.source_path,
+           version=CASE WHEN policy_agents.content_hash = excluded.content_hash
+                        THEN policy_agents.version
+                        ELSE MAX(policy_agents.version, excluded.version - 1) + 1 END,
            content_hash=excluded.content_hash, updated_at=excluded.updated_at,
            enabled=excluded.enabled, status=excluded.status, scope=excluded.scope,
-           properties=excluded.properties",
+           properties=excluded.properties
+         RETURNING version",
     )
     .bind(&fm.name)
     .bind(&fm.description)
@@ -334,10 +376,9 @@ async fn upsert(
     .bind(&fm.status)
     .bind(&fm.scope)
     .bind(serde_json::to_string(&fm.properties).unwrap_or_else(|_| "{}".into()))
-    .execute(pool)
+    .fetch_one(pool)
     .await
-    .map_err(db_err)?;
-    Ok(())
+    .map_err(db_err)
 }
 
 async fn record_export(pool: &SqlitePool, name: &str, hash: Option<&str>) -> Result<(), String> {
@@ -431,6 +472,7 @@ pub async fn index_agents(
     force: bool,
 ) -> Result<AgentIndexResult, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, force).await
 }
 
@@ -610,7 +652,14 @@ async fn index_agents_locked(
                 });
             match parsed {
                 Ok((fm, body, text)) => {
-                    upsert(pool, &fm, &body, &text, &path.to_string_lossy()).await?;
+                    let version = upsert(pool, &fm, &body, &text, &path.to_string_lossy()).await?;
+                    // A file changed outside Ax is a new version too, and its
+                    // history keeps it (SPEC-04 R6).
+                    crate::revisions::record_agent_revision(
+                        pool, &fm.name, &text, version, "index",
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
                     record_file(pool, &fm.name, &path.to_string_lossy(), Some(&hash)).await?;
                     // The IDE copy follows the file (C2, C3): a change that
                     // came by a pull reaches Claude Code too.
@@ -644,12 +693,80 @@ async fn index_agents_locked(
             delete_row(pool, name).await?;
         }
     }
+    heal_revisions(pool).await?;
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM policy_agents")
         .fetch_one(pool)
         .await
         .map_err(db_err)?;
     result.agents_indexed = count as u32;
     Ok(result)
+}
+
+/// Give every agent's current version its revision (SPEC-04 R6). A row
+/// indexed before revisions held versions, or whose text no revision holds,
+/// gets one now; when its version number is already taken by other text, the
+/// row moves to the next free number first. A row whose file no longer has
+/// the indexed text is left for the next index pass.
+async fn heal_revisions(pool: &SqlitePool) -> Result<(), String> {
+    let missing: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT a.name, a.content_hash, a.version FROM policy_agents a
+         WHERE NOT EXISTS (
+             SELECT 1 FROM policy_revisions r
+             WHERE r.kind = 'agent' AND r.item_id = a.name
+               AND r.version = a.version AND r.content_hash = a.content_hash)",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    for (name, hash, version) in missing {
+        let Some(agent) = select_one(pool, &name).await? else {
+            continue;
+        };
+        // The text the row was indexed from: the file when it still holds
+        // it, else the row written out (database mode).
+        let from_file = (!agent.source_path.is_empty())
+            .then(|| std::fs::read(&agent.source_path).ok())
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        let raw = from_file
+            .into_iter()
+            .chain(std::iter::once(serialize_agent(
+                &agent.frontmatter,
+                &agent.body,
+                true,
+            )))
+            .find(|raw| crate::revisions::content_hash(raw) == hash);
+        let Some(raw) = raw else {
+            continue;
+        };
+        let taken: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM policy_revisions WHERE kind = 'agent' AND item_id = ? AND version = ?",
+        )
+        .bind(&name)
+        .bind(version)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)?;
+        let version = if taken.is_some() {
+            let next: i64 = sqlx::query_scalar(
+                "UPDATE policy_agents SET version = (
+                     SELECT COALESCE(MAX(version), 0) + 1 FROM policy_revisions
+                     WHERE kind = 'agent' AND item_id = ?1)
+                 WHERE name = ?1 RETURNING version",
+            )
+            .bind(&name)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+            next
+        } else {
+            version
+        };
+        crate::revisions::record_agent_revision(pool, &name, &raw, version, "index")
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// The path of `path` inside the project, for messages.
@@ -664,6 +781,7 @@ fn shown_path(project_root: &Path, path: &Path) -> String {
 /// belong to no agent, and the policy files Ax could not use.
 pub async fn list_agents(pool: &SqlitePool, project_root: &Path) -> Result<AgentList, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock_for_read(project_root).await?;
     let index = index_agents_locked(pool, project_root, false).await?;
     let agents = select_all(pool).await?;
     let names: Vec<String> = agents.iter().map(|a| a.frontmatter.name.clone()).collect();
@@ -689,6 +807,7 @@ pub async fn get_agent(
     name: &str,
 ) -> Result<Option<PolicyAgent>, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock_for_read(project_root).await?;
     index_agents_locked(pool, project_root, false).await?;
     select_one(pool, name).await
 }
@@ -713,16 +832,21 @@ pub struct SavedAgent {
 /// Write the agent's IDE copy (or remove it when disabled) and record it. The
 /// agent is already saved: a file that cannot be changed is reported in the
 /// answer, not as a failed save.
+/// Whether the agent has an IDE copy: it is enabled and it is an agent, not
+/// a project's override of a global agent (`overrides: global`), which is a
+/// patch and never exported (SPEC-04 R4).
+fn exported(agent: &PolicyAgent) -> bool {
+    agent.frontmatter.enabled
+        && agent.frontmatter.properties.get("overrides") != Some(&Value::String("global".into()))
+}
+
 async fn sync_and_record(
     pool: &SqlitePool,
     project_root: &Path,
     agent: &mut PolicyAgent,
 ) -> Result<AgentExport, String> {
     let name = agent.frontmatter.name.clone();
-    let content = agent
-        .frontmatter
-        .enabled
-        .then(|| serialize_agent(&agent.frontmatter, &agent.body, false));
+    let content = exported(agent).then(|| serialize_agent(&agent.frontmatter, &agent.body, false));
     let outcome = match sync_export(
         project_root,
         &name,
@@ -739,6 +863,160 @@ async fn sync_and_record(
     Ok(outcome.export)
 }
 
+/// What `ax agent sync` did to the IDE copy of one agent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportItem {
+    pub agent: String,
+    /// The IDE file, relative to the project root.
+    pub path: String,
+    /// `create`, `update`, `unchanged`, `remove` or `conflict`.
+    pub status: &'static str,
+    pub written: bool,
+    /// Lines only in the file on disk (`-`) and only in the new copy (`+`).
+    pub diff: Vec<String>,
+    /// Why a conflict was not written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+fn line_diff(old: &str, new: &str) -> Vec<String> {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    let mut diff: Vec<String> = old_lines
+        .iter()
+        .filter(|line| !new_lines.contains(line))
+        .map(|line| format!("-{line}"))
+        .collect();
+    diff.extend(
+        new_lines
+            .iter()
+            .filter(|line| !old_lines.contains(line))
+            .map(|line| format!("+{line}")),
+    );
+    diff
+}
+
+/// Bring the IDE copies in step with the agents, as policy does after every
+/// save, and report each one: the one writer of `.claude/agents` (SPEC-04
+/// R9). `names` empty means every agent. A file Ax does not own is a
+/// conflict; `force` overwrites such a regular file and never a link.
+/// `dry_run` writes nothing.
+pub async fn export_agents(
+    pool: &SqlitePool,
+    project_root: &Path,
+    names: &[String],
+    force: bool,
+    dry_run: bool,
+) -> Result<Vec<ExportItem>, String> {
+    let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
+    index_agents_locked(pool, project_root, false).await?;
+    let agents = select_all(pool).await?;
+    for name in names {
+        if !agents.iter().any(|agent| &agent.frontmatter.name == name) {
+            return Err(format!("agent not found: {name}"));
+        }
+    }
+    let mut items = Vec::new();
+    for agent in agents
+        .iter()
+        .filter(|agent| names.is_empty() || names.contains(&agent.frontmatter.name))
+    {
+        let name = agent.frontmatter.name.as_str();
+        let path = crate::agent_export::ide_rel_path(name);
+        let file = project_root.join(&path);
+        let content =
+            exported(agent).then(|| serialize_agent(&agent.frontmatter, &agent.body, false));
+        let on_disk = if is_symlink(&file) {
+            None
+        } else {
+            std::fs::read_to_string(&file).ok()
+        };
+        let state = export_state(project_root, name, agent.export_hash.as_deref());
+        let linked = state.state == "conflict"
+            && crate::agent_export::reached_through_link(project_root, name);
+        let (status, reason) = match (state.state, &content, &on_disk) {
+            ("conflict", _, _) => ("conflict", state.reason.clone()),
+            (_, Some(new), Some(old)) if old == new => ("unchanged", None),
+            (_, Some(_), Some(_)) => ("update", None),
+            (_, Some(_), None) => ("create", None),
+            (_, None, Some(_)) => ("remove", None),
+            (_, None, None) => ("unchanged", None),
+        };
+        if state.reason.as_deref() == Some(crate::agent_export::NO_IDE_FOLDER_REASON) {
+            items.push(ExportItem {
+                agent: name.to_string(),
+                path,
+                status: "unchanged",
+                written: false,
+                diff: Vec::new(),
+                reason: state.reason.clone(),
+            });
+            continue;
+        }
+        let diff = line_diff(
+            on_disk.as_deref().unwrap_or(""),
+            content.as_deref().unwrap_or(""),
+        );
+        let mut written = false;
+        if !dry_run && status != "unchanged" {
+            let mut agent = agent.clone();
+            if status == "conflict" {
+                if force && !linked && content.is_some() {
+                    // The explicit authorization: take the file over.
+                    agent.export_hash = on_disk
+                        .as_deref()
+                        .map(|text| crate::agent_export::bytes_hash(text.as_bytes()));
+                    record_export(pool, name, agent.export_hash.as_deref()).await?;
+                    let export = sync_and_record(pool, project_root, &mut agent).await?;
+                    written = export.state == "written";
+                }
+            } else {
+                let export = sync_and_record(pool, project_root, &mut agent).await?;
+                written = export.state != "conflict";
+            }
+        }
+        items.push(ExportItem {
+            agent: name.to_string(),
+            path,
+            status,
+            written,
+            diff,
+            reason,
+        });
+    }
+    Ok(items)
+}
+
+/// Take over the IDE copy of `name` when `owned_by_ax` accepts its bytes: a
+/// file another Ax writer wrote and nobody changed since (SPEC-04 R10). A
+/// link, a missing file or bytes it does not accept are left alone.
+pub async fn adopt_export(
+    pool: &SqlitePool,
+    project_root: &Path,
+    name: &str,
+    owned_by_ax: impl Fn(&[u8]) -> bool,
+) -> Result<bool, String> {
+    let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
+    if select_one(pool, name).await?.is_none() {
+        return Ok(false);
+    }
+    let file = project_root.join(crate::agent_export::ide_rel_path(name));
+    if crate::agent_export::reached_through_link(project_root, name) || !file.is_file() {
+        return Ok(false);
+    }
+    let Ok(bytes) = std::fs::read(&file) else {
+        return Ok(false);
+    };
+    if !owned_by_ax(&bytes) {
+        return Ok(false);
+    }
+    record_export(pool, name, Some(&crate::agent_export::bytes_hash(&bytes))).await?;
+    Ok(true)
+}
+
 /// Write the policy file (files mode) and the row, and record a revision.
 /// The IDE copy is not touched. Returns the agent and whether it is new.
 async fn store_locked(
@@ -746,12 +1024,25 @@ async fn store_locked(
     project_root: &Path,
     frontmatter: AgentFrontmatter,
     body: &str,
+    based_on: Option<i64>,
 ) -> Result<(PolicyAgent, bool), String> {
     let name = frontmatter.name.clone();
     if !is_valid_agent_name(&name) {
         return Err(AGENT_NAME_RULE.into());
     }
     let existing = select_one(pool, &name).await?;
+    if let Some(based_on) = based_on {
+        let current: Option<i64> =
+            sqlx::query_scalar("SELECT version FROM policy_agents WHERE name = ?")
+                .bind(&name)
+                .fetch_optional(pool)
+                .await
+                .map_err(db_err)?;
+        let current = current.unwrap_or(0);
+        if current != based_on {
+            return Err(version_conflict(current, based_on));
+        }
+    }
     let raw = serialize_agent(&frontmatter, body, true);
     let path = agent_file(project_root, &name);
     let files = load_policy_config(project_root).storage == PolicyStorage::Files;
@@ -800,16 +1091,22 @@ async fn store_locked(
     } else {
         String::new()
     };
-    upsert(pool, &frontmatter, &body, &raw, &source).await?;
+    let version = upsert(pool, &frontmatter, &body, &raw, &source).await?;
     if files {
         record_file(pool, &name, &source, file_hash.as_deref()).await?;
     } else {
         // The file stays as it was; only the source path says it is behind.
         record_file(pool, &name, "", kept.as_deref()).await?;
     }
-    crate::revisions::record_if_changed(pool, "agent", &name, &raw, crate::revisions::SOURCE_SAVE)
-        .await
-        .map_err(|e| e.to_string())?;
+    crate::revisions::record_agent_revision(
+        pool,
+        &name,
+        &raw,
+        version,
+        crate::revisions::SOURCE_SAVE,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let agent = PolicyAgent {
         frontmatter,
         body,
@@ -825,8 +1122,10 @@ async fn save_locked(
     project_root: &Path,
     frontmatter: AgentFrontmatter,
     body: &str,
+    based_on: Option<i64>,
 ) -> Result<SavedAgent, String> {
-    let (mut agent, created) = store_locked(pool, project_root, frontmatter, body).await?;
+    let (mut agent, created) =
+        store_locked(pool, project_root, frontmatter, body, based_on).await?;
     let export = sync_and_record(pool, project_root, &mut agent).await?;
     Ok(SavedAgent {
         agent,
@@ -843,8 +1142,269 @@ pub async fn save_agent(
     body: &str,
 ) -> Result<SavedAgent, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, false).await?;
-    save_locked(pool, project_root, frontmatter, body).await
+    save_locked(pool, project_root, frontmatter, body, None).await
+}
+
+/// Like [`save_agent`], but refused with a version conflict unless the
+/// agent is still at version `based_on` (0: it must not exist yet). The check
+/// and the write happen under one lock that other processes honour too.
+pub async fn save_agent_based_on(
+    pool: &SqlitePool,
+    project_root: &Path,
+    frontmatter: AgentFrontmatter,
+    body: &str,
+    based_on: i64,
+) -> Result<SavedAgent, String> {
+    let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
+    index_agents_locked(pool, project_root, false).await?;
+    save_locked(pool, project_root, frontmatter, body, Some(based_on)).await
+}
+
+/// One earlier revision of an agent that is moved into policy.
+#[derive(Debug, Clone)]
+pub struct ImportedRevision {
+    pub version: i64,
+    /// The whole policy file text of that revision.
+    pub raw: String,
+    pub created_at: i64,
+}
+
+/// Create a new agent together with its earlier revisions and its current
+/// version number, under the same locks as every agent writer: a second
+/// writer (another migration, a save) waits, and a second creation of the
+/// same name is a version conflict. Used by `ax agent migrate`.
+pub async fn import_agent_with_history(
+    pool: &SqlitePool,
+    project_root: &Path,
+    frontmatter: AgentFrontmatter,
+    body: &str,
+    history: &[ImportedRevision],
+    version: i64,
+) -> Result<SavedAgent, String> {
+    let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
+    index_agents_locked(pool, project_root, false).await?;
+    let name = frontmatter.name.clone();
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM policy_agents WHERE name = ?")
+            .bind(&name)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+    if let Some(current) = exists {
+        return Err(version_conflict(current, 0));
+    }
+    // An earlier agent with this name left revisions (they are never
+    // removed): its numbers are taken, so the import would give one number
+    // two texts. That is a conflict, not a renumbering.
+    if earlier_revisions(pool, &name).await? > 0 {
+        return Err(format!(
+            "agent {name} has revisions from an earlier agent with this name; Ax does not \
+             mix the two histories"
+        ));
+    }
+    // What this import may write, noted before it writes: undo removes a
+    // file only when it was not there before and holds exactly this text.
+    let before = ImportWrites {
+        policy: (!present(&agent_file(project_root, &name))).then(|| {
+            crate::agent_export::bytes_hash(serialize_agent(&frontmatter, body, true).as_bytes())
+        }),
+        ide: (!present(&project_root.join(crate::agent_export::ide_rel_path(&name)))).then(|| {
+            crate::agent_export::bytes_hash(
+                serialize_agent(&frontmatter, body.trim(), false).as_bytes(),
+            )
+        }),
+    };
+    // The agent first, then its history and its own number in one
+    // transaction. A failure at any step takes back what this import wrote,
+    // so a second run imports the agent whole.
+    let saved = match save_locked(pool, project_root, frontmatter, body, Some(0)).await {
+        Ok(saved) => Ok(saved),
+        Err(error) => Err(format!("agent {name} could not be saved ({error})")),
+    };
+    let outcome = match saved {
+        Ok(saved) => match import_history_tx(pool, &name, history, version).await {
+            Ok(()) => Ok(saved),
+            Err(error) => Err(format!(
+                "agent {name}: its history could not be imported ({error})"
+            )),
+        },
+        Err(error) => Err(error),
+    };
+    match outcome {
+        Ok(mut saved) => {
+            saved.created = true;
+            Ok(saved)
+        }
+        Err(error) => match undo_import(pool, project_root, &name, &before).await {
+            Ok(()) => Err(format!("{error}; nothing was kept")),
+            Err(undo) => Err(format!(
+                "{error}; what was written could not be taken back ({undo}). Remove agent {name} \
+                 before the next run"
+            )),
+        },
+    }
+}
+
+/// The files an import may create: the hash of the text it would write, or
+/// None when a file was already there (it is then not this import's).
+struct ImportWrites {
+    policy: Option<String>,
+    ide: Option<String>,
+}
+
+fn present(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// The history and the version of an imported agent, in one transaction.
+async fn import_history_tx(
+    pool: &SqlitePool,
+    name: &str,
+    history: &[ImportedRevision],
+    version: i64,
+) -> Result<(), String> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+    // Only the revision the save just wrote: the newest of this name.
+    sqlx::query(
+        "UPDATE policy_revisions SET version = ?1
+         WHERE id = (SELECT MAX(id) FROM policy_revisions WHERE kind = 'agent' AND item_id = ?2)",
+    )
+    .bind(version)
+    .bind(name)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query("UPDATE policy_agents SET version = ?1 WHERE name = ?2")
+        .bind(version)
+        .bind(name)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    for old in history.iter().filter(|old| old.version < version) {
+        sqlx::query(
+            "INSERT INTO policy_revisions (kind, item_id, content_hash, body, source, created_at, version)
+             VALUES ('agent', ?, ?, ?, 'import', ?, ?)",
+        )
+        .bind(name)
+        .bind(crate::revisions::content_hash(&old.raw))
+        .bind(&old.raw)
+        .bind(old.created_at)
+        .bind(old.version)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+    tx.commit().await.map_err(db_err)?;
+    Ok(())
+}
+
+/// Take back an agent whose import failed: its row, its revisions, its
+/// policy file and its IDE copy, as far as this import wrote them. A file is
+/// removed only when Ax owns it, or when it was not there before the import
+/// and holds exactly the text the import writes; a link is never followed.
+async fn undo_import(
+    pool: &SqlitePool,
+    project_root: &Path,
+    name: &str,
+    before: &ImportWrites,
+) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let existing = select_one(pool, name).await;
+    let owned = file_states(pool)
+        .await
+        .map(|mut states| states.remove(name).and_then(|(hash, _)| hash));
+    // The IDE copy.
+    let ide = project_root.join(crate::agent_export::ide_rel_path(name));
+    match &existing {
+        Ok(Some(agent)) if agent.export_hash.is_some() => {
+            if let Err(e) = sync_export(project_root, name, None, agent.export_hash.as_deref()) {
+                problems.push(e);
+            }
+        }
+        _ => {
+            if before.ide.is_some() && !is_symlink(&ide) && hash_on_disk(&ide) == before.ide {
+                if let Err(e) = std::fs::remove_file(&ide) {
+                    problems.push(format!("{}: {e}", ide.display()));
+                }
+            }
+        }
+    }
+    if let Err(e) = &existing {
+        problems.push(e.clone());
+    }
+    // The policy file.
+    let path = agent_file(project_root, name);
+    let ours = match &owned {
+        Ok(Some(hash)) => Some(hash.clone()),
+        _ => before.policy.clone(),
+    };
+    if let Err(e) = &owned {
+        problems.push(e.clone());
+    }
+    if ours.is_some() && !is_symlink(&path) && hash_on_disk(&path) == ours {
+        if let Err(e) = std::fs::remove_file(&path) {
+            problems.push(format!("{}: {e}", path.display()));
+        }
+    }
+    // The row and its revisions, together.
+    let rows = async {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+        sqlx::query("DELETE FROM policy_agents WHERE name = ?")
+            .bind(name)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query("DELETE FROM policy_revisions WHERE kind = 'agent' AND item_id = ?")
+            .bind(name)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)
+    };
+    if let Err(e) = rows.await {
+        problems.push(e);
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
+/// The number of revisions kept for agent `name`.
+pub async fn earlier_revisions(pool: &SqlitePool, name: &str) -> Result<i64, String> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM policy_revisions WHERE kind = 'agent' AND item_id = ?")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)
+}
+
+#[cfg(test)]
+async fn saved_version(pool: &SqlitePool, name: &str) -> Result<i64, String> {
+    sqlx::query_scalar("SELECT version FROM policy_agents WHERE name = ?")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)
+}
+
+const CONFLICT_PREFIX: &str = "version conflict: the agent is at version ";
+
+fn version_conflict(current: i64, based_on: i64) -> String {
+    format!("{CONFLICT_PREFIX}{current}, the save was based on version {based_on}")
+}
+
+/// The current and the based-on version of a conflict error from
+/// [`save_agent_based_on`].
+pub fn parse_version_conflict(error: &str) -> Option<(i64, i64)> {
+    let rest = error.strip_prefix(CONFLICT_PREFIX)?;
+    let (current, rest) = rest.split_once(", the save was based on version ")?;
+    Some((current.parse().ok()?, rest.trim().parse().ok()?))
 }
 
 /// Switch an agent on or off. `None` when no agent has that name.
@@ -855,13 +1415,14 @@ pub async fn set_agent_enabled(
     enabled: bool,
 ) -> Result<Option<SavedAgent>, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, false).await?;
     let Some(existing) = select_one(pool, name).await? else {
         return Ok(None);
     };
     let mut frontmatter = existing.frontmatter;
     frontmatter.enabled = enabled;
-    save_locked(pool, project_root, frontmatter, &existing.body)
+    save_locked(pool, project_root, frontmatter, &existing.body, None)
         .await
         .map(Some)
 }
@@ -882,6 +1443,7 @@ pub async fn delete_agent(
     name: &str,
 ) -> Result<Option<DeletedAgent>, String> {
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, false).await?;
     let Some(existing) = select_one(pool, name).await? else {
         return Ok(None);
@@ -944,6 +1506,7 @@ pub async fn import_agent(
         return Err(AGENT_NAME_RULE.into());
     }
     let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
     index_agents_locked(pool, project_root, false).await?;
     if select_one(pool, name).await?.is_some() {
         return Err(format!("agent already in policy: {name}"));
@@ -963,13 +1526,13 @@ pub async fn import_agent(
         ));
     }
     // The IDE file stays as it is. Ax records its hash and owns it from now on.
-    let (mut agent, _) = store_locked(pool, project_root, frontmatter, &body).await?;
+    let (mut agent, _) = store_locked(pool, project_root, frontmatter, &body, None).await?;
     let owned = crate::agent_export::bytes_hash(&bytes);
     record_export(pool, name, Some(&owned)).await?;
     agent.export_hash = Some(owned);
     // A disabled agent does not belong in the IDE folder (C3): the file Ax
     // now owns is removed. An enabled one is left exactly as it was.
-    let export = if agent.frontmatter.enabled {
+    let export = if exported(&agent) {
         agent_export_state(project_root, &agent)
     } else {
         sync_and_record(pool, project_root, &mut agent).await?
@@ -1014,6 +1577,332 @@ mod tests {
         root.join(".claude")
             .join("agents")
             .join(format!("{name}.md"))
+    }
+
+    /// SPEC-04 R6: runs name an agent version, so agent history is never
+    /// pruned; rules and skills keep their cap.
+    #[tokio::test]
+    async fn r6_agent_history_is_not_capped() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        let saves = crate::revisions::POLICY_REVISION_CAP + 5;
+        for n in 0..saves {
+            save_agent(&pool, dir.path(), validator(), &format!("Body {n}."))
+                .await
+                .unwrap();
+        }
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM policy_revisions WHERE kind = 'agent' AND item_id = 'spec-validator'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, saves);
+        for n in 0..saves {
+            crate::revisions::record_if_changed(&pool, "rule", "r", &format!("{n}"), "save")
+                .await
+                .unwrap();
+        }
+        let rules: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM policy_revisions WHERE kind = 'rule' AND item_id = 'r'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rules, crate::revisions::POLICY_REVISION_CAP);
+    }
+
+    async fn versions(pool: &SqlitePool, name: &str) -> Vec<(i64, String)> {
+        crate::revisions::agent_revisions(pool, name)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.version, parse_agent(&r.body).unwrap().1))
+            .collect()
+    }
+
+    /// Review round 2: a deleted and re-created agent goes on counting, so a
+    /// version number always names one text.
+    #[tokio::test]
+    async fn r2_versions_continue_after_a_delete() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        for body in ["one", "two", "three"] {
+            save_agent(&pool, dir.path(), validator(), body)
+                .await
+                .unwrap();
+        }
+        delete_agent(&pool, dir.path(), "spec-validator")
+            .await
+            .unwrap();
+        save_agent(&pool, dir.path(), validator(), "three")
+            .await
+            .unwrap();
+        assert_eq!(saved_version(&pool, "spec-validator").await.unwrap(), 4);
+        let seen = versions(&pool, "spec-validator").await;
+        assert_eq!(
+            seen,
+            vec![
+                (1, "one".to_string()),
+                (2, "two".to_string()),
+                (3, "three".to_string()),
+                (4, "three".to_string())
+            ]
+        );
+    }
+
+    /// Review round 2: every current version has its revision, also for rows
+    /// from before revisions held versions, and a number that other text
+    /// holds is not reused.
+    #[tokio::test]
+    async fn r2_the_current_version_always_has_its_revision() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        save_agent(&pool, dir.path(), validator(), "A")
+            .await
+            .unwrap();
+        save_agent(&pool, dir.path(), validator(), "B")
+            .await
+            .unwrap();
+        // As migration 54 leaves a project whose file changed by hand before:
+        // the newest saved revision is "A" as version 1, the row holds "B".
+        sqlx::query("DELETE FROM policy_revisions WHERE kind = 'agent' AND version = 2")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE policy_agents SET version = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let agent = get_agent(&pool, dir.path(), "spec-validator")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(agent.body, "B");
+        assert_eq!(saved_version(&pool, "spec-validator").await.unwrap(), 2);
+        assert_eq!(
+            versions(&pool, "spec-validator").await,
+            vec![(1, "A".to_string()), (2, "B".to_string())]
+        );
+        // A row with no revision at all gets one at its own number.
+        sqlx::query("DELETE FROM policy_revisions WHERE kind = 'agent'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        list_agents(&pool, dir.path()).await.unwrap();
+        assert_eq!(
+            versions(&pool, "spec-validator").await,
+            vec![(2, "B".to_string())]
+        );
+        // A file changed outside Ax is the next version.
+        let file = dir.path().join(".agents/agents/spec-validator.md");
+        let text = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("\nB", "\nC");
+        std::fs::write(&file, text).unwrap();
+        list_agents(&pool, dir.path()).await.unwrap();
+        assert_eq!(saved_version(&pool, "spec-validator").await.unwrap(), 3);
+        assert_eq!(versions(&pool, "spec-validator").await.last().unwrap().0, 3);
+    }
+
+    /// Review round 3: in database mode a row whose file was changed later
+    /// still gets the revision of the text it holds.
+    #[tokio::test]
+    async fn r3_heal_uses_the_row_text_in_database_mode() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        save_agent(&pool, dir.path(), validator(), "held")
+            .await
+            .unwrap();
+        crate::config::write_project_policy_storage(dir.path(), PolicyStorage::Database).unwrap();
+        let file = dir.path().join(".agents/agents/spec-validator.md");
+        let text = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("held", "pulled");
+        std::fs::write(&file, text).unwrap();
+        sqlx::query("DELETE FROM policy_revisions WHERE kind = 'agent'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        list_agents(&pool, dir.path()).await.unwrap();
+        assert_eq!(
+            versions(&pool, "spec-validator").await,
+            vec![(1, "held".to_string())]
+        );
+    }
+
+    /// Review round 2: a read does not need to create the lock file.
+    #[tokio::test]
+    async fn r2_a_read_needs_no_lock_file() {
+        let dir = TempDir::new().unwrap();
+        assert!(crate::write_lock::agent_file_lock_for_read(dir.path())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(!dir.path().join(".ax").exists());
+    }
+
+    /// SPEC-04 R9: the IDE copy holds what the vendor reads, never what only
+    /// Ax orchestration reads.
+    #[tokio::test]
+    async fn e1_the_ide_copy_leaves_out_orchestration_keys() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        let mut fm = validator();
+        for (key, value) in [
+            ("vendor", json!("claude-code")),
+            ("permissions", json!({"filesystem": "read"})),
+            ("budget", json!({"maxCostUsd": 1})),
+            ("parent", json!("base")),
+            ("disallowedTools", json!(["Bash"])),
+            ("color", json!("blue")),
+            ("memory", json!("project")),
+            ("tags", json!(["quality"])),
+            ("owner", json!("team")),
+        ] {
+            fm.properties.insert(key.into(), value);
+        }
+        save_agent(&pool, root, fm, "Body.").await.unwrap();
+        let ide = std::fs::read_to_string(ide_path(root, "spec-validator")).unwrap();
+        for gone in ["vendor:", "permissions:", "budget:", "parent:"] {
+            assert!(!ide.contains(gone), "{gone} in {ide}");
+        }
+        // Claude Code's own `memory` (text) and metadata reach the IDE copy,
+        // as before orchestration read these files (review round 1).
+        for kept in [
+            "disallowedTools:",
+            "color: blue",
+            "maxTurns: 30",
+            "memory: project",
+            "owner: team",
+            "tags:",
+        ] {
+            assert!(ide.contains(kept), "{kept} not in {ide}");
+        }
+        let policy =
+            std::fs::read_to_string(root.join(".agents/agents/spec-validator.md")).unwrap();
+        assert!(policy.contains("vendor: claude-code") && policy.contains("parent: base"));
+        // The orchestrator's memory selector (a map) stays out.
+        let mut fm = validator();
+        fm.properties
+            .insert("memory".into(), json!({"tags": ["a"]}));
+        save_agent(&pool, root, fm, "Body.").await.unwrap();
+        let ide = std::fs::read_to_string(ide_path(root, "spec-validator")).unwrap();
+        assert!(!ide.contains("memory"), "{ide}");
+    }
+
+    /// SPEC-04 R9 (AOO-04-10): switching an agent off removes the IDE copy
+    /// Ax owns; a copy someone edited since stays, byte for byte.
+    #[tokio::test]
+    async fn e3_a_disabled_agent_loses_only_the_copy_ax_owns() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
+        for name in ["owned", "edited"] {
+            save_agent(
+                &pool,
+                root,
+                frontmatter(json!({"name": name, "description": "An agent"})),
+                "Body.",
+            )
+            .await
+            .unwrap();
+            assert!(ide_path(root, name).exists(), "{name}");
+        }
+        std::fs::write(ide_path(root, "edited"), "my own words\n").unwrap();
+        set_agent_enabled(&pool, root, "owned", false)
+            .await
+            .unwrap();
+        set_agent_enabled(&pool, root, "edited", false)
+            .await
+            .unwrap();
+        assert!(!ide_path(root, "owned").exists());
+        assert_eq!(
+            std::fs::read_to_string(ide_path(root, "edited")).unwrap(),
+            "my own words\n"
+        );
+    }
+
+    /// SPEC-04 R9 and R10: one writer. A hand-edited file is a conflict and
+    /// keeps every byte; `force` takes over a regular file and never a link;
+    /// a dry run writes nothing; a file another Ax writer left is adopted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2_sync_writes_only_what_ax_owns() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
+        let other = |name: &str| frontmatter(json!({"name": name, "description": "An agent"}));
+        // Saved while the folder had a hand-written file in the way.
+        std::fs::write(ide_path(root, "edited"), "my own words\n").unwrap();
+        save_agent(&pool, root, other("edited"), "Body.")
+            .await
+            .unwrap();
+        save_agent(&pool, root, other("mine"), "Body.")
+            .await
+            .unwrap();
+        let elsewhere = root.join("elsewhere.md");
+        std::fs::write(&elsewhere, "the link target\n").unwrap();
+        std::fs::remove_file(ide_path(root, "mine")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, ide_path(root, "mine")).unwrap();
+
+        let dry = export_agents(&pool, root, &[], false, true).await.unwrap();
+        assert!(dry.iter().all(|item| !item.written), "{dry:?}");
+        let items = export_agents(&pool, root, &[], false, false).await.unwrap();
+        let status = |items: &[ExportItem], name: &str| {
+            items
+                .iter()
+                .find(|i| i.agent == name)
+                .map(|i| (i.status, i.written))
+                .unwrap()
+        };
+        assert_eq!(status(&items, "edited"), ("conflict", false));
+        assert_eq!(status(&items, "mine"), ("conflict", false));
+        assert_eq!(
+            std::fs::read_to_string(ide_path(root, "edited")).unwrap(),
+            "my own words\n",
+            "0 bytes changed in the hand-edited file"
+        );
+
+        let forced = export_agents(&pool, root, &[], true, false).await.unwrap();
+        assert_eq!(status(&forced, "edited"), ("conflict", true));
+        assert_eq!(
+            status(&forced, "mine"),
+            ("conflict", false),
+            "a link is never forced"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&elsewhere).unwrap(),
+            "the link target\n"
+        );
+        assert!(std::fs::read_to_string(ide_path(root, "edited"))
+            .unwrap()
+            .contains("name: edited"));
+        let again = export_agents(&pool, root, &["edited".into()], false, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            status(&again, "edited"),
+            ("unchanged", false),
+            "now Ax owns it"
+        );
+
+        // Adoption: a file with the expected bytes becomes Ax's.
+        save_agent(&pool, root, other("old"), "Body.")
+            .await
+            .unwrap();
+        std::fs::write(ide_path(root, "old"), "written by the old writer\n").unwrap();
+        assert!(
+            !adopt_export(&pool, root, "old", |b| b == b"something else")
+                .await
+                .unwrap()
+        );
+        assert!(
+            adopt_export(&pool, root, "old", |b| b == b"written by the old writer\n")
+                .await
+                .unwrap()
+        );
+        let adopted = export_agents(&pool, root, &["old".into()], false, false)
+            .await
+            .unwrap();
+        assert_eq!(status(&adopted, "old"), ("update", true));
     }
 
     #[tokio::test]

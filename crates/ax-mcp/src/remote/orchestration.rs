@@ -1,14 +1,16 @@
 //! `ax_orchestration` on the remote server: agents, schedules, workflows,
 //! runs, events, vendors and workers of the project of the connection.
 //!
-//! Every action calls `ax-orchestrator`; nothing is decided here. The server
-//! starts no agent: it records runs, and a scheduler (`ax schedule serve`)
-//! executes them. Admin grant only.
+//! Every action calls `ax-orchestrator`; nothing is decided here. The actions
+//! record runs; the orchestration service that this server hosts (see
+//! `orchestration_host`) executes them. Admin grant only.
 
 use std::path::Path;
 
 use ax_orchestrator::runs::{self, NewRun};
-use ax_orchestrator::{events, schedule, vendor, workflow, Registry};
+use ax_orchestrator::{
+    events, schedule, vendor, workflow, Access, ConfigFiles, ModuleSource, ModuleStatus, Registry,
+};
 use serde_json::{json, Value};
 
 const ACTIONS: &[&str] = &[
@@ -18,6 +20,7 @@ const ACTIONS: &[&str] = &[
     "agentEnable",
     "agentDisable",
     "agentHistory",
+    "agentMigrate",
     "schedules",
     "scheduleSave",
     "schedulePause",
@@ -48,12 +51,13 @@ const ACTIONS: &[&str] = &[
     "limitsSet",
     "templates",
     "templateInstall",
+    "module",
 ];
 
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: overview, agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run, workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowStart, workflowApprove, workflowCancel. The server records runs; a scheduler on the machine executes them.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run, workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowStart, workflowApprove, workflowCancel. The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -88,7 +92,7 @@ fn value(item: &impl serde::Serialize) -> Result<Value, String> {
     serde_json::to_value(item).map_err(err)
 }
 
-async fn open(root: &Path) -> Result<(Registry, sqlx::SqlitePool), String> {
+async fn open(root: &Path) -> Result<(Registry, sqlx::SqlitePool, Option<String>), String> {
     let global_path = ax_global_db::global_db_path().map_err(err)?;
     let global = ax_global_db::open_and_init(&global_path)
         .await
@@ -97,12 +101,39 @@ async fn open(root: &Path) -> Result<(Registry, sqlx::SqlitePool), String> {
         .await
         .map_err(err)?;
     let pool = database.pool().clone();
-    Ok((Registry::new(global, Some(pool.clone())), pool))
+    let warning = crate::orchestration_host::refresh_policy_agents(&pool, root).await;
+    let registry = Registry::new(global, Some(pool.clone()))
+        .with_module(module_source(root))
+        .with_definitions(crate::orchestration_host::policy_definitions(&pool, root));
+    Ok((registry, pool, warning))
 }
 
-fn enabled(root: &Path) -> bool {
-    let config = ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json"));
-    ax_orchestrator::orchestration_enabled(config.as_deref(), Some(root))
+/// The machine config and the project's `ax.json`, read again for every check.
+fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
+    ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root)).shared()
+}
+
+/// What an action does, for the module gate.
+fn access(action: &str, args: &Value) -> Access {
+    match action {
+        "runCancel" | "schedulePause" | "agentDisable" | "workflowCancel" => Access::Shutdown,
+        "killSwitch" if args.get("state").and_then(Value::as_str) == Some("on") => Access::Shutdown,
+        "runStart" | "runApprove" | "runRetry" | "scheduleTrigger" | "workflowStart"
+        | "workflowApprove" => Access::Execute,
+        "agentMigrate" if args.get("state").and_then(Value::as_str) == Some("dryRun") => {
+            Access::Read
+        }
+        "agentSave" | "agentEnable" | "agentMigrate" | "scheduleSave" | "scheduleResume"
+        | "limitsSet" | "templateInstall" | "workflowSave" | "killSwitch" => Access::Author,
+        _ => Access::Read,
+    }
+}
+
+fn module_text(status: &ModuleStatus) -> String {
+    match &status.reason {
+        None => "Agent orchestration is on".to_string(),
+        Some(reason) => format!("{reason}; turn it on under Settings > Optional modules"),
+    }
 }
 
 /// Runs one `ax_orchestration` action for the project at `root`. `actor` is
@@ -119,7 +150,28 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
     if !ACTIONS.contains(&action) {
         return Err(format!("unknown action {action}"));
     }
-    let (registry, pool) = open(root).await?;
+    // The gate comes first: an action the module refuses opens no database.
+    let module = module_source(root).status();
+    if action == "module" {
+        return Ok(json!({ "text": module_text(&module), "module": value(&module)? }));
+    }
+    module.require(access(action, args)).map_err(err)?;
+    let (registry, pool, warning) = open(root).await?;
+    // Agent definitions are policy agents and exist whatever the module
+    // state, so their reads go on; they create no table either.
+    let reads_policy = matches!(action, "agents" | "agent" | "agentHistory");
+    // Every answer, an error too, carries a failed refresh: the agents it
+    // speaks of are the ones indexed before.
+    let answered: Result<Value, String> = async {
+    let stored = ax_orchestrator::has_tables(&pool).await.map_err(err)?;
+    if !module.enabled && !reads_policy && !stored {
+        // Off, with nothing stored: answer without creating a table.
+        return Ok(json!({
+            "text": format!("{}. Nothing is stored for it in this project.", module_text(&module)),
+            "module": value(&module)?,
+            "empty": true,
+        }));
+    }
     let limit = args
         .get("limit")
         .and_then(Value::as_i64)
@@ -143,7 +195,9 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             };
             let finished = count("completed") + count("failed") + count("timed_out");
             let data = json!({
-                "orchestrationEnabled": enabled(root),
+                "orchestrationEnabled": module.enabled,
+                "module": value(&module)?,
+                "service": value(&ax_orchestrator::service::lease_holder(&pool).await.map_err(err)?)?,
                 "killSwitch": runs::kill_switch(&pool).await.map_err(err)?,
                 "agents": agents.len(),
                 "enabledAgents": agents.iter().filter(|agent| agent.enabled).count(),
@@ -162,8 +216,16 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
         }
         "agents" => {
             let agents = registry.list(true).await.map_err(err)?;
-            let schedules = schedule::list(&pool).await.map_err(err)?;
-            let recent = runs::list_runs(&pool, None, None, 500).await.map_err(err)?;
+            // Without orchestration tables there are no schedules or runs,
+            // and reading must not create the tables.
+            let (schedules, recent) = if stored {
+                (
+                    schedule::list(&pool).await.map_err(err)?,
+                    runs::list_runs(&pool, None, None, 500).await.map_err(err)?,
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
             let rows: Vec<Value> = agents
                 .iter()
                 .map(|agent| {
@@ -201,7 +263,11 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
                 "agent": value(&record)?,
                 "resolved": resolved.clone().ok().transpose()?,
                 "resolveError": resolved.err(),
-                "runs": value(&runs::list_runs(&pool, Some(id), None, limit).await.map_err(err)?)?,
+                "runs": value(&if stored {
+                    runs::list_runs(&pool, Some(id), None, limit).await.map_err(err)?
+                } else {
+                    Vec::new()
+                })?,
             });
             (format!("{id} v{}", record.version), data)
         }
@@ -232,6 +298,36 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
                 format!("{} is at v{}", saved.definition.id, saved.version),
                 value(&saved)?,
             )
+        }
+        "agentMigrate" => {
+            // `state`: `dryRun` (report only), `run`, or `rollback`.
+            let state = args
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("dryRun");
+            let report = match state {
+                "dryRun" | "run" => {
+                    let report =
+                        crate::agent_migration::migrate(&registry, &pool, root, state == "dryRun")
+                            .await?;
+                    value(&report)?
+                }
+                "rollback" => {
+                    let report = crate::agent_migration::rollback(&pool, root, None).await?;
+                    value(&report)?
+                }
+                other => {
+                    return Err(format!(
+                        "unknown state {other}: use dryRun, run or rollback"
+                    ))
+                }
+            };
+            if state != "dryRun" {
+                runs::audit(&pool, actor, action, state, "")
+                    .await
+                    .map_err(err)?;
+            }
+            (format!("agent migration: {state}"), report)
         }
         "agentEnable" | "agentDisable" => {
             let id = text(args, "id")?;
@@ -305,9 +401,6 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             (format!("run {id} is {}", run.state.as_str()), data)
         }
         "runStart" => {
-            if !enabled(root) {
-                return Err("orchestration is off on this machine".into());
-            }
             let run = runs::create_run(
                 &registry,
                 NewRun {
@@ -339,7 +432,7 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             )
         }
         "runApprove" => {
-            let run = runs::approve(&pool, text(args, "id")?, actor)
+            let run = runs::approve_run(&registry, text(args, "id")?, actor)
                 .await
                 .map_err(err)?;
             (
@@ -348,7 +441,7 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             )
         }
         "runRetry" => {
-            let run = runs::retry(&pool, text(args, "id")?, &format!("retried by {actor}"), 0)
+            let run = runs::retry_run(&registry, text(args, "id")?, actor)
                 .await
                 .map_err(err)?;
             (
@@ -461,9 +554,6 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
             )
         }
         "workflowStart" => {
-            if !enabled(root) {
-                return Err("orchestration is off on this machine".into());
-            }
             let input = args
                 .get("prompt")
                 .and_then(Value::as_str)
@@ -525,12 +615,33 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
                 .filter(|run| run.state.is_active())
                 .filter_map(|run| run.lease_owner.clone())
                 .collect();
-            let data = json!({ "workers": [{
-                "id": "local", "kind": "local", "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
-                "orchestrationEnabled": enabled(root), "runtimes": value(&runtimes)?,
-                "activeClaims": holders, "isolation": ["git worktree per writing run"],
-            }] });
-            ("1 worker (local)".to_string(), data)
+            // The worker is the orchestration service that holds this project's
+            // lease, as it reported itself; none when no service runs.
+            let service = ax_orchestrator::service::lease_holder(&pool)
+                .await
+                .map_err(err)?
+                .filter(|holder| holder.live);
+            let workers: Vec<Value> = service
+                .iter()
+                .map(|holder| {
+                    json!({
+                        "id": holder.owner, "kind": holder.host, "os": std::env::consts::OS,
+                        "arch": std::env::consts::ARCH, "orchestrationEnabled": module.enabled,
+                        "module": module, "runtimes": runtimes, "activeClaims": holders,
+                        "isolation": ["git worktree per run that writes files, in a Git repository"],
+                        "service": holder.health, "since": holder.started_at,
+                        "heartbeatAt": holder.heartbeat_at,
+                    })
+                })
+                .collect();
+            let text = match workers.len() {
+                0 => "No orchestration service runs for this project".to_string(),
+                _ => "1 worker: the orchestration service".to_string(),
+            };
+            (
+                text,
+                json!({ "workers": workers, "host": if service.is_some() { "running" } else { "absent" } }),
+            )
         }
         _ => return Err(format!("unknown action {action}")),
     };
@@ -540,4 +651,16 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
     };
     result["text"] = json!(summary);
     Ok(result)
+    }
+    .await;
+    match (answered, warning) {
+        (answer, None) => answer,
+        (Ok(mut result), Some(warning)) => {
+            let summary = result["text"].as_str().unwrap_or_default().to_string();
+            result["text"] = json!(format!("{summary}. Warning: {warning}"));
+            result["warning"] = json!(warning);
+            Ok(result)
+        }
+        (Err(error), Some(warning)) => Err(format!("{error}. Warning: {warning}")),
+    }
 }

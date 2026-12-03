@@ -66,6 +66,12 @@ pub struct Dependent {
 pub struct Registry {
     global: SqlitePool,
     project: Option<SqlitePool>,
+    /// Whether the orchestration module allows work; read on every check.
+    module: std::sync::Arc<dyn crate::settings::ModuleSource>,
+    /// The writer of project definitions: policy (SPEC-04 R1). Without one,
+    /// project definitions are written to the orchestrator's own tables, as
+    /// before the one registry; only tests and imports open it that way.
+    definitions: Option<std::sync::Arc<dyn crate::policy_view::DefinitionWriter>>,
 }
 
 /// Everything one registry can see: the current revision of every agent and
@@ -74,6 +80,10 @@ pub struct Registry {
 struct View {
     agents: BTreeMap<String, AgentRecord>,
     overrides: BTreeMap<String, (i64, Patch)>,
+    /// Policy agents whose frontmatter does not map to a definition, with
+    /// the reason. They are left out of every list; asking for one by id
+    /// returns the reason.
+    problems: BTreeMap<String, Error>,
 }
 
 /// How a revision reaches the store.
@@ -102,6 +112,11 @@ fn record(row: &SqliteRow, scope: Scope) -> Result<AgentRecord> {
 }
 
 async fn load(pool: &SqlitePool, scope: Scope) -> Result<Vec<AgentRecord>> {
+    // Reading creates nothing: a store without orchestration tables holds no
+    // orchestrator agents (policy reads go through here with the module off).
+    if !crate::schema::has_tables(pool).await? {
+        return Ok(Vec::new());
+    }
     ensure_schema(pool).await?;
     sqlx::query(
         "SELECT a.enabled, a.archived_at, a.cloned_from, r.version, r.body, r.content_hash,
@@ -232,8 +247,225 @@ fn check(view: &View, changed: &str) -> Result<()> {
 
 impl Registry {
     /// A registry over the machine store and, when given, one project store.
+    ///
+    /// Without [`Registry::with_module`] the module counts as off: nothing that
+    /// starts a run is allowed until a caller says where the setting is read.
     pub fn new(global: SqlitePool, project: Option<SqlitePool>) -> Self {
-        Self { global, project }
+        Self {
+            global,
+            project,
+            module: std::sync::Arc::new(crate::settings::ModuleStatus::off(
+                "no module setting was given to this registry",
+            )),
+            definitions: None,
+        }
+    }
+
+    /// Write project definitions through `writer`: the policy store.
+    pub fn with_definitions(
+        mut self,
+        writer: std::sync::Arc<dyn crate::policy_view::DefinitionWriter>,
+    ) -> Self {
+        self.definitions = Some(writer);
+        self
+    }
+
+    /// The policy writer for a project agent, or `None` for the old tables.
+    /// A project agent that only the old tables hold is not written once a
+    /// writer is attached: it is moved by `ax agent migrate` first (R13).
+    fn policy_writer(
+        &self,
+        scope: Scope,
+        current: Option<&AgentRecord>,
+    ) -> Result<Option<&std::sync::Arc<dyn crate::policy_view::DefinitionWriter>>> {
+        let Some(writer) = &self.definitions else {
+            return match current {
+                Some(record) if record.source == "policy" => Err(Error::Invalid(format!(
+                    "agent {} is a policy agent: save it through policy",
+                    record.definition.id
+                ))),
+                _ => Ok(None),
+            };
+        };
+        match (scope, current) {
+            (Scope::Global, _) => Ok(None),
+            (Scope::Project, Some(record)) if record.source != "policy" => {
+                Err(Error::Invalid(format!(
+                    "agent {} is still stored by the orchestrator: run `ax agent migrate` first",
+                    record.definition.id
+                )))
+            }
+            (Scope::Project, _) => Ok(Some(writer)),
+        }
+    }
+
+    /// Validate a definition, its references and every narrowing rule as if
+    /// it were saved, without saving it. Policy calls this before it writes
+    /// an agent, so both interfaces are held to the same rules (R3).
+    pub async fn check_definition(&self, scope: Scope, definition: &AgentDefinition) -> Result<()> {
+        validate::definition(definition, scope)?;
+        let mut view = self.view().await?;
+        if let Some(existing) = view.agents.get(&definition.id) {
+            if existing.scope != scope {
+                return Err(Error::AlreadyExists {
+                    id: definition.id.clone(),
+                    scope: existing.scope,
+                });
+            }
+        }
+        self.check_references(scope, definition).await?;
+        let base = view.agents.get(&definition.id).cloned();
+        view.problems.remove(&definition.id);
+        view.agents.insert(
+            definition.id.clone(),
+            AgentRecord {
+                definition: definition.clone(),
+                ..base.unwrap_or(AgentRecord {
+                    scope,
+                    definition: definition.clone(),
+                    version: 1,
+                    content_hash: String::new(),
+                    based_on: None,
+                    source: "policy".into(),
+                    actor: String::new(),
+                    created_at: 0,
+                    enabled: false,
+                    archived: false,
+                    cloned_from: None,
+                })
+            },
+        );
+        check(&view, &definition.id)
+    }
+
+    /// The agents the orchestrator's own project tables hold, current
+    /// revision each: what `ax agent migrate` moves into policy (SPEC-04 R12).
+    pub async fn stored_project_agents(&self) -> Result<Vec<AgentRecord>> {
+        match &self.project {
+            Some(project) => load(project, Scope::Project).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Every revision of one agent in the orchestrator's project tables,
+    /// oldest first.
+    pub async fn stored_history(&self, id: &str) -> Result<Vec<AgentRecord>> {
+        let Some(project) = &self.project else {
+            return Ok(Vec::new());
+        };
+        if !crate::schema::has_tables(project).await? {
+            return Ok(Vec::new());
+        }
+        sqlx::query(
+            "SELECT a.enabled, a.archived_at, a.cloned_from, r.version, r.body, r.content_hash,
+                    r.based_on, r.source, r.actor, r.created_at
+             FROM orch_agent_revisions r JOIN orch_agents a ON a.id = r.agent_id
+             WHERE r.agent_id = ?1 ORDER BY r.version",
+        )
+        .bind(id)
+        .fetch_all(project)
+        .await?
+        .iter()
+        .map(|row| record(row, Scope::Project))
+        .collect()
+    }
+
+    /// This project's newest override of each global agent in the
+    /// orchestrator's tables: `(agent id, version, patch)`.
+    pub async fn stored_overrides(&self) -> Result<Vec<(String, i64, Patch)>> {
+        let Some(project) = &self.project else {
+            return Ok(Vec::new());
+        };
+        if !crate::schema::has_tables(project).await? {
+            return Ok(Vec::new());
+        }
+        sqlx::query(
+            "SELECT o.agent_id, o.version, o.body FROM orch_agent_overrides o
+             WHERE o.version = (SELECT MAX(version) FROM orch_agent_overrides
+                                WHERE agent_id = o.agent_id)",
+        )
+        .fetch_all(project)
+        .await?
+        .iter()
+        .map(|row| {
+            let body: String = row.try_get("body")?;
+            let patch: Patch =
+                serde_json::from_str(&body).map_err(|error| Error::Invalid(error.to_string()))?;
+            Ok((row.try_get("agent_id")?, row.try_get("version")?, patch))
+        })
+        .collect()
+    }
+
+    /// Check this project's override of the global agent `id` as if it were
+    /// saved, without saving it (policy saves an override file through here).
+    pub async fn check_override(&self, id: &str, patch: &Patch) -> Result<()> {
+        let mut view = self.view().await?;
+        match view.agents.get(id) {
+            Some(record) if record.scope == Scope::Global => {}
+            Some(_) => {
+                return Err(Error::Invalid(
+                    "only a global agent takes a project override".into(),
+                ))
+            }
+            None => return Err(Error::NotFound(id.to_string())),
+        }
+        validate::patch(patch)?;
+        let version = view.overrides.get(id).map_or(1, |(version, _)| version + 1);
+        view.overrides
+            .insert(id.to_string(), (version, patch.clone()));
+        check(&view, id)
+    }
+
+    /// What still runs this agent: schedules and event triggers that target
+    /// it, and workflows with a node that runs it. Nothing when the module
+    /// never created its tables.
+    pub async fn usages(&self, id: &str) -> Result<Vec<String>> {
+        let Some(project) = &self.project else {
+            return Ok(Vec::new());
+        };
+        if !crate::schema::has_tables(project).await? {
+            return Ok(Vec::new());
+        }
+        let mut found = Vec::new();
+        for record in crate::schedule::list(project).await? {
+            if record.schedule.agent == id {
+                found.push(format!("schedule {}", record.schedule.id));
+            }
+        }
+        for (workflow, _) in crate::workflow::list(project).await? {
+            for node in &workflow.nodes {
+                if let crate::workflow::NodeKind::Agent { agent, .. } = &node.kind {
+                    if agent == id {
+                        found.push(format!("workflow {} node {}", workflow.id, node.id));
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Read the module state from `source` for every check.
+    pub fn with_module(
+        mut self,
+        source: std::sync::Arc<dyn crate::settings::ModuleSource>,
+    ) -> Self {
+        self.module = source;
+        self
+    }
+
+    /// The module state now.
+    pub fn module(&self) -> crate::settings::ModuleStatus {
+        self.module.status()
+    }
+
+    /// The module state now, or `Error::Disabled` when it does not allow `access`.
+    pub fn require(
+        &self,
+        access: crate::settings::Access,
+    ) -> Result<crate::settings::ModuleStatus> {
+        let status = self.module();
+        status.require(access)?;
+        Ok(status)
     }
 
     /// The project store, when one is open.
@@ -274,13 +506,17 @@ impl Registry {
         if let Some(project) = &self.project {
             // A project agent hides a global one with the same id.
             records.extend(load(project, Scope::Project).await?);
-            let rows = sqlx::query(
-                "SELECT o.agent_id, o.version, o.body FROM orch_agent_overrides o
+            let rows = if !crate::schema::has_tables(project).await? {
+                Vec::new()
+            } else {
+                sqlx::query(
+                    "SELECT o.agent_id, o.version, o.body FROM orch_agent_overrides o
                  WHERE o.version = (SELECT MAX(version) FROM orch_agent_overrides
                                     WHERE agent_id = o.agent_id)",
-            )
-            .fetch_all(project)
-            .await?;
+                )
+                .fetch_all(project)
+                .await?
+            };
             for row in rows {
                 let body: String = row.try_get("body")?;
                 let patch: Patch = serde_json::from_str(&body)
@@ -291,6 +527,57 @@ impl Registry {
         }
         for record in records {
             view.agents.insert(record.definition.id.clone(), record);
+        }
+        if let Some(project) = &self.project {
+            // Policy agents are the definitions (SPEC-04 R1): one with the id
+            // of a stored orchestrator agent hides it.
+            for row in crate::policy_view::load_rows(project).await? {
+                let global = view
+                    .agents
+                    .get(&row.name)
+                    .is_some_and(|record| record.scope == Scope::Global);
+                if crate::policy_view::is_override(&row) {
+                    // This project's override of a global agent (R4).
+                    match crate::policy_view::override_from_policy(&row) {
+                        Ok(patch) if global => {
+                            view.overrides
+                                .insert(row.name.clone(), (row.version, patch));
+                        }
+                        Ok(_) => {
+                            view.problems.insert(
+                                row.name.clone(),
+                                Error::Invalid(format!(
+                                    "policy agent {} overrides a global agent that does not exist",
+                                    row.name
+                                )),
+                            );
+                        }
+                        Err(error) => {
+                            view.problems.insert(row.name.clone(), error);
+                        }
+                    }
+                    continue;
+                }
+                if global {
+                    view.problems.insert(
+                        row.name.clone(),
+                        Error::Invalid(format!(
+                            "policy agent {} has the id of a global agent: add `overrides: global` to make it this project's override",
+                            row.name
+                        )),
+                    );
+                    continue;
+                }
+                match crate::policy_view::record_from_policy(&row) {
+                    Ok(record) => {
+                        view.agents.insert(row.name.clone(), record);
+                    }
+                    Err(error) => {
+                        view.agents.remove(&row.name);
+                        view.problems.insert(row.name.clone(), error);
+                    }
+                }
+            }
         }
         Ok(view)
     }
@@ -362,6 +649,7 @@ impl Registry {
         actor: &str,
     ) -> Result<()> {
         let pool = self.pool(scope)?;
+        ensure_schema(pool).await?;
         let body = canonical_json(definition)?;
         let id = definition.id.as_str();
         let now = now_ms();
@@ -513,6 +801,11 @@ impl Registry {
             },
         );
         check(&view, &id)?;
+        if let Some(writer) = self.policy_writer(scope, None)? {
+            // A new agent waits to be switched on, as it always did (R7).
+            writer.save(&definition, Some(false), Some(0)).await?;
+            return self.get(&id).await;
+        }
         self.write(
             scope,
             &definition,
@@ -575,6 +868,12 @@ impl Registry {
             },
         );
         check(&view, id)?;
+        if let Some(writer) = self.policy_writer(current.scope, Some(&current))? {
+            // The stored switch stays: `current.enabled` is the run gate,
+            // which is also off while the agent waits for review.
+            writer.save(&definition, None, Some(based_on)).await?;
+            return self.get(id).await;
+        }
         self.write(
             current.scope,
             &definition,
@@ -600,9 +899,11 @@ impl Registry {
 
     /// The current revision of one agent.
     pub async fn get(&self, id: &str) -> Result<AgentRecord> {
-        self.view()
-            .await?
-            .agents
+        let mut view = self.view().await?;
+        if let Some(problem) = view.problems.remove(id) {
+            return Err(problem);
+        }
+        view.agents
             .remove(id)
             .ok_or_else(|| Error::NotFound(id.to_string()))
     }
@@ -610,6 +911,9 @@ impl Registry {
     /// Every stored revision of one agent, oldest first.
     pub async fn history(&self, id: &str) -> Result<Vec<AgentRecord>> {
         let current = self.get(id).await?;
+        if current.source == "policy" {
+            return self.policy_history(&current).await;
+        }
         sqlx::query(
             "SELECT a.enabled, a.archived_at, a.cloned_from, r.version, r.body, r.content_hash,
                     r.based_on, r.source, r.actor, r.created_at
@@ -622,6 +926,26 @@ impl Registry {
         .iter()
         .map(|row| record(row, current.scope))
         .collect()
+    }
+
+    /// The revisions of a policy agent, from policy (SPEC-04 R6).
+    async fn policy_history(&self, current: &AgentRecord) -> Result<Vec<AgentRecord>> {
+        let writer = self.definitions.as_ref().ok_or_else(|| {
+            Error::Storage("the history of a policy agent needs the policy store".into())
+        })?;
+        writer
+            .revisions(&current.definition.id)
+            .await?
+            .into_iter()
+            .map(|revision| {
+                let mut record = crate::policy_view::record_from_policy(&revision.row)?;
+                record.version = revision.version;
+                record.source = revision.source;
+                record.created_at = revision.created_at;
+                record.enabled = current.enabled;
+                Ok(record)
+            })
+            .collect()
     }
 
     /// The agents this registry sees, by id. Archived agents only on request.
@@ -638,6 +962,17 @@ impl Registry {
     /// Write the body of an earlier version as a new revision.
     pub async fn restore(&self, id: &str, version: i64, actor: &str) -> Result<AgentRecord> {
         let current = self.get(id).await?;
+        if current.source == "policy" {
+            let old = self
+                .policy_history(&current)
+                .await?
+                .into_iter()
+                .find(|record| record.version == version)
+                .ok_or_else(|| Error::NotFound(format!("{id}@{version}")))?;
+            return self
+                .revise(id, old.definition, current.version, actor, "restore")
+                .await;
+        }
         let body: Option<String> = sqlx::query_scalar(
             "SELECT body FROM orch_agent_revisions WHERE agent_id = ?1 AND version = ?2",
         )
@@ -683,6 +1018,14 @@ impl Registry {
         if enabled && current.definition.kind == AgentKind::Template {
             return Err(Error::Invalid("a template cannot be enabled".into()));
         }
+        // Switching off is a stop, and a stop is never refused: an agent the
+        // old tables still hold is switched off there (R13).
+        let stop_in_old_tables = !enabled && current.source != "policy";
+        if !stop_in_old_tables {
+            if let Some(writer) = self.policy_writer(current.scope, Some(&current))? {
+                return writer.set_enabled(id, enabled).await;
+            }
+        }
         sqlx::query("UPDATE orch_agents SET enabled = ?1, updated_at = ?2 WHERE id = ?3")
             .bind(i64::from(enabled))
             .bind(now_ms())
@@ -695,6 +1038,13 @@ impl Registry {
     /// Archive: disabled, hidden from the default list, still readable.
     pub async fn archive(&self, id: &str) -> Result<()> {
         let current = self.get(id).await?;
+        // Archiving stops the agent, so the old tables accept it too (R13).
+        if current.source == "policy" {
+            if let Some(writer) = self.policy_writer(current.scope, Some(&current))? {
+                // A policy agent has no archived state: archiving switches it off.
+                return writer.set_enabled(id, false).await;
+            }
+        }
         sqlx::query(
             "UPDATE orch_agents
              SET enabled = 0, archived_at = COALESCE(archived_at, ?1), updated_at = ?1
@@ -710,6 +1060,9 @@ impl Registry {
     /// Unarchive leaves the agent disabled.
     pub async fn unarchive(&self, id: &str) -> Result<()> {
         let current = self.get(id).await?;
+        if self.policy_writer(current.scope, Some(&current))?.is_some() {
+            return Ok(());
+        }
         sqlx::query("UPDATE orch_agents SET archived_at = NULL, updated_at = ?1 WHERE id = ?2")
             .bind(now_ms())
             .bind(id)
@@ -721,6 +1074,28 @@ impl Registry {
     /// Remove an archived agent that no other agent names as its parent.
     pub async fn delete(&self, id: &str) -> Result<()> {
         let current = self.get(id).await?;
+        // Nothing may lose the agent it runs (R11).
+        let usages = self.usages(id).await?;
+        if !usages.is_empty() {
+            return Err(Error::Referenced {
+                id: id.to_string(),
+                dependents: usages,
+            });
+        }
+        if let Some(writer) = self.policy_writer(current.scope, Some(&current))? {
+            let children: Vec<String> = definitions(&self.view().await?)
+                .into_values()
+                .filter(|definition| definition.parent.as_deref() == Some(id))
+                .map(|definition| definition.id)
+                .collect();
+            if !children.is_empty() {
+                return Err(Error::Referenced {
+                    id: id.to_string(),
+                    dependents: children,
+                });
+            }
+            return writer.delete(id).await;
+        }
         if !current.archived {
             return Err(Error::NotArchived(id.to_string()));
         }
@@ -761,6 +1136,9 @@ impl Registry {
     /// the same override again returns the current version.
     pub async fn set_project_override(&self, id: &str, patch: Patch, actor: &str) -> Result<i64> {
         let project = self.pool(Scope::Project)?;
+        if self.definitions.is_none() {
+            ensure_schema(project).await?;
+        }
         let mut view = self.view().await?;
         let agent = view
             .agents
@@ -780,6 +1158,16 @@ impl Registry {
         view.overrides
             .insert(id.to_string(), (version, patch.clone()));
         check(&view, id)?;
+        if let Some(writer) = &self.definitions {
+            // The override is a policy file of this project (R4).
+            writer.save_override(id, &patch).await?;
+            return Ok(self
+                .view()
+                .await?
+                .overrides
+                .get(id)
+                .map_or(version, |(stored, _)| *stored));
+        }
         let body = canonical_json(&patch)?;
         sqlx::query(
             "INSERT INTO orch_agent_overrides

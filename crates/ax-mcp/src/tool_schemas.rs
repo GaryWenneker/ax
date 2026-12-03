@@ -236,6 +236,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
                     "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)" },
                     "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
+                    "basedOn": { "type": "integer", "description": "save, kind agent: the version you read (0 for a new agent). A save is refused with a version conflict when the agent has a newer version." },
                     "item": {
                         "type": "object",
                         "description": "save: frontmatter (rule: id, level, ...; skill: name, description, ...; agent: name, description, tools, model, maxTurns, ...) and body. scope must be project or absent.",
@@ -247,6 +248,28 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     }
                 },
                 "required": ["action", "kind"]
+            }
+        }),
+        json!({
+            "name": "ax_seeding",
+            "description": "Which optional bundled skills and rules this project uses. ax works without any of them. list (default): every bundled item with its state (enabled, disabled, available), modified/missing/conflict flags, dependencies and the profile. plan: what a request would change, without changing anything. apply: carry the request out (writes or removes files, re-indexes; a file the user changed is moved to .ax/policy-inactive/, never deleted). export: the selection as JSON. import: plan (dryRun) or apply an exported selection. A request is a profile (clean, recommended, full, custom, existing) or select (exact ids), then enable/disable ids, enableAll/disableAll (rule, skill or all), withDeps, cascade.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "plan", "apply", "export", "import"] },
+                    "scope": { "type": "string", "enum": ["project", "machine"], "description": "project (default) or this machine's ~/.ax" },
+                    "kind": { "type": "string", "enum": ["rule", "skill"], "description": "list: only this kind; plan/apply: how bare ids resolve" },
+                    "profile": { "type": "string", "enum": ["clean", "recommended", "full", "custom", "existing"] },
+                    "select": { "type": "array", "items": { "type": "string" }, "description": "Exactly these ids enabled (rule:<id>, skill:<name> or a bare id)" },
+                    "enable": { "type": "array", "items": { "type": "string" } },
+                    "disable": { "type": "array", "items": { "type": "string" } },
+                    "enableAll": { "type": "string", "enum": ["rule", "skill", "all"] },
+                    "disableAll": { "type": "string", "enum": ["rule", "skill", "all"] },
+                    "withDeps": { "type": "boolean", "description": "Enable what newly enabled items need" },
+                    "cascade": { "type": "boolean", "description": "Switch off what needs an item that is switched off" },
+                    "selection": { "type": "object", "description": "import: an object written by export" },
+                    "dryRun": { "type": "boolean", "description": "import: plan only" }
+                }
             }
         }),
         json!({
@@ -444,6 +467,23 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "godLimit": { "type": "number", "description": "Max god nodes to return (default 20)" },
                     "surprisingLimit": { "type": "number", "description": "Max surprising connections to return (default 20)" },
                     "communityLimit": { "type": "number", "description": "Return only this many of the largest communities (default all); numCommunities still counts all" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_graph",
+            "description": "The force-directed graph behind the Architecture map: the top nodes by degree with their Leiden community and the edges between them. action=slice (default; limit, origin, recompute), as_of (at: unix ms, from graph history), recent (since: unix ms, nodes created since), domain (the .ax/domain-graph.json overlay), export (format: json|dot|graphml|gexf|cypher|mermaid|plantuml), node (id: one node with callers, callees and source).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["slice", "as_of", "recent", "domain", "export", "node"], "description": "Default slice" },
+                    "limit": { "type": "number", "description": "Nodes, top by degree (default 600, maximum 3000; recent: maximum 200)" },
+                    "origin": { "type": "string", "description": "Replicated system id; empty is this system" },
+                    "recompute": { "type": "boolean", "description": "slice: recompute communities first" },
+                    "at": { "type": "number", "description": "as_of: unix time in milliseconds" },
+                    "since": { "type": "number", "description": "recent: unix time in milliseconds" },
+                    "format": { "type": "string", "description": "export: json|dot|graphml|gexf|cypher|mermaid|plantuml" },
+                    "id": { "type": "string", "description": "node: the node id" }
                 }
             }
         }),

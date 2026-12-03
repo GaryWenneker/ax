@@ -84,6 +84,26 @@ ax-admin --port 0 --no-open
 
 Port `0` picks a free port; the address is printed. Stop the application with Ctrl+C.
 
+### What ax-admin leaves in Ax
+
+`ax-admin` watches Ax; it does not add to what it watches. Opening it, signing in, leaving a page open, and refreshing a dashboard write nothing to the call log on the **Logging** page, the session index, transcripts or telemetry of the environment. Each request carries the header `x-ax-event-source: observer`, and the server leaves that client's read-only calls out of its activity storage.
+
+An operation you start from `ax-admin` (sync, rebuild, reload policy, saving a memory, rule, setting or budget) is Ax activity: it appears once, as that tool call, exactly as it would for an agent. Security audit rows (access, API keys, sign-ins) are written as before.
+
+`ax-admin` keeps its own diagnostics on standard error and never in Ax. By default it reports warnings and errors only. Turn on debug output while troubleshooting:
+
+```bash
+ax-admin --verbose
+```
+
+`AX_ADMIN_LOG` takes a full filter and wins over `--verbose`:
+
+```bash
+AX_ADMIN_LOG=ax_admin=trace ax-admin
+```
+
+Calls ax-admin made before this behaviour existed stay in the call log. Ax stored no client name with them, so they cannot be told apart from an agent's calls and are not removed.
+
 ## First start: connect to an environment
 
 With no saved connection, `ax-admin` shows only the connect screen. Nothing else is reachable until one environment is connected. You need at least:
@@ -174,7 +194,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | Code | Search | `ax_search` | Symbol search with kinds and files; a result opens the symbol |
 | | Symbol | `ax_node`, `ax_callers`, `ax_callees`, `ax_impact` | Source, callers, callees and impact of one symbol |
 | | Explore | `ax_explore` | Ask how something works |
-| | Architecture | `ax_insights`, `ax_report` | The graph of subsystems and their links, the most connected symbols and the architecture report |
+| | Architecture | `ax_graph`, `ax_insights`, `ax_report` | Map: the code graph as a live force layout (hover, select, filter, density, as-of, domain overlay, export); Insights: subsystems, the most connected symbols and surprising links; Report: the architecture report |
 | | Files | `ax_files` (admin) | The indexed files as a tree, with language, size, symbols and parse problems per file |
 | Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | The memories kept on purpose, newest first, each with the icon and name of its kind. **Scope** switches to the records ax writes by itself (turns, graph changes, file changes) or to everything; the kind menu lists every kind with its count, next to filters by text and on/off, and a memory opens with its full text; a memory names the session it was stored in, with jumps to that session, to its other memories and to its calls; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question; an open memory shows "Context per recall": its tokens split into title, text, tags and files |
 | | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. A session opens with "Context from ax": the tokens ax put into the agent's context, as a total, one stacked bar and a row per part (policy, code graph, memory, session notes, cache reads, specs, other) that opens to its tools; turns and list rows carry the same count as a badge. A session also shows its own rows of the call log, with a jump to the Call log and to its memories in the Vault. Without it: this connection's own working context |
@@ -210,7 +230,7 @@ Agents is a page in the Policy group, after Skills. An agent definition is polic
 
 With the admin grant (`ax_policy_manage`) each agent has an on/off switch, and **New agent**, **Edit** and **Delete** change the project's policy directly. Delete asks first. An agent that is on is also written to `.claude/agents/<name>.md`, where Claude Code reads it; switching it off or deleting it removes that file again. Ax only touches a file there that it wrote itself and that was not changed since. When another file has that name, the row shows an **IDE file conflict** badge, the detail names the path, and the file is left alone.
 
-Files in `.claude/agents` that no agent is named after are listed under **Found in the IDE folder**. **Import** copies one into policy and makes Ax its owner; nothing is imported without that action. On a server that does not offer `ax_agents` yet, the page says it needs a newer Ax.
+Files in `.claude/agents` that no agent is named after are listed under **Found in the IDE folder**. **Import** copies one into policy and makes Ax its owner; nothing is imported without that action. Policy files Ax could not use (a file that cannot be read, one changed both in the database and on disk, a symbolic link) are listed under **Files Ax could not use**, each with the reason. When a delete leaves a file in place, the message names it. On a server that does not offer `ax_agents` yet, the page says it needs a newer Ax.
 
 ### Select several rows
 
@@ -278,6 +298,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Ship | Target branch, test runner, index scope |
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
 | Policy | Policy sync, review required, the default storage for new rules and skills, and the name of the rules folder |
+| Optional modules | Agent orchestration: the master switch and its machine settings (automatic start, maximum concurrent runs, default runtime, timeout, turn limit and cost limits), and what a project restricts. Machine rows are marked **whole machine**. Switching it off asks first. The Agents, Schedules, Workflows, Runs, Workers and Vendors pages appear only while it is on |
 | Review | Rules and skills received from a replication Primary or a policy pack: see both versions, approve or reject |
 | Policy pack | Export and import the policy pack of the project, and create or restore a zip package of rules and skills |
 | Policy sharing | Share rules, skills and memories through OneDrive or a git repository: settings, sync now, and the Microsoft sign-in of the server |

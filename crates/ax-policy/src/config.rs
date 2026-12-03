@@ -391,7 +391,29 @@ fn read_policy_section(path: &Path) -> PolicyConfigFile {
         .unwrap_or_default()
 }
 
-fn global_config_path() -> PathBuf {
+/// `policy.<key>` of the config file at `path`, as raw JSON.
+pub(crate) fn read_policy_value(path: &Path, key: &str) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let root: serde_json::Value = serde_json::from_str(&text).ok()?;
+    root.get("policy")?.get(key).cloned()
+}
+
+/// Set `policy.<key>` in the config file at `path`, keeping every other key.
+/// Locked and atomic (see [`update_config`]).
+pub(crate) fn write_policy_value(
+    path: &Path,
+    key: &str,
+    value: serde_json::Value,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    update_config(path, |root| {
+        policy_section_mut(root).insert(key.into(), value);
+    })
+}
+
+pub(crate) fn global_config_path() -> PathBuf {
     crate::paths::home_dir()
         .map(|h| h.join(".ax").join("config.json"))
         .unwrap_or_else(|| PathBuf::from(".ax/config.json"))

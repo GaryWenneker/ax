@@ -8,6 +8,14 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use url::Url;
 
+/// Header the Ax remote server reads to tell monitoring from activity
+/// (`ax_mcp::event_source`). Every request of ax-admin carries it, so polling,
+/// dashboards and other reads write nothing to AX's activity log. An operation
+/// ax-admin starts is still recorded once, by AX, as that operation.
+pub const EVENT_SOURCE_HEADER: &str = "x-ax-event-source";
+/// ax-admin's event source: an observer of AX.
+pub const OBSERVER: &str = "observer";
+
 /// Newest first. The server answers with the version it will speak.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -237,6 +245,8 @@ impl Remote {
             .bearer_auth(token)
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
+            // ax-admin observes AX: its reads must not become AX activity.
+            .header(EVENT_SOURCE_HEADER, OBSERVER)
             .body(body.to_string());
         if let Some(session) = session {
             request = request.header("mcp-protocol-version", &session.version);

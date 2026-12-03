@@ -320,6 +320,7 @@ pub async fn start(
     input: &str,
     actor: &str,
 ) -> Result<WorkflowRun> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     if runs::kill_switch(pool).await? {
         return Err(Error::Disabled("the kill switch is on".into()));
@@ -335,7 +336,7 @@ pub async fn start(
     .bind(workflow_id)
     .bind(version)
     .bind(canonical_json(&workflow)?)
-    .bind(input)
+    .bind(crate::redact(input))
     .bind(now_ms())
     .execute(&mut *tx)
     .await?;
@@ -362,7 +363,7 @@ async fn set_node(
         "UPDATE orch_workflow_nodes SET state = ?1, message = ?2 WHERE workflow_run_id = ?3 AND node_id = ?4",
     )
     .bind(state)
-    .bind(message)
+    .bind(crate::redact(message))
     .bind(run)
     .bind(node)
     .execute(pool)
@@ -520,6 +521,8 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
                                         .execute(pool)
                                         .await?;
                                     }
+                                    // Switched off meanwhile: the node waits, the workflow does not fail.
+                                    Err(Error::Disabled(_)) => return status(pool, id).await,
                                     Err(error) => {
                                         set_node(pool, id, &node.id, "failed", &error.to_string())
                                             .await?;
@@ -555,6 +558,7 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
 
 /// Advance every workflow run that is going. The scheduler calls this each tick.
 pub async fn advance_all(registry: &Registry) -> Result<Vec<WorkflowRun>> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     let ids: Vec<String> =
@@ -575,6 +579,7 @@ pub async fn approve_node(
     node: &str,
     actor: &str,
 ) -> Result<WorkflowRun> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     let updated = sqlx::query(
         "UPDATE orch_workflow_nodes SET state = 'completed', message = ?1

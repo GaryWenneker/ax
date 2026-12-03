@@ -17,6 +17,7 @@ Open source, MIT, native Rust. No cloud index and no API keys. The source stays 
 | **Knowledge graph** | Tree-sitter parsing into a SQLite index of symbols, calls, imports, and routes |
 | **Memory** | Working notes, named long-term memories, and a permanent archive bound to the code graph. [Memory](#memory) |
 | **Policy engine** | IDE-agnostic rules and skills in `.agents/`, matched and injected each turn; agent definitions in `.agents/agents/`, written to `.claude/agents/` for Claude Code (`ax policy agents`, MCP `ax_agents`) |
+| **Optional skills and rules** | Bundled skills and rules are opt-in: a new project starts clean. Pick a profile (clean, recommended, full) or items one by one in `ax init`, `ax configure`, `ax skills` / `ax rules`, ax-admin or MCP `ax_seeding`; switching off never deletes your own changes ([guide](https://getax.wenneker.io/guides/skills-and-rules/)) |
 | **Command Center** | Policy, memory, graph, quality gates, token savings, MCP Logging and Quality, draft PRs |
 | **CLI-only mode** | Same preflight/session/durable/turn engines without MCP, plugins, hooks, or daemons (`ax install --mode cli-only`) |
 
@@ -219,10 +220,11 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax spec-plan` | Adds another plan under an existing specification. |
 | `ax spec-import` | Stores a specification that has no plan yet. |
 | `ax spec-classify` | Records an owner decision that documents are specifications or plans; older decisions stay as history. |
-| `ax agent create/list/show/update/…` | Agent definitions: revisions, parents and overrides, YAML import and export. |
-| `ax agent sync` | Writes vendor agent files (Claude Code today); never overwrites a file ax does not own. |
+| `ax settings get`, `ax settings set KEY=VALUE` | Project settings and the optional modules; `ax settings set orchestration.enabled=true` switches agent orchestration on (it is off by default). |
+| `ax agent create/list/show/update/…` | Agent definitions, stored as policy agents in `.agents/agents/<id>.md`: revisions, parents and overrides, YAML import and export. `ax agent migrate [--dry-run|--rollback]` moves agents from an older build's tables into policy. |
+| `ax agent sync` | Writes vendor agent files (Claude Code today) through policy export, the one writer of `.claude/agents`; never overwrites a file ax does not own and never follows a symlink. |
 | `ax agent run`, `ax run …` | Starts an agent under enforced limits; lists runs, logs, cancel, retry, budget, kill switch. |
-| `ax schedule …` | Cron, interval and one-shot schedules; `ax schedule serve` is the scheduler and local worker. |
+| `ax schedule …` | Cron, interval and one-shot schedules. With orchestration on, the service runs inside `ax mcp remote serve` / `ax server run`; `ax schedule serve` is its diagnostic foreground mode. |
 | `ax workflow …` | Several agents in a validated graph with approval nodes. |
 | `ax vendor …`, `ax worker status` | The vendor capability matrix and what the local worker can run. |
 | `ax mcp remote init` | Writes a remote MCP configuration for a project, with the built-in sign-in and an API key it prints once; then `ax mcp remote serve --config …` starts the server ax-admin connects to. |

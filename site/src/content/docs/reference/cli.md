@@ -133,6 +133,13 @@ On **first init**, runs a full index. If `.ax/ax.db` already exists, runs an inc
 | `path` | optional | Project root (default: current directory). Not used with `--all`. |
 | `--workspace` | flag | Discover monorepo members (Cargo workspace + nested `.ax/`), write `members` to `ax.json`, and init each member |
 | `--all` | flag | Initialize every project discovered under the home directory, without prompts |
+| `--clean` | flag | Start with no optional skills or rules (the default for a new project) |
+| `--profile <p>` | string | Skills and rules profile: `clean`, `recommended`, `full`, `custom`, `existing` |
+| `--select <ids>` | list | Enable these skills and rules (comma-separated); with `--profile`, on top of it |
+| `--import <file>` | path | Apply a selection saved with `ax configure --export` |
+| `--non-interactive` | flag | Never prompt. A new project without other options starts clean |
+
+**Optional skills and rules.** Bundled skills and rules are optional; see [Optional skills and rules](/guides/skills-and-rules/). On a terminal, a new project is asked for a profile (Custom opens a checklist) and shown the plan before anything is written. Without a terminal a new project is clean. An existing project keeps its selection unless `--profile`, `--select` or `--import` is given.
 
 **Choosing IDEs.** After the stack question, `ax init` asks which IDEs and agents ax should connect, in the same menu (arrow keys or j/k, space toggles, enter confirms, esc keeps the defaults). IDEs installed on this machine are marked "found": the CLI is on PATH, or the app is installed (`/Applications` on macOS, `%LOCALAPPDATA%\Programs` on Windows, the binary or `/usr/share` on Linux; Continue by its VS Code or Cursor extension). A config folder alone does not count, because ax creates those itself.
 
@@ -145,6 +152,52 @@ ax init
 ax init ./services/api
 ax init --workspace
 ax init --all
+```
+
+### `ax configure [path]`
+
+Choose which optional bundled skills and rules a project (or, with `--machine`, this machine) uses. Without options on a terminal it opens the same picker as `ax init`; without a terminal it lists the state. Every change is shown as a plan first. See [Optional skills and rules](/guides/skills-and-rules/).
+
+| Argument / flag | Type | Description |
+|---|---|---|
+| `path` | optional | Project root (default: the current project) |
+| `--profile <p>` | string | `clean`, `recommended`, `full`, `custom` or `existing` |
+| `--select <ids>` | list | Exactly these ids enabled; everything else switched off |
+| `--enable <ids>` / `--disable <ids>` | list | Switch these on or off, keeping the rest |
+| `--with-deps` | flag | Also enable what newly enabled items need |
+| `--cascade` | flag | Also switch off what needs an item that is switched off |
+| `--dry-run` | flag | Print the plan; change nothing |
+| `--yes`, `-y` | flag | Apply without asking |
+| `--json` | flag | Machine-readable plan and result |
+| `--machine` | flag | `~/.ax/global_policy` (and `~/.cursor/skills`, `~/.ax/global.db`) instead of a project |
+| `--export <file>` | path | Write the selection as JSON (`-` for stdout) |
+| `--import <file>` | path | Apply a selection written by `--export` |
+| `--non-interactive` | flag | Never prompt |
+
+```bash
+ax configure
+ax configure --profile recommended --dry-run
+ax configure --enable tdd --disable kubernetes-safety --yes
+ax configure --export team.json
+ax configure --machine --profile clean --yes
+```
+
+### `ax skills` / `ax rules`
+
+List, enable and disable optional bundled skills (`ax skills`) or rules (`ax rules`). Bare ids are resolved within that kind.
+
+| Subcommand | Flags | Description |
+|---|---|---|
+| `list` | `--enabled`, `--disabled`, `--available`, `--json`, `--machine`, `--path <dir>` | Every bundled item with its state (`[x]` on, `[-]` off, `[ ]` never selected, `[!]` enabled but its file was deleted), category, description, dependencies and whether you changed it |
+| `enable <ids…>` | `--all`, `--with-deps`, `--dry-run`, `--json`, `--machine`, `--path <dir>` | Write the items' files and re-index |
+| `disable <ids…>` | `--all`, `--cascade`, `--dry-run`, `--json`, `--machine`, `--path <dir>` | Remove files ax wrote; move a file you changed to `.ax/policy-inactive/` |
+
+```bash
+ax skills list
+ax rules list --disabled --json
+ax skills enable systematic-debugging tdd
+ax rules disable utf8-no-bom
+ax rules enable old-coder-mandatory --machine --with-deps
 ```
 
 ### `ax bootstrap [path]`
@@ -1316,6 +1369,12 @@ ax mcp remote proxy --url https://ax.example.com/projects/my-project/mcp
 ax mcp remote logout --url https://ax.example.com/projects/my-project/mcp
 ```
 
+`--config` accepts an absolute path, a path relative to the current folder, or a path that starts with `~`. `~/` and `~\` expand to your home folder on every platform, also in PowerShell and cmd, which pass `~` to programs unexpanded. Drive letters, UNC paths, spaces and non-ASCII names work as given. An error names the resolved path.
+
+```bash
+ax mcp remote serve --config ~/.ax/remote-mcp.json --port 0
+```
+
 `register` saves validated public project export metadata without starting the server or signing in. `serve` registers metadata automatically. `key` creates an API key: it prints the token once and its SHA-256, and with `--config` adds the hash to that configuration under `--id` (default `admin`). `--grant` is `read`, `write` or `admin` (default `admin`, what [ax-admin](/guides/remote-admin/) needs for its management pages); `--project` limits the key to the named projects, and without it the key covers every project in the configuration. The file is changed only when the result is a configuration `serve` accepts; restart `serve` to load the key. Without `--config` nothing is written and the entry to paste is printed. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
 
 ### `ax mcp audit`
@@ -1633,11 +1692,11 @@ ax policy skill startup
 
 ### `ax policy agents [path]`
 
-List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Files in `.claude/agents/` that no agent is named after are listed as `not managed`.
+List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Files in `.claude/agents/` that no agent is named after are listed as `not managed`. Policy files Ax could not use are listed on standard error as `not used`, with the reason.
 
 | Flag | Description |
 |---|---|
-| `--json` | `{ agents, unmanaged }`, the same rows as the MCP tool `ax_agents` |
+| `--json` | `{ agents, unmanaged, problems }`, the same rows as the MCP tool `ax_agents` |
 
 ```bash
 ax policy agents
@@ -2188,7 +2247,30 @@ The Command Center of the full ax serves the same operations over HTTP. Headless
 
 ## Agents, schedules, workflows and runs
 
-Full guide: [Agents, schedules and workflows](/guides/agent-orchestration/). Starting a run needs `orchestration.enabled` in `~/.ax/config.json`.
+Full guide: [Agents, schedules and workflows](/guides/agent-orchestration/). Agent orchestration is an optional module and is off until `ax settings set orchestration.enabled=true` (or ax-admin, Settings > Optional modules). While it is off, every command that starts or changes work is refused; reading and stopping work on what is stored, and nothing is created.
+
+### The orchestration service
+
+With the module on, the service runs inside `ax mcp remote serve` and `ax server run`; no command is needed. For diagnostics:
+
+```bash
+ax worker status                 # is the service running, in which process, last heartbeat
+ax schedule serve                # the service in the foreground; stands by while another process runs it
+ax schedule serve --once         # one pass of every part, then exit (refused next to a running service)
+```
+
+### `ax settings`
+
+The project settings and the machine settings of the optional modules, with the same engine and the same keys as the `ax_settings` MCP tool.
+
+```bash
+ax settings get [--json]                                  # every value; machine settings are marked
+ax settings set orchestration.enabled=true                # one or more KEY=VALUE
+ax settings set orchestration.maxConcurrency=2 orchestration.defaultRuntime=claude
+ax settings set orchestration.project.enabled=false       # this project only
+```
+
+A value that parses as JSON (`true`, `3`, `null`) is that value; anything else is text. One refused value saves nothing, and the error names the key. Machine keys are written to `~/.ax/config.json`, project keys to `ax.json` and `.ax/ship.toml`. Each file is replaced atomically and keeps its other keys. A process started by an agent run cannot change `orchestration.*`.
 
 ### `ax agent`
 
@@ -2213,10 +2295,15 @@ ax agent unarchive reviewer
 ax agent delete reviewer
 ax agent override helper override.yaml
 ax agent sync --vendor claude --agent reviewer --dry-run
+ax agent migrate --dry-run
+ax agent migrate
+ax agent migrate --rollback
 ax agent templates
 ax agent install website-maintainer --with-schedule
 ax agent run reviewer --prompt "Review the last commit"
 ```
+
+A project agent is the policy file `.agents/agents/<id>.md`; these commands write that file. `ax agent sync --vendor claude` runs policy export, the one writer of `.claude/agents`. `ax agent migrate` moves agents that an older build kept in its own tables into policy files: `--dry-run` lists each agent as `imported`, `merged` or `conflict` and writes nothing, a run writes a backup to `.ax/backups/` first, and `--rollback` restores the last backup. `--json` prints the report.
 
 ### `ax schedule`
 

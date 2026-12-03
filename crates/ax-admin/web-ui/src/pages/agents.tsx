@@ -145,6 +145,12 @@ export function AgentsPage({ tools }: { tools: readonly Tool[] }) {
           <Icon name="info" /> <span>{editBlocked}</span>
         </div>
       )}
+      {/* An empty list is normal for agents: a failed refresh keeps the last answer and says so. */}
+      {list.error !== null && list.result !== null && !listFailed && (
+        <div className="settings-toast settings-toast--warn edit-note" role="note">
+          <Icon name="warning" /> <span>The list could not be refreshed: {list.error}</span>
+        </div>
+      )}
 
       {!canList ? (
         <PageCard>
@@ -184,7 +190,7 @@ export function AgentsPage({ tools }: { tools: readonly Tool[] }) {
 
               {list.loading ? (
                 <Skeleton lines={6} />
-              ) : listFailed || (list.error && agents.length === 0) ? (
+              ) : listFailed || (list.error !== null && list.result === null) ? (
                 <PageEmpty title="Could not load the agents">
                   <span>{list.result?.text || list.error}</span>
                   <span>This needs an Ax version that lists agents.</span>

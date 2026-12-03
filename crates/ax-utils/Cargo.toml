@@ -14,6 +14,7 @@ fs2 = { workspace = true }
 blake3 = { workspace = true }
 dirs = { workspace = true }
 tempfile = "3"
+serde_json = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

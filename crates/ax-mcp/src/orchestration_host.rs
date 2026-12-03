@@ -1,0 +1,475 @@
+//! Hosting the orchestration service in a long-running ax process.
+//!
+//! `ax mcp remote serve` and `ax server run` start one supervisor per project
+//! they serve (agent-orchestration-overhaul SPEC-03). The supervisor follows
+//! the module setting itself: nothing runs, and no orchestration table is
+//! touched, while Agent orchestration is off.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ax_orchestrator::exec::ContextProvider;
+use ax_orchestrator::service::{ServiceOptions, Supervisor};
+use ax_orchestrator::{ConfigFiles, ModuleSource, Registry, ResolvedAgent};
+
+/// Project context from the ax graph, memory and policy, built for the task
+/// of one run. The same provider serves the service and `ax agent run`.
+pub struct AxContext {
+    pub root: PathBuf,
+}
+
+impl ContextProvider for AxContext {
+    fn context<'a>(
+        &'a self,
+        agent: &'a ResolvedAgent,
+        prompt: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            let task = format!("{}\n{}", agent.description, prompt);
+            if task.trim().is_empty() {
+                return None;
+            }
+            let mut ax = ax_core::Ax::open(&self.root).await.ok()?;
+            let built = ax
+                .build_context(
+                    ax_types::TaskInput::Text(task),
+                    ax_types::BuildContextOptions::default(),
+                )
+                .await
+                .ok()?;
+            Some(ax_context::format_context_as_markdown(&built))
+        })
+    }
+}
+
+/// Project agents are policy agents (agent-orchestration-overhaul SPEC-04):
+/// the registry writes them through `ax-policy`, which keeps the file
+/// `.agents/agents/<id>.md`, its row, its revisions and the vendor export.
+#[derive(Debug, Clone)]
+pub struct PolicyDefinitions {
+    pub pool: sqlx::SqlitePool,
+    pub root: PathBuf,
+}
+
+fn policy_error(error: String) -> ax_orchestrator::Error {
+    ax_orchestrator::Error::Invalid(error)
+}
+
+/// A version conflict from policy is the registry's conflict.
+fn save_error(error: String) -> ax_orchestrator::Error {
+    match ax_policy::parse_version_conflict(&error) {
+        Some((current, based_on)) => ax_orchestrator::Error::Conflict { current, based_on },
+        None => policy_error(error),
+    }
+}
+
+impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
+    fn save<'a>(
+        &'a self,
+        definition: &'a ax_orchestrator::AgentDefinition,
+        enabled: Option<bool>,
+        based_on: Option<i64>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let existing = ax_policy::get_agent(&self.pool, &self.root, &definition.id)
+                .await
+                .map_err(policy_error)?;
+            // `None` keeps the stored switch, not the run gate (which is also
+            // off while the agent waits for review).
+            let enabled = enabled
+                .or_else(|| existing.as_ref().map(|e| e.frontmatter.enabled))
+                .unwrap_or(false);
+            let (frontmatter, body) =
+                ax_orchestrator::policy_view::policy_from_definition(definition, enabled)?;
+            let mut frontmatter = frontmatter;
+            // Keys the orchestrator does not know stay as they are, and so
+            // does the review status.
+            if let Some(existing) = &existing {
+                let map = frontmatter.as_object_mut().expect("an object");
+                for (key, value) in &existing.frontmatter.properties {
+                    // Claude Code's `memory` (text) is not the orchestrator's
+                    // selector (a map), so it is kept like an unknown key.
+                    let vendor_memory = key == "memory" && value.is_string();
+                    if vendor_memory
+                        || !ax_orchestrator::policy_view::ORCHESTRATION_KEYS.contains(&key.as_str())
+                    {
+                        map.entry(key.clone()).or_insert_with(|| value.clone());
+                    }
+                }
+                map.insert("status".into(), existing.frontmatter.status.clone().into());
+            }
+            let frontmatter =
+                ax_policy::AgentFrontmatter::from_json(&frontmatter).map_err(policy_error)?;
+            match based_on {
+                Some(based_on) => ax_policy::save_agent_based_on(
+                    &self.pool,
+                    &self.root,
+                    frontmatter,
+                    &body,
+                    based_on,
+                )
+                .await
+                .map_err(save_error)?,
+                None => ax_policy::save_agent(&self.pool, &self.root, frontmatter, &body)
+                    .await
+                    .map_err(policy_error)?,
+            };
+            Ok(())
+        })
+    }
+
+    fn revisions<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = ax_orchestrator::Result<
+                        Vec<ax_orchestrator::policy_view::PolicyRevision>,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let revisions = ax_policy::agent_revisions(&self.pool, id)
+                .await
+                .map_err(|e| ax_orchestrator::Error::Storage(e.to_string()))?;
+            revisions
+                .into_iter()
+                .map(|revision| {
+                    let (frontmatter, body) =
+                        ax_policy::parse_agent(&revision.body).map_err(|e| {
+                            policy_error(format!("revision {} of {id}: {e}", revision.version))
+                        })?;
+                    Ok(ax_orchestrator::policy_view::PolicyRevision {
+                        version: revision.version,
+                        source: revision.source,
+                        created_at: revision.created_at,
+                        row: policy_row(&frontmatter, &body, revision.version),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn save_override<'a>(
+        &'a self,
+        id: &'a str,
+        patch: &'a ax_orchestrator::Patch,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let (frontmatter, body) =
+                ax_orchestrator::policy_view::policy_from_override(id, patch)?;
+            let frontmatter =
+                ax_policy::AgentFrontmatter::from_json(&frontmatter).map_err(policy_error)?;
+            ax_policy::save_agent(&self.pool, &self.root, frontmatter, &body)
+                .await
+                .map_err(policy_error)?;
+            Ok(())
+        })
+    }
+
+    fn set_enabled<'a>(
+        &'a self,
+        id: &'a str,
+        enabled: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            ax_policy::set_agent_enabled(&self.pool, &self.root, id, enabled)
+                .await
+                .map_err(policy_error)?
+                .ok_or_else(|| ax_orchestrator::Error::NotFound(id.to_string()))?;
+            Ok(())
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            ax_policy::delete_agent(&self.pool, &self.root, id)
+                .await
+                .map_err(policy_error)?
+                .ok_or_else(|| ax_orchestrator::Error::NotFound(id.to_string()))?;
+            Ok(())
+        })
+    }
+}
+
+/// Read `.agents/agents` into policy before the orchestration interfaces
+/// read agents, so a file added or changed by hand (or by a pull) is the
+/// agent they see. The same index pass `ax policy index` runs.
+///
+/// A failed pass does not stop orchestration: it goes on with the agents
+/// policy holds already. The failure is logged and returned as a warning,
+/// which every interface shows with its answer, so a list read after a failed
+/// pass is never taken for "no agents".
+pub async fn refresh_policy_agents(pool: &sqlx::SqlitePool, root: &Path) -> Option<String> {
+    match ax_policy::list_agents(pool, root).await {
+        Ok(_) => None,
+        Err(error) => {
+            let warning = format!(
+                "the agent files in .agents/agents could not be read in ({error}); using the agents indexed before"
+            );
+            tracing::warn!("{warning}");
+            Some(warning)
+        }
+    }
+}
+
+/// The policy writer for the project at `root`, over its store.
+pub fn policy_definitions(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+) -> Arc<dyn ax_orchestrator::policy_view::DefinitionWriter> {
+    Arc::new(PolicyDefinitions {
+        pool: pool.clone(),
+        root: root.to_path_buf(),
+    })
+}
+
+/// The canonical definition of a policy agent as it would be saved.
+pub fn definition_of(
+    frontmatter: &ax_policy::AgentFrontmatter,
+    body: &str,
+) -> ax_orchestrator::Result<ax_orchestrator::AgentDefinition> {
+    ax_orchestrator::policy_view::definition_from_policy(&policy_row(frontmatter, body, 1))
+}
+
+/// The row policy keeps for an agent with this frontmatter and body.
+fn policy_row(
+    frontmatter: &ax_policy::AgentFrontmatter,
+    body: &str,
+    version: i64,
+) -> ax_orchestrator::policy_view::PolicyRow {
+    ax_orchestrator::policy_view::PolicyRow {
+        name: frontmatter.name.clone(),
+        description: frontmatter.description.clone(),
+        model: frontmatter.model.clone(),
+        tools: frontmatter.tools.as_ref().map(ToString::to_string),
+        max_turns: frontmatter.max_turns.map(i64::from),
+        body: body.to_string(),
+        enabled: frontmatter.enabled,
+        status: frontmatter.status.clone(),
+        properties: serde_json::to_string(&frontmatter.properties).unwrap_or_else(|_| "{}".into()),
+        version,
+        updated_at: 0,
+    }
+}
+
+async fn registry_over(pool: &sqlx::SqlitePool, root: &Path) -> Result<Registry, String> {
+    let global_path = ax_global_db::global_db_path().map_err(|e| e.to_string())?;
+    let global = ax_global_db::open_and_init(&global_path)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Registry::new(global, Some(pool.clone())).with_module(module_source(root)))
+}
+
+/// Before policy saves an agent: its orchestration keys must map, its
+/// references must exist, and it must not widen what its parent or the
+/// global agent allows (SPEC-04 R3). The same check the orchestration
+/// interfaces run.
+pub async fn check_policy_agent(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    frontmatter: &ax_policy::AgentFrontmatter,
+    body: &str,
+) -> Result<(), String> {
+    let definition = definition_of(frontmatter, body).map_err(|e| e.to_string())?;
+    let registry = registry_over(pool, root).await?;
+    if frontmatter.properties.get("overrides") == Some(&serde_json::json!("global")) {
+        // This project's override of a global agent: a patch over it (R4).
+        return registry
+            .check_override(&definition.id, &definition.patch())
+            .await
+            .map_err(|e| e.to_string());
+    }
+    registry
+        .check_definition(ax_orchestrator::Scope::Project, &definition)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Before policy deletes an agent: what still runs it (SPEC-04 R11).
+pub async fn agent_usages(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    id: &str,
+) -> Result<Vec<String>, String> {
+    let registry = registry_over(pool, root).await?;
+    let mut found = registry.usages(id).await.map_err(|e| e.to_string())?;
+    // A list that cannot be read is an error, not "no child agents".
+    let list = registry.list(true).await.map_err(|e| e.to_string())?;
+    found.extend(
+        list.into_iter()
+            .filter(|record| record.definition.parent.as_deref() == Some(id))
+            .map(|record| format!("agent {}", record.definition.id)),
+    );
+    Ok(found)
+}
+
+/// `ax agent sync` for Claude Code: policy export is the one writer of
+/// `.claude/agents` (SPEC-04 R9). A file the orchestrator's old writer
+/// recorded, still with the content it wrote, becomes policy's first (R10).
+pub async fn sync_claude_agents(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    names: &[String],
+    force: bool,
+    dry_run: bool,
+) -> Result<Vec<ax_policy::ExportItem>, String> {
+    if !dry_run {
+        adopt_orchestrator_files(pool, root).await?;
+    }
+    ax_policy::export_agents(pool, root, names, force, dry_run).await
+}
+
+/// Make every Claude Code file the orchestrator wrote, and nobody changed
+/// since, a policy-owned file. Returns the agents adopted.
+pub async fn adopt_orchestrator_files(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+) -> Result<Vec<String>, String> {
+    let exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'orch_vendor_files'",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if exists.is_none() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT agent_id, content_hash FROM orch_vendor_files WHERE vendor = 'claude'",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut adopted = Vec::new();
+    for (agent, hash) in rows {
+        let owned = |bytes: &[u8]| {
+            std::str::from_utf8(bytes).is_ok_and(|text| ax_orchestrator::content_hash(text) == hash)
+        };
+        if ax_policy::adopt_export(pool, root, &agent, owned).await? {
+            sqlx::query("DELETE FROM orch_vendor_files WHERE vendor = 'claude' AND agent_id = ?1")
+                .bind(&agent)
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            adopted.push(agent);
+        }
+    }
+    Ok(adopted)
+}
+
+/// The machine config and the project's `ax.json`, read again for every check.
+pub fn module_source(root: &Path) -> Arc<dyn ModuleSource> {
+    ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root)).shared()
+}
+
+/// A registry over the machine store and the project store of `root`, with
+/// the module read from the settings files. `None` when `root` has no ax
+/// database (not initialised).
+pub async fn open_registry(root: &Path) -> Result<Option<Registry>, String> {
+    let database = root.join(".ax").join("ax.db");
+    if !database.is_file() {
+        return Ok(None);
+    }
+    let global_path = ax_global_db::global_db_path().map_err(|e| e.to_string())?;
+    let global = ax_global_db::open_and_init(&global_path)
+        .await
+        .map_err(|e| e.to_string())?;
+    let project = ax_db::Database::open(&database)
+        .await
+        .map_err(|e| e.to_string())?;
+    refresh_policy_agents(project.pool(), root).await;
+    Ok(Some(
+        Registry::new(global, Some(project.pool().clone()))
+            .with_module(module_source(root))
+            .with_definitions(policy_definitions(project.pool(), root)),
+    ))
+}
+
+/// The options a host uses for one project.
+pub fn service_options(root: &Path, host: &str) -> ServiceOptions {
+    let mut options = ServiceOptions::new(root.to_path_buf(), host);
+    options.context = Some(Arc::new(AxContext {
+        root: root.to_path_buf(),
+    }));
+    options
+}
+
+/// The supervisors of one host process.
+#[derive(Default)]
+pub struct Services {
+    running: Vec<Supervisor>,
+}
+
+impl Services {
+    /// One supervisor per project root that has an ax database. A project
+    /// that cannot be opened is reported and skipped; the host still starts.
+    pub async fn start(roots: &[PathBuf], host: &str) -> Self {
+        let mut running = Vec::new();
+        for root in roots {
+            match open_registry(root).await {
+                Ok(Some(registry)) => {
+                    running.push(Supervisor::start(registry, service_options(root, host)));
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!(
+                    "ax orchestration [{}]: the service cannot open the project: {error}",
+                    root.display()
+                ),
+            }
+        }
+        Self { running }
+    }
+
+    /// The health of each supervisor, for status answers.
+    pub fn health(&self) -> Vec<ax_orchestrator::service::Health> {
+        self.running.iter().map(Supervisor::health).collect()
+    }
+
+    /// A handle that asks every supervisor to stop at once; a host fires it
+    /// as soon as its shutdown signal arrives.
+    pub fn stopper(&self) -> Stopper {
+        Stopper(self.running.iter().map(Supervisor::stopper).collect())
+    }
+
+    /// Stop every supervisor together: no new claims anywhere, running runs
+    /// get their grace period in parallel, leases are released.
+    pub async fn stop(self) {
+        self.stopper().signal();
+        let joins = self.running.into_iter().map(Supervisor::join);
+        futures_join_all(joins).await;
+    }
+}
+
+/// Stops all supervisors of a host.
+#[derive(Clone, Default)]
+pub struct Stopper(Vec<ax_orchestrator::service::Stopper>);
+
+impl Stopper {
+    pub fn signal(&self) {
+        for stopper in &self.0 {
+            stopper.signal();
+        }
+    }
+}
+
+/// Wait for every future, together.
+async fn futures_join_all<F: std::future::Future<Output = ()> + Send + 'static>(
+    futures: impl Iterator<Item = F>,
+) {
+    let mut set = tokio::task::JoinSet::new();
+    for future in futures {
+        set.spawn(future);
+    }
+    while set.join_next().await.is_some() {}
+}

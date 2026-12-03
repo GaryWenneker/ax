@@ -111,6 +111,8 @@ pub fn add_to_config(
     grant: Grant,
     projects: &[String],
 ) -> Result<NewKey, String> {
+    let resolved = super::config::resolve_config_path(path);
+    let path = resolved.as_path();
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
     let mut config: RemoteConfig =

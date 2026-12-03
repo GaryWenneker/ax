@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  renameAsk,
+  renameAsk, moduleOffAsk, parseModule, touchesModules,
   changedKeys, check, errorDetail, errorKey, isVisible, matches, parseSettings, payload, problems, sectionsOf, unsavedLabel,
   type SettingDef,
 } from './settingsModel.ts';
@@ -255,3 +255,65 @@ test('L2: saving another rules folder name asks first and says the folder moves'
   assert.equal(renameAsk('Alpha admin', { a: 1 }, { a: 2 }), null);
 });
 
+// Optional modules (agent-orchestration-overhaul SPEC-02).
+
+const MODULE_ANSWER = {
+  text: '3 settings',
+  settings: { 'orchestration.enabled': false, 'orchestration.defaultMaxCostUsd': null, 'orchestration.maxConcurrency': 2 },
+  schema: [
+    { key: 'orchestration.enabled', group: 'modules', label: 'Agent orchestration', description: 'Master switch.', type: 'boolean', default: false, scope: 'machine' },
+    { key: 'orchestration.defaultMaxCostUsd', group: 'modules', label: 'Default cost limit per run', description: 'Reserved.', type: 'number', default: null, min: 0.01, max: 100000, nullable: true, unit: 'USD', initial: 1, scope: 'machine' },
+    { key: 'orchestration.maxConcurrency', group: 'modules', label: 'Maximum concurrent runs', description: 'Most runs.', type: 'integer', default: 1, min: 1, max: 32, unit: 'runs', scope: 'machine' },
+  ],
+  status: { modules: { orchestration: { enabled: false, reason: 'agent orchestration is off on this machine', maxConcurrency: 2, notes: ['orchestration.defaultRuntime names no runtime ax can execute; the default is used'] } } },
+};
+
+test('module rows keep their unit, initial value and scope, and the module state is read', () => {
+  const parsed = parseSettings(MODULE_ANSWER);
+  assert.ok(parsed);
+  const cost = parsed.schema.find((d) => d.key === 'orchestration.defaultMaxCostUsd');
+  assert.equal(cost?.type, 'number');
+  assert.equal(cost?.unit, 'USD');
+  assert.equal(cost?.initial, 1);
+  assert.equal(cost?.scope, 'machine');
+  assert.deepEqual(parsed.modules.orchestration, {
+    enabled: false,
+    reason: 'agent orchestration is off on this machine',
+    maxConcurrency: 2,
+    notes: ['orchestration.defaultRuntime names no runtime ax can execute; the default is used'],
+  });
+  assert.deepEqual(sectionsOf(parsed.schema).map((s) => s.section.label), ['Optional modules']);
+  // An older server sends no module state.
+  assert.equal(parseSettings({ settings: {}, schema: [] })?.modules.orchestration, null);
+  assert.equal(parseModule({ enabled: 'yes' }), null);
+});
+
+test('a money value may have cents and stays within its bounds', () => {
+  const cost = parseSettings(MODULE_ANSWER)?.schema.find((d) => d.key === 'orchestration.defaultMaxCostUsd') as SettingDef;
+  assert.equal(check(cost, 2.5), null);
+  assert.equal(check(cost, null), null);
+  assert.ok(check(cost, 0));
+  assert.ok(check(cost, 100001));
+  assert.ok(check(cost, Number.NaN));
+});
+
+test('switching the module off asks first; other saves do not', () => {
+  const ask = moduleOffAsk('prod', { 'orchestration.enabled': true }, { 'orchestration.enabled': false });
+  assert.ok(ask);
+  assert.match(ask.title, /Switch Agent orchestration off on prod/);
+  assert.match(ask.message, /stopped/);
+  assert.match(ask.message, /kept/);
+  assert.equal(moduleOffAsk('prod', { 'orchestration.enabled': false }, { 'orchestration.enabled': true }), null);
+  assert.equal(moduleOffAsk('prod', { 'orchestration.enabled': true }, { 'orchestration.enabled': true }), null);
+  assert.equal(moduleOffAsk('prod', {}, {}), null);
+  const project = moduleOffAsk('prod', { 'orchestration.enabled': true, 'orchestration.project.enabled': true }, { 'orchestration.enabled': true, 'orchestration.project.enabled': false });
+  assert.match(project?.title ?? '', /for this project on prod/);
+  assert.equal(moduleOffAsk('prod', { 'orchestration.project.enabled': false }, { 'orchestration.project.enabled': true }), null);
+});
+
+test('a save that changed a module setting tells the navigation', () => {
+  assert.equal(touchesModules(['orchestration.enabled']), true);
+  assert.equal(touchesModules(['orchestration.project.enabled', 'ui.timezone']), true);
+  assert.equal(touchesModules(['ui.timezone', 'policy.sync']), false);
+  assert.equal(touchesModules([]), false);
+});

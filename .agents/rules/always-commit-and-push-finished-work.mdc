@@ -1,0 +1,20 @@
+---
+id: always-commit-and-push-finished-work
+level: CRITICAL
+alwaysApply: true
+globs: []
+triggers: ["commit","push","finished","done"]
+tags: ["captured","git"]
+priority: 90
+enabled: true
+status: approved
+scope: project
+---
+
+# Always commit and push finished work
+
+After each finished task, commit the changes and push the branch to origin.
+
+- Commit only the files of the finished task; never commit secrets or local-only files.
+- If the push is rejected because the remote moved, merge or rebase, then push.
+- Report the commit and the push in the reply.
