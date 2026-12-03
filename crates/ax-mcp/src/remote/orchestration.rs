@@ -683,11 +683,7 @@ async fn tool_as(
         }
         "vendors" => {
             let matrix = vendor::matrix().map_err(err)?;
-            let detected: Vec<vendor::Detection> = vendor::adapters()
-                .iter()
-                .map(|adapter| adapter.detect(root))
-                .collect::<Result<_, _>>()
-                .map_err(err)?;
+            let detected = vendor::detect_all(root).map_err(err)?;
             (
                 "Vendor capability matrix".to_string(),
                 json!({ "matrix": matrix, "detected": value(&detected)? }),

@@ -949,6 +949,7 @@ name = "ax-orchestrator"
 version = "2026.3.0"
 dependencies = [
  "ax-db",
+ "ax-installer",
  "ax-policy",
  "ax-utils",
  "chrono",

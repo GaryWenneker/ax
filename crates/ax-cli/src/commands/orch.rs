@@ -1700,27 +1700,35 @@ pub async fn run_vendor(command: VendorCommand) -> Result<(), String> {
             Ok(())
         }
         VendorCommand::Detect { json } => {
-            let found: Vec<vendor::Detection> = vendor::adapters()
-                .iter()
-                .map(|adapter| adapter.detect(&root))
-                .collect::<Result<_, _>>()
-                .map_err(err)?;
+            let found = vendor::detect_all(&root).map_err(err)?;
             if json {
                 return print_json(&found);
             }
             for detection in found {
+                let executable = match (&detection.executable, &detection.note) {
+                    (Some(path), _) => path.display().to_string(),
+                    (None, Some(note)) if !detection.in_catalog => note.clone(),
+                    (None, _) => "not found".into(),
+                };
+                let version = match (&detection.version_error, &detection.version) {
+                    (Some(error), _) => format!("version unknown: {error}"),
+                    (None, Some(version)) => version.clone(),
+                    (None, None) if detection.executable.is_some() => {
+                        detection.note.clone().unwrap_or_default()
+                    }
+                    (None, None) => String::new(),
+                };
                 println!(
                     "{:<12} project folder: {:<4} executable: {} {}",
                     detection.vendor,
                     if detection.configured { "yes" } else { "no" },
-                    detection
-                        .executable
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|| "not found".into()),
-                    detection.version.unwrap_or_default()
+                    executable,
+                    version
                 );
             }
-            println!("Only vendors with an adapter are probed. `ax vendor list` shows the rest.");
+            println!(
+                "CLIs are found through the ax-installer catalog. The project folder is checked only for vendors with an adapter."
+            );
             Ok(())
         }
         VendorCommand::Capabilities { vendor: None } => print_json(&vendor::matrix().map_err(err)?),

@@ -222,7 +222,7 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax agent run`, `ax run …` | Starts an agent under enforced limits; lists runs, logs, cancel, retry, budget, kill switch. A run itself may read, stop and emit events, nothing an operator decides. Grants on the agent (`grants: {network: unenforced-accepted}`) let scheduled runs proceed; only an operator adds them. A run's context comes from the preflight engine and is sealed in a manifest (`ax run snapshot`, remote `runSnapshot`); credentials are redacted before anything is stored, so no answer or export carries one; `ax run replay` reproduces the context, not the output. |
 | `ax schedule …` | Cron, interval and one-shot schedules. With orchestration on, the service runs inside `ax mcp remote serve` / `ax server run`; `ax schedule serve` is its diagnostic foreground mode. |
 | `ax workflow …` | Several agents in a validated graph with approval nodes. |
-| `ax vendor …`, `ax worker status` | The vendor capability matrix and what the local worker can run. |
+| `ax vendor …`, `ax worker status` | The vendor capability matrix, the agent CLIs found on this machine (through the installer catalog, with a version only where the CLI documents its version command), and what the local worker can run. |
 | `ax mcp remote init` | Writes a remote MCP configuration for a project, with the built-in sign-in and an API key it prints once; then `ax mcp remote serve --config …` starts the server ax-admin connects to. |
 
 A separate hierarchy mode stays off until `ax spec-flag on`, and `ax spec-flag off` restores the current list and capture. The commands are in the [CLI reference](https://getax.wenneker.io/reference/cli/#specifications-and-plans).

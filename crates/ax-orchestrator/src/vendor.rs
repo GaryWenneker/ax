@@ -59,8 +59,23 @@ pub struct ExportFile {
 pub struct Detection {
     pub vendor: String,
     pub configured: bool,
+    /// The CLI that was found: its binary, or for an npm install its script.
     pub executable: Option<PathBuf>,
+    /// `unknown` when the version command failed (see `version_error`).
     pub version: Option<String>,
+    /// Whether the ax-installer catalog knows how to find this CLI.
+    pub in_catalog: bool,
+    /// The program that starts the CLI when it is not `executable` itself
+    /// (`node` for an npm install).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<PathBuf>,
+    /// Why the version command failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_error: Option<String>,
+    /// Why there is no executable or no version, when it is not a failure:
+    /// `not in the catalog`, or no documented version command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// The operations of a vendor adapter (SPEC-06 V1, old D8), in the order the
@@ -134,6 +149,11 @@ pub trait VendorAdapter: Send + Sync {
     /// never counts as enforcement; the default enforces nothing.
     fn enforced(&self) -> Enforced {
         Enforced::default()
+    }
+    /// Whether the project has the vendor's configuration folder. Not one of
+    /// the twelve operations: `detect` and `detect_all` use it.
+    fn configured(&self, _project_root: &Path) -> bool {
+        false
     }
     /// Look for the vendor's configuration folder and executable.
     fn detect(&self, _project_root: &Path) -> Result<Detection> {
@@ -210,11 +230,158 @@ pub fn adapters() -> Vec<Box<dyn VendorAdapter>> {
     vec![Box::new(ClaudeCode)]
 }
 
-fn find_on_path(program: &str) -> Option<PathBuf> {
+/// The note of a vendor that the ax-installer catalog does not list.
+pub const NOT_IN_CATALOG: &str = "not in the catalog";
+
+/// How long a version command may run before it is stopped.
+const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Detects one CLI through the ax-installer catalog (SPEC-06 V2). It never
+/// fails: what could not be found or run is in the result.
+pub fn detect_cli(id: &str) -> Detection {
+    let mut found = Detection {
+        vendor: id.to_string(),
+        configured: false,
+        executable: None,
+        version: None,
+        in_catalog: false,
+        launcher: None,
+        version_error: None,
+        note: None,
+    };
+    let Some(entry) = ax_installer::cli_catalog::catalog_entry(id) else {
+        found.note = Some(NOT_IN_CATALOG.into());
+        return found;
+    };
+    found.in_catalog = true;
+    let spawn = if adapter(id).is_ok() {
+        // A vendor with an adapter is reported as its runs start it: the
+        // command spec names the bare binary, so the child takes the first one
+        // on PATH. The catalog would prefer an npm install, which can be
+        // another version than the one that runs.
+        match run_program(entry.bin) {
+            Some(program) => ax_installer::cli_catalog::CliSpawn {
+                program,
+                args_prefix: Vec::new(),
+                extra_env: Default::default(),
+            },
+            None => return found,
+        }
+    } else {
+        match ax_installer::cli_catalog::resolve_cli_spawn(id) {
+            Ok(spawn) => spawn,
+            Err(_) => return found,
+        }
+    };
+    match spawn.args_prefix.first() {
+        Some(script) => {
+            found.executable = Some(PathBuf::from(script));
+            found.launcher = Some(spawn.program.clone());
+        }
+        None => found.executable = Some(spawn.program.clone()),
+    }
+    let Some(version_args) = entry.version_args else {
+        found.note = Some("the catalog has no documented version command for this CLI".into());
+        return found;
+    };
+    match run_version(&spawn, version_args) {
+        Ok(version) => found.version = Some(version),
+        Err(error) => {
+            found.version = Some("unknown".into());
+            found.version_error = Some(error);
+        }
+    }
+    found
+}
+
+/// The program a run of an adapter's vendor starts: the first `bin` on PATH,
+/// as the operating system finds it for the child, which inherits PATH.
+fn run_program(bin: &str) -> Option<PathBuf> {
+    // On Windows, `Command` appends `.exe` to a bare name and does not try
+    // PATHEXT, so a `.cmd` shim is not what a run starts (untested here).
+    let name = if cfg!(windows) {
+        format!("{bin}.exe")
+    } else {
+        bin.to_string()
+    };
     let paths = std::env::var_os("PATH")?;
     std::env::split_paths(&paths)
-        .map(|folder| folder.join(program))
+        .map(|folder| folder.join(&name))
         .find(|candidate| candidate.is_file())
+}
+
+/// Every CLI the catalog lists, then every matrix vendor it does not list.
+pub fn detect_all(project_root: &Path) -> Result<Vec<Detection>> {
+    let mut found: Vec<Detection> = ax_installer::cli_catalog::catalog()
+        .iter()
+        .map(|entry| detect_cli(entry.id))
+        .collect();
+    let matrix = matrix()?;
+    for vendor in matrix["vendors"].as_array().into_iter().flatten() {
+        let Some(id) = vendor["id"].as_str() else {
+            continue;
+        };
+        if !found.iter().any(|detection| detection.vendor == id) {
+            found.push(detect_cli(id));
+        }
+    }
+    for detection in &mut found {
+        if let Ok(adapter) = adapter(&detection.vendor) {
+            detection.configured = adapter.configured(project_root);
+        }
+    }
+    Ok(found)
+}
+
+/// Runs a version command with no input and a time limit, and returns the
+/// first line it prints.
+fn run_version(
+    spawn: &ax_installer::cli_catalog::CliSpawn,
+    version_args: &[&str],
+) -> std::result::Result<String, String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(&spawn.program)
+        .args(&spawn.args_prefix)
+        .args(version_args)
+        .envs(&spawn.extra_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("the version command could not start: {error}"))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() >= VERSION_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "the version command did not finish in {} seconds",
+                    VERSION_TIMEOUT.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(error) => return Err(format!("the version command could not be waited on: {error}")),
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("the version command output could not be read: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first = stdout.lines().map(str::trim).find(|line| !line.is_empty());
+    match (output.status.success(), first) {
+        (true, Some(line)) => Ok(line.to_string()),
+        (true, None) => Err("the version command printed nothing".into()),
+        (false, _) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let reason = stderr.lines().map(str::trim).find(|line| !line.is_empty());
+            Err(match reason {
+                Some(reason) => format!("the version command failed ({}): {reason}", output.status),
+                None => format!("the version command failed ({})", output.status),
+            })
+        }
+    }
 }
 
 /// Claude Code: `.claude/agents/<id>.md`, YAML front matter and a Markdown body.
@@ -246,18 +413,6 @@ fn split_front_matter(text: &str) -> Result<(&str, &str)> {
     Ok((&rest[..end], body))
 }
 
-impl ClaudeCode {
-    /// The version `claude --version` prints, when it runs.
-    fn version_of(path: &Path) -> Option<String> {
-        let output = std::process::Command::new(path)
-            .arg("--version")
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        (output.status.success() && !text.is_empty()).then_some(text)
-    }
-}
-
 impl VendorAdapter for ClaudeCode {
     fn id(&self) -> &str {
         "claude"
@@ -273,22 +428,26 @@ impl VendorAdapter for ClaudeCode {
         }
     }
 
+    fn configured(&self, project_root: &Path) -> bool {
+        project_root.join(".claude").is_dir()
+    }
+
     fn detect(&self, project_root: &Path) -> Result<Detection> {
-        let executable = find_on_path("claude");
-        let version = executable.as_deref().and_then(Self::version_of);
-        Ok(Detection {
-            vendor: self.id().into(),
-            configured: project_root.join(".claude").is_dir(),
-            executable,
-            version,
-        })
+        let mut found = detect_cli(self.id());
+        found.configured = self.configured(project_root);
+        Ok(found)
     }
 
     fn version(&self) -> Result<String> {
-        let path = find_on_path("claude")
-            .ok_or_else(|| Error::NotFound("the claude executable on PATH".into()))?;
-        Self::version_of(&path)
-            .ok_or_else(|| Error::Invalid("claude --version printed no version".into()))
+        let found = detect_cli(self.id());
+        if found.executable.is_none() {
+            return Err(Error::NotFound("the claude executable".into()));
+        }
+        match (found.version, found.version_error) {
+            (_, Some(error)) => Err(Error::Invalid(error)),
+            (Some(version), None) => Ok(version),
+            (None, None) => Err(Error::Invalid("claude has no version command".into())),
+        }
     }
 
     fn capabilities(&self) -> Result<serde_json::Value> {
@@ -300,14 +459,14 @@ impl VendorAdapter for ClaudeCode {
     }
 
     fn availability(&self) -> Result<Availability> {
-        Ok(match find_on_path("claude") {
+        Ok(match detect_cli(self.id()).executable {
             Some(_) => Availability {
                 available: true,
                 reason: None,
             },
             None => Availability {
                 available: false,
-                reason: Some("claude is not on PATH".into()),
+                reason: Some("the claude executable was not found".into()),
             },
         })
     }

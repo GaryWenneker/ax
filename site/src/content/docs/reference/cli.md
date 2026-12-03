@@ -2306,7 +2306,7 @@ ax event list
 
 ```bash
 ax vendor list
-ax vendor detect
+ax vendor detect          # every catalog CLI and matrix vendor; --json for versionError, note
 ax vendor capabilities claude
 ax vendor validate claude .claude/agents/reviewer.md
 ax worker status

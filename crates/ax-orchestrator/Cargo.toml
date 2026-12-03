@@ -7,6 +7,7 @@ description = "Agent registry for ax: definitions, revisions, inheritance and ov
 
 [dependencies]
 ax-utils = { workspace = true }
+ax-installer = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11"
