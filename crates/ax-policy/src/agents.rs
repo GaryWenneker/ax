@@ -1788,10 +1788,6 @@ mod tests {
         assert!(!ide.contains("memory"), "{ide}");
     }
 
-    /// SPEC-04 R9 and R10: one writer. A hand-edited file is a conflict and
-    /// keeps every byte; `force` takes over a regular file and never a link;
-    /// a dry run writes nothing; a file another Ax writer left is adopted.
-    #[cfg(unix)]
     /// SPEC-04 R9 (AOO-04-10): switching an agent off removes the IDE copy
     /// Ax owns; a copy someone edited since stays, byte for byte.
     #[tokio::test]
@@ -1824,6 +1820,10 @@ mod tests {
         );
     }
 
+    /// SPEC-04 R9 and R10: one writer. A hand-edited file is a conflict and
+    /// keeps every byte; `force` takes over a regular file and never a link;
+    /// a dry run writes nothing; a file another Ax writer left is adopted.
+    #[cfg(unix)]
     #[tokio::test]
     async fn e2_sync_writes_only_what_ax_owns() {
         let (dir, pool) = project(PolicyStorage::Files).await;
