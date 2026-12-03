@@ -2,7 +2,7 @@
 
 Master spec: [SPEC.md](SPEC.md) (N15) · Plan: [PLAN-07.md](PLAN-07.md) · Previous: [SPEC-06.md](SPEC-06.md)
 
-Status: **draft, waiting for the owner.** Scope: the owner's instruction "Ga door met fase 07" (2026-12-03), which follows PLAN-07. Everything is built in the headless admin (`crates/ax-admin/web-ui`) and slim ax (`crates/ax-mcp`, `crates/ax-orchestrator`, `crates/ax-cli`); `slim-ax-only` applies.
+Status: **approved by the owner on 2026-12-03** ("Approve SPEC-07 and build"), with the answers Q7-1 "Agents under Policy", Q7-2 "Keep pages hidden", Q7-3 "Models + Playwright" and Q7-4 "Build them in 07": C1, C2, C4, U4, U5 and U13 stand as written. Scope: the owner's instruction "Ga door met fase 07" (2026-12-03), which follows PLAN-07. Everything is built in the headless admin (`crates/ax-admin/web-ui`) and slim ax (`crates/ax-mcp`, `crates/ax-orchestrator`, `crates/ax-cli`); `slim-ax-only` applies.
 
 ## Audit (base `e9cf7de1`)
 
