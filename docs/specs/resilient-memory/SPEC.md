@@ -1,0 +1,259 @@
+# SPEC: AX Resilient Memory, offline event protocol v1
+
+Specification id: `AX-SPEC-RESILIENT-MEMORY`. Status: **draft**, written by the
+agent from the owner's request of 2026-12-03 ([REQUEST.md](REQUEST.md)) and the
+audit ([AUDIT.md](AUDIT.md)). Capture is not approval: only the owner approves
+this document. Tier: data written by agents and imported into the project
+database (untrusted input).
+
+This document is the A.6 deliverable: it fixes the envelope, publication,
+identity, ordering, receipt and conflict semantics that the code implements.
+
+## 1. Where it lives
+
+| Piece | Location | Slim ax? |
+|---|---|---|
+| Protocol types, validator, spool, (Phase D) recovery engine | `crates/ax-offline` | yes; linked by the slim build, depends only on `ax-utils`, `serde`, `serde_json`, `blake3`, `uuid` |
+| Import into the database | existing domain operations in `ax-memory` and `ax-usage`, called by the engine through a trait | yes |
+| `ax offline …` | `ax-cli`, slim build | yes |
+| `ax_offline_*` | `ax-mcp` | yes |
+| Offline & Recovery page | `crates/ax-admin/web-ui` | yes |
+
+Nothing is written in `crates/ax-web` or `crates/ax-desktop-client`.
+
+## 2. Spool layout
+
+```
+<project>/.ax/offline/
+  manifest.json        written once by ax; identifies the project for agents
+  protocol.md          the self-contained writing guide for agents
+  schemas/             event-v1, receipt-v1, snapshot-v1 JSON Schemas (reference)
+  staging/             atomic writers' temporary files
+  pending/             published events  <event_id>.json  [+ <event_id>.ready.json]
+  processing/          events claimed by one worker  <event_id>.json + <event_id>.claim.json
+  synced/              imported events (pruned after retention)
+  rejected/            permanently invalid events + <event_id>.reason.json
+  conflicts/           valid events that cannot be applied safely + reason
+  receipts/            <event_id>.json, one durable receipt per decided event
+  context/             snapshots (Phase E)
+  implementation/      offline spec, plan and progress records
+```
+
+`.ax/` is already excluded from Git (except `.ax/policy/`), so no runtime file
+can be committed by accident; `.gitignore` is not changed. Initialization
+creates what is missing and never overwrites an existing file
+(`preserve-user-policy`). On Unix, directories are `0700` and files ax writes
+are `0600`.
+
+## 3. Event envelope v1
+
+```json
+{
+  "protocol": "ax.offline",
+  "schema_version": 1,
+  "event_id": "7d0c1c9e-3f0a-4c55-9a51-2b7e5d0f4a11",
+  "event_type": "decision.recorded",
+  "publication": "atomic",
+  "created_at": "2026-12-03T11:48:00Z",
+  "project_id": "<manifest.json project_id>",
+  "session_id": "axs_3f59fbb525654661",
+  "agent_chat_id": "optional",
+  "turn_id": "optional",
+  "stream_id": "offline:claude-7d0c",
+  "sequence": 4,
+  "depends_on": ["<event_id>"],
+  "source": { "agent": "claude", "transport": "offline", "reason": "mcp_and_cli_unavailable" },
+  "references": { "work_item_id": null, "spec_id": "AX-SPEC-RESILIENT-MEMORY", "plan_id": null, "step_id": "B.5" },
+  "payload": { "title": "…", "body": "…", "tags": [], "files": [] }
+}
+```
+
+Required: `protocol`, `schema_version`, `event_id`, `event_type`,
+`project_id`, `stream_id`, `sequence`, `source.agent`, `payload`.
+Optional: `publication` (default `atomic`), `created_at`, `session_id`,
+`agent_chat_id`, `turn_id`, `depends_on` (default empty, at most 64),
+`source.transport` (default `offline`), `source.reason`, `references`.
+Unknown top-level fields are rejected (a typo must not pass silently).
+
+### 3.1 Identifiers
+
+- An identifier (`event_id`, `stream_id`, any id in `depends_on`, session, turn,
+  chat, spec, plan, step and work item ids) is 1 to 128 characters from
+  `[A-Za-z0-9._:-]`, does not start with `.`, and contains no `..`. This keeps
+  every id safe as a file name on Windows, macOS and Linux and rules out path
+  traversal. `event_id` additionally must not contain `:` (Windows file names).
+- `event_id` is chosen once by the writer and never changes: retries and
+  replays reuse it. A UUID is recommended; ax generates UUID v4.
+- An id that begins with `offline:` is **provisional**: the writer invented it
+  because no authoritative id was available. Import maps it to a canonical id
+  and keeps the original for provenance (Phase E). Any other id is an existing
+  ax id and must not be invented.
+- `project_id` must equal `project_id` in `manifest.json`. When the manifest has
+  no project id (the project was never opened by an ax that knows its id), the
+  event stays pending with reason `project_identity_unresolved`; it is never
+  imported into a guessed project.
+
+### 3.2 Ordering
+
+- `sequence` is a non-negative integer, increasing within one `stream_id`. A
+  stream is one writer (one agent chat). Sequences are not global.
+- `depends_on` names events that must be applied first. An event whose
+  dependency is neither applied nor present is **deferred**, not rejected.
+- `created_at` is informational. Ordering never depends on wall-clock time.
+
+### 3.3 Event types and payloads
+
+| Type | Required payload fields | Maps to (Phase D) |
+|---|---|---|
+| `memory.created`, `decision.recorded`, `lesson.learned` | `body` (string); optional `title`, `kind`, `tags[]`, `files[]`, `triggers[]` | `remember_with_id` with the event-derived id |
+| `memory.updated` | `memory_id`, `body` or `title`; optional `expected_updated_at` | memory update with revision check |
+| `memory.deleted` | `memory_id` | destructive: conflict record, applied only after authorized resolution |
+| `session.started`, `session.updated`, `session.completed` | none; optional `objective`, `summary` | working context / session listing |
+| `turn.started`, `turn.completed`, `turn.failed` | none; optional `prompt`, `outcome`, `error`, `files[]` | turn memory |
+| `spec.created` | `title`, `body` | spec draft |
+| `spec.updated` | `body`, `based_on_revision` (integer), `references.spec_id` | spec draft revision; stale parent is a conflict |
+| `plan.created` | `title`, `body`, `references.spec_id` | plan draft |
+| `plan.updated` | `body`, `based_on_revision`, `references.plan_id` | plan draft revision |
+| `plan.step.started`, `.completed`, `.failed`, `.blocked` | `references.plan_id`, `references.step_id`; optional `note`, `evidence[]` | progress record |
+| `plan.completed` | `references.plan_id` | progress record |
+| `context.updated` | at least one of `facts[]`, `decisions[]`, `files[]`, `symbols[]`, `open_questions[]`, `objective` | `ax_session` add |
+| `context.checkpoint` | `summary` | checkpoint |
+| `test.result` | `command`, `status` (`passed`, `failed`, `skipped`, `not_run`); optional `summary` | memory kind `note`, tag `test-result` |
+| `error.recorded` | `message` | memory kind `note`, tag `error` |
+
+A well-formed envelope with any other type is **unsupported**: it is kept in
+`rejected/` with reason `unsupported_event_type` and can be retried by a later
+ax that knows the type. Nothing is discarded.
+
+## 4. Publication
+
+Two modes, stated in the event's `publication` field.
+
+**atomic** (ax and any writer that can rename): write
+`staging/<event_id>.<random>.tmp`, flush and close, then publish it to
+`pending/<event_id>.json` with an operation that fails if the target exists
+(ax uses a hard link followed by removing the temporary file; a plain rename
+can replace a target on Unix). If the target exists with identical bytes the
+publish is a no-op; with different bytes it is a **collision** and nothing is
+overwritten.
+
+**marker** (a writer that can only create files): write
+`pending/<event_id>.json` first, then `pending/<event_id>.ready.json`:
+
+```json
+{ "protocol": "ax.offline.ready", "schema_version": 1, "event_id": "<same id>" }
+```
+
+A marker-mode event without its ready file is not consumed. An event whose
+JSON does not parse is treated as still being written for a grace period (60
+seconds after its last modification); after that it is rejected as
+`malformed_json`. Writers must never edit a published event.
+
+Durability: ax syncs the file before publishing (`fsync`). A file-only agent
+cannot sync and does not claim power-loss durability.
+
+## 5. Lifecycle and recovery semantics
+
+```
+pending ──claim (atomic rename)──▶ processing ──▶ synced     (receipt accepted | already_imported)
+   ▲                                  │      ├──▶ rejected   (receipt rejected | unsupported_version | invalid_project | unauthorized)
+   └──── defer / stale claim ◀────────┘      └──▶ conflicts  (receipt conflict)
+```
+
+- Claim: `rename(pending/<id>.json → processing/<id>.json)`; exactly one worker
+  succeeds because the source disappears. The winner writes
+  `processing/<id>.claim.json` with its worker id and time.
+- A claim older than the claim timeout (default 300 s) is returned to
+  `pending/` by the next worker.
+- Deferred events go back to `pending/` with a `deferred` receipt that counts
+  attempts.
+- Delivery is at-least-once; application is idempotent: the database keeps an
+  `offline_applied(event_id, content_hash, status, canonical_ids, applied_at)`
+  row written in the same transaction as the domain change where the domain
+  operation allows it. A second delivery with the same hash yields
+  `already_imported`; with a different hash it is a `conflict`
+  (`event_id_reused`).
+- Receipts are written after the database commit, atomically, never before.
+- Prune deletes only `synced/` events whose receipt is `accepted` or
+  `already_imported` and older than retention. It never touches `pending/`,
+  `processing/`, `rejected/` or `conflicts/`.
+
+### 5.1 Receipt v1
+
+```json
+{
+  "protocol": "ax.offline.receipt",
+  "schema_version": 1,
+  "event_id": "…",
+  "project_id": "…",
+  "status": "accepted",
+  "decided_at": "2026-12-03T12:15:00Z",
+  "content_hash": "blake3 hex of the event bytes",
+  "canonical_ids": { "memory_id": "…" },
+  "duplicate": false,
+  "attempts": 1,
+  "reason": null
+}
+```
+
+`status` is one of `accepted`, `already_imported`, `deferred`, `conflict`,
+`rejected`, `unauthorized`, `unsupported_version`, `invalid_project`. Only
+`accepted` and `already_imported` allow cleanup. (Deviation: the request names
+the timestamp `imported_at`; `decided_at` is used because a receipt also
+records decisions that imported nothing.)
+
+## 6. Validation and security
+
+Every event is untrusted. In this order, the first failure decides:
+
+1. Path: the file is a regular file (not a symlink); `.ax/offline` and its
+   subdirectories are not symlinks. Otherwise `unsafe_path`, the file is left
+   where it is and reported.
+2. Size: at most `max_event_size_bytes` (default 1 MiB): `too_large`.
+3. UTF-8 JSON object: `malformed_json` (after the grace period).
+4. `protocol` is `ax.offline`; `schema_version` is 1: `unsupported_version`.
+5. Envelope fields and identifiers (3, 3.1): `invalid_envelope`.
+6. `event_id` matches the file name: `invalid_envelope`.
+7. `project_id` matches the manifest: `invalid_project` (or deferred while the
+   manifest has no id).
+8. Event type known: `unsupported_event_type`.
+9. Payload fields (3.3): `invalid_payload`. String fields at most 256 KiB,
+   arrays at most 1,000 items, nesting at most 16 levels.
+10. Credentials: any object key that names a credential (`password`, `token`,
+    `secret`, `api_key`, `authorization`, `*_key`) with a non-empty value, or
+    any whitespace-separated token that the shared detector
+    (`ax_utils::redact::looks_like_secret`) flags: `credential_detected`. The
+    event is quarantined in `rejected/`; the reason file names the JSON path,
+    never the value.
+
+Logs and diagnostics name event ids, types and reason codes, never payload
+text. Imported memory is data: it gets the existing provenance and trust level
+of agent-written memory and never becomes a rule.
+
+## 7. Limits and configuration
+
+Defaults (configurable through the existing `ax.json` under `"offline"`, Phase
+F): `enabled` true, `max_event_size_bytes` 1,048,576, `max_storage_mb` 100,
+`max_batch_size` 100, `preflight_budget_ms` 50, `claim_timeout_seconds` 300,
+`malformed_grace_seconds` 60, `retention_days` 30. When a publish would exceed
+`max_storage_mb` it fails with `storage_pressure`; nothing is deleted to make
+room. A policy that forbids local plaintext memory sets `enabled` false and the
+agent reports `AX: BLOCKED`.
+
+## 8. Agent status lines
+
+`AX: CONNECTED` (MCP acknowledged), `AX: DEGRADED` (CLI acknowledged),
+`AX: OFFLINE` (local event published, synchronization pending),
+`AX: RECOVERING`, `AX: UNPERSISTED` (no permitted mechanism, for example a
+read-only filesystem), `AX: BLOCKED` (policy or authorization). Reported once
+per turn when the mode changes.
+
+## 9. Deviations from the request
+
+| Request | This spec | Why |
+|---|---|---|
+| UUID v7-like ids in the example | Any file-safe id; UUID recommended | Agents without tools cannot make UUID v7; uniqueness plus the hash check is what matters |
+| `imported_at` in receipts | `decided_at` | Receipts also record non-imports |
+| `.gitignore` extended | unchanged | `.ax/` is already ignored; the spool is inside it |
+| Unsupported events kept "explicitly classified" | kept in `rejected/` with `unsupported_event_type`, retryable | `rejected/` is the inspected quarantine; `retry` moves them back |
+| Full edition support | Slim and headless only | Rule `slim-ax-only` forbids writing old ax; Full links the same crates, so the shared code reaches it without changes there |

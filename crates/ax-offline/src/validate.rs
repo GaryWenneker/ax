@@ -1,0 +1,710 @@
+//! Validation of an event file as untrusted input (SPEC.md section 6).
+//!
+//! The checks run in a fixed order and the first failure decides. A failure
+//! carries a reason code and a detail that never contains payload text.
+
+use serde_json::{Map, Value};
+
+use ax_utils::redact::{looks_like_secret, secret_key};
+
+use crate::ids::{is_valid_event_id, is_valid_id};
+use crate::limits::Limits;
+use crate::model::{Event, EventType, ReceiptStatus};
+use crate::{EVENT_PROTOCOL, SCHEMA_VERSION};
+
+/// Why an event cannot be imported now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectionCode {
+    /// The file or one of its folders is a symbolic link or not a regular file.
+    UnsafePath,
+    TooLarge,
+    /// Not a UTF-8 JSON object (may still be being written; see the grace period).
+    MalformedJson,
+    UnsupportedVersion,
+    InvalidEnvelope,
+    InvalidProject,
+    /// The manifest has no project id yet; the event waits.
+    ProjectIdentityUnresolved,
+    UnsupportedEventType,
+    InvalidPayload,
+    CredentialDetected,
+}
+
+impl RejectionCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsafePath => "unsafe_path",
+            Self::TooLarge => "too_large",
+            Self::MalformedJson => "malformed_json",
+            Self::UnsupportedVersion => "unsupported_version",
+            Self::InvalidEnvelope => "invalid_envelope",
+            Self::InvalidProject => "invalid_project",
+            Self::ProjectIdentityUnresolved => "project_identity_unresolved",
+            Self::UnsupportedEventType => "unsupported_event_type",
+            Self::InvalidPayload => "invalid_payload",
+            Self::CredentialDetected => "credential_detected",
+        }
+    }
+
+    /// False when the event should stay pending and be tried again later.
+    pub fn is_permanent(self) -> bool {
+        !matches!(self, Self::ProjectIdentityUnresolved)
+    }
+
+    /// The receipt status that records this rejection.
+    pub fn receipt_status(self) -> ReceiptStatus {
+        match self {
+            Self::UnsupportedVersion => ReceiptStatus::UnsupportedVersion,
+            Self::InvalidProject => ReceiptStatus::InvalidProject,
+            Self::ProjectIdentityUnresolved => ReceiptStatus::Deferred,
+            _ => ReceiptStatus::Rejected,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rejection {
+    pub code: RejectionCode,
+    /// Field names and limits only; never payload text or secret values.
+    pub detail: String,
+}
+
+impl Rejection {
+    fn new(code: RejectionCode, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code.as_str(), self.detail)
+    }
+}
+
+/// An event that passed every check.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Validated {
+    pub event: Event,
+    pub event_type: EventType,
+    /// blake3 hex of the exact file bytes; the idempotency fingerprint.
+    pub content_hash: String,
+}
+
+/// blake3 hex of event bytes.
+pub fn content_hash(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+/// Validate the bytes of `pending/<file_stem>.json`.
+///
+/// `manifest_project` is the project id from `manifest.json`; `None` means the
+/// spool does not know its project yet and every otherwise valid event is
+/// deferred with [`RejectionCode::ProjectIdentityUnresolved`].
+pub fn validate_event(
+    bytes: &[u8],
+    file_stem: &str,
+    manifest_project: Option<&str>,
+    limits: &Limits,
+) -> Result<Validated, Rejection> {
+    if bytes.len() as u64 > limits.max_event_size_bytes {
+        return Err(Rejection::new(
+            RejectionCode::TooLarge,
+            format!(
+                "{} bytes, limit {}",
+                bytes.len(),
+                limits.max_event_size_bytes
+            ),
+        ));
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| Rejection::new(RejectionCode::MalformedJson, "not UTF-8"))?;
+    if text.starts_with('\u{feff}') {
+        return Err(Rejection::new(
+            RejectionCode::MalformedJson,
+            "UTF-8 byte order mark is not allowed",
+        ));
+    }
+    let raw: Value = serde_json::from_str(text).map_err(|e| {
+        Rejection::new(
+            RejectionCode::MalformedJson,
+            format!("JSON does not parse (line {}, column {})", e.line(), e.column()),
+        )
+    })?;
+    let Some(object) = raw.as_object() else {
+        return Err(Rejection::new(
+            RejectionCode::MalformedJson,
+            "top level is not an object",
+        ));
+    };
+
+    if object.get("protocol").and_then(Value::as_str) != Some(EVENT_PROTOCOL) {
+        return Err(Rejection::new(
+            RejectionCode::UnsupportedVersion,
+            format!("protocol must be \"{EVENT_PROTOCOL}\""),
+        ));
+    }
+    match object.get("schema_version").and_then(Value::as_u64) {
+        Some(v) if v == u64::from(SCHEMA_VERSION) => {}
+        Some(v) => {
+            return Err(Rejection::new(
+                RejectionCode::UnsupportedVersion,
+                format!("schema_version {v} is not supported; this ax reads {SCHEMA_VERSION}"),
+            ))
+        }
+        None => {
+            return Err(Rejection::new(
+                RejectionCode::UnsupportedVersion,
+                "schema_version is missing or not an integer",
+            ))
+        }
+    }
+
+    let event: Event = serde_json::from_value(raw.clone()).map_err(|e| {
+        Rejection::new(RejectionCode::InvalidEnvelope, envelope_error(&e.to_string()))
+    })?;
+
+    check_envelope(&event, file_stem, limits)?;
+
+    match manifest_project {
+        None => {
+            return Err(Rejection::new(
+                RejectionCode::ProjectIdentityUnresolved,
+                "manifest.json has no project_id yet",
+            ))
+        }
+        Some(expected) if expected != event.project_id => {
+            return Err(Rejection::new(
+                RejectionCode::InvalidProject,
+                "project_id does not match this project's manifest",
+            ))
+        }
+        Some(_) => {}
+    }
+
+    let Some(event_type) = EventType::parse(&event.event_type) else {
+        return Err(Rejection::new(
+            RejectionCode::UnsupportedEventType,
+            "event_type is not a schema version 1 type",
+        ));
+    };
+
+    let Some(payload) = event.payload.as_object() else {
+        return Err(Rejection::new(
+            RejectionCode::InvalidPayload,
+            "payload must be an object",
+        ));
+    };
+    check_shape(&event.payload, "payload", 0, limits)?;
+    check_payload(event_type, payload, &event)?;
+    check_credentials(&raw, "$")?;
+
+    Ok(Validated {
+        event,
+        event_type,
+        content_hash: content_hash(bytes),
+    })
+}
+
+/// serde messages can quote the offending value; keep only the field part.
+fn envelope_error(message: &str) -> String {
+    if let Some(rest) = message.strip_prefix("unknown field ") {
+        let field: String = rest
+            .chars()
+            .skip_while(|c| *c == '`')
+            .take_while(|c| *c != '`')
+            .take(64)
+            .collect();
+        return format!("unknown field {field:?}");
+    }
+    if let Some(rest) = message.strip_prefix("missing field ") {
+        let field: String = rest.chars().filter(|c| *c != '`').take(64).collect();
+        return format!("missing field {field:?}");
+    }
+    "an envelope field has the wrong type".into()
+}
+
+fn check_envelope(event: &Event, file_stem: &str, limits: &Limits) -> Result<(), Rejection> {
+    let invalid = |detail: String| Err(Rejection::new(RejectionCode::InvalidEnvelope, detail));
+    if !is_valid_event_id(&event.event_id) {
+        return invalid("event_id is not a valid event identifier".into());
+    }
+    if event.event_id != file_stem {
+        return invalid("event_id does not match the file name".into());
+    }
+    for (field, value) in event.identifiers() {
+        if !is_valid_id(value) {
+            return invalid(format!("{field} is not a valid identifier"));
+        }
+    }
+    if event.depends_on.len() > limits.max_dependencies {
+        return invalid(format!(
+            "depends_on has more than {} entries",
+            limits.max_dependencies
+        ));
+    }
+    if event.depends_on.iter().any(|d| d == &event.event_id) {
+        return invalid("an event cannot depend on itself".into());
+    }
+    let agent = event.source.agent.trim();
+    if agent.is_empty() || agent.len() > 64 || agent.chars().any(char::is_control) {
+        return invalid("source.agent must be 1 to 64 printable characters".into());
+    }
+    if event.source.transport.len() > 32 {
+        return invalid("source.transport is longer than 32 characters".into());
+    }
+    if event.source.reason.as_ref().is_some_and(|r| r.len() > 256) {
+        return invalid("source.reason is longer than 256 characters".into());
+    }
+    if event.created_at.as_ref().is_some_and(|t| {
+        t.len() > 64 || chrono::DateTime::parse_from_rfc3339(t).is_err()
+    }) {
+        return invalid("created_at is not an RFC 3339 timestamp".into());
+    }
+    Ok(())
+}
+
+fn check_shape(value: &Value, path: &str, depth: usize, limits: &Limits) -> Result<(), Rejection> {
+    let bad = |detail: String| Err(Rejection::new(RejectionCode::InvalidPayload, detail));
+    if depth > limits.max_depth {
+        return bad(format!("{path} nests deeper than {}", limits.max_depth));
+    }
+    match value {
+        Value::String(s) if s.len() > limits.max_string_bytes => bad(format!(
+            "{path} is longer than {} bytes",
+            limits.max_string_bytes
+        )),
+        Value::Array(items) => {
+            if items.len() > limits.max_array_items {
+                return bad(format!(
+                    "{path} has more than {} items",
+                    limits.max_array_items
+                ));
+            }
+            for (i, item) in items.iter().enumerate() {
+                check_shape(item, &format!("{path}[{i}]"), depth + 1, limits)?;
+            }
+            Ok(())
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                if key.len() > 128 {
+                    return bad(format!("{path} has a key longer than 128 bytes"));
+                }
+                check_shape(item, &format!("{path}.{}", safe_key(key)), depth + 1, limits)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn safe_key(key: &str) -> String {
+    key.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(64)
+        .collect()
+}
+
+fn check_payload(t: EventType, payload: &Map<String, Value>, event: &Event) -> Result<(), Rejection> {
+    use EventType::*;
+    let refs = event.references.clone().unwrap_or_default();
+    match t {
+        MemoryCreated | DecisionRecorded | LessonLearned => {
+            need_text(payload, "body")?;
+            opt_text(payload, &["title", "kind"])?;
+            opt_text_list(payload, &["tags", "files", "triggers"])
+        }
+        MemoryUpdated => {
+            need_id(payload, "memory_id")?;
+            if !has_text(payload, "body") && !has_text(payload, "title") {
+                return payload_err("memory.updated needs body or title");
+            }
+            opt_text(payload, &["body", "title", "kind", "expected_updated_at"])?;
+            opt_text_list(payload, &["tags", "files"])
+        }
+        MemoryDeleted => need_id(payload, "memory_id"),
+        SessionStarted | SessionUpdated | SessionCompleted => {
+            opt_text(payload, &["objective", "summary"])
+        }
+        TurnStarted | TurnCompleted | TurnFailed => {
+            opt_text(payload, &["prompt", "outcome", "error"])?;
+            opt_text_list(payload, &["files"])
+        }
+        SpecCreated => {
+            need_text(payload, "title")?;
+            need_text(payload, "body")
+        }
+        SpecUpdated => {
+            need_text(payload, "body")?;
+            need_revision(payload)?;
+            need_ref(&refs.spec_id, "references.spec_id")
+        }
+        PlanCreated => {
+            need_text(payload, "title")?;
+            need_text(payload, "body")?;
+            need_ref(&refs.spec_id, "references.spec_id")
+        }
+        PlanUpdated => {
+            need_text(payload, "body")?;
+            need_revision(payload)?;
+            need_ref(&refs.plan_id, "references.plan_id")
+        }
+        PlanStepStarted | PlanStepCompleted | PlanStepFailed | PlanStepBlocked => {
+            need_ref(&refs.plan_id, "references.plan_id")?;
+            need_ref(&refs.step_id, "references.step_id")?;
+            opt_text(payload, &["note"])?;
+            opt_text_list(payload, &["evidence"])
+        }
+        PlanCompleted => need_ref(&refs.plan_id, "references.plan_id"),
+        ContextUpdated => {
+            let lists = ["facts", "decisions", "files", "symbols", "open_questions"];
+            opt_text_list(payload, &lists)?;
+            opt_text(payload, &["objective"])?;
+            let any = has_text(payload, "objective")
+                || lists.iter().any(|k| {
+                    payload
+                        .get(*k)
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+                });
+            if any {
+                Ok(())
+            } else {
+                payload_err("context.updated needs objective or a non-empty list")
+            }
+        }
+        ContextCheckpoint => need_text(payload, "summary"),
+        TestResult => {
+            need_text(payload, "command")?;
+            match payload.get("status").and_then(Value::as_str) {
+                Some("passed" | "failed" | "skipped" | "not_run") => {}
+                _ => return payload_err("status must be passed, failed, skipped or not_run"),
+            }
+            opt_text(payload, &["summary"])
+        }
+        ErrorRecorded => need_text(payload, "message"),
+    }
+}
+
+fn payload_err(detail: impl Into<String>) -> Result<(), Rejection> {
+    Err(Rejection::new(RejectionCode::InvalidPayload, detail))
+}
+
+fn has_text(payload: &Map<String, Value>, key: &str) -> bool {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn need_text(payload: &Map<String, Value>, key: &str) -> Result<(), Rejection> {
+    if has_text(payload, key) {
+        Ok(())
+    } else {
+        payload_err(format!("payload.{key} must be a non-empty string"))
+    }
+}
+
+fn need_id(payload: &Map<String, Value>, key: &str) -> Result<(), Rejection> {
+    match payload.get(key).and_then(Value::as_str) {
+        Some(id) if is_valid_id(id) => Ok(()),
+        _ => payload_err(format!("payload.{key} must be a valid identifier")),
+    }
+}
+
+fn need_revision(payload: &Map<String, Value>) -> Result<(), Rejection> {
+    match payload.get("based_on_revision").and_then(Value::as_u64) {
+        Some(_) => Ok(()),
+        None => payload_err("payload.based_on_revision must be a non-negative integer"),
+    }
+}
+
+fn need_ref(value: &Option<String>, name: &str) -> Result<(), Rejection> {
+    if value.is_some() {
+        Ok(())
+    } else {
+        payload_err(format!("{name} is required for this event type"))
+    }
+}
+
+fn opt_text(payload: &Map<String, Value>, keys: &[&str]) -> Result<(), Rejection> {
+    for key in keys {
+        if let Some(v) = payload.get(*key) {
+            if !v.is_string() && !v.is_null() {
+                return payload_err(format!("payload.{key} must be a string"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn opt_text_list(payload: &Map<String, Value>, keys: &[&str]) -> Result<(), Rejection> {
+    for key in keys {
+        if let Some(v) = payload.get(*key) {
+            let ok = v.is_null()
+                || v.as_array()
+                    .is_some_and(|items| items.iter().all(Value::is_string));
+            if !ok {
+                return payload_err(format!("payload.{key} must be a list of strings"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Credentials never enter the spool's import path (SPEC.md section 6, item 10).
+fn check_credentials(value: &Value, path: &str) -> Result<(), Rejection> {
+    match value {
+        Value::Object(map) => {
+            for (key, item) in map {
+                let child = format!("{path}.{}", safe_key(key));
+                if secret_key(key) && !is_empty_value(item) {
+                    return Err(Rejection::new(
+                        RejectionCode::CredentialDetected,
+                        format!("{child} names a credential"),
+                    ));
+                }
+                check_credentials(item, &child)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                check_credentials(item, &format!("{path}[{i}]"))?;
+            }
+            Ok(())
+        }
+        Value::String(text) => {
+            if text.split_whitespace().any(credential_token) {
+                Err(Rejection::new(
+                    RejectionCode::CredentialDetected,
+                    format!("{path} contains a value that looks like a credential"),
+                ))
+            } else {
+                Ok(())
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+fn is_empty_value(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(s) => s.trim().is_empty(),
+        // A count such as `context_tokens: 1200` is not a credential.
+        Value::Bool(_) | Value::Number(_) => true,
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+    }
+}
+
+/// The shared detector, minus plain words: a long snake_case or kebab-case
+/// name (a Rust test name, a file stem) has no digit or capital and is not a
+/// key. Surrounding Markdown and punctuation are ignored.
+fn credential_token(raw: &str) -> bool {
+    let token = raw.trim_matches(|c: char| {
+        matches!(
+            c,
+            '`' | '"' | '\'' | ',' | '.' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>'
+        )
+    });
+    if !looks_like_secret(token) {
+        return false;
+    }
+    let lower = token.to_ascii_lowercase();
+    if lower.contains("password=") || lower.contains("token=") || lower.contains("api_key=") {
+        return true;
+    }
+    token.bytes().any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn base(event_type: &str, payload: Value) -> Value {
+        json!({
+            "protocol": "ax.offline", "schema_version": 1, "event_id": "e1",
+            "event_type": event_type, "project_id": "proj", "stream_id": "offline:s1",
+            "sequence": 1, "source": {"agent": "claude"}, "payload": payload
+        })
+    }
+
+    fn check(v: &Value) -> Result<Validated, Rejection> {
+        let bytes = serde_json::to_vec(v).unwrap();
+        validate_event(&bytes, "e1", Some("proj"), &Limits::default())
+    }
+
+    fn code(v: &Value) -> RejectionCode {
+        check(v).unwrap_err().code
+    }
+
+    #[test]
+    fn a_decision_passes_and_is_hashed() {
+        let ok = check(&base("decision.recorded", json!({"body": "Use one spool."}))).unwrap();
+        assert_eq!(ok.event_type, EventType::DecisionRecorded);
+        assert_eq!(ok.content_hash.len(), 64);
+    }
+
+    #[test]
+    fn every_type_has_a_minimal_valid_payload() {
+        let refs = json!({"spec_id": "S", "plan_id": "P", "step_id": "B.1"});
+        let cases: Vec<(&str, Value)> = vec![
+            ("memory.created", json!({"body": "b"})),
+            ("memory.updated", json!({"memory_id": "m1", "title": "t"})),
+            ("memory.deleted", json!({"memory_id": "m1"})),
+            ("decision.recorded", json!({"body": "b"})),
+            ("lesson.learned", json!({"body": "b"})),
+            ("session.started", json!({})),
+            ("session.updated", json!({"objective": "o"})),
+            ("session.completed", json!({})),
+            ("turn.started", json!({})),
+            ("turn.completed", json!({"outcome": "done"})),
+            ("turn.failed", json!({"error": "e"})),
+            ("spec.created", json!({"title": "t", "body": "b"})),
+            ("spec.updated", json!({"body": "b", "based_on_revision": 2})),
+            ("plan.created", json!({"title": "t", "body": "b"})),
+            ("plan.updated", json!({"body": "b", "based_on_revision": 1})),
+            ("plan.step.started", json!({})),
+            ("plan.step.completed", json!({"evidence": ["cargo test"]})),
+            ("plan.step.failed", json!({})),
+            ("plan.step.blocked", json!({"note": "n"})),
+            ("plan.completed", json!({})),
+            ("context.updated", json!({"facts": ["f"]})),
+            ("context.checkpoint", json!({"summary": "s"})),
+            ("test.result", json!({"command": "cargo test", "status": "passed"})),
+            ("error.recorded", json!({"message": "m"})),
+        ];
+        assert_eq!(cases.len(), EventType::ALL.len());
+        for (t, payload) in cases {
+            let mut v = base(t, payload);
+            v["references"] = refs.clone();
+            assert!(check(&v).is_ok(), "{t}: {:?}", check(&v).err());
+        }
+    }
+
+    #[test]
+    fn required_payload_fields_are_enforced() {
+        assert_eq!(code(&base("decision.recorded", json!({}))), RejectionCode::InvalidPayload);
+        assert_eq!(code(&base("plan.step.completed", json!({}))), RejectionCode::InvalidPayload);
+        assert_eq!(
+            code(&base("test.result", json!({"command": "x", "status": "green"}))),
+            RejectionCode::InvalidPayload
+        );
+        assert_eq!(code(&base("context.updated", json!({"facts": []}))), RejectionCode::InvalidPayload);
+        assert_eq!(code(&base("decision.recorded", json!("text"))), RejectionCode::InvalidPayload);
+    }
+
+    #[test]
+    fn version_and_protocol_are_checked_first() {
+        let mut v = base("decision.recorded", json!({"body": "b"}));
+        v["schema_version"] = json!(2);
+        assert_eq!(code(&v), RejectionCode::UnsupportedVersion);
+        v["schema_version"] = json!(1);
+        v["protocol"] = json!("other");
+        assert_eq!(code(&v), RejectionCode::UnsupportedVersion);
+    }
+
+    #[test]
+    fn incomplete_and_odd_json_is_malformed() {
+        let limits = Limits::default();
+        for bytes in [&b"{\"protocol\": \"ax.off"[..], b"[1,2]", b"\xff\xfe", "\u{feff}{}".as_bytes()] {
+            let err = validate_event(bytes, "e1", Some("proj"), &limits).unwrap_err();
+            assert_eq!(err.code, RejectionCode::MalformedJson);
+        }
+    }
+
+    #[test]
+    fn ids_must_be_safe_and_match_the_file() {
+        let mut v = base("decision.recorded", json!({"body": "b"}));
+        v["session_id"] = json!("../../etc");
+        assert_eq!(code(&v), RejectionCode::InvalidEnvelope);
+        let v = base("decision.recorded", json!({"body": "b"}));
+        let bytes = serde_json::to_vec(&v).unwrap();
+        let err = validate_event(&bytes, "other", Some("proj"), &Limits::default()).unwrap_err();
+        assert_eq!(err.code, RejectionCode::InvalidEnvelope);
+    }
+
+    #[test]
+    fn a_self_dependency_is_refused() {
+        let mut v = base("decision.recorded", json!({"body": "b"}));
+        v["depends_on"] = json!(["e1"]);
+        assert_eq!(code(&v), RejectionCode::InvalidEnvelope);
+    }
+
+    #[test]
+    fn project_identity_is_enforced_or_deferred() {
+        let v = base("decision.recorded", json!({"body": "b"}));
+        let bytes = serde_json::to_vec(&v).unwrap();
+        let limits = Limits::default();
+        let wrong = validate_event(&bytes, "e1", Some("other"), &limits).unwrap_err();
+        assert_eq!(wrong.code, RejectionCode::InvalidProject);
+        assert!(wrong.code.is_permanent());
+        let unknown = validate_event(&bytes, "e1", None, &limits).unwrap_err();
+        assert_eq!(unknown.code, RejectionCode::ProjectIdentityUnresolved);
+        assert!(!unknown.code.is_permanent());
+    }
+
+    #[test]
+    fn an_unknown_type_is_classified_not_lost() {
+        assert_eq!(
+            code(&base("memory.exploded", json!({"body": "b"}))),
+            RejectionCode::UnsupportedEventType
+        );
+    }
+
+    #[test]
+    fn credentials_are_detected_without_echoing_them() {
+        let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        let v = base("decision.recorded", json!({"body": format!("use token {secret} here")}));
+        let err = check(&v).unwrap_err();
+        assert_eq!(err.code, RejectionCode::CredentialDetected);
+        assert!(!err.detail.contains(secret));
+
+        let v = base("decision.recorded", json!({"body": "b", "api_key": "x"}));
+        assert_eq!(code(&v), RejectionCode::CredentialDetected);
+    }
+
+    #[test]
+    fn long_plain_names_are_not_credentials() {
+        let v = base(
+            "decision.recorded",
+            json!({"body": "see `a_finished_plan_file_is_a_draft_and_a_fragment_is_not` and crates/ax-offline/src/validate.rs, commit 0123456789abcdef0123456789abcdef01234567"}),
+        );
+        assert!(check(&v).is_ok(), "{:?}", check(&v).err());
+    }
+
+    #[test]
+    fn size_depth_and_breadth_are_bounded() {
+        let limits = Limits {
+            max_event_size_bytes: 64,
+            ..Limits::default()
+        };
+        let v = base("decision.recorded", json!({"body": "b".repeat(100)}));
+        let bytes = serde_json::to_vec(&v).unwrap();
+        assert_eq!(
+            validate_event(&bytes, "e1", Some("proj"), &limits).unwrap_err().code,
+            RejectionCode::TooLarge
+        );
+        let mut deep = json!("x");
+        for _ in 0..20 {
+            deep = json!({ "n": deep });
+        }
+        let v = base("decision.recorded", json!({"body": "b", "extra": deep}));
+        assert_eq!(code(&v), RejectionCode::InvalidPayload);
+    }
+
+    #[test]
+    fn envelope_errors_do_not_quote_values() {
+        let mut v = base("decision.recorded", json!({"body": "b"}));
+        v["sequence"] = json!("hunter2-value");
+        let err = check(&v).unwrap_err();
+        assert_eq!(err.code, RejectionCode::InvalidEnvelope);
+        assert!(!err.detail.contains("hunter2"));
+    }
+}

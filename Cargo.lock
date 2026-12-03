@@ -948,6 +948,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ax-offline"
+version = "2026.3.0"
+dependencies = [
+ "ax-utils",
+ "blake3",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "ax-orchestrator"
 version = "2026.3.0"
 dependencies = [

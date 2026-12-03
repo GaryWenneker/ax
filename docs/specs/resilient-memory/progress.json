@@ -1,0 +1,1350 @@
+{
+  "spec_id": "AX-SPEC-RESILIENT-MEMORY",
+  "registry_spec_id": "ax-spec-resilient-memory",
+  "current_phase": "B",
+  "current_step": "B.8",
+  "overall_status": "IN_PROGRESS",
+  "counters": {
+    "implemented": 16,
+    "tested": 8,
+    "verified": 5,
+    "blocked": 0,
+    "failed": 0,
+    "not_applicable": 0,
+    "e2e_passed": 0,
+    "e2e_total": 76,
+    "perf_verified": 0,
+    "perf_total": 12
+  },
+  "updated": "2026-12-03",
+  "agent": "claude-code (claude-opus-5-5)",
+  "session": "axs_3f59fbb525654661",
+  "steps": [
+    {
+      "id": "A.1",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-A",
+      "status": "VERIFIED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-A.1.1",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.1.2",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.1.3",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.1.4",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        }
+      ],
+      "tests": [],
+      "modified_files": [
+        "docs/specs/resilient-memory/AUDIT.md"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "A.2",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-A",
+      "status": "VERIFIED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-A.2.1",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.2.2",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.2.3",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.2.4",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        }
+      ],
+      "tests": [],
+      "modified_files": [
+        "docs/specs/resilient-memory/AUDIT.md"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "A.3",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-A",
+      "status": "VERIFIED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-A.3.1",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.3.2",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.3.3",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        }
+      ],
+      "tests": [],
+      "modified_files": [
+        "docs/specs/resilient-memory/AUDIT.md"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "A.4",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-A",
+      "status": "VERIFIED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-A.4.1",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.4.2",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.4.3",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.4.4",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        }
+      ],
+      "tests": [],
+      "modified_files": [
+        "docs/specs/resilient-memory/AUDIT.md"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "A.5",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-A",
+      "status": "VERIFIED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-A.5.1",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.5.2",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.5.3",
+          "status": "VERIFIED",
+          "evidence": [
+            "docs/specs/resilient-memory/AUDIT.md"
+          ]
+        }
+      ],
+      "tests": [],
+      "modified_files": [
+        "docs/specs/resilient-memory/AUDIT.md"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "A.6",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-A",
+      "status": "IMPLEMENTED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-A.6.1",
+          "status": "IMPLEMENTED",
+          "evidence": [
+            "docs/specs/resilient-memory/SPEC.md"
+          ]
+        },
+        {
+          "id": "AC-A.6.2",
+          "status": "IMPLEMENTED",
+          "evidence": [
+            "docs/specs/resilient-memory/SPEC.md"
+          ]
+        },
+        {
+          "id": "AC-A.6.3",
+          "status": "IMPLEMENTED",
+          "evidence": [
+            "docs/specs/resilient-memory/SPEC.md"
+          ]
+        },
+        {
+          "id": "AC-A.6.4",
+          "status": "IMPLEMENTED",
+          "evidence": [
+            "docs/specs/resilient-memory/SPEC.md"
+          ]
+        }
+      ],
+      "tests": [],
+      "modified_files": [
+        "docs/specs/resilient-memory/SPEC.md"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "A.7",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-A",
+      "status": "IMPLEMENTED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-A.7.1",
+          "status": "VERIFIED",
+          "evidence": [
+            "BASELINE.md"
+          ]
+        },
+        {
+          "id": "AC-A.7.2",
+          "status": "VERIFIED",
+          "evidence": [
+            "BASELINE.md"
+          ]
+        },
+        {
+          "id": "AC-A.7.3",
+          "status": "VERIFIED",
+          "evidence": [
+            "BASELINE.md"
+          ]
+        },
+        {
+          "id": "AC-A.7.4",
+          "status": "NOT_STARTED",
+          "evidence": []
+        }
+      ],
+      "tests": [],
+      "modified_files": [
+        "docs/specs/resilient-memory/BASELINE.md"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "A.8",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-A",
+      "status": "IMPLEMENTED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-A.8.1",
+          "status": "IMPLEMENTED",
+          "evidence": [
+            "registry ax-spec-resilient-memory v1 draft"
+          ]
+        },
+        {
+          "id": "AC-A.8.2",
+          "status": "IMPLEMENTED",
+          "evidence": [
+            "SPEC.md",
+            "AUDIT.md"
+          ]
+        },
+        {
+          "id": "AC-A.8.3",
+          "status": "IMPLEMENTED",
+          "evidence": [
+            "SPEC.md section 9"
+          ]
+        },
+        {
+          "id": "AC-A.8.4",
+          "status": "IMPLEMENTED",
+          "evidence": [
+            "plans/PLAN-A.md"
+          ]
+        }
+      ],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "B.1",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-B",
+      "status": "TESTED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-B.1.1",
+          "status": "BLOCKED",
+          "evidence": []
+        },
+        {
+          "id": "AC-B.1.2",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.1.3",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.1.4",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        }
+      ],
+      "tests": [
+        "CARGO_TARGET_DIR=target-offline cargo test -p ax-offline --offline: 22 unit + 18 integration passed, 0 failed (2026-12-03)"
+      ],
+      "modified_files": [
+        "crates/ax-offline/src/lib.rs",
+        "crates/ax-offline/src/ids.rs",
+        "crates/ax-offline/src/limits.rs",
+        "crates/ax-offline/src/model.rs",
+        "crates/ax-offline/src/validate.rs",
+        "crates/ax-offline/src/spool.rs",
+        "crates/ax-offline/tests/spool.rs",
+        "crates/ax-offline/templates/",
+        "Cargo.toml"
+      ],
+      "blockers": [
+        "ax init wiring needs the CLI work of Phase F"
+      ],
+      "decisions": []
+    },
+    {
+      "id": "B.2",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-B",
+      "status": "TESTED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-B.2.1",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.2.2",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.2.3",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.2.4",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        }
+      ],
+      "tests": [
+        "CARGO_TARGET_DIR=target-offline cargo test -p ax-offline --offline: 22 unit + 18 integration passed, 0 failed (2026-12-03)"
+      ],
+      "modified_files": [
+        "crates/ax-offline/src/lib.rs",
+        "crates/ax-offline/src/ids.rs",
+        "crates/ax-offline/src/limits.rs",
+        "crates/ax-offline/src/model.rs",
+        "crates/ax-offline/src/validate.rs",
+        "crates/ax-offline/src/spool.rs",
+        "crates/ax-offline/tests/spool.rs",
+        "crates/ax-offline/templates/",
+        "Cargo.toml"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "B.3",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-B",
+      "status": "TESTED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-B.3.1",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.3.2",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.3.3",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.3.4",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        }
+      ],
+      "tests": [
+        "CARGO_TARGET_DIR=target-offline cargo test -p ax-offline --offline: 22 unit + 18 integration passed, 0 failed (2026-12-03)"
+      ],
+      "modified_files": [
+        "crates/ax-offline/src/lib.rs",
+        "crates/ax-offline/src/ids.rs",
+        "crates/ax-offline/src/limits.rs",
+        "crates/ax-offline/src/model.rs",
+        "crates/ax-offline/src/validate.rs",
+        "crates/ax-offline/src/spool.rs",
+        "crates/ax-offline/tests/spool.rs",
+        "crates/ax-offline/templates/",
+        "Cargo.toml"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "B.4",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-B",
+      "status": "TESTED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-B.4.1",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.4.2",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.4.3",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.4.4",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        }
+      ],
+      "tests": [
+        "CARGO_TARGET_DIR=target-offline cargo test -p ax-offline --offline: 22 unit + 18 integration passed, 0 failed (2026-12-03)"
+      ],
+      "modified_files": [
+        "crates/ax-offline/src/lib.rs",
+        "crates/ax-offline/src/ids.rs",
+        "crates/ax-offline/src/limits.rs",
+        "crates/ax-offline/src/model.rs",
+        "crates/ax-offline/src/validate.rs",
+        "crates/ax-offline/src/spool.rs",
+        "crates/ax-offline/tests/spool.rs",
+        "crates/ax-offline/templates/",
+        "Cargo.toml"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "B.5",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-B",
+      "status": "TESTED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-B.5.1",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.5.2",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.5.3",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.5.4",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        }
+      ],
+      "tests": [
+        "CARGO_TARGET_DIR=target-offline cargo test -p ax-offline --offline: 22 unit + 18 integration passed, 0 failed (2026-12-03)"
+      ],
+      "modified_files": [
+        "crates/ax-offline/src/lib.rs",
+        "crates/ax-offline/src/ids.rs",
+        "crates/ax-offline/src/limits.rs",
+        "crates/ax-offline/src/model.rs",
+        "crates/ax-offline/src/validate.rs",
+        "crates/ax-offline/src/spool.rs",
+        "crates/ax-offline/tests/spool.rs",
+        "crates/ax-offline/templates/",
+        "Cargo.toml"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "B.6",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-B",
+      "status": "TESTED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-B.6.1",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.6.2",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.6.3",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.6.4",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.6.5",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.6.6",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        }
+      ],
+      "tests": [
+        "CARGO_TARGET_DIR=target-offline cargo test -p ax-offline --offline: 22 unit + 18 integration passed, 0 failed (2026-12-03)"
+      ],
+      "modified_files": [
+        "crates/ax-offline/src/lib.rs",
+        "crates/ax-offline/src/ids.rs",
+        "crates/ax-offline/src/limits.rs",
+        "crates/ax-offline/src/model.rs",
+        "crates/ax-offline/src/validate.rs",
+        "crates/ax-offline/src/spool.rs",
+        "crates/ax-offline/tests/spool.rs",
+        "crates/ax-offline/templates/",
+        "Cargo.toml"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "B.7",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-B",
+      "status": "TESTED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-B.7.1",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.7.2",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.7.3",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.7.4",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        }
+      ],
+      "tests": [
+        "CARGO_TARGET_DIR=target-offline cargo test -p ax-offline --offline: 22 unit + 18 integration passed, 0 failed (2026-12-03)"
+      ],
+      "modified_files": [
+        "crates/ax-offline/src/lib.rs",
+        "crates/ax-offline/src/ids.rs",
+        "crates/ax-offline/src/limits.rs",
+        "crates/ax-offline/src/model.rs",
+        "crates/ax-offline/src/validate.rs",
+        "crates/ax-offline/src/spool.rs",
+        "crates/ax-offline/tests/spool.rs",
+        "crates/ax-offline/templates/",
+        "Cargo.toml"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "B.8",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-B",
+      "status": "TESTED",
+      "acceptance_criteria": [
+        {
+          "id": "AC-B.8.1",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.8.2",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.8.3",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        },
+        {
+          "id": "AC-B.8.4",
+          "status": "TESTED",
+          "evidence": [
+            "crates/ax-offline/tests/spool.rs",
+            "crates/ax-offline/src (unit tests)"
+          ]
+        }
+      ],
+      "tests": [
+        "CARGO_TARGET_DIR=target-offline cargo test -p ax-offline --offline: 22 unit + 18 integration passed, 0 failed (2026-12-03)"
+      ],
+      "modified_files": [
+        "crates/ax-offline/src/lib.rs",
+        "crates/ax-offline/src/ids.rs",
+        "crates/ax-offline/src/limits.rs",
+        "crates/ax-offline/src/model.rs",
+        "crates/ax-offline/src/validate.rs",
+        "crates/ax-offline/src/spool.rs",
+        "crates/ax-offline/tests/spool.rs",
+        "crates/ax-offline/templates/",
+        "Cargo.toml"
+      ],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "C.1",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-C",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "C.2",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-C",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "C.3",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-C",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "C.4",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-C",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "C.5",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-C",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "C.6",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-C",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "C.7",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-C",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "C.8",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-C",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "D.1",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "D.2",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "D.3",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "D.4",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "D.5",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "D.6",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "D.7",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "D.8",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-D",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "E.1",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "E.2",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "E.3",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "E.4",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "E.5",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "E.6",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "E.7",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "E.8",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-E",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "F.1",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "F.2",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "F.3",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "F.4",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "F.5",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "F.6",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "F.7",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "F.8",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-F",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "G.1",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "G.2",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "G.3",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "G.4",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "G.5",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "G.6",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "G.7",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "G.8",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-G",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "H.1",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "H.2",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "H.3",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "H.4",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "H.5",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "H.6",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "H.7",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "H.8",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-H",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "I.1",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "I.2",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "I.3",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "I.4",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "I.5",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "I.6",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "I.7",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    },
+    {
+      "id": "I.8",
+      "plan_id": "AX-PLAN-RESILIENT-MEMORY-I",
+      "status": "NOT_STARTED",
+      "acceptance_criteria": [],
+      "tests": [],
+      "modified_files": [],
+      "blockers": [],
+      "decisions": []
+    }
+  ]
+}
