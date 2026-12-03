@@ -179,6 +179,12 @@ jobs:
     if: needs.prepare.outputs.publish == 'true'
     name: build-slim-win32-${{ matrix.arch }}
     runs-on: windows-latest
+    # Link the C runtime into the Windows programs, so they start on a clean Windows
+    # without the VC++ Redistributable (Chocolatey's test machine is one). Applies to
+    # the --target build only, not to build scripts and proc macros.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
     strategy:
       fail-fast: false
       matrix:
@@ -215,6 +221,7 @@ jobs:
         run: |
           # The x64 runner cannot run the arm64 program.
           if [ "${{ matrix.arch }}" = x64 ]; then ./ax-slim.exe version; fi
+          bash scripts/check-windows-crt.sh ./ax-slim.exe
           bash scripts/package-slim-release.sh win32-${{ matrix.arch }} ./ax-slim.exe
       - uses: actions/upload-artifact@v4
         with:
@@ -226,6 +233,12 @@ jobs:
     if: needs.prepare.outputs.publish == 'true'
     name: build-admin-${{ matrix.bundle }}
     runs-on: ${{ matrix.os }}
+    # Link the C runtime into the Windows programs, so they start on a clean Windows
+    # without the VC++ Redistributable (Chocolatey's test machine is one). Applies to
+    # the --target build only, not to build scripts and proc macros.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
     strategy:
       fail-fast: false
       matrix:
@@ -297,6 +310,7 @@ jobs:
           bin=staged/ax-admin
           [ -f "$bin" ] || bin=staged/ax-admin.exe
           if [ "${{ runner.os }}" = Linux ]; then bash scripts/check-glibc.sh "$bin" 2.35; fi
+          if [ "${{ runner.os }}" = Windows ]; then bash scripts/check-windows-crt.sh "$bin"; fi
           bash scripts/package-admin-release.sh ${{ matrix.bundle }} "$bin"
       - uses: actions/upload-artifact@v4
         with:
@@ -415,6 +429,18 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
           (cd /tmp/uploaded && grep ' ax-slim-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c -)
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+  # Packs ax-agent (headless ax) and ax-admin for Chocolatey from the published
+  # release, installs both on a Windows runner and pushes them to the Community
+  # repository for moderation.
+  chocolatey:
+    needs: [prepare, release]
+    uses: ./.github/workflows/chocolatey.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      ref: ${{ needs.prepare.outputs.sha }}
+      push: true
+    secrets: inherit
 
   publish-slim-image:
     needs: [prepare, release]

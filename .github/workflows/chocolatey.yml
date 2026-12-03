@@ -1,0 +1,147 @@
+name: Chocolatey
+
+run-name: Chocolatey ${{ inputs.tag }} (push=${{ inputs.push }})
+
+# Packs the Chocolatey packages for a published GitHub release:
+#   ax-agent  the headless ax      (ax-slim-win32-{x64,arm64}.zip)
+#   ax-admin  the admin app         (ax-admin-win32-{x64,arm64}.zip)
+# The Release workflow calls this after it publishes; run it by hand to
+# repack or resubmit an existing release.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      ref:
+        description: "Commit whose packaging/chocolatey templates are used"
+        type: string
+        required: false
+        default: ""
+      push:
+        type: boolean
+        required: false
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published GitHub release tag, e.g. v2026.3.0"
+        required: true
+        type: string
+      push:
+        description: "Push both packages to the Chocolatey Community repository"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chocolatey-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the release and stamp the packages
+        id: meta
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          $tag = $env:TAG_INPUT.Trim()
+          if ($tag -notmatch '^v?\d+\.\d+\.\d+$') { throw "Invalid tag: $tag" }
+          $version = $tag.TrimStart('v')
+          $tag = "v$version"
+          $info = gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft,assets | ConvertFrom-Json
+          if ($info.isDraft) { throw "Release $tag is still a draft; its assets cannot be downloaded" }
+          $names = $info.assets | ForEach-Object { $_.name }
+          foreach ($asset in @('ax-slim-win32-x64.zip','ax-slim-win32-arm64.zip','ax-admin-win32-x64.zip','ax-admin-win32-arm64.zip','SHA256SUMS')) {
+            if ($asset -notin $names) { throw "Release $tag has no asset $asset" }
+          }
+          python -m unittest discover -s scripts -p 'test_chocolatey_prepare.py'
+          if ($LASTEXITCODE -ne 0) { throw 'chocolatey_prepare tests failed' }
+          python scripts/chocolatey_prepare.py --tag $tag --out out
+          if ($LASTEXITCODE -ne 0) { throw "chocolatey_prepare.py failed ($LASTEXITCODE)" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: choco pack
+        shell: pwsh
+        run: |
+          $version = '${{ steps.meta.outputs.version }}'
+          New-Item -ItemType Directory -Force nupkg | Out-Null
+          foreach ($id in @('ax-agent','ax-admin')) {
+            choco pack "out/$id/$id.nuspec" --version $version --output-directory nupkg
+            if ($LASTEXITCODE -ne 0) { throw "choco pack $id failed" }
+          }
+          Get-ChildItem nupkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chocolatey-nupkg
+          path: nupkg/*.nupkg
+          if-no-files-found: error
+
+  install-test:
+    needs: pack
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: chocolatey-nupkg
+          path: nupkg
+      - name: Install, run, upgrade-in-place and uninstall both packages
+        shell: pwsh
+        run: |
+          $version = '${{ needs.pack.outputs.version }}'
+          $src = (Resolve-Path nupkg).Path
+          $checks = @{ 'ax-agent' = 'ax'; 'ax-admin' = 'ax-admin' }
+          foreach ($id in $checks.Keys) {
+            $cmd = $checks[$id]
+            choco install $id --source "'$src'" --version $version -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install $id failed" }
+            $shim = Join-Path $env:ChocolateyInstall "bin\$cmd.exe"
+            if (-not (Test-Path $shim)) { throw "no shim at $shim" }
+            $out = (& $shim version 2>&1 | Out-String).Trim()
+            Write-Host "$cmd version: $out"
+            if ($LASTEXITCODE -ne 0 -or $out -notmatch [regex]::Escape($version)) { throw "$cmd version check failed: $out" }
+            choco install $id --source "'$src'" --version $version -y --force --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "reinstall of $id failed" }
+            choco uninstall $id -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco uninstall $id failed" }
+            if (Test-Path $shim) { throw "shim $shim left after uninstall" }
+          }
+
+  push:
+    needs: [pack, install-test]
+    if: ${{ inputs.push }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: chocolatey-nupkg
+          path: nupkg
+      - name: choco push (Community repository, moderated)
+        shell: pwsh
+        env:
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+        run: |
+          if (-not $env:CHOCOLATEY_API_KEY) { throw 'Secret CHOCOLATEY_API_KEY is not set' }
+          $version = '${{ needs.pack.outputs.version }}'
+          foreach ($id in @('ax-agent','ax-admin')) {
+            $existing = $null
+            try { $existing = Invoke-RestMethod "https://community.chocolatey.org/api/v2/Packages(Id='$id',Version='$version')" } catch { }
+            if ($existing) { Write-Host "$id $version is already on Chocolatey; skipped"; continue }
+            choco push "nupkg/$id.$version.nupkg" --source https://push.chocolatey.org/ --api-key $env:CHOCOLATEY_API_KEY
+            if ($LASTEXITCODE -ne 0) { throw "choco push $id failed" }
+          }

@@ -42,6 +42,9 @@ irm https://getax.wenneker.io/install-slim.ps1 | iex
 
 # ax-admin on Windows
 irm https://getax.wenneker.io/install-admin.ps1 | iex
+
+# Or with Chocolatey (each version after Chocolatey's moderation)
+choco install ax-agent ax-admin -y
 ```
 
 WSL2 uses the Linux command inside WSL. Each installer checks the download against the release's `SHA256SUMS`; run it again to upgrade.
