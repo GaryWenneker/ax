@@ -2,7 +2,7 @@
 
 Spec: [SPEC-06.md](SPEC-06.md) · Plan: [PLAN-06.md](PLAN-06.md)
 
-Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 and 2 are fixed; the review loop continues, and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
+Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 to 3 are fixed; the review loop continues, and the plan ticks are still to do. No PLAN-06 row is ticked yet. This phase is not production-ready.
 
 ## Slices
 
@@ -64,6 +64,7 @@ Status: **in progress.** Slices 06-A to 06-E are built. Review rounds 1 and 2 ar
 |---|---|---|---|
 | 1 | independent read-only subagent, slices 06-A to 06-E | 5 | 5 |
 | 2 | independent read-only subagent, the whole phase 06 diff and the round-1 fixes | 2 (1 major, 1 minor) | 2 |
+| 3 | independent read-only subagent, the round-2 fixes | 4 (1 major, 3 minor) | 4 |
 
 Round 1 fixes:
 1. **A version command could hang detection.** `run_version` waited for the pipes to close, so a CLI that left a child holding stdout blocked it, and the 10 s limit stopped only the direct child. The command now runs in its own process group. After the deadline, or when the pipes stay open more than 0.5 s after exit, the whole group is killed with `kill(2)` (`ax_utils::group::kill_group`, not a `kill` program on PATH). `tests/detect.rs` adds two cases: a CLI that prints its version and leaves a background child (answered in under 3 s; the child never writes its marker) and one that hangs (answered in under 15 s, version "unknown", error "did not finish").
@@ -74,7 +75,13 @@ Round 1 fixes:
 
 Round 2 fixes:
 1. **Major: the recording script's "denied" verdict claimed more than it saw.** A denial does not say why; if Claude Code does not read the comma form `Read,Bash` as two tools, Bash is denied by the allow list alone and "`--disallowedTools` won" would be false. A control call now allows Bash with `--allowedTools "Read,Bash"` only. "Denied" is given only when that control ran Bash; otherwise the verdict is `INCONCLUSIVE` and names the allow list. Checked with five fake `claude` programs: deny wins (allow ran, tools denied), the allow list broken (allow DENIED, tools INCONCLUSIVE), the deny ignored (tools RAN), prompt quoting (both INCONCLUSIVE) and an array (NOT A JSON OBJECT). The script now makes four calls (D6-6).
-2. **Minor: Ctrl-C left a hung version command running.** Its own process group is out of reach of the terminal's SIGINT. `vendor::stop_version_checks()` kills every version command still running, with what it started; `run_version` registers each one for as long as it runs. `ax vendor detect` runs detection off the async thread and, on Ctrl-C or SIGTERM, calls it and exits with an error naming how many were stopped. The server calls it when it shuts down. The remote `vendors` action now runs detection on a blocking thread instead of an async worker. `tests/detect.rs` stops a hanging check that started a child: the check returns in under 3 s, the child never writes its marker, and the registry is empty afterwards. With `stop_version_checks` killing nothing (mutant), the test fails ("took 9.0s"). End to end, with the slim debug build on Linux: `ax vendor detect` with a fake `kiro-cli` that hangs and starts a child, SIGINT to ax after 2 s. ax exited 1 with `interrupted; 1 version command(s) still running were stopped`, no `sleep` of the fake was left, and its child never wrote its marker.
+2. **Minor: Ctrl-C left a hung version command running.** Its own process group is out of reach of the terminal's SIGINT. `vendor::stop_version_checks()` kills every version command still running, with what it started; `run_version` registers each one for as long as it runs. `ax vendor detect` runs detection off the async thread and, on Ctrl-C or SIGTERM, calls it and exits with an error naming how many were stopped. The server calls it when it shuts down (moved to the right server in round 3). The remote `vendors` action now runs detection on a blocking thread instead of an async worker. `tests/detect.rs` stops a hanging check that started a child: the check returns in under 3 s, the child never writes its marker, and the registry is empty afterwards. With `stop_version_checks` killing nothing (mutant), the test fails ("took 9.0s"). End to end, with the slim debug build on Linux: `ax vendor detect` with a fake `kiro-cli` that hangs and starts a child, SIGINT to ax after 2 s. ax exited 1 with `interrupted; 1 version command(s) still running were stopped` (now worded `were killed`), no `sleep` of the fake was left, and its child never wrote its marker.
+
+Round 3 fixes:
+1. **Major: the shutdown hook was in the wrong server.** It was added to `ax server` (`server_http.rs`), which never runs a `vendors` action. It is now in `ax mcp remote serve` (`crates/ax-mcp/src/remote/server.rs`), the server that does, and removed from `ax server`. Not covered by an automated test: the hook is one call in the shutdown future, after the signal.
+2. **Minor: the stop was a one-time kill, not a cancel.** `detect_all` went on and could start the next version command (Kiro after Claude) after the kill, and that one could outlive ax. The stop now also sets a flag for the rest of the process: `run_version` refuses to start a command, and a command started just before is refused when it registers (the check and the insert share the lock with the stop) and is killed. `tests/detect.rs` checks that a version command asked for after the stop is not started (its marker is never written) and reports `unknown` with "stopped". RED before the fix (the version was read). Each guard alone passes this test, because a refused registration kills the command before it acts; with both removed it fails.
+3. **Minor: Windows.** `ax vendor detect` does catch Ctrl-C on Windows, and the count claimed kills that never happened. `stop_version_checks` now returns 0 outside Unix, the CLI then says `interrupted; no version command was killed`, and the guide says what Windows does. Not tested on Windows.
+4. **Minor: the new code was inserted between `run_version` and its doc comment.** The comment is back on `run_version`, and the registry has its own.
 
 ## Deviations
 

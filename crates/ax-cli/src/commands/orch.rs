@@ -570,8 +570,10 @@ fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
 
 /// Stops the version commands detection is running and says so.
 fn interrupted_detection() -> String {
-    let stopped = vendor::stop_version_checks();
-    format!("interrupted; {stopped} version command(s) still running were stopped")
+    match vendor::stop_version_checks() {
+        0 => "interrupted; no version command was killed".into(),
+        stopped => format!("interrupted; {stopped} version command(s) still running were killed"),
+    }
 }
 
 /// SIGTERM on Unix (service managers stop with it); never on other systems.

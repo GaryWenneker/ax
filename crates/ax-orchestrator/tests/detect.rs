@@ -215,4 +215,29 @@ fn detection_lists_the_catalog_with_versions_and_names_what_it_lacks() {
     );
     std::thread::sleep(std::time::Duration::from_secs(4));
     assert!(!late.exists(), "the stopped check's child still ran");
+
+    // Review round 3, finding 2: the stop is a cancel. A version command
+    // that detection would start after it is not started at all.
+    let started_marker = temp.path().join("started-after-stop");
+    script(
+        &bin,
+        "kiro-cli",
+        &format!(
+            "{} '{}'; echo 'kiro-cli 0.5.0'",
+            tool("touch"),
+            started_marker.display()
+        ),
+    );
+    let kiro = vendor::detect_cli("kiro");
+    assert_eq!(kiro.version.as_deref(), Some("unknown"), "{kiro:?}");
+    assert!(
+        kiro.version_error
+            .as_deref()
+            .is_some_and(|error| error.contains("stopped")),
+        "{kiro:?}"
+    );
+    assert!(
+        !started_marker.exists(),
+        "a version command started after the stop"
+    );
 }

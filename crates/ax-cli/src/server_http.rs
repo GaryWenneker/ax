@@ -760,9 +760,6 @@ pub async fn run(path: &Path, options: RunOptions) -> Result<(), String> {
             tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate() => {} }
         }
         orchestration_stopper.signal();
-        // A `vendors` action may be running version commands in their own
-        // process groups, which the signal did not reach.
-        ax_orchestrator::vendor::stop_version_checks();
     })
     .await
     .map_err(|e| e.to_string());

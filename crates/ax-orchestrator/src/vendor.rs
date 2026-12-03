@@ -478,58 +478,76 @@ pub fn detect_all(project_root: &Path) -> Result<Vec<Detection>> {
     Ok(found)
 }
 
-/// Runs a version command with no input and a time limit, and returns the
-/// first line it prints. The command runs in its own process group: when it
-/// ends, anything it left behind that still holds its output gets a moment to
-/// finish and is then stopped with the group, as is the whole group at the
-/// limit. On Windows only the command itself is stopped (not tested there).
-/// The process groups of the version commands running now. On Unix a group's
-/// id is its leader's pid.
-static LIVE_CHECKS: std::sync::Mutex<std::collections::BTreeSet<u32>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// The version commands running now, and whether detection was stopped.
+struct LiveChecks {
+    /// The process groups; on Unix a group's id is its leader's pid.
+    leaders: std::collections::BTreeSet<u32>,
+    stopped: bool,
+}
+
+static LIVE_CHECKS: std::sync::Mutex<LiveChecks> = std::sync::Mutex::new(LiveChecks {
+    leaders: std::collections::BTreeSet::new(),
+    stopped: false,
+});
+
+fn live_checks() -> std::sync::MutexGuard<'static, LiveChecks> {
+    LIVE_CHECKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+const STOPPED: &str = "detection was stopped; the version command was not run";
 
 /// A version command in [`LIVE_CHECKS`] for as long as `run_version` runs it.
 struct LiveCheck(u32);
 
 impl LiveCheck {
-    fn new(leader: u32) -> Self {
-        LIVE_CHECKS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(leader);
-        Self(leader)
+    /// Registers a started command, unless detection was stopped meanwhile.
+    /// The check and the insert share the lock with `stop_version_checks`, so
+    /// a command is either registered before the stop (and killed by it) or
+    /// refused here.
+    fn new(leader: u32) -> Option<Self> {
+        let mut live = live_checks();
+        if live.stopped {
+            return None;
+        }
+        live.leaders.insert(leader);
+        Some(Self(leader))
     }
 }
 
 impl Drop for LiveCheck {
     fn drop(&mut self) {
-        LIVE_CHECKS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&self.0);
+        live_checks().leaders.remove(&self.0);
     }
 }
 
-/// Kills every version command still running, with all it started, and
-/// returns how many there were.
+/// Stops detection for the rest of this process: kills every version command
+/// still running, with all it started, and makes every later version command
+/// fail without starting. Returns how many commands were killed.
 ///
 /// A version command runs in its own process group, so a Ctrl-C at the
-/// terminal does not reach it: whoever stops on a signal while detection runs
-/// (`ax vendor detect`, the server) calls this. On other systems than Unix it
-/// kills nothing (there are no process groups) and still returns the count.
+/// terminal does not reach it: whoever stops on a signal while detection may
+/// run (`ax vendor detect`, `ax mcp remote serve`) calls this. Only Unix has
+/// process groups; elsewhere nothing is killed and the count is 0, but later
+/// commands are still refused.
 pub fn stop_version_checks() -> usize {
-    let leaders: Vec<u32> = LIVE_CHECKS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .copied()
-        .collect();
-    for leader in &leaders {
+    let mut live = live_checks();
+    live.stopped = true;
+    if !cfg!(unix) {
+        return 0;
+    }
+    for leader in &live.leaders {
         ax_utils::group::kill_group(*leader);
     }
-    leaders.len()
+    live.leaders.len()
 }
 
+/// Runs a version command with no input and a time limit, and returns the
+/// first line it prints. The command runs in its own process group: when it
+/// ends, anything it left behind that still holds its output gets a moment to
+/// finish and is then stopped with the group, as is the whole group at the
+/// limit. On Windows only the command itself is stopped (not tested there).
 fn run_version(
     spawn: &ax_installer::cli_catalog::CliSpawn,
     version_args: &[&str],
@@ -537,6 +555,9 @@ fn run_version(
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+    if live_checks().stopped {
+        return Err(STOPPED.into());
+    }
     let mut command = Command::new(&spawn.program);
     command
         .args(&spawn.args_prefix)
@@ -553,7 +574,10 @@ fn run_version(
     let mut child = command
         .spawn()
         .map_err(|error| format!("the version command could not start: {error}"))?;
-    let _live = LiveCheck::new(child.id());
+    let Some(_live) = LiveCheck::new(child.id()) else {
+        stop_group(&mut child);
+        return Err(STOPPED.into());
+    };
     // Each pipe is read on its own thread, so a full pipe never blocks the
     // command and an open one never blocks this function.
     let (sender, receiver) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
