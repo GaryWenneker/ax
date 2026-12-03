@@ -320,9 +320,12 @@ ax workflow status <workflow-run-id>
 ax workflow approve <workflow-run-id> gate
 ax workflow cancel <workflow-run-id>
 ax workflow history
+ax workflow delete review-flow
 ```
 
-Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them. `when` reads the recorded outcome of another node, never what an agent wrote. A cycle is refused when the workflow is stored. Progress is in the database, so the orchestration service continues a workflow after a restart.
+Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them. `when` reads the recorded outcome of another node, never what an agent wrote. A cycle is refused when the workflow is stored. Progress is in the database, so the orchestration service continues a workflow after a restart. A workflow with an active run cannot be deleted: the refusal names the run. Finished runs stay readable after a delete, because each run keeps its own copy of the definition.
+
+A save creates or changes whatever is stored under the id. `--create` (`create: true` in the admin) refuses a taken id with `exists`, so a new workflow or schedule never overwrites another. `--based-on <version>` (`basedOn`) refuses the save with `conflict` when another version is stored by then, also when two saves land at the same time. `ax audit` lists who changed, started or stopped what, newest first.
 
 ## Templates
 

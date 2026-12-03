@@ -3,7 +3,7 @@
 
 use crate::cron::{self, Cron};
 use crate::error::{Error, Result};
-use crate::model::canonical_json;
+use crate::model::{canonical_json, Expect};
 use crate::runs::{self, now_ms, NewRun, Run};
 use crate::schema::ensure_schema;
 use crate::store::Registry;
@@ -223,6 +223,19 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<ScheduleRecord>> {
 /// Create or change a schedule. Each change is a new revision. A new schedule
 /// is disabled until it is resumed.
 pub async fn save(registry: &Registry, schedule: Schedule, actor: &str) -> Result<ScheduleRecord> {
+    save_as(registry, schedule, actor, Expect::Any).await
+}
+
+/// [`save`] that first checks what is stored: `New` refuses a taken id with
+/// `exists`, `Version` refuses another stored version with `conflict`. The
+/// check is repeated by the write itself, so of two saves based on one
+/// version only one is stored.
+pub async fn save_as(
+    registry: &Registry,
+    schedule: Schedule,
+    actor: &str,
+    expect: Expect,
+) -> Result<ScheduleRecord> {
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     validate(&schedule)?;
@@ -234,6 +247,11 @@ pub async fn save(registry: &Registry, schedule: Schedule, actor: &str) -> Resul
             .bind(&schedule.id)
             .fetch_optional(pool)
             .await?;
+    expect.check(
+        "schedule",
+        &schedule.id,
+        current.as_ref().map(|(version, _, _)| *version),
+    )?;
     let version = match &current {
         Some((_, stored, _)) if stored == &body => return get(pool, &schedule.id).await,
         Some((version, _, _)) => version + 1,
@@ -248,18 +266,38 @@ pub async fn save(registry: &Registry, schedule: Schedule, actor: &str) -> Resul
         None
     };
     let mut tx = pool.begin().await?;
-    sqlx::query(
+    // Another save may have come first: the stored version is checked again
+    // by the write, which then changes no row.
+    let stored_before = current.as_ref().map_or(0, |(version, _, _)| *version);
+    let written = sqlx::query(
         "INSERT INTO orch_schedules (id, body, version, enabled, next_run_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, 0, NULL, ?4, ?4)
-         ON CONFLICT (id) DO UPDATE SET body = ?2, version = ?3, next_run_at = ?5, updated_at = ?4",
+         ON CONFLICT (id) DO UPDATE SET body = ?2, version = ?3, next_run_at = ?5, updated_at = ?4
+         WHERE orch_schedules.version = ?6",
     )
     .bind(&schedule.id)
     .bind(&body)
     .bind(version)
     .bind(now)
     .bind(next)
+    .bind(stored_before)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if written == 0 {
+        tx.rollback().await?;
+        let stored = get(pool, &schedule.id)
+            .await
+            .ok()
+            .map(|record| record.version);
+        expect.check("schedule", &schedule.id, stored)?;
+        return Err(Error::Changed {
+            kind: "schedule".into(),
+            id: schedule.id.clone(),
+            current: stored.unwrap_or(0),
+            based_on: stored_before,
+        });
+    }
     sqlx::query(
         "INSERT INTO orch_schedule_revisions (schedule_id, version, body, actor, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -322,7 +360,13 @@ pub async fn set_enabled(
 
 /// Remove a schedule and its revisions. Its runs stay.
 pub async fn delete(pool: &SqlitePool, id: &str, actor: &str) -> Result<()> {
-    get(pool, id).await?;
+    get(pool, id).await.map_err(|error| match error {
+        Error::NotFound(_) => Error::MissingReference {
+            kind: "schedule".into(),
+            id: id.into(),
+        },
+        other => other,
+    })?;
     let mut tx = pool.begin().await?;
     for statement in [
         "DELETE FROM orch_schedules WHERE id = ?1",

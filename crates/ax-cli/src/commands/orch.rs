@@ -184,6 +184,34 @@ pub enum AgentCommand {
     },
 }
 
+/// What a save expects to find stored, as the admin's `create` and `basedOn`.
+#[derive(clap::Args, Debug, Clone, Copy, Default)]
+pub struct ExpectArgs {
+    #[arg(
+        long,
+        help = "Refuse when the id is taken (exists)",
+        conflicts_with = "based_on"
+    )]
+    pub create: bool,
+    #[arg(
+        long,
+        help = "The stored version this change starts from; refused when another version is stored (conflict)"
+    )]
+    pub based_on: Option<i64>,
+}
+
+impl ExpectArgs {
+    fn expect(self) -> Result<ax_orchestrator::Expect, String> {
+        match (self.create, self.based_on) {
+            (true, Some(_)) => Err("--create and --based-on cannot be used together".into()),
+            (true, None) => Ok(ax_orchestrator::Expect::New),
+            (false, Some(version)) if version >= 1 => Ok(ax_orchestrator::Expect::Version(version)),
+            (false, Some(_)) => Err("--based-on is a stored version: 1 or more".into()),
+            (false, None) => Ok(ax_orchestrator::Expect::Any),
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum ScheduleCommand {
     /// Every schedule of this project
@@ -194,6 +222,8 @@ pub enum ScheduleCommand {
     /// Create a schedule from a JSON or YAML file; it starts paused
     Create {
         file: String,
+        #[command(flatten)]
+        expect: ExpectArgs,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -206,6 +236,8 @@ pub enum ScheduleCommand {
     /// Change a schedule from a file
     Update {
         file: String,
+        #[command(flatten)]
+        expect: ExpectArgs,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -370,7 +402,13 @@ pub enum WorkflowCommand {
         json: bool,
     },
     /// Store a workflow from a JSON or YAML file (a change is a new version)
-    Create { file: String },
+    Create {
+        file: String,
+        #[command(flatten)]
+        expect: ExpectArgs,
+    },
+    /// Delete a workflow; refused while one of its runs is active. Its runs stay
+    Delete { id: String },
     /// Check a workflow file without storing it
     Validate { file: String },
     /// Start a run of a workflow
@@ -735,7 +773,7 @@ fn workflow_operations(command: &WorkflowCommand) -> Vec<Operation> {
         C::List { .. } | C::Status { .. } | C::History { .. } | C::Validate { .. } => {
             Operation::Read
         }
-        C::Create { .. } => Operation::ChangeWorkflow,
+        C::Create { .. } | C::Delete { .. } => Operation::ChangeWorkflow,
         C::Run { .. } => Operation::StartRun,
         C::Approve { .. } => Operation::Approve,
         C::Cancel { .. } => Operation::Cancel,
@@ -805,7 +843,7 @@ fn workflow_access(command: &WorkflowCommand) -> Option<Access> {
         C::List { .. } | C::Status { .. } | C::History { .. } => Access::Read,
         C::Cancel { .. } => Access::Shutdown,
         C::Run { .. } | C::Approve { .. } => Access::Execute,
-        C::Create { .. } => Access::Author,
+        C::Create { .. } | C::Delete { .. } => Access::Author,
     })
 }
 
@@ -1334,9 +1372,10 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             schedules.iter().for_each(show);
             Ok(())
         }
-        ScheduleCommand::Create { file, json } | ScheduleCommand::Update { file, json } => {
+        ScheduleCommand::Create { file, expect, json }
+        | ScheduleCommand::Update { file, expect, json } => {
             let schedule: Schedule = parse(&file)?;
-            let saved = schedule::save(registry, schedule, &who)
+            let saved = schedule::save_as(registry, schedule, &who, expect.expect()?)
                 .await
                 .map_err(err)?;
             if json {
@@ -1845,6 +1884,33 @@ pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
     Ok(())
 }
 
+/// `ax audit`: the orchestration audit trail, newest first. The same read as
+/// the admin's `audit` action; details were redacted when they were written.
+pub async fn run_audit(limit: i64, json: bool) -> Result<(), String> {
+    let session = open().await?;
+    if let Gate::Nothing = gate(&session, Some(Access::Read)).await? {
+        return Ok(());
+    }
+    guard(&session, &[Operation::Read]).await?;
+    let pool = project(&session)?;
+    let entries = runs::audit_trail(pool, limit.clamp(1, 500))
+        .await
+        .map_err(err)?;
+    if json {
+        return print_json(&entries);
+    }
+    if entries.is_empty() {
+        println!("The audit trail is empty.");
+    }
+    for entry in &entries {
+        println!(
+            "{:<14} {:<16} {:<24} {:<24} {}",
+            entry.at, entry.actor, entry.action, entry.subject, entry.detail
+        );
+    }
+    Ok(())
+}
+
 pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
     let session = open().await?;
     if let Gate::Nothing = gate(&session, workflow_access(&command)).await? {
@@ -1884,11 +1950,18 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             }
             Ok(())
         }
-        WorkflowCommand::Create { file } => {
+        WorkflowCommand::Create { file, expect } => {
             let flow: Workflow = parse(&file)?;
             let id = flow.id.clone();
-            let version = workflow::save(registry, flow, &who).await.map_err(err)?;
+            let version = workflow::save_as(registry, flow, &who, expect.expect()?)
+                .await
+                .map_err(err)?;
             println!("{id} is at v{version}.");
+            Ok(())
+        }
+        WorkflowCommand::Delete { id } => {
+            workflow::delete(pool, &id, &who).await.map_err(err)?;
+            println!("Deleted {id}; its runs stay.");
             Ok(())
         }
         WorkflowCommand::Validate { file } => {

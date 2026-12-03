@@ -228,6 +228,35 @@ pub struct ExecOptions {
     pub kill_grace: Duration,
 }
 
+/// The file isolation a run of this project gets (SPEC-07 U4).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Isolation {
+    /// `worktree` or `none`.
+    pub kind: &'static str,
+    pub text: &'static str,
+}
+
+/// What [`ExecOptions::worktrees`] gives in the project at `root`: a Git
+/// worktree per run that may write files, only in a Git repository.
+pub fn isolation(root: &Path, worktrees: bool) -> Isolation {
+    match (worktrees, root.join(".git").exists()) {
+        (true, true) => Isolation {
+            kind: "worktree",
+            text:
+                "A Git worktree per run that may write files; other runs share the project folder",
+        },
+        (true, false) => Isolation {
+            kind: "none",
+            text: "None: the project is not a Git repository, so runs share the project folder",
+        },
+        (false, _) => Isolation {
+            kind: "none",
+            text: "None: worktrees are off, so runs share the project folder",
+        },
+    }
+}
+
 impl ExecOptions {
     /// Defaults for a local worker: 15 minutes, 30 second lease.
     pub fn local(project_root: &Path, enabled: bool) -> Self {

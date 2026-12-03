@@ -430,3 +430,41 @@ pub fn content_hash(canonical: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
+
+/// What a save expects to find stored (SPEC-07 U4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Expect {
+    /// Create or change, whatever is stored.
+    #[default]
+    Any,
+    /// Create only: a taken id is refused with `exists`.
+    New,
+    /// Change only this stored version: another version is refused with `conflict`.
+    Version(i64),
+}
+
+impl Expect {
+    /// Checks the stored version (`None`: nothing stored) of `kind` `id`.
+    pub fn check(self, kind: &str, id: &str, stored: Option<i64>) -> crate::Result<()> {
+        match (self, stored) {
+            (Expect::Any, _) | (Expect::New, None) => Ok(()),
+            (Expect::New, Some(_)) => Err(crate::Error::Exists {
+                kind: kind.into(),
+                id: id.into(),
+            }),
+            (Expect::Version(_), None) => Err(crate::Error::MissingReference {
+                kind: kind.into(),
+                id: id.into(),
+            }),
+            (Expect::Version(based_on), Some(current)) if current != based_on => {
+                Err(crate::Error::Changed {
+                    kind: kind.into(),
+                    id: id.into(),
+                    current,
+                    based_on,
+                })
+            }
+            (Expect::Version(_), Some(_)) => Ok(()),
+        }
+    }
+}

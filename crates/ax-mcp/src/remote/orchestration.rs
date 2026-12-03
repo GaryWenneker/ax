@@ -10,7 +10,8 @@ use std::path::Path;
 use ax_orchestrator::gate::{Identity, Operation};
 use ax_orchestrator::runs::{self, NewRun};
 use ax_orchestrator::{
-    events, schedule, vendor, workflow, Access, ConfigFiles, ModuleSource, ModuleStatus, Registry,
+    events, schedule, vendor, workflow, Access, ConfigFiles, Expect, ModuleSource, ModuleStatus,
+    Registry,
 };
 use serde_json::{json, Value};
 
@@ -54,12 +55,15 @@ const ACTIONS: &[&str] = &[
     "templates",
     "templateInstall",
     "module",
+    "scheduleDelete",
+    "workflowDelete",
+    "audit",
 ];
 
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run, runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowStart, workflowApprove, workflowCancel. The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, audit (the audit trail, newest first), agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, scheduleDelete, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -71,7 +75,10 @@ pub fn definition() -> Value {
                 "state": { "type": "string", "description": "on or off, for killSwitch" },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 500 },
                 "resolved": { "type": "boolean" },
-                "vendor": { "type": "string" }
+                "vendor": { "type": "string" },
+                "create": { "type": "boolean", "description": "agentSave, scheduleSave, workflowSave: create only; a taken id is refused with exists" },
+                "basedOn": { "type": "integer", "minimum": 1, "description": "agentSave, scheduleSave, workflowSave: the stored version this change starts from; another stored version is refused with conflict" },
+                "afterSeq": { "type": "integer", "minimum": 0, "description": "run: return only the log lines after this sequence number" }
             },
             "required": ["action"],
             "additionalProperties": false
@@ -92,6 +99,82 @@ fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 
 fn value(item: &impl serde::Serialize) -> Result<Value, String> {
     serde_json::to_value(item).map_err(err)
+}
+
+/// What a save expects to find stored: `create` or `basedOn` (SPEC-07 U4).
+fn expect(args: &Value) -> Result<Expect, String> {
+    let create = match args.get("create") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(create)) => *create,
+        Some(_) => return Err("create is true or false".into()),
+    };
+    let based_on = match args.get("basedOn") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|version| *version >= 1)
+                .ok_or("basedOn is a stored version: a whole number of 1 or more")?,
+        ),
+    };
+    match (create, based_on) {
+        (true, Some(_)) => Err("create and basedOn cannot be used together: create makes a new id, basedOn changes a stored one".into()),
+        (true, None) => Ok(Expect::New),
+        (false, Some(version)) => Ok(Expect::Version(version)),
+        (false, None) => Ok(Expect::Any),
+    }
+}
+
+/// The registry's answer to an agent save, in the words of the other saves:
+/// a taken id is `exists`, a changed version is `conflict`.
+fn agent_save_error(id: &str, error: ax_orchestrator::Error) -> String {
+    match error {
+        ax_orchestrator::Error::AlreadyExists { .. } => {
+            format!("exists: {error}; choose another id")
+        }
+        ax_orchestrator::Error::Conflict { current, based_on } => ax_orchestrator::Error::Changed {
+            kind: "agent".into(),
+            id: id.into(),
+            current,
+            based_on,
+        }
+        .to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// The runtimes found on this machine, checked at most once a minute: the
+/// overview is read often and each check runs version commands.
+async fn runtimes_recently(root: &Path) -> Result<(Value, i64), String> {
+    type Cached = Option<(std::time::Instant, std::path::PathBuf, Value, i64)>;
+    static CACHE: std::sync::Mutex<Cached> = std::sync::Mutex::new(None);
+    const FRESH: std::time::Duration = std::time::Duration::from_secs(60);
+    {
+        let cached = CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((at, folder, runtimes, checked)) = cached.as_ref() {
+            if folder == root && at.elapsed() < FRESH {
+                return Ok((runtimes.clone(), *checked));
+            }
+        }
+    }
+    let folder = root.to_path_buf();
+    let found = tokio::task::spawn_blocking(move || vendor::detect_runtimes(&folder))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(err)?;
+    let runtimes = value(&found)?;
+    let checked = runs::now_ms();
+    *CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((
+        std::time::Instant::now(),
+        root.to_path_buf(),
+        runtimes.clone(),
+        checked,
+    ));
+    Ok((runtimes, checked))
 }
 
 async fn open(root: &Path) -> Result<(Registry, sqlx::SqlitePool, Option<String>), String> {
@@ -126,7 +209,8 @@ fn access(action: &str, args: &Value) -> Access {
             Access::Read
         }
         "agentSave" | "agentEnable" | "agentMigrate" | "scheduleSave" | "scheduleResume"
-        | "limitsSet" | "templateInstall" | "workflowSave" | "killSwitch" => Access::Author,
+        | "scheduleDelete" | "limitsSet" | "templateInstall" | "workflowSave"
+        | "workflowDelete" | "killSwitch" => Access::Author,
         _ => Access::Read,
     }
 }
@@ -144,7 +228,9 @@ fn operation(action: &str, args: &Value) -> Operation {
         "agentSave" | "agentMigrate" | "templateInstall" => Operation::ChangeAgent,
         "agentEnable" => Operation::EnableAgent,
         "agentDisable" => Operation::DisableAgent,
-        "scheduleSave" | "schedulePause" | "scheduleResume" => Operation::ChangeSchedule,
+        "scheduleSave" | "schedulePause" | "scheduleResume" | "scheduleDelete" => {
+            Operation::ChangeSchedule
+        }
         "scheduleTrigger" | "runStart" | "runRetry" | "workflowStart" => Operation::StartRun,
         "runCancel" | "workflowCancel" => Operation::Cancel,
         "runApprove" | "workflowApprove" => Operation::Approve,
@@ -153,7 +239,7 @@ fn operation(action: &str, args: &Value) -> Operation {
         }
         "killSwitch" => Operation::KillSwitchOff,
         "limitsSet" => Operation::SetBudget,
-        "workflowSave" => Operation::ChangeWorkflow,
+        "workflowSave" | "workflowDelete" => Operation::ChangeWorkflow,
         _ => Operation::Read,
     }
 }
@@ -180,7 +266,8 @@ async fn tool_as(
 ) -> Result<Value, String> {
     let arguments = args.as_object().ok_or("Tool arguments must be an object")?;
     const KNOWN: &[&str] = &[
-        "action", "id", "node", "body", "prompt", "state", "limit", "resolved", "vendor", "session",
+        "action", "id", "node", "body", "prompt", "state", "limit", "resolved", "vendor",
+        "session", "create", "basedOn", "afterSeq",
     ];
     if let Some(unknown) = arguments.keys().find(|key| !KNOWN.contains(&key.as_str())) {
         return Err(format!("unknown argument {unknown}"));
@@ -188,6 +275,23 @@ async fn tool_as(
     let action = text(args, "action")?;
     if !ACTIONS.contains(&action) {
         return Err(format!("unknown action {action}"));
+    }
+    // An argument the action does not read is refused, not ignored: a
+    // caller must not believe a create or a version check was applied.
+    for (argument, takers) in [
+        ("create", &["agentSave", "scheduleSave", "workflowSave"][..]),
+        (
+            "basedOn",
+            &["agentSave", "scheduleSave", "workflowSave"][..],
+        ),
+        ("afterSeq", &["run"][..]),
+    ] {
+        if arguments.contains_key(argument) && !takers.contains(&action) {
+            return Err(format!(
+                "{argument} is not an argument of {action}; {} take it",
+                takers.join(", ")
+            ));
+        }
     }
     // The gate comes first: an action the module refuses opens no database.
     let module = module_source(root).status();
@@ -254,7 +358,12 @@ async fn tool_as(
         "overview" => {
             let agents = registry.list(false).await.map_err(err)?;
             let schedules = schedule::list(&pool).await.map_err(err)?;
-            let recent = runs::list_runs(&pool, None, None, 200).await.map_err(err)?;
+            const WINDOW: i64 = 200;
+            let recent = runs::list_runs(&pool, None, None, WINDOW).await.map_err(err)?;
+            let blocked = runs::blocked_among_latest(&pool, WINDOW).await.map_err(err)?;
+            let workflow_approvals = workflow::waiting_approvals(&pool).await.map_err(err)?;
+            let service = ax_orchestrator::service::lease_holder(&pool).await.map_err(err)?;
+            let (runtimes, runtimes_checked_at) = runtimes_recently(root).await?;
             let count = |state: &str| {
                 recent
                     .iter()
@@ -265,7 +374,9 @@ async fn tool_as(
             let data = json!({
                 "orchestrationEnabled": module.enabled,
                 "module": value(&module)?,
-                "service": value(&ax_orchestrator::service::lease_holder(&pool).await.map_err(err)?)?,
+                "service": value(&service)?,
+                // The run figures below count the latest runs only.
+                "window": { "counted": recent.len(), "limit": WINDOW, "latest": true },
                 "killSwitch": runs::kill_switch(&pool).await.map_err(err)?,
                 "agents": agents.len(),
                 "enabledAgents": agents.iter().filter(|agent| agent.enabled).count(),
@@ -273,11 +384,19 @@ async fn tool_as(
                 "activeSchedules": schedules.iter().filter(|record| record.enabled).count(),
                 "running": count("running") + count("preparing"),
                 "queued": count("queued"),
-                "waitingForApproval": count("waiting_for_approval"),
+                "waitingForApproval": count("waiting_for_approval") as i64 + workflow_approvals,
+                "workflowApprovals": workflow_approvals,
+                "blocked": blocked,
                 "recentFailures": count("failed") + count("timed_out"),
                 "successRate": (finished > 0).then(|| count("completed") as f64 / finished as f64),
                 "knownCostUsd": recent.iter().filter_map(|run| run.cost_usd).sum::<f64>(),
                 "runsWithUnknownCost": recent.iter().filter(|run| run.cost_usd.is_none() && run.state.is_finished()).count(),
+                "readiness": {
+                    "module": value(&module)?,
+                    "service": if service.as_ref().is_some_and(|holder| holder.live) { "running" } else { "absent" },
+                    "runtimes": runtimes,
+                    "runtimesCheckedAt": runtimes_checked_at,
+                },
                 "upcoming": schedules.iter().filter_map(|record| record.next_run_at.map(|at| json!({ "schedule": record.schedule.id, "at": at }))).collect::<Vec<_>>(),
             });
             ("Overview".to_string(), data)
@@ -313,6 +432,7 @@ async fn tool_as(
                         "nextRun": schedules.iter().filter(|record| &record.schedule.agent == id).filter_map(|record| record.next_run_at).min(),
                         "successRate": (ended > 0).then(|| done as f64 / ended as f64),
                         "knownCostUsd": mine.iter().filter_map(|run| run.cost_usd).sum::<f64>(),
+                        "runsWithUnknownCost": mine.iter().filter(|run| run.cost_usd.is_none() && run.state.is_finished()).count(),
                         "version": agent.version,
                     })
                 })
@@ -349,19 +469,28 @@ async fn tool_as(
         "agentSave" => {
             let definition: ax_orchestrator::AgentDefinition =
                 serde_json::from_value(body()?).map_err(err)?;
-            let saved = match registry.get(&definition.id).await {
-                Ok(current) => {
-                    registry
-                        .save(&definition.id.clone(), definition, current.version, actor)
-                        .await
-                }
-                Err(_) => {
+            let id = definition.id.clone();
+            let saved = match (expect(args)?, registry.get(&id).await) {
+                (Expect::New, _) | (Expect::Any, Err(_)) => {
                     registry
                         .create(ax_orchestrator::Scope::Project, definition, actor)
                         .await
                 }
+                (Expect::Any, Ok(current)) => {
+                    registry.save(&id, definition, current.version, actor).await
+                }
+                (Expect::Version(based_on), Ok(_)) => {
+                    registry.save(&id, definition, based_on, actor).await
+                }
+                (Expect::Version(_), Err(_)) => {
+                    return Err(ax_orchestrator::Error::MissingReference {
+                        kind: "agent".into(),
+                        id,
+                    }
+                    .to_string())
+                }
             }
-            .map_err(err)?;
+            .map_err(|error| agent_save_error(&id, error))?;
             (
                 format!("{} is at v{}", saved.definition.id, saved.version),
                 value(&saved)?,
@@ -417,12 +546,35 @@ async fn tool_as(
         }
         "scheduleSave" => {
             let parsed: schedule::Schedule = serde_json::from_value(body()?).map_err(err)?;
-            let saved = schedule::save(&registry, parsed, actor)
+            let saved = schedule::save_as(&registry, parsed, actor, expect(args)?)
                 .await
                 .map_err(err)?;
             (
                 format!("{} is at v{}", saved.schedule.id, saved.version),
                 value(&saved)?,
+            )
+        }
+        "scheduleDelete" => {
+            let id = text(args, "id")?;
+            schedule::delete(&pool, id, actor).await.map_err(err)?;
+            (
+                format!("Schedule {id} was deleted; its runs stay"),
+                json!({ "id": id, "deleted": true }),
+            )
+        }
+        "workflowDelete" => {
+            let id = text(args, "id")?;
+            workflow::delete(&pool, id, actor).await.map_err(err)?;
+            (
+                format!("Workflow {id} was deleted; its runs stay"),
+                json!({ "id": id, "deleted": true }),
+            )
+        }
+        "audit" => {
+            let entries = runs::audit_trail(&pool, limit).await.map_err(err)?;
+            (
+                format!("{} audit entries, newest first", entries.len()),
+                json!({ "entries": value(&entries)? }),
             )
         }
         "schedulePause" | "scheduleResume" => {
@@ -460,11 +612,19 @@ async fn tool_as(
         }
         "run" => {
             let id = text(args, "id")?;
+            let after_seq = match args.get("afterSeq") {
+                None | Some(Value::Null) => 0,
+                Some(value) => value
+                    .as_i64()
+                    .filter(|seq| *seq >= 0)
+                    .ok_or("afterSeq is a log sequence number: a whole number of 0 or more")?,
+            };
             let run = runs::get_run(&pool, id).await.map_err(err)?;
             let data = json!({
                 "run": value(&run)?,
                 "events": value(&runs::events(&pool, id).await.map_err(err)?)?,
-                "logs": value(&runs::logs(&pool, id, 0).await.map_err(err)?)?,
+                "logs": value(&runs::logs(&pool, id, after_seq).await.map_err(err)?)?,
+                "afterSeq": after_seq,
             });
             (format!("run {id} is {}", run.state.as_str()), data)
         }
@@ -622,7 +782,9 @@ async fn tool_as(
         "workflowSave" => {
             let flow: workflow::Workflow = serde_json::from_value(body()?).map_err(err)?;
             let id = flow.id.clone();
-            let version = workflow::save(&registry, flow, actor).await.map_err(err)?;
+            let version = workflow::save_as(&registry, flow, actor, expect(args)?)
+                .await
+                .map_err(err)?;
             (
                 format!("{id} is at v{version}"),
                 json!({ "id": id, "version": version }),
@@ -718,6 +880,10 @@ async fn tool_as(
                 .await
                 .map_err(err)?
                 .filter(|holder| holder.live);
+            let isolation = ax_orchestrator::exec::isolation(
+                root,
+                ax_orchestrator::exec::ExecOptions::local(root, module.enabled).worktrees,
+            );
             let workers: Vec<Value> = service
                 .iter()
                 .map(|holder| {
@@ -725,7 +891,7 @@ async fn tool_as(
                         "id": holder.owner, "kind": holder.host, "os": std::env::consts::OS,
                         "arch": std::env::consts::ARCH, "orchestrationEnabled": module.enabled,
                         "module": module, "runtimes": runtimes, "activeClaims": holders,
-                        "isolation": ["git worktree per run that writes files, in a Git repository"],
+                        "isolation": [isolation.text],
                         "service": holder.health, "since": holder.started_at,
                         "heartbeatAt": holder.heartbeat_at,
                     })
@@ -737,7 +903,11 @@ async fn tool_as(
             };
             (
                 text,
-                json!({ "workers": workers, "host": if service.is_some() { "running" } else { "absent" } }),
+                json!({
+                    "workers": workers,
+                    "host": if service.is_some() { "running" } else { "absent" },
+                    "isolation": value(&isolation)?,
+                }),
             )
         }
         _ => return Err(format!("unknown action {action}")),

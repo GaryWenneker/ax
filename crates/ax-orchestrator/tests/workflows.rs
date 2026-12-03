@@ -236,3 +236,135 @@ async fn a_workflow_run_can_be_cancelled_and_templates_install_disabled() {
             .is_err()
     );
 }
+
+/// SPEC-07 U4: of saves that start from one stored version, exactly one is
+/// stored; the others are refused with `conflict`, also when they run at the
+/// same time. A create of a taken id is refused with `exists`. The same
+/// holds for schedules.
+#[tokio::test]
+async fn saves_based_on_one_version_store_exactly_one() {
+    use ax_orchestrator::schedule::{self, Schedule};
+    use ax_orchestrator::Expect;
+    let f = fixture().await;
+    let named = |name: &str| -> Workflow {
+        serde_json::from_value(
+            json!({ "id": "ship", "name": name, "nodes": [{ "id": "ask", "kind": "approval" }] }),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        workflow::save_as(&f.registry, named("first"), "gary", Expect::New)
+            .await
+            .unwrap(),
+        1
+    );
+    let taken = workflow::save_as(&f.registry, named("again"), "gary", Expect::New)
+        .await
+        .unwrap_err();
+    assert!(matches!(taken, Error::Exists { .. }), "{taken}");
+    let attempts = (0..8).map(|n| {
+        let registry = f.registry.clone();
+        let flow = named(&format!("edit {n}"));
+        tokio::spawn(
+            async move { workflow::save_as(&registry, flow, "gary", Expect::Version(1)).await },
+        )
+    });
+    let mut stored = 0;
+    for attempt in attempts {
+        match attempt.await.unwrap() {
+            Ok(version) => {
+                assert_eq!(version, 2);
+                stored += 1;
+            }
+            Err(Error::Changed {
+                current, based_on, ..
+            }) => assert_eq!((current, based_on), (2, 1)),
+            Err(other) => panic!("{other}"),
+        }
+    }
+    assert_eq!(stored, 1);
+    let (_, version) = workflow::get(&f.pool, "ship").await.unwrap();
+    assert_eq!(version, 2);
+    let revisions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM orch_workflow_revisions WHERE workflow_id = 'ship'",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(revisions, 2);
+    // A save that lands between the check and the write: the trigger bumps
+    // the stored version just before the write, as that save would.
+    sqlx::query(
+        "CREATE TRIGGER other_save BEFORE INSERT ON orch_workflows
+         BEGIN UPDATE orch_workflows SET version = version + 1 WHERE id = NEW.id; END",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let late = workflow::save_as(&f.registry, named("late"), "gary", Expect::Version(2))
+        .await
+        .unwrap_err();
+    // The trigger's bump is undone with the refused write, so the stored
+    // version reads 2 again afterwards; a real other save would have committed.
+    assert!(matches!(late, Error::Changed { based_on: 2, .. }), "{late}");
+    let (kept, _) = workflow::get(&f.pool, "ship").await.unwrap();
+    assert_ne!(kept.name, "late");
+
+    let nightly = |prompt: &str| -> Schedule {
+        serde_json::from_value(json!({ "id": "nightly", "agent": "planner", "trigger": { "kind": "manual" }, "prompt": prompt }))
+            .unwrap()
+    };
+    schedule::save_as(&f.registry, nightly("a"), "gary", Expect::New)
+        .await
+        .unwrap();
+    let attempts = (0..8).map(|n| {
+        let registry = f.registry.clone();
+        let body = nightly(&format!("edit {n}"));
+        tokio::spawn(
+            async move { schedule::save_as(&registry, body, "gary", Expect::Version(1)).await },
+        )
+    });
+    let mut stored = 0;
+    for attempt in attempts {
+        match attempt.await.unwrap() {
+            Ok(record) => {
+                assert_eq!(record.version, 2);
+                stored += 1;
+            }
+            Err(Error::Changed { .. }) => {}
+            Err(other) => panic!("{other}"),
+        }
+    }
+    assert_eq!(stored, 1);
+    sqlx::query(
+        "CREATE TRIGGER other_schedule_save BEFORE INSERT ON orch_schedules
+         BEGIN UPDATE orch_schedules SET version = version + 1 WHERE id = NEW.id; END",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let late = schedule::save_as(&f.registry, nightly("late"), "gary", Expect::Version(2))
+        .await
+        .unwrap_err();
+    assert!(matches!(late, Error::Changed { based_on: 2, .. }), "{late}");
+    assert_ne!(
+        schedule::get(&f.pool, "nightly")
+            .await
+            .unwrap()
+            .schedule
+            .prompt,
+        "late"
+    );
+    let missing = schedule::save_as(
+        &f.registry,
+        serde_json::from_value(
+            json!({ "id": "none", "agent": "planner", "trigger": { "kind": "manual" } }),
+        )
+        .unwrap(),
+        "gary",
+        Expect::Version(1),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.to_string(), "schedule none does not exist");
+}

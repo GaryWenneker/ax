@@ -1621,6 +1621,61 @@ pub async fn list_runs(
     .collect()
 }
 
+/// How many of the latest `limit` runs (as [`list_runs`] orders them) were
+/// blocked: their last recorded change says `blocked: …` (a gate, the
+/// module, the kill switch or a runtime that cannot enforce the agent).
+pub async fn blocked_among_latest(pool: &SqlitePool, limit: i64) -> Result<i64> {
+    ensure_schema(pool).await?;
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM (
+             SELECT id FROM orch_runs ORDER BY created_at DESC, id LIMIT ?1
+         ) AS latest
+         WHERE (
+             SELECT message FROM orch_run_events
+             WHERE run_id = latest.id ORDER BY seq DESC LIMIT 1
+         ) LIKE 'blocked:%'",
+    )
+    .bind(limit)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// One entry of the audit trail. `detail` was redacted when it was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    pub id: i64,
+    pub at: i64,
+    pub actor: String,
+    pub action: String,
+    pub subject: String,
+    pub detail: String,
+}
+
+/// The audit trail, newest first.
+pub async fn audit_trail(pool: &SqlitePool, limit: i64) -> Result<Vec<AuditEntry>> {
+    ensure_schema(pool).await?;
+    let rows = sqlx::query(
+        "SELECT id, at, actor, action, subject, detail FROM orch_audit
+         ORDER BY id DESC LIMIT ?1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(AuditEntry {
+                id: row.try_get("id")?,
+                at: row.try_get("at")?,
+                actor: row.try_get("actor")?,
+                action: row.try_get("action")?,
+                subject: row.try_get("subject")?,
+                detail: row.try_get("detail")?,
+            })
+        })
+        .collect()
+}
+
 /// One recorded state change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

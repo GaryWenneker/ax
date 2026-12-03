@@ -2250,9 +2250,11 @@ A project agent is the policy file `.agents/agents/<id>.md`; these commands writ
 
 ```bash
 ax schedule create nightly.yaml
+ax schedule create nightly.yaml --create          # refused with exists when the id is taken
 ax schedule list
 ax schedule show nightly-review
 ax schedule update nightly.yaml
+ax schedule update nightly.yaml --based-on 3      # refused with conflict when another version is stored
 ax schedule next nightly-review --count 10
 ax schedule resume nightly-review
 ax schedule pause nightly-review
@@ -2269,13 +2271,26 @@ ax schedule serve --allow-replica
 ```bash
 ax workflow validate flow.yaml
 ax workflow create flow.yaml
+ax workflow create flow.yaml --create             # or --based-on <version>
 ax workflow list
+ax workflow delete review-flow                    # refused while a run of it is active; its runs stay
 ax workflow run review-flow --input "the last commit"
 ax workflow status <workflow-run-id>
 ax workflow approve <workflow-run-id> gate
 ax workflow cancel <workflow-run-id>
 ax workflow history review-flow
 ```
+
+`--create` and `--based-on` are the admin's `create` and `basedOn`. Without them a save creates or changes whatever is stored.
+
+### `ax audit`
+
+```bash
+ax audit                  # the orchestration audit trail, newest first
+ax audit --limit 200 --json
+```
+
+Each entry names who (`actor`), what (`action`, `subject`) and when (`at`, milliseconds since the epoch). Details were redacted when they were written. The admin's Audit trail page reads the same entries.
 
 ### `ax run`
 

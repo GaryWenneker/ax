@@ -689,6 +689,17 @@ enum Commands {
         #[command(subcommand)]
         action: commands::orch::WorkflowCommand,
     },
+    /// The orchestration audit trail, newest first: who changed, started or stopped what
+    Audit {
+        #[arg(
+            long,
+            default_value_t = 50,
+            help = "The most entries to show (1 to 500)"
+        )]
+        limit: i64,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
     /// Runs of agents: list, inspect, logs, cancel, retry, kill switch
     #[command(name = "run")]
     AgentRuns {
@@ -3263,6 +3274,7 @@ async fn async_main() {
         Some(Commands::AgentRuns { action }) => commands::orch::run_run(action).await,
         Some(Commands::Event { action }) => commands::orch::run_event(action).await,
         Some(Commands::Workflow { action }) => commands::orch::run_workflow(action).await,
+        Some(Commands::Audit { limit, json }) => commands::orch::run_audit(limit, json).await,
         Some(Commands::Vendor { action }) => commands::orch::run_vendor(action).await,
         Some(Commands::Worker { action }) => commands::orch::run_worker(action).await,
         Some(Commands::Agent { action }) => match action {
@@ -3728,6 +3740,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::AgentRuns { .. }) => Some("run".into()),
         Some(Commands::Event { .. }) => Some("event".into()),
         Some(Commands::Workflow { .. }) => Some("workflow".into()),
+        Some(Commands::Audit { .. }) => Some("audit".into()),
         Some(Commands::Vendor { .. }) => Some("vendor".into()),
         Some(Commands::Worker { .. }) => Some("worker".into()),
         Some(Commands::Bootstrap { .. }) => Some("bootstrap".into()),

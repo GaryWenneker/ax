@@ -50,6 +50,24 @@ pub enum Error {
     /// The gate refused the caller this operation (SPEC-05 X13).
     #[error("{0}")]
     Refused(String),
+    /// A create of a schedule or workflow whose id is taken (SPEC-07 U4).
+    #[error("exists: {kind} {id} is stored already; choose another id")]
+    Exists { kind: String, id: String },
+    /// A save based on a version that is no longer the stored one (SPEC-07 U4).
+    #[error("conflict: {kind} {id} is at version {current}; the save was based on version {based_on}. Reload it and compare")]
+    Changed {
+        kind: String,
+        id: String,
+        current: i64,
+        based_on: i64,
+    },
+    /// A delete of something a run still uses (SPEC-07 U4).
+    #[error("{kind} {id} has the active run {run}; cancel it before deleting")]
+    Active {
+        kind: String,
+        id: String,
+        run: String,
+    },
 }
 
 impl From<sqlx::Error> for Error {
@@ -123,6 +141,30 @@ mod tests {
                 "agent a is still referenced by b, c",
             ),
             (Error::Storage("disk".into()), "storage: disk"),
+            (
+                Error::Exists {
+                    kind: "schedule".into(),
+                    id: "s".into(),
+                },
+                "exists: schedule s is stored already; choose another id",
+            ),
+            (
+                Error::Changed {
+                    kind: "workflow".into(),
+                    id: "w".into(),
+                    current: 3,
+                    based_on: 2,
+                },
+                "conflict: workflow w is at version 3; the save was based on version 2. Reload it and compare",
+            ),
+            (
+                Error::Active {
+                    kind: "workflow".into(),
+                    id: "w".into(),
+                    run: "wr-1".into(),
+                },
+                "workflow w has the active run wr-1; cancel it before deleting",
+            ),
         ];
         for (error, text) in cases {
             assert_eq!(error.to_string(), text);

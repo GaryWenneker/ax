@@ -3,7 +3,7 @@
 //! database, so a workflow continues after a restart.
 
 use crate::error::{Error, Result};
-use crate::model::canonical_json;
+use crate::model::{canonical_json, Expect};
 use crate::runs::{self, now_ms, NewRun, RunState};
 use crate::schema::ensure_schema;
 use crate::store::Registry;
@@ -145,6 +145,18 @@ fn project(registry: &Registry) -> Result<&SqlitePool> {
 
 /// Store a workflow. Each change is a new revision. Every agent it names must exist.
 pub async fn save(registry: &Registry, workflow: Workflow, actor: &str) -> Result<i64> {
+    save_as(registry, workflow, actor, Expect::Any).await
+}
+
+/// [`save`] that first checks what is stored: `New` refuses a taken id with
+/// `exists`, `Version` refuses another stored version with `conflict`. The
+/// write checks the stored version again, so of two saves only one is stored.
+pub async fn save_as(
+    registry: &Registry,
+    workflow: Workflow,
+    actor: &str,
+    expect: Expect,
+) -> Result<i64> {
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     validate(&workflow)?;
@@ -159,6 +171,12 @@ pub async fn save(registry: &Registry, workflow: Workflow, actor: &str) -> Resul
             .bind(&workflow.id)
             .fetch_optional(pool)
             .await?;
+    expect.check(
+        "workflow",
+        &workflow.id,
+        current.as_ref().map(|(version, _)| *version),
+    )?;
+    let stored_before = current.as_ref().map_or(0, |(version, _)| *version);
     let version = match current {
         Some((version, stored)) if stored == body => return Ok(version),
         Some((version, _)) => version + 1,
@@ -166,17 +184,36 @@ pub async fn save(registry: &Registry, workflow: Workflow, actor: &str) -> Resul
     };
     let now = now_ms();
     let mut tx = pool.begin().await?;
-    sqlx::query(
+    // Another save may have come first: the write checks the stored version
+    // again and then changes no row.
+    let written = sqlx::query(
         "INSERT INTO orch_workflows (id, body, version, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?4)
-         ON CONFLICT (id) DO UPDATE SET body = ?2, version = ?3, updated_at = ?4",
+         ON CONFLICT (id) DO UPDATE SET body = ?2, version = ?3, updated_at = ?4
+         WHERE orch_workflows.version = ?5",
     )
     .bind(&workflow.id)
     .bind(&body)
     .bind(version)
     .bind(now)
+    .bind(stored_before)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if written == 0 {
+        tx.rollback().await?;
+        let stored = get(pool, &workflow.id)
+            .await
+            .ok()
+            .map(|(_, version)| version);
+        expect.check("workflow", &workflow.id, stored)?;
+        return Err(Error::Changed {
+            kind: "workflow".into(),
+            id: workflow.id.clone(),
+            current: stored.unwrap_or(0),
+            based_on: stored_before,
+        });
+    }
     sqlx::query(
         "INSERT INTO orch_workflow_revisions (workflow_id, version, body, actor, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -211,6 +248,59 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<(Workflow, i64)> {
     let (body, version) = row.ok_or_else(|| Error::NotFound(format!("workflow {id}")))?;
     let workflow = serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
     Ok((workflow, version))
+}
+
+/// Remove a stored workflow and its revisions. Refused while one of its runs
+/// is active; finished runs stay readable, as each holds its own copy of the
+/// definition.
+pub async fn delete(pool: &SqlitePool, id: &str, actor: &str) -> Result<()> {
+    ensure_schema(pool).await?;
+    let mut tx = pool.begin().await?;
+    let stored: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM orch_workflows WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if stored.is_none() {
+        return Err(Error::MissingReference {
+            kind: "workflow".into(),
+            id: id.into(),
+        });
+    }
+    let active: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM orch_workflow_runs WHERE workflow_id = ?1 AND state = 'running'
+         ORDER BY created_at LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(run) = active {
+        return Err(Error::Active {
+            kind: "workflow".into(),
+            id: id.into(),
+            run,
+        });
+    }
+    for statement in [
+        "DELETE FROM orch_workflows WHERE id = ?1",
+        "DELETE FROM orch_workflow_revisions WHERE workflow_id = ?1",
+    ] {
+        sqlx::query(statement).bind(id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    runs::audit(pool, actor, "workflow.delete", id, "").await
+}
+
+/// The workflow nodes that wait for a person, in workflow runs that go on.
+pub async fn waiting_approvals(pool: &SqlitePool) -> Result<i64> {
+    ensure_schema(pool).await?;
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM orch_workflow_nodes AS node
+         JOIN orch_workflow_runs AS run ON run.id = node.workflow_run_id
+         WHERE node.state = 'waiting_for_approval' AND run.state = 'running'",
+    )
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Every stored workflow, by id.
