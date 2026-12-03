@@ -2,7 +2,7 @@
 
 Master spec: [SPEC.md](SPEC.md) (N7–N12) · Plan: [PLAN-05.md](PLAN-05.md) · Previous: [SPEC-04.md](SPEC-04.md)
 
-Status: **draft, waiting for the owner's approval.** Scope: the owner's instruction "Ga door met fase 05" (2026-12-03), which follows PLAN-05. Nothing in this spec is built until the owner approves it.
+Status: **approved by the owner on 2026-12-03** ("Approve and build"), with the answers Q5-1 "Check again", Q5-2 "Machine only" and Q5-3 "Orchestrator table": X4, X18 and X20 stand as written. Scope: the owner's instruction "Ga door met fase 05" (2026-12-03), which follows PLAN-05.
 
 ## Audit (base `8216255e`)
 
@@ -133,7 +133,7 @@ Each slice follows old-coder: RED, GREEN, then the full suites. After 05-G, the 
 - `windows-sys` (Windows only), for the job object, if it is not already in the lock file. The evidence will name its version.
 - No other new dependency. The redactor moves within the workspace, and random bytes and SHA-256 come from crates the workspace already uses (checked before the build).
 
-## Questions for the owner
+## Questions for the owner (answered 2026-12-03)
 
 - **Q5-1 (X4).** A stranded `pending` run is gated again and queued or blocked, instead of phase 03's "cancel after 60 s". Recommended: gate it again.
 - **Q5-2 (X18).** Remote keys never write global agents; that is done on the machine only. Recommended. The alternative is a new machine-admin grant for remote keys.
