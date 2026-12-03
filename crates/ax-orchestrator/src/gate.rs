@@ -266,19 +266,35 @@ pub async fn detect_local(pool: Option<&SqlitePool>) -> Identity {
     Identity::Run { run }
 }
 
-/// Whether `run_id` names a run in an active state.
+/// Whether `run_id` names a run in an active state; `false` when the store
+/// cannot tell.
 async fn is_active(pool: &SqlitePool, run_id: &str) -> bool {
-    if !crate::schema::has_tables(pool).await.unwrap_or(false) {
-        return false;
-    }
-    sqlx::query_scalar::<_, i64>(
+    matches!(crate::schema::has_tables(pool).await, Ok(true))
+        && active(pool, run_id).await.unwrap_or(false)
+}
+
+/// Whether `run_id` names a run in an active state, or the store's error.
+async fn active(pool: &SqlitePool, run_id: &str) -> Result<bool> {
+    let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM orch_runs WHERE id = ?1 AND state IN ('preparing', 'running', 'cancelling')",
     )
     .bind(run_id)
     .fetch_one(pool)
-    .await
-    .map(|count| count > 0)
-    .unwrap_or(false)
+    .await?;
+    Ok(count > 0)
+}
+
+/// The run a process-group leader's `AX_RUN_ID` names, given whether the
+/// store has orchestration tables and, when it has, whether that run is
+/// active. Without tables the id is all there is; with them it must name an
+/// active run; an error never yields the unchecked id.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn leader_run(run: String, tables: Result<bool>, active: Option<Result<bool>>) -> Option<String> {
+    match (tables, active) {
+        (Ok(false), _) => Some(run),
+        (Ok(true), Some(Ok(true))) => Some(run),
+        _ => None,
+    }
 }
 
 /// `Some` when this process belongs to a run's process tree, with the run id
@@ -308,13 +324,18 @@ async fn run_of_this_process(pool: Option<&SqlitePool>) -> Option<Option<String>
         // The leader of this group is a run's runtime when it was started
         // with a run id (its environment as it started). With the store open,
         // that id names the run only while the run is active.
+        // A store that cannot be read gives a run whose id is unknown: never
+        // the unchecked id.
         let run = run_of_group(group)?;
-        match pool {
-            Some(pool) if crate::schema::has_tables(pool).await.unwrap_or(false) => {
-                Some(is_active(pool, &run).await.then_some(run))
-            }
-            _ => Some(Some(run)),
-        }
+        let Some(pool) = pool else {
+            return Some(Some(run));
+        };
+        let tables = crate::schema::has_tables(pool).await;
+        let is_active = match tables {
+            Ok(true) => Some(active(pool, &run).await),
+            _ => None,
+        };
+        Some(leader_run(run, tables, is_active))
     }
     #[cfg(windows)]
     {
@@ -406,6 +427,17 @@ fn run_of_group(group: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leader_run_id_is_trusted_only_when_the_store_says_so() {
+        let id = || "r1".to_string();
+        let broken = || Err(Error::Invalid("busy".into()));
+        assert_eq!(leader_run(id(), Ok(false), None), Some(id()));
+        assert_eq!(leader_run(id(), Ok(true), Some(Ok(true))), Some(id()));
+        assert_eq!(leader_run(id(), Ok(true), Some(Ok(false))), None);
+        assert_eq!(leader_run(id(), Ok(true), Some(broken())), None);
+        assert_eq!(leader_run(id(), broken(), None), None);
+    }
 
     #[test]
     fn a_token_is_32_random_bytes_and_only_its_hash_is_kept() {
