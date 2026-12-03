@@ -9,7 +9,7 @@
     <copyright>Gary Wenneker and contributors</copyright>
     <licenseUrl>https://github.com/GaryWenneker/ax/blob/main/LICENSE</licenseUrl>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>
-    <iconUrl>https://cdn.jsdelivr.net/gh/GaryWenneker/ax@main/packaging/chocolatey/ax-agent/icon.png</iconUrl>
+    <iconUrl>https://raw.githubusercontent.com/GaryWenneker/ax/main/packaging/chocolatey/ax-agent/icon.png</iconUrl>
     <projectUrl>https://getax.wenneker.io/</projectUrl>
     <projectSourceUrl>https://github.com/GaryWenneker/ax</projectSourceUrl>
     <packageSourceUrl>https://github.com/GaryWenneker/ax/tree/main/packaging/chocolatey</packageSourceUrl>
