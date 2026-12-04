@@ -421,6 +421,43 @@ test('review 10: a workflow editor open when the module is switched off elsewher
   }
 });
 
+test('review 11: a new agent from a template sees the module go off elsewhere and disables Save and Install', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/agents');
+  await page.getByRole('button', { name: 'From a template' }).click();
+  const drawer = page.getByRole('dialog', { name: 'New agent from a template or a definition' });
+  const save = drawer.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeEnabled();
+  await expect(drawer.getByRole('button', { name: /^Install / }).first()).toBeEnabled();
+  ax('settings', 'set', 'orchestration.enabled=false');
+  try {
+    await expect(save).toBeDisabled({ timeout: 25_000 });
+    await expect(drawer.getByText('Orchestration is off. The draft is kept here; it can be saved once the module is on again.')).toBeVisible();
+  } finally {
+    ax('settings', 'set', 'orchestration.enabled=true');
+  }
+});
+
+test('review 11: a new schedule whose refresh fails after the module went off says the state is the last one read', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'New schedule' }).click();
+  const note = page.getByRole('main').getByText(/The draft is kept here; it can be saved once the module is on again/);
+  ax('settings', 'set', 'orchestration.enabled=false');
+  try {
+    await expect(note).toContainText('Orchestration is off.', { timeout: 25_000 });
+    await page.route(TOOL, async (route) => {
+      if (actionOf(route) === 'schedules') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the schedules', structuredContent: null, isError: true } });
+      else await route.continue();
+    });
+  } finally {
+    ax('settings', 'set', 'orchestration.enabled=true');
+  }
+  // The read fails from now on: that is said, and the off state is said as the last one read.
+  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the schedules', { timeout: 25_000 });
+  await expect(note).toContainText('Orchestration was off at the last good read.');
+});
+
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {
   ax('settings', 'set', 'orchestration.enabled=false');
   try {

@@ -76,8 +76,9 @@ function RefusalPanel({ refusal, onReload, reloading }: { refusal: Refusal | nul
 /** After a reload: the stored version beside the draft, and a choice. The next save starts from the stored version. */
 /** A reload gives the comparison only a good answer: a failed one would show old data as stored. */
 /** Said above Save while the module is off: the draft stays and Save waits for the module. */
-function OffNote() {
-  return <p className="orch-degraded" role="status">Orchestration is off. The draft is kept here; it can be saved once the module is on again.</p>;
+function OffNote({ stale }: { stale: boolean }) {
+  // After a failed read the module state is the last one read, and said as such.
+  return <p className="orch-degraded" role="status">{stale ? 'Orchestration was off at the last good read.' : 'Orchestration is off.'} The draft is kept here; it can be saved once the module is on again.</p>;
 }
 
 const goodAnswer = (answer: { isError: boolean } | null): boolean => answer !== null && !answer.isError;
@@ -138,7 +139,10 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
   // While the module is off nothing is asked of the server; the draft stays.
   // It refreshes on its own, so it sees the module go off whichever tab is open below it.
   const existing = useQuery(TOOL, id && !shellOff ? { action: 'agent', id } : null, { refreshMs: 10_000 });
-  const templates = useQuery(TOOL, id ? null : { action: 'templates' });
+  // A new agent reads nothing stored; the templates read, again every 10 s, carries the module state.
+  const templates = useQuery(TOOL, id || shellOff ? null : { action: 'templates' }, { refreshMs: 10_000 });
+  const goodTemplates = useRef<unknown>(null);
+  goodTemplates.current = keptRead(goodTemplates.current, templates.result);
   // The last good read: a failed refresh keeps the version, the comparison and the module state.
   const good = useRef<unknown>(null);
   good.current = keptRead(good.current, existing.result);
@@ -164,14 +168,14 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
   const reload = () => void reloading.run(async () => {
     if (goodAnswer(await existing.refetch())) setComparing(true);
   });
-  const list = fields(templates.result?.structuredContent).templates;
-  const failed = id && !shellOff ? failureOf(existing) : null;
+  const list = fields(goodTemplates.current).templates;
+  const failed = shellOff ? null : id ? failureOf(existing) : goodTemplates.current !== null ? failureOf(templates) : null;
   // Off in this window (the shell) or elsewhere (a read marked with the module state).
-  const off = shellOff || read.moduleOff;
+  const off = shellOff || (id ? read.moduleOff : readSaysOff(goodTemplates.current));
   return (
     <PageCard title={id ? `Edit ${id}` : 'New agent'} description="The definition as JSON. Saving stores a new revision; nothing runs. Permissions that are not written here are not granted.">
       {/* Before the first read there is nothing to edit; after it, a failed refresh is a line and the draft stays. */}
-      {failed && draft === null ? <><ErrorState title={`${id} could not be read`} message={failed} onRetry={existing.refetch} /><button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button></>
+      {id && failed && draft === null ? <><ErrorState title={`${id} could not be read`} message={failed} onRetry={existing.refetch} /><button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button></>
         : id && draft === null ? <><Skeleton lines={8} /><button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button></> : (
         <>
           <label className="admin-field">
@@ -186,14 +190,14 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
               onTake={() => { setDraft(JSON.stringify(stored ?? null, null, 2)); setBase(storedVersion); setComparing(false); clearRefusal(); }}
               onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
           )}
-          {failed && <ReadFailed what={id ?? 'The agent'} failed={failed} />}
-          {off && <OffNote />}
+          {failed && <ReadFailed what={id ?? 'The templates'} failed={failed} />}
+          {off && <OffNote stale={failed !== null} />}
           <div className="orch-facts">
             <button type="button" className="btn btn-sm" disabled={off || !parsed.value || busy || (id !== null && basedOn === null)} aria-busy={busy}
               onClick={() => void save(saveArgs('agentSave', parsed.value ?? {}, id ? basedOn : null), 'The agent was saved.')}>{busy ? 'Saving…' : 'Save'}</button>
             <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
           </div>
-          {!id && failureOf(templates) && <ErrorState title="The templates could not be read" message={failureOf(templates)} onRetry={templates.refetch} />}
+          {!id && !shellOff && goodTemplates.current === null && failureOf(templates) && <ErrorState title="The templates could not be read" message={failureOf(templates)} onRetry={templates.refetch} />}
           {!id && Array.isArray(list) && (
             <section aria-label="Templates">
               <h3>Or start from a template</h3>
@@ -204,7 +208,7 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
                   return (
                     <li key={String(template.id)}>
                       <span><strong>{String(template.name)}</strong> <span className="hint">{String(template.description)}</span></span>
-                      <button type="button" className="btn btn-subtle btn-sm" disabled={busy} aria-label={`Install ${String(template.name)}`} onClick={() => void save({ action: 'templateInstall', id: template.id }, `${String(template.name)} was installed, disabled.`)}>Install</button>
+                      <button type="button" className="btn btn-subtle btn-sm" disabled={off || busy} aria-label={`Install ${String(template.name)}`} onClick={() => void save({ action: 'templateInstall', id: template.id }, `${String(template.name)} was installed, disabled.`)}>Install</button>
                     </li>
                   );
                 })}
@@ -244,7 +248,8 @@ export function ScheduleEditor({ agents, onClose, editId = null }: { agents: rea
   good.current = keptRead(good.current, list.result);
   const schedules = fields(good.current).schedules;
   const entry = editId ? (Array.isArray(schedules) ? (schedules as unknown[]).map(fields).find((item) => fields(item.schedule).id === editId) : undefined) : undefined;
-  const failed = editId ? failureOf(list) : null;
+  // A new draft reads the list for the module state only; a failed refresh is said for it too.
+  const failed = editId || good.current !== null ? failureOf(list) : null;
   const stored = entry ? entry.schedule : null;
   const storedVersion = entry && typeof entry.version === 'number' ? entry.version : null;
   const off = readSaysOff(good.current);
@@ -267,8 +272,8 @@ export function ScheduleEditor({ agents, onClose, editId = null }: { agents: rea
     call={call} save={() => void save(editId ? saveArgs('scheduleSave', editedSchedule(stored, form!), base) : saveArgs('scheduleSave', scheduleBody(form!), null), editId ? 'The schedule was saved.' : 'The schedule was stored, paused.')}
     busy={busy} onClose={onClose} off={off}
     notice={<>
-      {failed && <ReadFailed what={editId ?? 'The schedule'} failed={failed} />}
-      {off && <OffNote />}
+      {failed && <ReadFailed what={editId ?? 'The schedules'} failed={failed} />}
+      {off && <OffNote stale={failed !== null} />}
     </>}
     refusalPanel={<>
       <RefusalPanel refusal={refusal} onReload={editId ? () => void reloading.run(async () => { if (goodAnswer(await list.refetch())) setComparing(true); }) : undefined} reloading={reloading.busy} />
@@ -388,7 +393,7 @@ export function WorkflowEditor({ source: initial, version = null, onClose }: { s
   const good = useRef<unknown>(null);
   good.current = keptRead(good.current, list.result);
   const off = readSaysOff(good.current);
-  const failed = editing ? failureOf(list) : null;
+  const failed = editing || good.current !== null ? failureOf(list) : null;
   const [comparing, setComparing] = useState(false);
   const stored = fields(good.current).workflows;
   const latest = editing ? (Array.isArray(stored) ? (stored as unknown[]).map(fields).find((entry) => fields(entry.workflow).id === editId) : undefined) : undefined;
@@ -434,8 +439,8 @@ export function WorkflowEditor({ source: initial, version = null, onClose }: { s
         </div>
       </div>
       {verdict && <p className="hint" role="status">{verdict}</p>}
-      {failed && <ReadFailed what={editId || 'The workflow'} failed={failed} />}
-      {off && <OffNote />}
+      {failed && <ReadFailed what={editId || 'The workflows'} failed={failed} />}
+      {off && <OffNote stale={failed !== null} />}
       <div className="orch-facts">
         <button type="button" className="btn btn-secondary btn-sm" disabled={!parsed.value || graph.error !== null || checking.busy} aria-busy={checking.busy} onClick={() => void check()}>{checking.busy ? 'Validating…' : 'Validate'}</button>
         <button type="button" className="btn btn-sm" disabled={off || !parsed.value || graph.error !== null || busy || (editing && base === null)} aria-busy={busy}
