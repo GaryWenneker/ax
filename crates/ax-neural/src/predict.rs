@@ -142,7 +142,6 @@ pub fn predict_with_edges(
             count as f64 / total,
         );
     }
-    drop(push);
     out.sort_by(|a, b| {
         b.confidence
             .partial_cmp(&a.confidence)
