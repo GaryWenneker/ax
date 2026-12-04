@@ -89,6 +89,8 @@ Final build: `83ae35f1` (the admin UI and its stories); no Rust file changed aft
 | `cargo clippy -p ax-orchestrator -p ax-mcp --no-deps --all-targets -D warnings` | clean |
 | `cargo fmt --all --check` | clean |
 
+| Release rebuild (rule `rebuild-headless-and-admin-after-feature`) | on `91a5d562`: `slim/build.sh native` (ax 2026.3.0 headless, 45.7 MB) and `cargo build --locked --release -p ax-admin` (ax-admin 2026.3.0) both finished; `target-slim` and `slim/dist` were removed afterwards. |
+
 Not gated here: `cargo clippy -p ax-cli` stops on an older error (`items after a test module`, `crates/ax-cli/src/server_http.rs`), not part of this phase.
 
 ## Open
