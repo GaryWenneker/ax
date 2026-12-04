@@ -731,7 +731,7 @@ impl Verify {
 
 async fn verify_connection(client: &reqwest::Client, url: &str, token: &str) -> Result<(), Verify> {
     let response = client.post(url).bearer_auth(token).header("accept", "application/json, text/event-stream")
-        .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ax-login","version":env!("CARGO_PKG_VERSION")}}}))
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":crate::mcp_versions::LATEST_LEGACY,"capabilities":{},"clientInfo":{"name":"ax-login","version":env!("CARGO_PKG_VERSION")}}}))
         .send().await.map_err(|_| Verify::Unavailable("Cannot verify authenticated MCP access".into()))?;
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {

@@ -1,6 +1,8 @@
 # MCP dual-era protocol support (2026-07-28 + legacy)
 
-Status: **DRAFT**, not approved. Written 2026-12-04 from the plan in this chat. Capturing it here does not mean it is approved. Implementation starts after the user approves.
+Status: **APPROVED** by the user on 2026-12-04 ("Accepted, proceed"), with the decisions recorded below.
+
+Spec approval: obtained (user: "Accepted, proceed").
 
 Goal: the ax MCP server (local stdio and remote Streamable HTTP) serves the latest MCP specification, 2026-07-28, to modern clients. It keeps serving the stable legacy specifications to clients that still use the `initialize` handshake. It uses the dual-era model from the 2026-07-28 spec ("Versioning and Compatibility").
 

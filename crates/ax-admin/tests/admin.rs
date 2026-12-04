@@ -464,7 +464,11 @@ async fn a3_a_valid_address_and_key_are_saved_activated_and_usable() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{tested}");
-    assert_eq!(tested["info"]["protocolVersion"], "2025-11-25");
+    // Legacy era: ax-admin connects with `initialize`.
+    assert_eq!(
+        tested["info"]["protocolVersion"],
+        ax_remote_client::mcp_versions::LATEST_LEGACY
+    );
     assert!(!admin.config_file().exists(), "a test saves nothing");
 
     let (status, created) = admin

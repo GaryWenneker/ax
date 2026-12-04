@@ -705,6 +705,38 @@ mod tests {
         );
     }
 
+    /// Stateless (2026-07-28) clients send no handshake: after a reconnect
+    /// the new daemon gets the request itself, with nothing replayed first.
+    #[tokio::test]
+    async fn a_stateless_request_reaches_a_new_daemon_without_a_handshake() {
+        let (s1, mut d1) = daemon();
+        let (s2, mut d2) = daemon();
+        let mut h = start(s1, vec![s2], WAIT);
+        let modern = |id: u64| {
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":{"_meta":{
+                crate::protocol::META_PROTOCOL_VERSION: "2026-07-28",
+                crate::protocol::META_CLIENT_CAPABILITIES: {},
+            }}})
+        };
+
+        h.client.send(modern(1)).await;
+        let req = d1.line().await.unwrap();
+        d1.send(result(&req["id"])).await;
+        assert_eq!(h.client.line().await.unwrap()["id"], 1);
+
+        drop(d1);
+        h.client.send(modern(2)).await;
+        let req = d2.line().await.unwrap();
+        assert_eq!(req["method"], "tools/list", "no replayed initialize");
+        assert_eq!(req["id"], 2);
+        assert_eq!(
+            req["params"]["_meta"][crate::protocol::META_PROTOCOL_VERSION],
+            "2026-07-28"
+        );
+        d2.send(result(&req["id"])).await;
+        assert_eq!(h.client.line().await.unwrap()["id"], 2);
+    }
+
     #[tokio::test]
     async fn a_daemon_line_longer_than_the_limit_is_treated_as_a_lost_daemon() {
         let (s1, mut d1) = daemon();

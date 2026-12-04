@@ -23,6 +23,7 @@ pub mod perf;
 pub mod pi_knowledge;
 pub mod policy_session;
 pub mod ppid_watchdog;
+pub mod protocol;
 pub mod proxy;
 pub mod proxy_pump;
 pub mod remote;

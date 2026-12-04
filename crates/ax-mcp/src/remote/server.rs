@@ -34,7 +34,10 @@ const MAX_AUTHENTICATING: usize = 32;
 /// Chat ids and cache ids one principal keeps per project; the oldest are
 /// forgotten first.
 const MAX_HANDLES: usize = 4096;
-const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
+/// Requests one principal may send per minute over the stateless (modern)
+/// protocol, which holds no session the session cap could count.
+const MODERN_REQUESTS_PER_MINUTE: u32 = 600;
+const RATE_WINDOW: Duration = Duration::from_secs(60);
 const CONTEXT_TOOLS: &[&str] = &[
     "ax_preflight",
     "ax_rules",
@@ -130,6 +133,11 @@ struct SessionEngine {
     engine: McpEngine,
     current_chat: Option<String>,
 }
+/// The engine that serves one principal's stateless requests on one project.
+struct ModernEngine {
+    last_seen: Instant,
+    engine: Arc<Mutex<SessionEngine>>,
+}
 
 /// Chat and cache ids issued to one principal on one project. They outlive a
 /// transport session, so a client that reconnects keeps its chat.
@@ -170,6 +178,12 @@ pub struct RemoteState {
     config: Arc<RemoteConfig>,
     verifier: TokenVerifier,
     sessions: Arc<Mutex<HashMap<String, Session>>>,
+    /// Per (principal id, project id): the engine of its stateless requests.
+    /// Kept apart from `sessions`, so modern traffic never uses up the legacy cap.
+    modern: Arc<Mutex<HashMap<HandleOwner, ModernEngine>>>,
+    /// Per principal id: when its rate window opened and the requests in it.
+    modern_rate: Arc<std::sync::Mutex<HashMap<String, (Instant, u32)>>>,
+    modern_rate_limit: u32,
     /// Per (principal id, project id): the chat and cache ids it was issued.
     handles: Arc<std::sync::Mutex<HashMap<HandleOwner, OwnedHandles>>>,
     concurrency: Arc<Semaphore>,
@@ -211,6 +225,9 @@ impl RemoteState {
             config,
             verifier,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            modern: Arc::new(Mutex::new(HashMap::new())),
+            modern_rate: Arc::default(),
+            modern_rate_limit: MODERN_REQUESTS_PER_MINUTE,
             handles: Arc::default(),
             concurrency: Arc::new(Semaphore::new(MAX_REQUESTS)),
             authenticating: Arc::new(Semaphore::new(MAX_AUTHENTICATING)),
@@ -242,6 +259,32 @@ impl RemoteState {
     pub fn with_shutdown(mut self, shutdown: tokio::sync::watch::Sender<bool>) -> Self {
         self.shutdown = Some(shutdown);
         self
+    }
+
+    /// Sets how many stateless requests one principal may send per minute.
+    pub fn with_modern_rate_limit(mut self, per_minute: u32) -> Self {
+        self.modern_rate_limit = per_minute;
+        self
+    }
+
+    /// Counts one stateless request of `principal`; false once it is over its limit.
+    fn modern_rate_allows(&self, principal: &str) -> bool {
+        let mut rates = self.modern_rate.lock().unwrap_or_else(|e| e.into_inner());
+        if rates.len() >= 1024 {
+            rates.retain(|_, (opened, _)| opened.elapsed() < RATE_WINDOW);
+        }
+        let (opened, count) = rates
+            .entry(principal.to_owned())
+            .or_insert((Instant::now(), 0));
+        if opened.elapsed() >= RATE_WINDOW {
+            *opened = Instant::now();
+            *count = 0;
+        }
+        if *count >= self.modern_rate_limit {
+            return false;
+        }
+        *count += 1;
+        true
     }
 
     /// Records plugin trust in `store` instead of the machine's own store.
@@ -406,6 +449,33 @@ fn challenge(state: &RemoteState, status: StatusCode, scope: &str) -> Response {
     }
     response
 }
+/// A JSON-RPC error answered with HTTP `status`, as the 2026-07-28 transport
+/// requires for protocol errors.
+fn rpc_error(
+    status: StatusCode,
+    id: Option<Value>,
+    code: i32,
+    message: &str,
+    data: Option<Value>,
+) -> Response {
+    let mut error = json!({"code": code, "message": message});
+    if let Some(data) = data {
+        error["data"] = data;
+    }
+    no_store((status, Json(json!({"jsonrpc":"2.0","id":id,"error":error}))).into_response())
+}
+
+/// `UnsupportedProtocolVersionError`, listing every version this server speaks.
+fn unsupported_version(id: Option<Value>, requested: Option<&str>) -> Response {
+    rpc_error(
+        StatusCode::BAD_REQUEST,
+        id,
+        crate::protocol::UNSUPPORTED_PROTOCOL_VERSION,
+        crate::protocol::UNSUPPORTED_VERSION_MESSAGE,
+        Some(crate::protocol::unsupported_version_data(requested)),
+    )
+}
+
 fn rpc(id: Option<Value>, result: Result<Value, (&str, i32)>) -> Response {
     let body = match result {
         Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
@@ -1682,6 +1752,47 @@ fn client_tool_permitted(
 }
 
 async fn post(
+    state: State<RemoteState>,
+    project_id: Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let modern = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| {
+            v.get("params")
+                .and_then(crate::protocol::request_version)
+                .map(crate::protocol::is_modern)
+        })
+        .unwrap_or(false);
+    let response = post_request(state, project_id, headers, body).await;
+    if modern {
+        complete_result(response).await
+    } else {
+        response
+    }
+}
+
+/// Gives the result of a stateless-era answer its `resultType`. Some answers
+/// (refusals, unknown ids) are built here and never pass `handle_request`.
+async fn complete_result(response: Response) -> Response {
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Ax request failed");
+    };
+    let mut value = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value) if value.get("result").is_some_and(Value::is_object) => value,
+        _ => return Response::from_parts(parts, axum::body::Body::from(bytes)),
+    };
+    crate::protocol::mark_complete(&mut value["result"]);
+    let Ok(bytes) = serde_json::to_vec(&value) else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Ax request failed");
+    };
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(bytes))
+}
+
+async fn post_request(
     State(state): State<RemoteState>,
     Path(project_id): Path<String>,
     headers: HeaderMap,
@@ -1721,26 +1832,59 @@ async fn post(
         Ok(request) => request,
         Err(response) => return *response,
     };
-    if request.method == "initialize" {
-        return initialize(&state, principal, project, request).await;
-    }
-    let engine = match session_engine(&state, &headers, &principal, &project).await {
-        Ok(engine) => engine,
-        Err(response) => return *response,
-    };
-    if request.id.is_none() {
-        return if request.method == "notifications/initialized" {
-            no_store(StatusCode::ACCEPTED.into_response())
-        } else {
-            error(StatusCode::BAD_REQUEST, "Unsupported notification")
+    let modern = request
+        .params
+        .as_ref()
+        .and_then(crate::protocol::request_version)
+        .map(str::to_owned);
+    let engine = if let Some(version) = modern.as_deref() {
+        // Stateless era: everything the handshake carried is in this request.
+        if let Err(response) = check_modern_headers(&headers, &request, version) {
+            return *response;
+        }
+        if !crate::protocol::is_modern(version) {
+            return unsupported_version(request.id, Some(version));
+        }
+        if request.id.is_none() {
+            return error(StatusCode::BAD_REQUEST, "Unsupported notification");
+        }
+        if !matches!(
+            request.method.as_str(),
+            "server/discover" | "tools/list" | "tools/call"
+        ) {
+            return rpc(request.id, Err(("Method not found", -32601)));
+        }
+        if !state.modern_rate_allows(&principal.id) {
+            return error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many requests for this connection",
+            );
+        }
+        modern_engine(&state, &principal, &project).await
+    } else {
+        if request.method == "initialize" {
+            return initialize(&state, principal, project, request).await;
+        }
+        let engine = match session_engine(&state, &headers, &request.id, &principal, &project).await
+        {
+            Ok(engine) => engine,
+            Err(response) => return *response,
         };
-    }
-    if request.method == "ping" {
-        return rpc(request.id, Ok(json!({})));
-    }
-    if !matches!(request.method.as_str(), "tools/list" | "tools/call") {
-        return rpc(request.id, Err(("Method not found", -32601)));
-    }
+        if request.id.is_none() {
+            return if request.method == "notifications/initialized" {
+                no_store(StatusCode::ACCEPTED.into_response())
+            } else {
+                error(StatusCode::BAD_REQUEST, "Unsupported notification")
+            };
+        }
+        if request.method == "ping" {
+            return rpc(request.id, Ok(json!({})));
+        }
+        if !matches!(request.method.as_str(), "tools/list" | "tools/call") {
+            return rpc(request.id, Err(("Method not found", -32601)));
+        }
+        engine
+    };
     let write = principal.can_write(&project);
     let admin = principal.can_admin(&project);
     let mut timeout = TOOL_TIMEOUT;
@@ -2356,6 +2500,10 @@ async fn post(
     if settings_call {
         add_remote_status(&mut value, &state, &project.id);
     }
+    if request.method == "server/discover" {
+        let base = value["instructions"].as_str().unwrap_or("").to_owned();
+        value["instructions"] = json!(remote_instructions(&base, &project.id));
+    }
     if request.method == "tools/list" {
         rewrite_tool_list(&state, &mut value, &principal, &project, client.as_ref());
     }
@@ -2415,6 +2563,99 @@ fn parse_request(body: &[u8]) -> Result<JsonRpcRequest, Box<Response>> {
     Ok(request)
 }
 
+/// The server instructions a remote client gets, from `initialize` or `server/discover`.
+fn remote_instructions(base: &str, project: &str) -> String {
+    format!("{base}\nRemote project: {project}. This server permits context tools and explicitly granted memory/policy writes only. Index, sync, ship, LSP and shell-running operations are unavailable remotely. Use the session returned by preflight; a new preflight without it starts a new chat.")
+}
+
+/// Refuses a modern request whose transport headers are missing or disagree
+/// with its body. The body is the source of truth.
+fn check_modern_headers(
+    headers: &HeaderMap,
+    request: &JsonRpcRequest,
+    version: &str,
+) -> Result<(), Box<Response>> {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let missing = |name: &str| {
+        reject(rpc_error(
+            StatusCode::BAD_REQUEST,
+            request.id.clone(),
+            -32600,
+            &format!("{name} header is required"),
+            None,
+        ))
+    };
+    let mismatch = |name: &str| {
+        reject(rpc_error(
+            StatusCode::BAD_REQUEST,
+            request.id.clone(),
+            crate::protocol::HEADER_MISMATCH,
+            &format!("{name} header does not match the request body"),
+            None,
+        ))
+    };
+    match header("mcp-protocol-version") {
+        None => return missing("MCP-Protocol-Version"),
+        Some(v) if v != version => return mismatch("MCP-Protocol-Version"),
+        Some(_) => {}
+    }
+    match header("mcp-method") {
+        None => return missing("Mcp-Method"),
+        Some(m) if m != request.method => return mismatch("Mcp-Method"),
+        Some(_) => {}
+    }
+    if request.method == "tools/call" {
+        let name = request
+            .params
+            .as_ref()
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str);
+        match header("mcp-name") {
+            None => return missing("Mcp-Name"),
+            Some(n) if Some(n) != name => return mismatch("Mcp-Name"),
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// The engine that serves `principal`'s stateless requests on `project`. One
+/// per pair, idle ones expire like sessions, and the cache is bounded.
+async fn modern_engine(
+    state: &RemoteState,
+    principal: &Principal,
+    project: &Project,
+) -> Arc<Mutex<SessionEngine>> {
+    let key: HandleOwner = (principal.id.clone(), project.id.clone());
+    let mut engines = state.modern.lock().await;
+    engines.retain(|_, e| e.last_seen.elapsed() < SESSION_TTL);
+    if let Some(entry) = engines.get_mut(&key) {
+        entry.last_seen = Instant::now();
+        return entry.engine.clone();
+    }
+    if engines.len() >= MAX_SESSIONS {
+        let oldest = engines
+            .iter()
+            .min_by_key(|(_, e)| e.last_seen)
+            .map(|(k, _)| k.clone());
+        if let Some(oldest) = oldest {
+            engines.remove(&oldest);
+        }
+    }
+    let engine = Arc::new(Mutex::new(SessionEngine {
+        engine: McpEngine::for_remote(project.root.clone()),
+        current_chat: None,
+    }));
+    engines.insert(
+        key,
+        ModernEngine {
+            last_seen: Instant::now(),
+            engine: engine.clone(),
+        },
+    );
+    engine
+}
+
 /// Answers `initialize`: starts a session for `principal` on `project`.
 async fn initialize(
     state: &RemoteState,
@@ -2426,12 +2667,9 @@ async fn initialize(
         return error(StatusCode::BAD_REQUEST, "initialize needs an ID");
     }
     let params = request.params.clone().unwrap_or(Value::Null);
-    let version = params
-        .get("protocolVersion")
-        .and_then(Value::as_str)
-        .filter(|v| VERSIONS.contains(v))
-        .unwrap_or(VERSIONS[0])
-        .to_string();
+    let version =
+        crate::protocol::negotiate_legacy(params.get("protocolVersion").and_then(Value::as_str))
+            .to_string();
     if !session_room(&mut *state.sessions.lock().await, &principal.id) {
         return error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -2445,7 +2683,8 @@ async fn initialize(
         Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Cannot initialize MCP"),
     };
     result["protocolVersion"] = json!(version);
-    result["instructions"] = json!(format!("{}\nRemote project: {}. This server permits context tools and explicitly granted memory/policy writes only. Index, sync, ship, LSP and shell-running operations are unavailable remotely. Use the session returned by preflight; a new preflight without it starts a new chat.", result["instructions"].as_str().unwrap_or(""), project.id));
+    let base = result["instructions"].as_str().unwrap_or("").to_owned();
+    result["instructions"] = json!(remote_instructions(&base, &project.id));
     let session_id = uuid::Uuid::new_v4().to_string();
     let mut sessions = state.sessions.lock().await;
     if !session_room(&mut sessions, &principal.id) {
@@ -2481,12 +2720,15 @@ async fn initialize(
 async fn session_engine(
     state: &RemoteState,
     headers: &HeaderMap,
+    id: &Option<Value>,
     principal: &Principal,
     project: &Project,
 ) -> Result<Arc<Mutex<SessionEngine>>, Box<Response>> {
     let session_id = match headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
         Some(id) => id,
-        None => return reject(error(StatusCode::BAD_REQUEST, "Mcp-Session-Id is required")),
+        // Neither a session nor a stateless request: answer as a modern
+        // server, so a dual-era client knows to use the stateless protocol.
+        None => return reject(unsupported_version(id.clone(), None)),
     };
     let engine = {
         let mut sessions = state.sessions.lock().await;
@@ -2842,6 +3084,14 @@ async fn delete(
     Path(project_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    // The stateless era has no session to end: DELETE is not part of it.
+    if headers
+        .get("mcp-protocol-version")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(crate::protocol::is_modern)
+    {
+        return error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
     let (principal, project, _client) = match authorize(&state, &headers, &project_id).await {
         Ok(v) => v,
         Err(e) => return *e,
