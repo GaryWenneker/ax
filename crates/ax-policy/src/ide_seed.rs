@@ -79,7 +79,7 @@ Call `ax_preflight` exactly once per turn **before all other work** whenever the
 
 **CLI-only / MCP unavailable:** Prefer MCP when connected. When MCP is unavailable or the project is CLI-only, use CLI equivalents — do not skip the workflow: `ax preflight` (or `ax turn begin`), `ax explore` / `ax query` / `ax node`, `ax policy guard <path>`, `ax policy capture` / `ax policy skill`, `ax session` / `ax turn`, `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm`. See `.agents/skills/ax-cli/SKILL.md` when present.
 
-MCP unreachable → report `ax MCP unreachable: [error]`, state `Mode: DEGRADED`; continue with CLI graph/ops commands — do not proceed silently.
+MCP unreachable is a transport problem, not a degradation: report `ax MCP unreachable: [error]` once, state `Mode: CLI`, and continue with the CLI equivalents at full functionality. State `Mode: DEGRADED` only when a required ax capability fails through both MCP and CLI (the `ax` executable cannot be found, or the CLI command itself errors); `ax doctor --capabilities` shows which.
 
 "#,
     offline_procedure!(),
@@ -121,7 +121,7 @@ Call `ax_preflight` exactly once per turn **before all other work** whenever the
 
 **CLI-only / MCP unavailable:** Prefer MCP when connected. When MCP is unavailable or the project is CLI-only, use CLI equivalents — do not skip the workflow: `ax preflight` (or `ax turn begin`), `ax explore` / `ax query` / `ax node`, `ax policy guard <path>`, `ax policy capture` / `ax policy skill`, `ax session` / `ax turn`, `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm`. See `.agents/skills/ax-cli/SKILL.md` when present.
 
-Run preflight exactly once per turn. MCP unreachable → report `ax MCP unreachable: [error]`, state `Mode: DEGRADED`; continue with CLI graph/ops commands — do not proceed silently.
+Run preflight exactly once per turn. MCP unreachable is a transport problem, not a degradation: report `ax MCP unreachable: [error]` once, state `Mode: CLI`, and continue with the CLI equivalents at full functionality. State `Mode: DEGRADED` only when a required ax capability fails through both MCP and CLI (the `ax` executable cannot be found, or the CLI command itself errors); `ax doctor --capabilities` shows which.
 
 "#,
     offline_procedure!(),
@@ -1024,6 +1024,63 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    /// Transport is not function: an unreachable MCP server means `Mode: CLI`
+    /// (full functionality through the CLI). `Mode: DEGRADED` is reserved for an
+    /// ax capability that fails through the CLI too.
+    #[test]
+    fn mcp_unreachable_means_cli_mode_not_degraded() {
+        let surfaces = [
+            ("cursor", CURSOR_RULE_BODY),
+            ("claude", CLAUDE_RULE_BODY),
+            ("continue", CONTINUE_RULE_BODY),
+            ("cline rules", CLINE_RULE_BODY),
+            ("cline block", CLINE_INSTRUCTIONS_BLOCK),
+            ("agents", AGENTS_INSTRUCTIONS_BLOCK),
+            ("claude block", CLAUDE_INSTRUCTIONS_BLOCK),
+            ("cursor callmcp", MCP_CALLMCP_SHAPE_BODY),
+            (
+                "degraded-continue",
+                include_str!("../templates/rules/degraded-continue.mdc"),
+            ),
+            (
+                "mcp-callmcp-shape",
+                include_str!("../templates/rules/mcp-callmcp-shape.mdc"),
+            ),
+            (
+                "prefer-mcp-ops",
+                include_str!("../templates/rules/prefer-mcp-ops.mdc"),
+            ),
+            (
+                "subagents rule",
+                include_str!("../templates/rules/subagents.mdc"),
+            ),
+            (
+                "startup skill",
+                include_str!("../templates/skills/startup/SKILL.md"),
+            ),
+            (
+                "subagents skill",
+                include_str!("../templates/skills/subagents/SKILL.md"),
+            ),
+        ];
+        for (name, body) in surfaces {
+            assert!(
+                body.contains("Mode: CLI"),
+                "{name}: MCP unreachable must state Mode: CLI"
+            );
+            for line in body.lines() {
+                if line.to_ascii_lowercase().contains("unreachable")
+                    && line.contains("Mode: DEGRADED")
+                {
+                    assert!(
+                        line.contains("Mode: CLI") && line.contains("only"),
+                        "{name}: MCP unreachable alone must not mean Mode: DEGRADED: {line}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Dual-path: every agent bootstrap names CLI fallback when MCP is unavailable.
     #[test]
     fn every_bootstrap_names_cli_fallback() {
@@ -1062,7 +1119,7 @@ mod tests {
         for (name, body) in surfaces {
             assert!(
                 body.contains("ax explore") || body.contains("`ax explore`"),
-                "{name}: must name ax explore for CLI-only / DEGRADED"
+                "{name}: must name ax explore for CLI-only / Mode: CLI"
             );
             assert!(
                 body.contains("ax preflight") || body.contains("`ax preflight`"),
@@ -1070,7 +1127,7 @@ mod tests {
             );
             assert!(
                 body.contains("ax policy guard") || body.contains("`ax policy guard`"),
-                "{name}: must name ax policy guard for CLI-only / DEGRADED writes"
+                "{name}: must name ax policy guard for CLI-only / Mode: CLI writes"
             );
         }
 

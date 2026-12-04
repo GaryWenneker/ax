@@ -14,7 +14,7 @@ import {
   ago, contextBreakdown, DEFAULT_FILTER, emptyTitle, filterFrom, formatCount, kindAfterScopeChange, kindCountsFrom, kindInfo,
   kindOptions, lastSeen, memoryOf, memoryPageFrom, memoryTokensFrom, oneLine, sessionDetailFrom, sessionListFrom, statLabel,
   tierLabel, toolLabel, turnDuration, type Memory, type MemoryScope, type SessionSummary, type SessionTurn,
-  sessionTitle, tokenLabel, type SessionContext } from '../memoryModel';
+  sessionTitle, statusTone, tokenLabel, type SessionContext, type SessionStatus } from '../memoryModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import type { PageId } from '../pages';
 import { SESSIONS_LIST_ARGS, callsOfSession, takeVaultSession } from '../sessionLinkModel';
@@ -621,10 +621,13 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
   const list = useQuery('ax_sessions', SESSIONS_ARGS, { maxAgeMs: 15_000, refreshMs: 30_000 });
   const { total, activeToday, sessions } = useMemo(() => sessionListFrom(list.result?.structuredContent), [list.result]);
   const [text, setText] = usePersistentState('sessions:text', '');
+  const [status, setStatus] = usePersistentState<'' | SessionStatus>('sessions:status', '');
   const shown = useMemo(() => {
     const words = text.toLowerCase().split(/\s+/).filter(Boolean);
-    return sessions.filter((s) => words.every((w) => `${s.objective} ${s.agent} ${s.model} ${s.id}`.toLowerCase().includes(w)));
-  }, [sessions, text]);
+    return sessions.filter((s) => (!status || s.status === status)
+      && words.every((w) => `${s.objective} ${s.title} ${s.agent} ${s.model} ${s.source} ${s.id}`.toLowerCase().includes(w)));
+  }, [sessions, text, status]);
+  const attention = sessions.filter((s) => s.warnings.length > 0).length;
   // Arriving with nothing open shows the first session.
   useFirstRow(useMemo(() => shown.map((s) => s.id), [shown]), list.result !== null && !list.loading && !list.refreshing, nav.item);
   const today = activeToday ?? sessions.filter((s) => (lastSeen(s) ?? 0) > Date.now() - 86_400_000).length;
@@ -635,6 +638,7 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
       <div className="stat-strip">
         <span className="stat"><span className="stat-value num">{list.result ? total : '–'}</span><span className="stat-label">sessions</span></span>
         <span className="stat"><span className="stat-value num">{list.result ? today : '–'}</span><span className="stat-label">active today</span></span>
+        {attention > 0 && <span className="stat"><span className="stat-value num">{attention}</span><span className="stat-label">need attention</span></span>}
         {list.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
       </div>
       <div className="master-detail">
@@ -642,13 +646,20 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
           <div className="filter-stack">
             <div className="search-field">
               <Icon name="search" />
-              <input type="search" className="search-input" placeholder="Filter by objective, agent or model" aria-label="Filter sessions" value={text} onChange={(e) => setText(e.target.value)} />
+              <input type="search" className="search-input" placeholder="Filter by title, agent, source or model" aria-label="Filter sessions" value={text} onChange={(e) => setText(e.target.value)} />
             </div>
+            <select className="settings-input select-compact" aria-label="Session status" value={status} onChange={(e) => setStatus(e.target.value as '' | SessionStatus)}>
+              <option value="">All statuses</option>
+              <option value="active">Active</option>
+              <option value="completed">Completed</option>
+              <option value="interrupted">Interrupted</option>
+              <option value="abandoned">Abandoned</option>
+            </select>
           </div>
           {list.loading ? <Skeleton lines={7} /> : list.result?.isError || (list.error && !list.result) ? (
             <PageEmpty title="Could not load the sessions"><span>{list.result?.text || list.error}</span></PageEmpty>
           ) : shown.length === 0 ? (
-            <PageEmpty title={text ? 'No session matches.' : 'No agent sessions yet.'}><span className="hint">A session appears once an agent keeps working context with ax_session.</span></PageEmpty>
+            <PageEmpty title={text || status ? 'No session matches.' : 'No agent sessions yet.'}><span className="hint">A session appears as soon as it starts: ax session start, ax turn begin or an agent's first ax call.</span></PageEmpty>
           ) : (
             <ul className="policy-list" role="listbox" aria-label="Sessions">
               {shown.map((s, index) => (
@@ -687,10 +698,12 @@ function SessionRow({ session, index, selected, onSelect }: { session: SessionSu
     >
       <span className={`session-dot${live ? ' session-dot--live' : ''}`} title={live ? 'active in the last 15 minutes' : undefined} />
       <span className="policy-row-main">
-        <span className="policy-row-title">{session.objective || <span className="hint">{sessionTitle(session)}</span>}</span>
-        <span className="policy-row-sub">{[session.agent, session.model, ago(seen)].filter(Boolean).join(' · ') || session.id}</span>
+        <span className="policy-row-title">{session.objective || session.title || <span className="hint">{sessionTitle(session)}</span>}</span>
+        <span className="policy-row-sub">{[session.agent, session.source, session.model, ago(seen)].filter(Boolean).join(' · ') || session.id}</span>
       </span>
       <span className="policy-row-badges">
+        {session.status && session.status !== 'active' && <Badge icon={STATUS_ICON[session.status]} label={session.status} tone={statusTone(session.status)} />}
+        {session.warnings.length > 0 && <span title={session.warnings.join('\n')}><Badge icon="warning" label={`${session.warnings.length}`} tone="warn" /></span>}
         {session.counts.decisions > 0 && <Badge icon="milestone" label={`${session.counts.decisions}`} />}
         {session.counts.openQuestions > 0 && <Badge icon="question" label={`${session.counts.openQuestions}`} tone="warn" />}
         {(session.turns ?? 0) > 0 && <Badge icon="comment-discussion" label={`${session.turns}`} />}
@@ -714,6 +727,8 @@ function Section({ title, icon, items, mono }: { title: string; icon: string; it
 }
 
 const CONTEXT_TITLE = 'Tokens ax put into the context';
+
+const STATUS_ICON: Record<SessionStatus, string> = { active: 'pulse', completed: 'check', interrupted: 'debug-pause', abandoned: 'circle-slash' };
 
 /** What ax put into the session's context: a total, one stacked bar and a row per part. */
 function ContextSection({ context }: { context: SessionContext }) {
@@ -755,7 +770,7 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
           const duration = turnDuration(turn);
           const extra = turn.tools.length - TURN_CHIPS;
           return (
-            <li key={turn.id} className={`turn${turn.status === 'active' ? ' turn--active' : ''}`}>
+            <li key={turn.id} className={`turn${turn.status === 'active' ? ' turn--active' : ''}${turn.status === 'failed' ? ' turn--failed' : ''}`}>
               <span className="turn-rail" aria-hidden="true"><span className="turn-node" /></span>
               <div className="turn-content">
                 <button type="button" className="turn-head" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : turn.id)}>
@@ -764,6 +779,7 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
                     {duration && <span className="num">{duration}</span>}
                     {turn.contextTokens !== null && <span title={CONTEXT_TITLE}><Badge icon="symbol-misc" label={tokenLabel(turn.contextTokens)} /></span>}
                     {turn.status === 'active' && <Badge icon="pulse" label="active" tone="ok" />}
+                    {turn.status === 'failed' && <Badge icon="error" label="failed" tone="danger" />}
                     <Icon name={expanded ? 'chevron-up' : 'chevron-down'} className="turn-caret" />
                   </span>
                   <span className={`turn-title${turn.summary ? '' : ' hint'}`}>
@@ -854,15 +870,31 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
     <PageCard className="detail-card">
       <div className="detail-head">
         <div className="detail-title-row">
-          <h2 className="detail-title">{session.objective || 'No objective set'}</h2>
+          <h2 className="detail-title">{session.objective || session.title || 'No objective set'}</h2>
           <button type="button" className="icon-btn" aria-label="Close details" onClick={onClose}><Icon name="close" /></button>
         </div>
         <div className="detail-badges">
+          {session.status && <Badge icon={STATUS_ICON[session.status]} label={session.status} tone={statusTone(session.status)} />}
+          {session.source && <Badge icon="terminal" label={session.source} />}
           {session.agent && <Badge icon="hubot" label={session.agent} />}
           {session.model && <Badge icon="sparkle" label={session.model} />}
           {session.updatedAt && <Badge icon="history" label={ago(session.updatedAt)} />}
           <span className="chip mono">{session.id}</span>
         </div>
+        {(session.createdAt || session.completedAt || session.parentSessionId || session.specIds.length + session.planIds.length > 0) && (
+          <dl className="turn-facts">
+            {session.createdAt && <><dt>Started</dt><dd className="num">{new Date(session.createdAt).toLocaleString()}</dd></>}
+            {session.completedAt && <><dt>Completed</dt><dd className="num">{new Date(session.completedAt).toLocaleString()}</dd></>}
+            {session.parentSessionId && <><dt>Parent</dt><dd><button type="button" className="chip chip--button mono" onClick={() => links.toSession(session.parentSessionId)}>{session.parentSessionId}</button></dd></>}
+            {session.specIds.length > 0 && <><dt>Spec</dt><dd className="mono">{session.specIds.join(', ')}</dd></>}
+            {session.planIds.length > 0 && <><dt>Plan</dt><dd className="mono">{session.planIds.join(', ')}</dd></>}
+          </dl>
+        )}
+        {session.warnings.length > 0 && (
+          <ul className="calm-list session-warnings" role="status">
+            {session.warnings.map((w) => <li key={w}><Badge icon="warning" label="check" tone="warn" /> {w}</li>)}
+          </ul>
+        )}
         {((links.canLog && logged.length > 0) || (links.canVault && memories.length > 0)) && (
           <div className="detail-actions">
             {links.canLog && logged.length > 0 && <button type="button" className="btn btn-secondary btn-sm" onClick={() => links.toLog(id)}><Icon name="output" /> Call log</button>}
@@ -872,7 +904,7 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
       </div>
       <div className="detail-body session-body">
         {context && <ContextSection context={context} />}
-        {empty && <p className="hint">The agent kept no working context in this session.</p>}
+        {empty && <p className="hint">{turns.length > 0 ? 'The agent kept no working notes; its turns are below.' : 'The agent kept no working context in this session.'}</p>}
         <Section title="Decisions" icon="milestone" items={session.decisions} />
         <Section title="Open questions" icon="question" items={session.openQuestions} />
         <Section title="Facts" icon="info" items={session.facts} />

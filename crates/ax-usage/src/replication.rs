@@ -28,7 +28,37 @@ const TABLES: &[&str] = &[
     "model_price_daily",
     "model_benchmark_daily",
     "coding_agent_daily",
+    "ax_session",
+    "ax_session_turn",
 ];
+/// Tables that peers running an older ax do not have yet. A history file without them
+/// is still accepted; it simply carries no rows for them.
+fn optional(table: &str) -> bool {
+    matches!(table, "ax_session" | "ax_session_turn")
+}
+/// The project column of a table: `project` for older tables, `project_id` for the
+/// session registry.
+fn project_column(table: &str) -> &'static str {
+    if optional(table) {
+        "project_id"
+    } else {
+        "project"
+    }
+}
+async fn has_table<'c, E>(executor: E, schema: &str, table: &str) -> Result<bool, String>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
+{
+    // `schema` is one of our fixed attachment names; the table name is bound.
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM {schema}.sqlite_master WHERE type='table' AND name=?1"
+    )))
+    .bind(table)
+    .fetch_one(executor)
+    .await
+    .map_err(err)?;
+    Ok(count > 0)
+}
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
@@ -98,6 +128,8 @@ fn filter(table: &str) -> String {
         "ax_durable_entry"|"ax_durable_document"|"ax_durable_task"|"ax_durable_hook"=>format!("conversation_id IN ({owned})"),
         "mcp_session_index"=>format!("session_id IN ({sessions}) OR cache_id IN (SELECT id FROM native.mcp_context_cache WHERE project=?1 AND id NOT GLOB 'cc_replica_*')"),
         "agent_session_log"=>"(agent,session_id) IN (SELECT agent,session_id FROM native.agent_usage_event WHERE project=?1)".into(),
+        // The session registry: this project's own sessions, not replicas of a peer's.
+        "ax_session"|"ax_session_turn"=>"project_id=?1 AND session_id NOT GLOB 'replica_*'".into(),
         _=>"0".into(),
     };
     if numeric(table) {
@@ -117,7 +149,7 @@ fn numeric(table: &str) -> bool {
     )
 }
 fn portable(table: &str, column: &str) -> String {
-    if column == "project" {
+    if column == project_column(table) {
         return "'project'".into();
     }
     if (table == "mcp_working_context" && column == "scope")
@@ -209,6 +241,9 @@ async fn export_with(
 async fn row_count(pool: &SqlitePool) -> Result<u64, String> {
     let mut total = 0u64;
     for table in TABLES {
+        if optional(table) && !has_table(pool, "main", table).await? {
+            continue;
+        }
         let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM \"{table}\""
         )))
@@ -254,6 +289,9 @@ async fn verify_with(path: &Path, expected_rows: u64, expected: &SqlitePool) -> 
                 .fetch_optional(&incoming)
                 .await
                 .map_err(err)?;
+        if kind.is_none() && optional(table) {
+            continue;
+        }
         if !kind.is_some_and(|(kind, page)| kind == "table" && page > 0) {
             return Err(format!("Received history schema mismatch: {table}"));
         }
@@ -266,13 +304,10 @@ async fn verify_with(path: &Path, expected_rows: u64, expected: &SqlitePool) -> 
         if !expected_contract.accepts_incoming(&incoming_contract) {
             return Err(format!("Received history schema mismatch: {table}"));
         }
-        if columns(&incoming, table)
-            .await?
-            .iter()
-            .any(|c| c == "project")
-        {
+        let scope = project_column(table);
+        if columns(&incoming, table).await?.iter().any(|c| c == scope) {
             let foreign: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT COUNT(*) FROM \"{table}\" WHERE project IS NULL OR project!='project'"
+                "SELECT COUNT(*) FROM \"{table}\" WHERE {scope} IS NULL OR {scope}!='project'"
             )))
             .fetch_one(&incoming)
             .await
@@ -297,6 +332,7 @@ fn string_kind(table: &str, column: &str) -> Option<&'static str> {
     {
         Some("conversation")
     } else if column == "session_id"
+        || column == "parent_session_id"
         || (table == "ax_durable_scope" && column == "session")
         || (table == "ax_durable_task" && column == "id")
         || (table == "mcp_reuse_cache" && column == "reuse_key")
@@ -339,6 +375,9 @@ async fn project_with(
         .await
         .map_err(err)?;
     for table in TABLES {
+        if optional(table) && !has_table(&mut *tx, "received_history", table).await? {
+            continue;
+        }
         for column in &names[table] {
             let kind = string_kind(table, column).or_else(|| {
                 ((table == &"mcp_working_context" && column == "scope")
@@ -409,6 +448,9 @@ async fn project_with(
             .filter(|column| remote.iter().any(|name| name == *column))
             .cloned()
             .collect();
+        if shared.is_empty() && optional(table) {
+            continue;
+        }
         if shared.is_empty() {
             return Err(format!("History table {table} shares no columns"));
         }
@@ -419,7 +461,7 @@ async fn project_with(
             .join(",");
         let select=shared.iter().map(|c| {
             let column=format!("r.\"{c}\"");
-            if c=="project" {return format!("'{}'",quote(&project));}
+            if c==project_column(table) {return format!("'{}'",quote(&project));}
             if c=="replica_origin" {return format!("'{}'",quote(origin));}
             if (table==&"mcp_working_context" && c=="scope") || (table==&"mcp_reuse_cache" && c=="conversation") {return format!("(SELECT local FROM ax_replica_strings WHERE kind='session' AND remote={column})||char(31)||'{}'",quote(&project));}
             if c=="index_fingerprint" {return format!("'replica:{}'",quote(origin));}
@@ -503,6 +545,9 @@ pub async fn retain(
                 .map(|column| format!("\"{column}\""))
                 .collect::<Vec<_>>()
                 .join(",");
+            if fields.is_empty() && optional(table) {
+                continue;
+            }
             if fields.is_empty() {
                 return Err(format!("History table {table} shares no columns"));
             }
@@ -759,5 +804,74 @@ mod tests {
         assert!(verify_with(&exported.path, exported.rows + 1, &reopened)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn session_registry_replicates_once_and_is_not_echoed() {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(source.path().join(".ax/server/datasets")).unwrap();
+        std::fs::create_dir_all(target.path().join(".ax/server/datasets")).unwrap();
+        let path = source.path().join("usage.db");
+        let native = crate::store::open_pool_at(&path).await.unwrap();
+        let destination = target.path().join("usage.db");
+        let received = crate::store::open_pool_at(&destination).await.unwrap();
+        let scope = crate::project_scope(source.path());
+        crate::session_registry::register_session_with(
+            &native,
+            &scope,
+            crate::RegisterSession {
+                session_id: "s-one".into(),
+                source: "cli".into(),
+                title: Some("Replicated session".into()),
+                at_ms: Some(1_000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        for (turn, at) in [("t-1", 2_000), ("t-2", 3_000)] {
+            crate::session_registry::record_turn_start_with(
+                &native,
+                &scope,
+                crate::TurnStart {
+                    session_id: "s-one".into(),
+                    turn_id: turn.into(),
+                    prompt: "do it".into(),
+                    source: "cli".into(),
+                    started_at_ms: at,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let exported = export_with(source.path(), &native, &path).await.unwrap();
+        assert_eq!(exported.rows, 3);
+        verify_with(&exported.path, exported.rows, &received)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            project_with(target.path(), "a_1", &exported.path, exported.rows, &received)
+                .await
+                .unwrap();
+        }
+        let local = crate::project_scope(target.path());
+        let session = mapped("a_1", "session", "s-one");
+        let record = crate::session_registry::get_session_with(&received, &local, &session)
+            .await
+            .unwrap()
+            .expect("replicated session is registered on the target");
+        assert_eq!(record.title.as_deref(), Some("Replicated session"));
+        assert_eq!(record.turn_count, 2);
+        let turns = crate::session_registry::session_turns_with(&received, &local, &session)
+            .await
+            .unwrap();
+        assert_eq!(turns.iter().map(|t| t.seq).collect::<Vec<_>>(), [1, 2]);
+        // Received sessions are never sent on to another peer.
+        let echo = export_with(target.path(), &received, &destination)
+            .await
+            .unwrap();
+        assert_eq!(echo.rows, 0);
     }
 }

@@ -95,7 +95,7 @@ if ($Uninstall) {
     Say "nothing to remove at $exe"
   }
   if ($onWindows) {
-    $entries = Get-UserPathEntries
+    $entries = @(Get-UserPathEntries)
     $kept = @($entries | Where-Object { $_.TrimEnd('\') -ne $binDir.TrimEnd('\') })
     if ($kept.Count -ne $entries.Count) {
       Set-UserPathEntries $kept
@@ -258,10 +258,18 @@ if (-not $onWindows) {
   Say "run it as: $exe"
   return
 }
-$entries = Get-UserPathEntries
+# @(): PowerShell unrolls a returned array, so a user PATH with one entry came back
+# as a string and `string + string` glued the new folder onto it without a ';'.
+$entries = @(Get-UserPathEntries)
 if (-not ($entries | Where-Object { $_.TrimEnd('\') -eq $binDir.TrimEnd('\') })) {
-  Set-UserPathEntries ($entries + $binDir)
-  Say "added $binDir to the user PATH; open a new terminal, then run: ax-admin"
-} else {
-  Say 'start it with: ax-admin'
+  try {
+    Set-UserPathEntries ($entries + $binDir)
+    Say "added $binDir to the user PATH (new terminals see it)"
+  } catch {
+    Say "the user PATH could not be changed ($($_.Exception.Message)); run ax-admin by its full path: $exe"
+  }
 }
+if (-not (@($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -eq $binDir.TrimEnd('\') })) {
+  $env:Path = $binDir + ';' + $env:Path
+}
+Say 'start it with: ax-admin'

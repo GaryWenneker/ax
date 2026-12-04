@@ -305,3 +305,299 @@ fn check(id: &str, status: &str, detail: String, repair: Option<String>) -> serd
         "repair": repair,
     })
 }
+
+/// `ax doctor --capabilities`: what this machine can actually do, split into the
+/// transport (MCP), the executable agents run, and the features exercised through
+/// the CLI. Read-only and fast: no index, sync, repair or activity write.
+///
+/// `mode` is `full` while every feature works through the CLI, also when no MCP
+/// client is configured or the daemon is down: MCP is a transport, not a feature.
+/// It is `degraded` only when a feature check fails or agents cannot find `ax`.
+pub async fn run_capabilities(path: Option<String>, json: bool) -> Result<(), String> {
+    let root = resolve_project_root(path);
+    let transport = transport_report(&root).await;
+    let executable = executable_report();
+    let features = feature_checks(&root).await;
+
+    let failed: Vec<String> = features
+        .iter()
+        .filter(|f| f["ok"] != serde_json::Value::Bool(true))
+        .filter_map(|f| f["id"].as_str().map(str::to_string))
+        .collect();
+    let executable_ok = executable["resolvable"] == serde_json::Value::Bool(true);
+    let degraded = !failed.is_empty() || !executable_ok;
+    let mode = if degraded { "degraded" } else { "full" };
+    let agent_mode = if degraded {
+        "DEGRADED"
+    } else if transport["daemon"]["reachable"] == serde_json::Value::Bool(true) {
+        "MCP"
+    } else {
+        "CLI"
+    };
+
+    let report = json!({
+        "project": root.display().to_string(),
+        "mode": mode,
+        "agent_mode": agent_mode,
+        "failed": failed,
+        "transport": transport,
+        "executable": executable,
+        "features": features,
+    });
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+
+    println!("ax doctor --capabilities");
+    println!("project: {}", root.display());
+    println!(
+        "mode: {mode} (agents state Mode: {agent_mode}; an unreachable MCP server alone is Mode: CLI, not DEGRADED)"
+    );
+    println!("transport");
+    let configured: Vec<&str> = report["transport"]["mcp_configured"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    println!(
+        "  - MCP configured for: {}",
+        if configured.is_empty() {
+            "no agent (CLI-only is fully supported)".to_string()
+        } else {
+            configured.join(", ")
+        }
+    );
+    println!(
+        "  - MCP daemon: {}",
+        report["transport"]["daemon"]["detail"]
+            .as_str()
+            .unwrap_or("unknown")
+    );
+    println!("executable");
+    let exe = &report["executable"];
+    println!(
+        "  - agents run: {} ({})",
+        exe["path"].as_str().unwrap_or("?"),
+        exe["source"].as_str().unwrap_or("?")
+    );
+    println!(
+        "  - on PATH: {}",
+        if exe["on_path"] == serde_json::Value::Bool(true) {
+            exe["path_hit"].as_str().unwrap_or("yes").to_string()
+        } else {
+            "no".to_string()
+        }
+    );
+    println!(
+        "  - this binary: {}",
+        exe["running"].as_str().unwrap_or("unknown")
+    );
+    if let Some(note) = exe["note"].as_str() {
+        println!("  - note: {note}");
+    }
+    if let Some(hint) = exe["path_hint"].as_str() {
+        println!("  - add to PATH: {hint}");
+    }
+    println!("features");
+    for f in &features {
+        println!(
+            "  - [{}] {}: {}",
+            if f["ok"] == serde_json::Value::Bool(true) {
+                "ok"
+            } else {
+                "fail"
+            },
+            f["id"].as_str().unwrap_or("?"),
+            f["detail"].as_str().unwrap_or("")
+        );
+        if let Some(fix) = f.get("repair").and_then(|v| v.as_str()) {
+            println!("    repair: {fix}");
+        }
+    }
+    Ok(())
+}
+
+async fn transport_report(root: &std::path::Path) -> serde_json::Value {
+    let configured: Vec<String> = ax_installer::targets::mcp_config_status(root)
+        .into_iter()
+        .filter(|s| s.configured)
+        .map(|s| s.id)
+        .collect();
+    let daemon = match ax_mcp::daemon::read_daemon_info(root) {
+        None => json!({
+            "running": false,
+            "reachable": false,
+            "detail": "not running (an MCP client starts it on demand)",
+        }),
+        Some(info) => {
+            let alive = ax_mcp::daemon_lock::is_pid_alive(info.pid);
+            let reachable = alive
+                && tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    ax_mcp::daemon::connect_any(root),
+                )
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            let detail = match (alive, reachable) {
+                (true, true) => format!("pid {} (ax {}) reachable", info.pid, info.version),
+                (true, false) => format!(
+                    "pid {} (ax {}) running but not answering; run ax daemon restart",
+                    info.pid, info.version
+                ),
+                (false, _) => {
+                    "stale daemon.json; not running (an MCP client starts it on demand)".to_string()
+                }
+            };
+            json!({
+                "running": alive,
+                "reachable": reachable,
+                "pid": info.pid,
+                "version": info.version,
+                "detail": detail,
+            })
+        }
+    };
+    json!({
+        "mcp_configured": configured,
+        "daemon": daemon,
+    })
+}
+
+fn executable_report() -> serde_json::Value {
+    use ax_installer::ax_command::AxCommandSource;
+    let cmd = ax_installer::ax_command::current();
+    let resolvable = cmd.source != AxCommandSource::Bare || cmd.on_path;
+    let hint = if cmd.on_path {
+        None
+    } else {
+        std::path::Path::new(&cmd.path)
+            .parent()
+            .filter(|dir| dir.is_absolute())
+            .map(path_hint)
+    };
+    let note = cmd.note();
+    json!({
+        "path": cmd.path,
+        "source": cmd.source,
+        "on_path": cmd.on_path,
+        "path_hit": cmd.path_hit,
+        "running": cmd.running,
+        "override_env": ax_installer::ax_command::OVERRIDE_ENV,
+        "override_ignored": cmd.override_ignored,
+        "resolvable": resolvable,
+        "note": note,
+        "path_hint": hint,
+    })
+}
+
+/// The command that puts `dir` on the user's PATH for new terminals.
+fn path_hint(dir: &std::path::Path) -> String {
+    let dir = dir.display();
+    if cfg!(windows) {
+        format!(
+            "[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';{dir}', 'User')"
+        )
+    } else {
+        format!("export PATH=\"{dir}:$PATH\"  (add it to your shell profile)")
+    }
+}
+
+async fn feature_checks(root: &std::path::Path) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    let feature = |id: &str, ok: bool, detail: String, repair: Option<&str>| json!({ "id": id, "ok": ok, "detail": detail, "repair": repair });
+
+    if !root.join(".ax").is_dir() {
+        for id in ["index_query", "memory_store", "policy"] {
+            out.push(feature(
+                id,
+                false,
+                "project not initialized".into(),
+                Some("ax init"),
+            ));
+        }
+    } else {
+        match ax_core::Ax::open(root).await {
+            Err(e) => {
+                for id in ["index_query", "memory_store", "policy"] {
+                    out.push(feature(
+                        id,
+                        false,
+                        format!("database: {e}"),
+                        Some("ax db check"),
+                    ));
+                }
+            }
+            Ok(ax) => {
+                let query = ax
+                    .search_nodes(
+                        "main",
+                        &ax_types::SearchOptions {
+                            limit: Some(1),
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                out.push(match (ax.get_stats().await, query) {
+                    (Ok(stats), Ok(_)) if stats.node_count > 0 => feature(
+                        "index_query",
+                        true,
+                        format!(
+                            "graph query ran (nodes={} files={})",
+                            stats.node_count, stats.file_count
+                        ),
+                        None,
+                    ),
+                    (Ok(_), Ok(_)) => feature(
+                        "index_query",
+                        false,
+                        "the index is empty".into(),
+                        Some("ax index"),
+                    ),
+                    (Err(e), _) | (_, Err(e)) => {
+                        feature("index_query", false, e.to_string(), Some("ax sync"))
+                    }
+                });
+                out.push(match ax_memory::store::list(ax.db_pool(), 1, 0).await {
+                    Ok((_, total)) => {
+                        feature("memory_store", true, format!("{total} memories"), None)
+                    }
+                    Err(e) => feature("memory_store", false, e.to_string(), Some("ax db check")),
+                });
+                out.push(match ax.policy_status().await {
+                    Ok(s) if s.indexed => feature(
+                        "policy",
+                        true,
+                        format!("rules={} skills={} mode={}", s.rules, s.skills, s.mode),
+                        None,
+                    ),
+                    Ok(_) => feature(
+                        "policy",
+                        false,
+                        "policy is not indexed".into(),
+                        Some("ax policy index"),
+                    ),
+                    Err(e) => feature("policy", false, e.to_string(), Some("ax policy index")),
+                });
+            }
+        }
+    }
+
+    out.push(
+        match ax_usage::list_sessions(root, &ax_usage::SessionFilter::default()).await {
+            Ok(sessions) => feature(
+                "sessions_registry",
+                true,
+                format!("{} registered session(s)", sessions.len()),
+                None,
+            ),
+            Err(e) => feature("sessions_registry", false, e, Some("ax db check")),
+        },
+    );
+    out
+}
