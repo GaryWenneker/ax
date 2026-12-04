@@ -203,3 +203,251 @@ async fn run_contexts_leave_preflight_and_the_store_alone() {
         "preflight-cost: tokens {tokens_before} -> {tokens_after}, inject chars {chars_before} -> {chars_after}, run context {per_run:?} each"
     );
 }
+
+/// SPEC-08 C1 (Q8-2): a project with a team rule that always applies, a rule
+/// and a memory the task text matches, and a memory with the agent's tag.
+async fn matching_project() -> (tempfile::TempDir, Ax) {
+    let (dir, ax) = project().await;
+    std::fs::write(
+        dir.path().join(".agents/rules/team-base.mdc"),
+        "---\nid: team-base\nlevel: WARNING\ndescription: team base\nalwaysApply: true\n---\nKeep commits small.\n",
+    )
+    .unwrap();
+    ax_policy::index_policy(ax.db_pool(), dir.path(), true)
+        .await
+        .unwrap();
+    ax_memory::remember(
+        ax.db_pool(),
+        ax_memory::RememberInput {
+            title: "Credential leak in the parser tests".into(),
+            body: "The parser tests once printed a credential leak; mask it.".into(),
+            kind: Some("decision".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    ax_memory::remember(
+        ax.db_pool(),
+        ax_memory::RememberInput {
+            title: "Release notes are written in English".into(),
+            body: "Release notes stay in English.".into(),
+            kind: Some("convention".into()),
+            tags: vec!["agent-notes".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    (dir, ax)
+}
+
+const TASK: &str = "Look at the credential leak in the parser tests.";
+
+/// Scenario 2: with matching off (the default) a run gets what the agent
+/// names and the team's always-apply rules, nothing matched by its text.
+#[tokio::test]
+async fn with_matching_off_a_run_gets_only_what_the_agent_names() {
+    let (_dir, mut ax) = matching_project().await;
+    let built = run_context(
+        &mut ax,
+        TASK,
+        &RunSelectors {
+            memory_tags: vec!["agent-notes".into()],
+            max_tokens: 8000,
+            ..RunSelectors::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !built.matched_rules.contains(&"no-secrets".to_string()),
+        "{built:?}"
+    );
+    assert!(
+        built.matched_rules.contains(&"team-base".to_string()),
+        "{built:?}"
+    );
+    assert!(
+        !built.text.contains("Credential leak in the parser tests"),
+        "{}",
+        built.text
+    );
+    assert!(
+        built.text.contains("Release notes are written in English"),
+        "{}",
+        built.text
+    );
+    // No tag named: no memory at all.
+    let none = run_context(
+        &mut ax,
+        TASK,
+        &RunSelectors {
+            max_tokens: 8000,
+            ..RunSelectors::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !none.text.contains("Release notes are written in English"),
+        "{}",
+        none.text
+    );
+    assert!(
+        !none.text.contains("Credential leak in the parser tests"),
+        "{}",
+        none.text
+    );
+}
+
+/// Scenario 3: with matching on, the rule the text matches is added.
+#[tokio::test]
+async fn with_matching_on_the_matched_rule_is_added() {
+    let (_dir, mut ax) = matching_project().await;
+    let built = run_context(
+        &mut ax,
+        TASK,
+        &RunSelectors {
+            matching: true,
+            max_tokens: 8000,
+            ..RunSelectors::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        built.matched_rules.contains(&"no-secrets".to_string()),
+        "{built:?}"
+    );
+}
+
+/// SPEC-08 U3: `memory.scopes` without `project` gives no project memory.
+#[tokio::test]
+async fn memory_scopes_without_project_read_no_project_memory() {
+    let (_dir, mut ax) = matching_project().await;
+    let built = run_context(
+        &mut ax,
+        TASK,
+        &RunSelectors {
+            memory_tags: vec!["agent-notes".into()],
+            skip_project_memory: true,
+            max_tokens: 8000,
+            ..RunSelectors::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !built.text.contains("Release notes are written in English"),
+        "{}",
+        built.text
+    );
+}
+
+/// Scenario 2 (SPEC-08 U4): an agent that selects two skills and one rule,
+/// with matching off. Its run's sealed context holds exactly those and the
+/// always-apply rules, and the editor's preview returns the same context,
+/// built by the same provider.
+#[tokio::test]
+async fn the_preview_returns_the_context_the_run_sealed() {
+    use ax_mcp::agent_editor::{preview, Subject};
+    use ax_orchestrator::exec::{self, Enforced, ExecOptions, ShellRuntime};
+    use ax_orchestrator::runs::{self, NewRun};
+
+    let (dir, ax) = matching_project().await;
+    for name in ["first-skill", "second-skill", "third-skill"] {
+        let folder = dir.path().join(".agents/skills").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: the {name} for credential leak work\n---\nBody of {name}.\n"),
+        )
+        .unwrap();
+    }
+    ax_policy::index_policy(ax.db_pool(), dir.path(), true)
+        .await
+        .unwrap();
+    let global = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("global.db").display()
+    ))
+    .await
+    .unwrap();
+    let registry = Registry::new(global, Some(ax.db_pool().clone()))
+        .with_module(Arc::new(ModuleStatus::on()))
+        .with_runtime("mock");
+    let definition: AgentDefinition = serde_json::from_value(json!({
+        "id": "fixer", "name": "fixer", "description": "Fixes typos", "vendor": "mock",
+        "skills": ["first-skill", "second-skill"], "rules": ["no-secrets"],
+        "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
+                         "gitPush": true, "deploy": true },
+        "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" },
+        "context": { "maxTokens": 8000 } }))
+    .unwrap();
+    registry
+        .create(Scope::Project, definition, "gary")
+        .await
+        .unwrap();
+    registry.set_enabled("fixer", true).await.unwrap();
+
+    let run = runs::create_run(
+        &registry,
+        NewRun {
+            agent_id: "fixer".into(),
+            prompt: TASK.into(),
+            trigger_kind: "manual".into(),
+            ..NewRun::default()
+        },
+    )
+    .await
+    .unwrap();
+    let pool = ax.db_pool().clone();
+    let claimed = runs::claim(&pool, &run.id, "test", 60_000).await.unwrap();
+    let options = ExecOptions {
+        context: Some(Arc::new(AxContext {
+            root: dir.path().to_path_buf(),
+        })),
+        ..ExecOptions::local(dir.path(), true)
+    };
+    let runtime = ShellRuntime {
+        vendor: "mock".into(),
+        script: "cat >/dev/null".into(),
+        enforced: Enforced::default(),
+    };
+    let done = exec::execute(&registry, claimed, &runtime, &options)
+        .await
+        .unwrap();
+    assert_eq!(done.state.as_str(), "completed", "{done:?}");
+    let sealed = runs::sealed_body(&pool, &run.id).await.unwrap();
+
+    let shown = preview(&registry, dir.path(), Subject::Stored("fixer"), None, TASK)
+        .await
+        .unwrap();
+    let context = &shown["context"];
+    assert_eq!(context["built"], json!(true), "{context}");
+    assert_eq!(
+        context["text"], sealed["context"],
+        "the preview's context is the run's"
+    );
+    assert_eq!(context["matchedRules"], sealed["matchedRules"]);
+    assert_eq!(context["matchedSkills"], sealed["matchedSkills"]);
+    // Exactly the selection and the rules that always apply (the team's
+    // and the CRITICAL ones `ax init` seeds): matching is off, so the third
+    // skill, whose description the task matches, is not there.
+    let mut skills: Vec<String> = serde_json::from_value(context["matchedSkills"].clone()).unwrap();
+    skills.sort();
+    assert_eq!(skills, ["first-skill", "second-skill"], "{context}");
+    let rules: Vec<String> = serde_json::from_value(context["matchedRules"].clone()).unwrap();
+    assert!(rules.contains(&"no-secrets".to_string()), "{context}");
+    assert!(rules.contains(&"team-base".to_string()), "{context}");
+    let listed = ax_policy::list_rules(ax.db_pool()).await.unwrap();
+    for rule in &rules {
+        let row = listed.iter().find(|row| &row.id == rule).unwrap();
+        assert!(
+            rule == "no-secrets" || row.always_apply || row.level.eq_ignore_ascii_case("CRITICAL"),
+            "{rule} was matched by the task text"
+        );
+    }
+    assert_eq!(shown["readiness"]["runnable"], json!(true), "{shown}");
+}

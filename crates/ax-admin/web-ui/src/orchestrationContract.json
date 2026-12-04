@@ -41,7 +41,10 @@
     "module",
     "scheduleDelete",
     "workflowDelete",
-    "audit"
+    "audit",
+    "agentPreview",
+    "agentValidate",
+    "contextOptions"
   ],
   "cancellableRunStates": [
     "pending",

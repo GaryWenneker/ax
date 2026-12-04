@@ -3,6 +3,7 @@
 pub mod access_tool;
 /// The orchestration service in a long-running ax process.
 /// `ax agent migrate`: stored agents into policy (agent-orchestration-overhaul SPEC-04).
+pub mod agent_editor;
 pub mod agent_migration;
 pub mod chat_session;
 pub mod context_budget;

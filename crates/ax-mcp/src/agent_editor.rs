@@ -1,0 +1,254 @@
+//! The reads behind the structured agent editor (agent-orchestration-overhaul
+//! SPEC-08 U3, U4): one preview of an agent or a draft, and the items its
+//! context pickers offer. The remote `ax_orchestration` actions
+//! `agentPreview` and `contextOptions` and the CLI's `ax agent preview` and
+//! `ax agent context-options` call these, so both answer the same.
+
+use std::path::Path;
+
+use ax_orchestrator::exec::{unenforced_controls, ContextProvider, Enforced};
+use ax_orchestrator::{AgentDefinition, Registry, ResolvedAgent, Scope};
+use serde_json::{json, Value};
+
+/// What a preview is of: a stored agent, or a definition that is not stored.
+pub enum Subject<'a> {
+    Stored(&'a str),
+    Draft(&'a AgentDefinition),
+}
+
+fn err(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// The five controls a definition can restrict, by grant key.
+const CONTROLS: [(&str, &str); 5] = [
+    ("network", "Network"),
+    ("filesystem", "Filesystem"),
+    ("git", "Git commit and push"),
+    ("deploy", "Deployment"),
+    ("tools", "Tool lists"),
+];
+
+/// Each control: whether the agent restricts it and whether the vendor's
+/// runtime on this machine enforces that restriction. A restriction the
+/// runtime does not enforce is an instruction only.
+fn controls(agent: &ResolvedAgent, vendor: Option<&str>) -> Value {
+    // With nothing enforced, every restriction the agent makes is listed.
+    let restricted = unenforced_controls(agent, Enforced::default());
+    let adapter = vendor.and_then(|vendor| ax_orchestrator::vendor::adapter(vendor).ok());
+    let unenforced = unenforced_controls(
+        agent,
+        adapter
+            .as_ref()
+            .map(|adapter| adapter.enforced())
+            .unwrap_or_default(),
+    );
+    let claims = adapter
+        .as_ref()
+        .map(|adapter| adapter.claims())
+        .unwrap_or_else(|| json!({}));
+    let rows: Vec<Value> = CONTROLS
+        .iter()
+        .map(|(key, label)| {
+            let restricts = restricted.iter().any(|(name, _)| name == key);
+            let enforced = restricts && !unenforced.iter().any(|(name, _)| name == key);
+            json!({
+                "key": key,
+                "label": label,
+                "restricted": restricts,
+                "enforced": enforced,
+                "claim": claims.get(*key).cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    Value::Array(rows)
+}
+
+/// The preview of an agent or a draft for one vendor and prompt (SPEC-08 U4):
+/// the merged agent and the layers that set each field; the context built by
+/// the provider a run uses; each control with its enforcement for the vendor;
+/// the cost bound the queue would reserve; and what keeps a run from starting.
+pub async fn preview(
+    registry: &Registry,
+    root: &Path,
+    subject: Subject<'_>,
+    vendor: Option<&str>,
+    prompt: &str,
+) -> Result<Value, String> {
+    let module = registry.module();
+    let (preview, stored) = match subject {
+        Subject::Stored(id) => (
+            registry.preview(id, vendor).await.map_err(err)?,
+            Some(registry.get(id).await.map_err(err)?),
+        ),
+        Subject::Draft(definition) => {
+            let scope = registry
+                .get(&definition.id)
+                .await
+                .map(|record| record.scope)
+                .unwrap_or(Scope::Project);
+            (
+                registry
+                    .preview_draft(scope, definition, vendor)
+                    .await
+                    .map_err(err)?,
+                None,
+            )
+        }
+    };
+    let resolved = &preview.resolved;
+    // The vendor a run would get, chosen as the queue chooses it.
+    let runtime = vendor
+        .map(str::to_string)
+        .or_else(|| resolved.merged.vendor.clone())
+        .or_else(|| module.machine.default_runtime.clone());
+    // The same provider a run's context comes from (SPEC-05 F), not a copy.
+    let context = ax_mcp_context(root, resolved, prompt).await;
+    let budget = &resolved.merged.budget;
+    let (bound, bound_from) = match (budget.max_cost_usd, module.machine.default_max_cost_usd) {
+        (Some(cost), _) => (Some(cost), Some("agent")),
+        (None, Some(cost)) => (Some(cost), Some("machine default")),
+        (None, None) => (None, None),
+    };
+    let mut blockers = Vec::new();
+    if !module.enabled {
+        blockers.push(format!(
+            "{}; turn it on under Settings > Optional modules",
+            module.reason.clone().unwrap_or_default()
+        ));
+    }
+    if resolved.kind == ax_orchestrator::AgentKind::Template {
+        blockers.push("a template cannot run".to_string());
+    }
+    match &stored {
+        Some(record) if !record.enabled => {
+            blockers.push(format!("agent {} is disabled", record.definition.id))
+        }
+        Some(record) if record.archived => {
+            blockers.push(format!("agent {} is archived", record.definition.id))
+        }
+        Some(_) => {}
+        None => blockers.push("this definition is not saved".to_string()),
+    }
+    match runtime.as_deref() {
+        Some(name) if registry.has_runtime(name) => {}
+        Some(name) => blockers.push(format!("no runtime for vendor '{name}'")),
+        None => blockers.push(
+            "no runtime: the agent names no vendor and the machine sets no default".to_string(),
+        ),
+    }
+    Ok(json!({
+        "resolved": serde_json::to_value(resolved).map_err(err)?,
+        "origins": serde_json::to_value(&preview.origins).map_err(err)?,
+        "context": context,
+        "controls": controls(resolved, runtime.as_deref()),
+        "cost": { "boundUsd": bound, "from": bound_from },
+        "limits": {
+            "maxTurns": budget.max_turns,
+            "timeoutSecs": resolved.merged.execution_policy.timeout_secs,
+            "requiresApproval": resolved.merged.execution_policy.requires_approval,
+        },
+        "readiness": {
+            "vendor": runtime,
+            "runtimes": ax_orchestrator::exec::RUNTIME_VENDORS,
+            "runnable": blockers.is_empty(),
+            "blockers": blockers,
+        },
+        "version": stored.as_ref().map(|record| record.version),
+    }))
+}
+
+/// The context a run of `agent` with `prompt` gets, or why it cannot be
+/// built. A failure is reported as one, never as an empty context.
+async fn ax_mcp_context(root: &Path, agent: &ResolvedAgent, prompt: &str) -> Value {
+    let provider = crate::orchestration_host::AxContext {
+        root: root.to_path_buf(),
+    };
+    match provider.context(agent, prompt).await {
+        Ok(Some(built)) => json!({
+            "built": true,
+            "text": built.text,
+            "matchedRules": built.matched_rules,
+            "matchedSkills": built.matched_skills,
+            "budget": built.budget,
+        }),
+        Ok(None) => json!({
+            "built": true,
+            "text": "",
+            "matchedRules": [],
+            "matchedSkills": [],
+            "budget": Value::Null,
+            "note": "nothing to add: the agent has no description and the prompt is empty",
+        }),
+        Err(error) => json!({ "built": false, "error": error }),
+    }
+}
+
+/// What the editor's context pickers offer (SPEC-08 U3): the project's rules
+/// and skills, its specs with their plans, and the memory tags in use.
+pub async fn context_options(pool: &sqlx::SqlitePool, root: &Path) -> Result<Value, String> {
+    let rules = ax_policy::list_rules_enriched(pool, root)
+        .await
+        .map_err(|error| format!("rules: {error}"))?;
+    let skills = ax_policy::list_skills_enriched(pool, root)
+        .await
+        .map_err(|error| format!("skills: {error}"))?;
+    let specs = ax_usage::list_specs(pool)
+        .await
+        .map_err(|error| format!("specs: {error}"))?;
+    let filter = ax_memory::store::MemoryListFilter {
+        enabled: Some(true),
+        scope: ax_memory::store::MemoryScope::Kept,
+        ..Default::default()
+    };
+    let (memories, _) = ax_memory::store::list_filtered(pool, &filter, 10_000, 0)
+        .await
+        .map_err(|error| format!("memories: {error}"))?;
+    let mut tags: std::collections::BTreeMap<String, usize> = Default::default();
+    for memory in &memories {
+        for tag in &memory.tags {
+            *tags.entry(tag.clone()).or_default() += 1;
+        }
+    }
+    let plans: Vec<Value> = specs
+        .iter()
+        .flat_map(|spec| {
+            spec.plans.iter().map(move |plan| {
+                json!({
+                    "id": plan.id,
+                    "title": plan.title,
+                    "spec": spec.id,
+                    "status": plan.latest_status,
+                })
+            })
+        })
+        .collect();
+    Ok(json!({
+        "rules": rules.iter().map(|rule| json!({
+            "id": rule.id,
+            "level": rule.level,
+            "alwaysApply": rule.always_apply,
+            "scope": rule.scope,
+            "enabled": rule.enabled,
+            "status": rule.status,
+            "tags": rule.tags,
+        })).collect::<Vec<_>>(),
+        "skills": skills.iter().map(|skill| json!({
+            "name": skill.name,
+            "description": skill.description,
+            "alwaysApply": skill.always_apply,
+            "scope": skill.scope,
+            "enabled": skill.enabled,
+            "status": skill.status,
+            "tags": skill.tags,
+        })).collect::<Vec<_>>(),
+        "specs": specs.iter().map(|spec| json!({
+            "id": spec.id,
+            "title": spec.title,
+            "status": spec.latest_status,
+            "approvedVersion": spec.approved_version,
+        })).collect::<Vec<_>>(),
+        "plans": plans,
+        "memoryTags": tags.into_iter().map(|(tag, count)| json!({ "tag": tag, "count": count })).collect::<Vec<_>>(),
+    }))
+}

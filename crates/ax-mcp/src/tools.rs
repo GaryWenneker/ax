@@ -1086,6 +1086,12 @@ pub struct RunSelectors {
     pub memory_tags: Vec<String>,
     pub memory_max_items: Option<usize>,
     pub max_tokens: u32,
+    /// Add what the preflight engine matches by the task text (rules,
+    /// skills, memories). Off by default (SPEC-08 C1): a run then receives
+    /// what the agent names and the team's always-apply rules.
+    pub matching: bool,
+    /// `memory.scopes` names no `project`: no project memory is read.
+    pub skip_project_memory: bool,
 }
 
 /// The context of one agent run, built by the preflight engine.
@@ -1124,6 +1130,31 @@ pub async fn run_context(
         matched_skills: names("skills", "name"),
         budget: out["contextBudget"].clone(),
     })
+}
+
+/// The enabled, kept memories carrying one of `tags`, newest first: an
+/// agent's memory selector without the task text (SPEC-08 C1).
+async fn tagged_memories(
+    pool: &sqlx::SqlitePool,
+    tags: &[String],
+) -> Result<Vec<ax_memory::MemoryMatch>, String> {
+    let filter = ax_memory::store::MemoryListFilter {
+        enabled: Some(true),
+        scope: ax_memory::store::MemoryScope::Kept,
+        ..Default::default()
+    };
+    let (rows, _) = ax_memory::store::list_filtered(pool, &filter, 1000, 0)
+        .await
+        .map_err(|e| format!("memories: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| row.tags.iter().any(|tag| tags.contains(tag)))
+        .map(|memory| ax_memory::MemoryMatch {
+            memory,
+            score: 0.0,
+            why: None,
+        })
+        .collect())
 }
 
 /// The latest body of a spec or a plan the agent names.
@@ -1221,6 +1252,20 @@ async fn preflight_as(
             policy_rows = Some((rules, skills));
         }
     }
+    if let Some(run) = run.filter(|run| !run.matching) {
+        // Matching off (SPEC-08 C1): nothing found by the task text. The
+        // team's required policy stays (always-apply and CRITICAL rules,
+        // always-apply skills); memories come from the agent's tags only.
+        result
+            .rules
+            .retain(|r| r.always_apply || r.level.eq_ignore_ascii_case("CRITICAL"));
+        result.skills.retain(|s| s.always_apply);
+        memories = if run.memory_tags.is_empty() {
+            Vec::new()
+        } else {
+            tagged_memories(ax.db_pool(), &run.memory_tags).await?
+        };
+    }
     if let Some(run) = run {
         // The rules and skills the agent names are part of its context
         // whether or not the task text matches them.
@@ -1281,6 +1326,11 @@ async fn preflight_as(
         }
         if let Some(max) = run.memory_max_items {
             memories.truncate(max);
+        }
+        // `memory.scopes` without `project`: the project's memories are not
+        // read (no machine-wide memory store exists).
+        if run.skip_project_memory {
+            memories.clear();
         }
     }
     let meta = ax_policy::build_preflight_meta(&status, &result);
@@ -1344,7 +1394,9 @@ async fn preflight_as(
     ) {
         optional_blocks.push(block);
     }
-    optional_blocks.extend(memory_blocks(ax, &prompt, &files, &memories).await);
+    // The archive hint is found by the prompt: not for a run with matching off.
+    let archive = run.is_none_or(|run| run.matching);
+    optional_blocks.extend(memory_blocks(ax, &prompt, &files, &memories, archive).await);
     if run.is_none() {
         optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
     }
@@ -1713,6 +1765,7 @@ async fn memory_blocks(
     prompt: &str,
     files: &[String],
     memories: &[ax_memory::MemoryMatch],
+    archive: bool,
 ) -> Vec<ax_usage::ContextBlock> {
     let mut blocks = Vec::new();
     if !memories.is_empty() {
@@ -1733,19 +1786,23 @@ async fn memory_blocks(
                 block.len()
             ));
         }
-        let archive_hits = ax_memory::search(
-            ax.db_pool(),
-            &ax_memory::SearchRequest {
-                query: prompt.to_string(),
-                cue: None,
-                id: None,
-                depth: ax_memory::Depth::Archive,
-                files: files.to_vec(),
-                limit: 5,
-            },
-        )
-        .await
-        .unwrap_or_default();
+        let archive_hits = if !archive {
+            Vec::new()
+        } else {
+            ax_memory::search(
+                ax.db_pool(),
+                &ax_memory::SearchRequest {
+                    query: prompt.to_string(),
+                    cue: None,
+                    id: None,
+                    depth: ax_memory::Depth::Archive,
+                    files: files.to_vec(),
+                    limit: 5,
+                },
+            )
+            .await
+            .unwrap_or_default()
+        };
         if !archive_hits.is_empty() {
             let cues: Vec<String> = archive_hits
                 .iter()
@@ -3153,11 +3210,14 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             let agent = ax_policy::get_agent(&pool, &root, &id)
                 .await?
                 .ok_or_else(|| format!("agent not found: {id}"))?;
+            // The version an edit starts from (`basedOn`, SPEC-08 U10).
+            let version = ax_policy::agent_version(&pool, &id).await?;
             Ok(json!({
                 "text": format!("agent {id} ({})", agent.frontmatter.scope),
                 "ok": true,
                 "kind": "agent",
                 "id": id,
+                "version": version,
                 "item": agent.item_json(),
                 "export": ax_policy::agent_export_state(&root, &agent),
             }))
@@ -3190,20 +3250,54 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             let grants_before = crate::orchestration_host::grants_of(&pool, &root, &id).await;
             // `basedOn`: the version the caller read; a save on an older one
             // is a conflict (SPEC-04 R6), checked under the writer's lock.
-            let saved = match params.get("basedOn").filter(|v| !v.is_null()) {
-                Some(based_on) => {
-                    let based_on = based_on
+            // `create: true`: the id must be free (`exists`, SPEC-08 U10).
+            let create = match params.get("create") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(create)) => *create,
+                Some(_) => return Err("create is true or false".into()),
+            };
+            let based_on = match params.get("basedOn").filter(|v| !v.is_null()) {
+                Some(based_on) => Some(
+                    based_on
                         .as_i64()
-                        .ok_or("basedOn must be a version number")?;
+                        .ok_or("basedOn must be a version number")?,
+                ),
+                None => None,
+            };
+            if create && based_on.is_some() {
+                return Err("create and basedOn cannot be used together: create makes a new id, basedOn changes a stored one".into());
+            }
+            let saved = match (create, based_on) {
+                (true, _) => ax_policy::save_agent_based_on(&pool, &root, frontmatter, body, 0)
+                    .await
+                    .map_err(|error| match ax_policy::parse_version_conflict(&error) {
+                        Some(_) => {
+                            format!("exists: agent {id} is stored already; choose another id")
+                        }
+                        None => error,
+                    })?,
+                (false, Some(based_on)) => {
                     ax_policy::save_agent_based_on(&pool, &root, frontmatter, body, based_on)
-                        .await?
+                        .await
+                        .map_err(|error| match ax_policy::parse_version_conflict(&error) {
+                            Some((current, based_on)) => ax_orchestrator::Error::Changed {
+                                kind: "agent".into(),
+                                id: id.clone(),
+                                current,
+                                based_on,
+                            }
+                            .to_string(),
+                            None => error,
+                        })?
                 }
-                None => ax_policy::save_agent(&pool, &root, frontmatter, body).await?,
+                (false, None) => ax_policy::save_agent(&pool, &root, frontmatter, body).await?,
             };
             crate::orchestration_host::audit_policy_grants(&pool, &root, &id, &grants_before)
                 .await?;
             let verb = if saved.created { "created" } else { "updated" };
-            Ok(answer(format!("agent {id} {verb}"), &id, Some(&saved)))
+            let mut out = answer(format!("agent {id} {verb}"), &id, Some(&saved));
+            out["version"] = json!(ax_policy::agent_version(&pool, &id).await?);
+            Ok(out)
         }
         "set_enabled" => {
             let id = id_param()?;

@@ -2223,7 +2223,10 @@ ax agent list --json
 ax agent show reviewer --resolved --vendor claude
 ax agent update reviewer reviewer.yaml
 ax agent clone reviewer reviewer-strict
-ax agent validate reviewer.yaml
+ax agent validate reviewer.yaml                     # the checks of a save; nothing is stored
+ax agent preview reviewer --prompt "Review the last commit"
+ax agent preview --file draft.yaml --vendor claude --json
+ax agent context-options --json                     # rules, skills, specs, plans and memory tags to select
 ax agent export reviewer --out reviewer.yaml
 ax agent import reviewer.yaml
 ax agent import .claude/agents/old.md --vendor claude
@@ -2244,7 +2247,7 @@ ax agent install website-maintainer --with-schedule
 ax agent run reviewer --prompt "Review the last commit"
 ```
 
-A project agent is the policy file `.agents/agents/<id>.md`; these commands write that file. `ax agent sync --vendor claude` runs policy export, the one writer of `.claude/agents`. `ax agent migrate` moves agents that an older build kept in its own tables into policy files: `--dry-run` lists each agent as `imported`, `merged` or `conflict` and writes nothing, a run writes a backup to `.ax/backups/` first, and `--rollback` restores the last backup. `--json` prints the report.
+A project agent is the policy file `.agents/agents/<id>.md`; these commands write that file. `validate` makes every check of a save (references, the parent chain, narrowing) and names an unknown key with its section (`permissions.colour`). `preview` shows an agent, or a definition file that is not stored, as it would run: the merged fields and the layers that set each one (`origins`), the context built for `--prompt` by the function a run uses, each restriction with whether the vendor enforces it, the cost bound the queue would reserve, and what keeps a run from starting. It runs nothing and checks no sign-in. `ax agent sync --vendor claude` runs policy export, the one writer of `.claude/agents`. `ax agent migrate` moves agents that an older build kept in its own tables into policy files: `--dry-run` lists each agent as `imported`, `merged` or `conflict` and writes nothing, a run writes a backup to `.ax/backups/` first, and `--rollback` restores the last backup. `--json` prints the report.
 
 ### `ax schedule`
 

@@ -307,6 +307,11 @@ pub struct ContextSettings {
     /// Fail the run when its context cannot be built.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required: Option<bool>,
+    /// Add what the preflight engine matches by the task text. Off when
+    /// unset: a run receives what the agent names and the team's
+    /// always-apply rules (SPEC-08 C1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matching: Option<bool>,
 }
 
 /// The context budget of a run whose agent sets none.
@@ -397,7 +402,55 @@ impl AgentDefinition {
 
 /// Parse a definition from JSON. An unknown field is an error that names it.
 pub fn parse_definition(json: &str) -> crate::Result<AgentDefinition> {
-    serde_json::from_str(json).map_err(|error| crate::Error::Invalid(error.to_string()))
+    serde_json::from_str(json).map_err(|error| {
+        let text = error.to_string();
+        // An unknown key is named with the section it is in (SPEC-08 C5),
+        // so `colour` inside `permissions` reads `permissions.colour`.
+        let named = serde_json::from_str::<serde_json::Value>(json)
+            .ok()
+            .and_then(|value| unknown_key_path(&text, &value))
+            .map(|(key, path)| text.replacen(&format!("`{key}`"), &format!("`{path}`"), 1));
+        crate::Error::Invalid(named.unwrap_or(text))
+    })
+}
+
+/// The dotted path of the key an `unknown field` error names, when that key
+/// occurs once in `value`.
+fn unknown_key_path(error: &str, value: &serde_json::Value) -> Option<(String, String)> {
+    let key = error
+        .strip_prefix("unknown field `")?
+        .split('`')
+        .next()?
+        .to_string();
+    fn walk(value: &serde_json::Value, key: &str, at: &str, found: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (name, inner) in map {
+                    let path = if at.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{at}.{name}")
+                    };
+                    if name == key {
+                        found.push(path.clone());
+                    }
+                    walk(inner, key, &path, found);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (index, inner) in items.iter().enumerate() {
+                    walk(inner, key, &format!("{at}[{index}]"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(value, &key, "", &mut found);
+    match found.as_slice() {
+        [path] => Some((key, path.clone())),
+        _ => None,
+    }
 }
 
 fn sort_keys(value: serde_json::Value) -> serde_json::Value {

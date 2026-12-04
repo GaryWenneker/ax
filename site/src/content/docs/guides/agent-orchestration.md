@@ -385,13 +385,19 @@ Every ignored event is written to the audit trail with the reason. When an agent
 
 ## What a run is given
 
-When ax starts a run it builds project context for the task with the same engine as `ax preflight` and `ax_preflight`, and adds it to the prompt as reference material. The engine gets the agent's description and the prompt, plus what the agent names: its `rules` and `skills` (always delivered, whatever the task says), the bodies of its `specs` and `plans`, and its `memory` selector (`tags`, `maxItems`). The context has a token budget:
+When ax starts a run it builds project context for the task with the same engine as `ax preflight` and `ax_preflight`, and adds it to the prompt as reference material. A run gets what the agent names: its `rules` and `skills`, the bodies of its `specs` and `plans`, and the memories its `memory` selector names by tag (`tags`, `maxItems`). The team's rules that always apply (`alwaysApply`, and every CRITICAL rule) come with it. Nothing is added because the task text matches it, unless the agent turns matching on. The context has a token budget:
 
 ```yaml
 context:
   maxTokens: 8000   # the default
   required: false   # true: a run whose context cannot be built fails
+  matching: false   # the default; true also adds the rules, skills and memories the task text matches
+memory:
+  tags: [release-notes]
+  scopes: [global]  # without `project`, no memory of this project is read
 ```
+
+Since phase 08 `matching` is off by default, for every agent: an agent that relied on the task text to pull in a rule or a memory gets it only when it names it, or sets `matching: true`. `ax agent preview <id> --prompt "…"` (remote `agentPreview`) shows the context a run would get, built by the same function, before anything runs.
 
 A run has no chat, so building its context writes nothing to the session notes, caches or memory of an interactive session; your own preflight answers stay the same. When the context cannot be built (a broken index, a rule the agent names that no longer exists), the run's history records `context failed: <reason>` and the run goes on without it. With `required: true` the run fails with that message instead.
 

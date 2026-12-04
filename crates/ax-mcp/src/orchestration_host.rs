@@ -34,6 +34,12 @@ pub fn selectors(agent: &ResolvedAgent) -> crate::tools::RunSelectors {
             .context
             .max_tokens
             .unwrap_or(ax_orchestrator::DEFAULT_CONTEXT_TOKENS),
+        matching: agent.context.matching.unwrap_or(false),
+        skip_project_memory: !merged.memory.scopes.is_empty()
+            && !merged
+                .memory
+                .scopes
+                .contains(&ax_orchestrator::MemoryScope::Project),
     }
 }
 

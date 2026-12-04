@@ -1395,6 +1395,15 @@ async fn saved_version(pool: &SqlitePool, name: &str) -> Result<i64, String> {
         .map_err(db_err)
 }
 
+/// The stored version of a project agent; `None` when it does not exist.
+pub async fn agent_version(pool: &SqlitePool, name: &str) -> Result<Option<i64>, String> {
+    sqlx::query_scalar("SELECT version FROM policy_agents WHERE name = ?")
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)
+}
+
 const CONFLICT_PREFIX: &str = "version conflict: the agent is at version ";
 
 fn version_conflict(current: i64, based_on: i64) -> String {

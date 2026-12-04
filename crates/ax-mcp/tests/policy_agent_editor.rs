@@ -1,0 +1,101 @@
+//! SPEC-08 U1, U10 (scenario 8): the structured agent editor saves through
+//! `ax_policy_manage`, which reads the version and refuses a taken id
+//! (`create`) and a stale save (`basedOn`); unknown keys stay in the file,
+//! and an unknown key inside a known section is refused with its name.
+
+use ax_mcp::ToolHandler;
+use serde_json::{json, Value};
+
+fn isolate() {
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| tempfile::tempdir().unwrap());
+    std::env::set_var("AX_HOME_DIR", home.path());
+    std::env::set_var("AX_USAGE_DB", home.path().join("usage.db"));
+}
+
+async fn project() -> (tempfile::TempDir, ax_core::Ax) {
+    isolate();
+    let dir = tempfile::tempdir().unwrap();
+    let ax = ax_core::Ax::init(dir.path()).await.unwrap();
+    (dir, ax)
+}
+
+async fn manage(ax: &mut ax_core::Ax, args: Value) -> Result<Value, String> {
+    ToolHandler::call_tool(ax, "ax_policy_manage", args)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn save(frontmatter: Value) -> Value {
+    json!({ "action": "save", "kind": "agent", "item": { "frontmatter": frontmatter, "body": "You review." } })
+}
+
+#[tokio::test]
+async fn get_reads_the_version_and_create_and_based_on_are_checked() {
+    let (_dir, mut ax) = project().await;
+    let fm = json!({ "name": "reviewer", "description": "Reviews." });
+    let mut first = save(fm.clone());
+    first["create"] = json!(true);
+    manage(&mut ax, first.clone()).await.unwrap();
+    let got = manage(
+        &mut ax,
+        json!({ "action": "get", "kind": "agent", "id": "reviewer" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(got["version"], json!(1), "{got}");
+    // A create on a taken id is `exists`.
+    let taken = manage(&mut ax, first).await.unwrap_err();
+    assert!(taken.contains("exists:"), "{taken}");
+    // A save on the version read is stored; one on an older version is `conflict`.
+    let mut next = save(json!({ "name": "reviewer", "description": "Reviews twice." }));
+    next["basedOn"] = json!(1);
+    let saved = manage(&mut ax, next.clone()).await.unwrap();
+    assert_eq!(saved["version"], json!(2), "{saved}");
+    let stale = manage(&mut ax, next).await.unwrap_err();
+    assert!(
+        stale.contains("conflict:") && stale.contains("version 2"),
+        "{stale}"
+    );
+    // create and basedOn together are refused.
+    let mut both = save(fm);
+    both["create"] = json!(true);
+    both["basedOn"] = json!(2);
+    let both = manage(&mut ax, both).await.unwrap_err();
+    assert!(
+        both.contains("create") && both.contains("basedOn"),
+        "{both}"
+    );
+}
+
+#[tokio::test]
+async fn unknown_keys_stay_and_an_unknown_key_in_a_section_is_named() {
+    let (dir, mut ax) = project().await;
+    manage(
+        &mut ax,
+        save(json!({ "name": "keeper", "description": "Keeps.", "team": "platform" })),
+    )
+    .await
+    .unwrap();
+    let got = manage(
+        &mut ax,
+        json!({ "action": "get", "kind": "agent", "id": "keeper" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        got["item"]["frontmatter"]["team"],
+        json!("platform"),
+        "{got}"
+    );
+    let refused = manage(
+        &mut ax,
+        save(json!({ "name": "keeper", "description": "Keeps.", "permissions": { "filesystem": "read", "colour": "red" } })),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("permissions.colour"), "{refused}");
+    // The refused save left the file readable and as it was.
+    let file = std::fs::read_to_string(dir.path().join(".agents/agents/keeper.md")).unwrap();
+    assert!(!file.contains("colour"), "{file}");
+}

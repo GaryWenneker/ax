@@ -140,3 +140,64 @@ fn a_read_while_the_module_is_off_says_so() {
         "{err}"
     );
 }
+
+/// SPEC-08 U10, `cli-mcp-parity`: `ax agent preview`, `ax agent validate`
+/// with the checks of a save, and `ax agent context-options`.
+#[test]
+fn agents_are_previewed_validated_and_their_context_options_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let base = write(
+        "base.json",
+        r#"{"id": "base", "name": "base", "vendor": "claude", "budget": {"maxCostUsd": 2.5}}"#,
+    );
+    ok(root, &["agent", "create", &base]);
+    let child = write(
+        "child.yaml",
+        "id: child\nname: child\nparent: base\nmodel: sonnet\n",
+    );
+    let shown: serde_json::Value = serde_json::from_str(&ok(
+        root,
+        &[
+            "agent", "preview", "--file", &child, "--prompt", "hello", "--json",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(shown["origins"]["model"][0]["id"], "child", "{shown}");
+    assert_eq!(shown["origins"]["vendor"][0]["id"], "base", "{shown}");
+    assert_eq!(shown["cost"]["boundUsd"], 2.5, "{shown}");
+    assert_eq!(shown["readiness"]["runnable"], false, "{shown}");
+    let text = ok(root, &["agent", "preview", "base"]);
+    assert!(text.contains("NOT enforced"), "{text}");
+    assert!(text.contains("disabled"), "{text}");
+
+    // Validation makes the checks of a save: a missing parent and a nested
+    // unknown key are named, and nothing is stored.
+    assert!(ok(root, &["agent", "validate", &child]).contains("valid"));
+    let orphan = write("orphan.yaml", "id: orphan\nname: orphan\nparent: ghost\n");
+    let refused_orphan = refused(root, &["agent", "validate", &orphan]);
+    assert!(refused_orphan.contains("ghost"), "{refused_orphan}");
+    let colour = write(
+        "colour.yaml",
+        "id: colour\nname: colour\npermissions:\n  colour: red\n",
+    );
+    let unknown = refused(root, &["agent", "validate", &colour]);
+    assert!(unknown.contains("permissions.colour"), "{unknown}");
+    let listed = ok(root, &["agent", "list", "--json"]);
+    assert!(
+        !listed.contains("orphan") && !listed.contains("\"child\""),
+        "{listed}"
+    );
+
+    let options: serde_json::Value =
+        serde_json::from_str(&ok(root, &["agent", "context-options", "--json"])).unwrap();
+    assert!(options["rules"].as_array().is_some(), "{options}");
+    assert!(options["memoryTags"].as_array().is_some(), "{options}");
+}

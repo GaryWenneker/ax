@@ -58,12 +58,15 @@ const ACTIONS: &[&str] = &[
     "scheduleDelete",
     "workflowDelete",
     "audit",
+    "agentPreview",
+    "agentValidate",
+    "contextOptions",
 ];
 
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, audit (the audit trail, newest first), agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, scheduleDelete, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id or body, vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), audit (the audit trail, newest first), agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, scheduleDelete, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -331,7 +334,10 @@ async fn tool_as(
     }
     // Agent definitions are policy agents and exist whatever the module
     // state, so their reads go on; they create no table either.
-    let reads_policy = matches!(action, "agents" | "agent" | "agentHistory");
+    let reads_policy = matches!(
+        action,
+        "agents" | "agent" | "agentHistory" | "agentPreview" | "agentValidate" | "contextOptions"
+    );
     // Every answer, an error too, carries a failed refresh: the agents it
     // speaks of are the ones indexed before.
     let answered: Result<Value, String> = async {
@@ -471,8 +477,7 @@ async fn tool_as(
             )
         }
         "agentSave" => {
-            let definition: ax_orchestrator::AgentDefinition =
-                serde_json::from_value(body()?).map_err(err)?;
+            let definition = ax_orchestrator::parse_definition(&body()?.to_string()).map_err(err)?;
             let id = definition.id.clone();
             let saved = match (expect(args)?, registry.get(&id).await) {
                 (Expect::New, _) | (Expect::Any, Err(_)) => {
@@ -499,6 +504,65 @@ async fn tool_as(
                 format!("{} is at v{}", saved.definition.id, saved.version),
                 value(&saved)?,
             )
+        }
+        "agentPreview" => {
+            let draft = match (args.get("id").and_then(Value::as_str), args.get("body")) {
+                (Some(_), Some(_)) => {
+                    return Err("agentPreview takes id or body, not both".to_string())
+                }
+                (None, Some(body)) => Some(
+                    ax_orchestrator::parse_definition(&body.to_string()).map_err(err)?,
+                ),
+                (Some(_), None) => None,
+                (None, None) => return Err("agentPreview takes id or body".to_string()),
+            };
+            let subject = match &draft {
+                Some(definition) => crate::agent_editor::Subject::Draft(definition),
+                None => crate::agent_editor::Subject::Stored(text(args, "id")?),
+            };
+            let preview = crate::agent_editor::preview(
+                &registry,
+                root,
+                subject,
+                args.get("vendor").and_then(Value::as_str),
+                args.get("prompt").and_then(Value::as_str).unwrap_or_default(),
+            )
+            .await?;
+            let runnable = preview["readiness"]["runnable"].as_bool() == Some(true);
+            (
+                format!(
+                    "preview of {}: {}",
+                    preview["resolved"]["id"].as_str().unwrap_or_default(),
+                    if runnable { "ready to run" } else { "not ready to run" }
+                ),
+                preview,
+            )
+        }
+        "agentValidate" => {
+            let checked = match ax_orchestrator::parse_definition(&body()?.to_string()) {
+                Err(error) => Err(error),
+                Ok(definition) => {
+                    let scope = registry
+                        .get(&definition.id)
+                        .await
+                        .map(|record| record.scope)
+                        .unwrap_or(ax_orchestrator::Scope::Project);
+                    registry.check_definition(scope, &definition).await
+                }
+            };
+            match checked {
+                Ok(()) => ("valid".to_string(), json!({ "valid": true })),
+                // A store that cannot be read is a failed request, not a verdict.
+                Err(error @ ax_orchestrator::Error::Storage(_)) => return Err(err(error)),
+                Err(error) => (
+                    format!("not valid: {error}"),
+                    json!({ "valid": false, "problem": error.to_string() }),
+                ),
+            }
+        }
+        "contextOptions" => {
+            let options = crate::agent_editor::context_options(&pool, root).await?;
+            ("context options".to_string(), options)
         }
         "agentMigrate" => {
             // `state`: `dryRun` (report only), `run`, or `rollback`.

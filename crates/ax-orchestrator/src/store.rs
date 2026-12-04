@@ -195,6 +195,108 @@ fn layers(view: &View, chain: &[&AgentDefinition], vendor: Option<&str>) -> Vec<
     layers
 }
 
+/// The view with `definition` in place of its stored revision, or added.
+fn with_draft(view: &mut View, scope: Scope, definition: &AgentDefinition) {
+    let base = view.agents.get(&definition.id).cloned();
+    view.problems.remove(&definition.id);
+    view.agents.insert(
+        definition.id.clone(),
+        AgentRecord {
+            definition: definition.clone(),
+            ..base.unwrap_or(AgentRecord {
+                scope,
+                definition: definition.clone(),
+                version: 1,
+                content_hash: String::new(),
+                based_on: None,
+                source: "policy".into(),
+                actor: String::new(),
+                created_at: 0,
+                enabled: false,
+                archived: false,
+                cloned_from: None,
+            })
+        },
+    );
+}
+
+/// One agent of `view` merged for one vendor, with the layers merged.
+fn resolve_in(view: &View, id: &str, vendor: Option<&str>) -> Result<(ResolvedAgent, Vec<Layer>)> {
+    let record = view
+        .agents
+        .get(id)
+        .ok_or_else(|| Error::NotFound(id.to_string()))?;
+    let definitions = definitions(view);
+    let chain = resolve::chain(&definitions, id)?;
+    let layers = layers(view, &chain, vendor);
+    let merged = resolve::resolve_layers(&layers).map_err(widens(id))?;
+    let definition = &record.definition;
+    let agent = ResolvedAgent {
+        id: definition.id.clone(),
+        name: definition.name.clone(),
+        description: definition.description.clone(),
+        kind: definition.kind,
+        metadata: definition.metadata.clone(),
+        grants: definition.grants.clone(),
+        context: definition.context.clone().unwrap_or_default(),
+        override_vendors: chain
+            .iter()
+            .flat_map(|agent| agent.vendor_overrides.keys().cloned())
+            .collect(),
+        list_modes: chain
+            .iter()
+            .flat_map(|agent| agent.list_mode.keys().cloned())
+            .collect(),
+        merged,
+    };
+    Ok((agent, layers))
+}
+
+/// The sections of a patch whose fields are named one by one.
+const SECTIONS: [&str; 5] = [
+    "tools",
+    "memory",
+    "permissions",
+    "budget",
+    "executionPolicy",
+];
+
+/// Every layer that sets each field, lowest first, by dotted field name
+/// (`model`, `permissions.network`). A single value comes from the last
+/// layer; a list is merged from all of them as its `listMode` says.
+fn origins(layers: &[Layer]) -> BTreeMap<String, Vec<LayerRef>> {
+    let mut found: BTreeMap<String, Vec<LayerRef>> = BTreeMap::new();
+    for layer in layers {
+        let Ok(serde_json::Value::Object(fields)) = serde_json::to_value(&layer.patch) else {
+            continue;
+        };
+        for (key, value) in fields {
+            if key == "listMode" {
+                continue;
+            }
+            let names: Vec<String> = match &value {
+                serde_json::Value::Object(inner) if SECTIONS.contains(&key.as_str()) => {
+                    inner.keys().map(|field| format!("{key}.{field}")).collect()
+                }
+                _ => vec![key],
+            };
+            for name in names {
+                found.entry(name).or_default().push(layer.origin.clone());
+            }
+        }
+    }
+    found
+}
+
+/// What the agent editor's preview shows of the agent itself (SPEC-08 U4).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    pub resolved: ResolvedAgent,
+    /// Every layer that sets each field, lowest first.
+    pub origins: BTreeMap<String, Vec<LayerRef>>,
+}
+
 fn definitions(view: &View) -> BTreeMap<String, AgentDefinition> {
     view.agents
         .iter()
@@ -333,26 +435,7 @@ impl Registry {
             .as_ref()
             .map_or(&none, |record| &record.definition.grants);
         self.check_grants(before, &definition.grants).await?;
-        view.problems.remove(&definition.id);
-        view.agents.insert(
-            definition.id.clone(),
-            AgentRecord {
-                definition: definition.clone(),
-                ..base.unwrap_or(AgentRecord {
-                    scope,
-                    definition: definition.clone(),
-                    version: 1,
-                    content_hash: String::new(),
-                    based_on: None,
-                    source: "policy".into(),
-                    actor: String::new(),
-                    created_at: 0,
-                    enabled: false,
-                    archived: false,
-                    cloned_from: None,
-                })
-            },
-        );
+        with_draft(&mut view, scope, definition);
         check(&view, &definition.id)
     }
 
@@ -1302,32 +1385,34 @@ impl Registry {
     /// The agent as it runs: its layers merged for one vendor, or for none.
     /// A stack that widens is an error here too, whatever was stored.
     pub async fn resolve(&self, id: &str, vendor: Option<&str>) -> Result<ResolvedAgent> {
-        let view = self.view().await?;
-        let record = view
-            .agents
-            .get(id)
-            .ok_or_else(|| Error::NotFound(id.to_string()))?;
-        let definitions = definitions(&view);
-        let chain = resolve::chain(&definitions, id)?;
-        let merged = resolve::resolve_layers(&layers(&view, &chain, vendor)).map_err(widens(id))?;
-        let definition = &record.definition;
-        Ok(ResolvedAgent {
-            id: definition.id.clone(),
-            name: definition.name.clone(),
-            description: definition.description.clone(),
-            kind: definition.kind,
-            metadata: definition.metadata.clone(),
-            grants: definition.grants.clone(),
-            context: definition.context.clone().unwrap_or_default(),
-            override_vendors: chain
-                .iter()
-                .flat_map(|agent| agent.vendor_overrides.keys().cloned())
-                .collect(),
-            list_modes: chain
-                .iter()
-                .flat_map(|agent| agent.list_mode.keys().cloned())
-                .collect(),
-            merged,
+        resolve_in(&self.view().await?, id, vendor).map(|(agent, _)| agent)
+    }
+
+    /// The stored agent as [`Registry::resolve`] merges it, with the layers
+    /// that set each field (SPEC-08 U4).
+    pub async fn preview(&self, id: &str, vendor: Option<&str>) -> Result<Preview> {
+        let (resolved, layers) = resolve_in(&self.view().await?, id, vendor)?;
+        Ok(Preview {
+            origins: origins(&layers),
+            resolved,
+        })
+    }
+
+    /// A definition that is not stored, merged as if it were saved in
+    /// `scope`: its parents, overrides and vendor override are the stored
+    /// ones. Nothing is written.
+    pub async fn preview_draft(
+        &self,
+        scope: Scope,
+        definition: &AgentDefinition,
+        vendor: Option<&str>,
+    ) -> Result<Preview> {
+        let mut view = self.view().await?;
+        with_draft(&mut view, scope, definition);
+        let (resolved, layers) = resolve_in(&view, &definition.id, vendor)?;
+        Ok(Preview {
+            origins: origins(&layers),
+            resolved,
         })
     }
 

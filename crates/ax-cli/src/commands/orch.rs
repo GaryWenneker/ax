@@ -147,6 +147,27 @@ pub enum AgentCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
+    /// Preview an agent, or a definition file that is not stored, as it would
+    /// run: its merged fields and the layers that set them, its context for a
+    /// prompt, which controls the vendor enforces, the cost bound and what
+    /// keeps a run from starting
+    Preview {
+        #[arg(required_unless_present = "file", conflicts_with = "file")]
+        id: Option<String>,
+        #[arg(long, help = "A JSON or YAML definition file (`-` reads stdin)")]
+        file: Option<String>,
+        #[arg(long, help = "Resolve for this vendor")]
+        vendor: Option<String>,
+        #[arg(long, default_value = "", help = "The prompt the context is built for")]
+        prompt: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The rules, skills, specs, plans and memory tags an agent can select
+    ContextOptions {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
     /// The built-in templates
     Templates {
         #[arg(long, help = "JSON output")]
@@ -485,6 +506,57 @@ fn actor() -> String {
         .unwrap_or_else(|_| "cli".into())
 }
 
+/// `ax agent preview` as text: the fields that matter for a run.
+fn print_preview(preview: &serde_json::Value) {
+    let resolved = &preview["resolved"];
+    let shown = |value: &serde_json::Value| match value {
+        serde_json::Value::Null => "-".to_string(),
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    println!("agent:   {}", shown(&resolved["id"]));
+    println!("vendor:  {}", shown(&preview["readiness"]["vendor"]));
+    println!("model:   {}", shown(&resolved["model"]));
+    let cost = &preview["cost"];
+    match cost["boundUsd"].as_f64() {
+        Some(bound) => println!("cost:    at most ${bound} a run ({})", shown(&cost["from"])),
+        None => println!("cost:    no bound"),
+    }
+    println!("controls:");
+    for control in preview["controls"].as_array().into_iter().flatten() {
+        if control["restricted"] != serde_json::json!(true) {
+            continue;
+        }
+        let state = if control["enforced"] == serde_json::json!(true) {
+            match control["claim"].as_str() {
+                Some(claim) => format!("enforced ({claim})"),
+                None => "enforced".to_string(),
+            }
+        } else {
+            "NOT enforced: an instruction only".to_string()
+        };
+        println!("  {:<11} {state}", shown(&control["key"]));
+    }
+    let context = &preview["context"];
+    if context["built"] == serde_json::json!(true) {
+        println!("rules:   {}", shown(&context["matchedRules"]));
+        println!("skills:  {}", shown(&context["matchedSkills"]));
+    } else {
+        println!("context: cannot be built: {}", shown(&context["error"]));
+    }
+    let blockers: Vec<String> = preview["readiness"]["blockers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(shown)
+        .collect();
+    if blockers.is_empty() {
+        println!("ready:   yes");
+    } else {
+        println!("ready:   no: {}", blockers.join("; "));
+    }
+}
+
 fn print_json(value: &impl Serialize) -> Result<(), String> {
     println!("{}", serde_json::to_string_pretty(value).map_err(err)?);
     Ok(())
@@ -508,6 +580,20 @@ fn parse<T: serde::de::DeserializeOwned>(file: &str) -> Result<T, String> {
     } else {
         serde_yaml::from_str(&text).map_err(|error| format!("{file}: {error}"))
     }
+}
+
+/// An agent definition from a JSON or YAML file. An unknown key is named
+/// with the section it is in (`permissions.colour`), as a save names it.
+fn parse_agent(file: &str) -> Result<AgentDefinition, String> {
+    let text = read_input(file)?;
+    let json = if text.trim_start().starts_with('{') {
+        text
+    } else {
+        let value: serde_json::Value =
+            serde_yaml::from_str(&text).map_err(|error| format!("{file}: {error}"))?;
+        value.to_string()
+    };
+    ax_orchestrator::parse_definition(&json).map_err(|error| format!("{file}: {error}"))
 }
 
 fn scope(global: bool) -> Scope {
@@ -714,6 +800,8 @@ fn agent_operations(command: &AgentCommand) -> Vec<Operation> {
         | C::Export { .. }
         | C::History { .. }
         | C::Validate { .. }
+        | C::Preview { .. }
+        | C::ContextOptions { .. }
         | C::Templates { .. } => vec![Operation::Read],
         C::Enable { .. } => vec![Operation::EnableAgent],
         C::Disable { .. } => vec![Operation::DisableAgent],
@@ -793,7 +881,12 @@ fn agent_access(command: &AgentCommand) -> Option<Access> {
     Some(match command {
         // These read no store.
         C::Templates { .. } | C::Validate { .. } => return None,
-        C::List { .. } | C::Show { .. } | C::Export { .. } | C::History { .. } => Access::Read,
+        C::List { .. }
+        | C::Show { .. }
+        | C::Export { .. }
+        | C::History { .. }
+        | C::Preview { .. }
+        | C::ContextOptions { .. } => Access::Read,
         C::Migrate {
             dry_run: true,
             rollback: false,
@@ -908,6 +1001,8 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             | AgentCommand::Show { .. }
             | AgentCommand::History { .. }
             | AgentCommand::Export { .. }
+            | AgentCommand::Preview { .. }
+            | AgentCommand::ContextOptions { .. }
     );
     if reads_policy {
         session
@@ -948,7 +1043,7 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             Ok(())
         }
         AgentCommand::Create { file, global, json } => {
-            let definition: AgentDefinition = parse(&file)?;
+            let definition = parse_agent(&file)?;
             let created = registry
                 .create(scope(global), definition, &who)
                 .await
@@ -1001,7 +1096,7 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             based_on,
             json,
         } => {
-            let definition: AgentDefinition = parse(&file)?;
+            let definition = parse_agent(&file)?;
             let based_on = match based_on {
                 Some(version) => version,
                 None => registry.get(&id).await.map_err(err)?.version,
@@ -1042,12 +1137,78 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             Ok(())
         }
         AgentCommand::Validate { file, global } => {
-            let definition: AgentDefinition = parse(&file)?;
-            ax_orchestrator::validate_definition(&definition, scope(global)).map_err(err)?;
-            println!(
-                "{} is a valid definition. References are checked when it is stored.",
-                definition.id
-            );
+            let definition = parse_agent(&file)?;
+            if registry.project().is_none() && !global {
+                ax_orchestrator::validate_definition(&definition, scope(global)).map_err(err)?;
+                println!(
+                    "{} is a valid definition. Its references are checked inside an ax project.",
+                    definition.id
+                );
+                return Ok(());
+            }
+            // The checks of a save: references, the parent chain and narrowing.
+            registry
+                .check_definition(scope(global), &definition)
+                .await
+                .map_err(err)?;
+            println!("{} is valid; nothing was stored.", definition.id);
+            Ok(())
+        }
+        AgentCommand::Preview {
+            id,
+            file,
+            vendor,
+            prompt,
+            json,
+        } => {
+            let draft = file.as_deref().map(parse_agent).transpose()?;
+            let subject = match (&draft, &id) {
+                (Some(definition), _) => ax_mcp::agent_editor::Subject::Draft(definition),
+                (None, Some(id)) => ax_mcp::agent_editor::Subject::Stored(id),
+                (None, None) => return Err("name an agent or pass --file".into()),
+            };
+            let preview = ax_mcp::agent_editor::preview(
+                registry,
+                &session.root,
+                subject,
+                vendor.as_deref(),
+                &prompt,
+            )
+            .await?;
+            if json {
+                return print_json(&preview);
+            }
+            print_preview(&preview);
+            Ok(())
+        }
+        AgentCommand::ContextOptions { json } => {
+            let pool = project(&session)?;
+            let options = ax_mcp::agent_editor::context_options(pool, &session.root).await?;
+            if json {
+                return print_json(&options);
+            }
+            for (key, name) in [
+                ("rules", "id"),
+                ("skills", "name"),
+                ("specs", "id"),
+                ("plans", "id"),
+                ("memoryTags", "tag"),
+            ] {
+                let items: Vec<&str> = options[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item[name].as_str())
+                    .collect();
+                println!(
+                    "{key}: {}",
+                    if items.is_empty() {
+                        "-".to_string()
+                    } else {
+                        items.join(", ")
+                    }
+                );
+            }
             Ok(())
         }
         AgentCommand::Import {
@@ -1063,7 +1224,7 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
                         .map_err(err)?
                 }
                 None => {
-                    let definition: AgentDefinition = parse(&file)?;
+                    let definition = parse_agent(&file)?;
                     registry
                         .create_with_source(scope(global), definition, &who, "import")
                         .await
