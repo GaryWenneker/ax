@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, notFiring, policyWords, scheduleBody, scheduleForm,
-  scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT,
+  scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
 } from './orchestrationModel.ts';
 import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
 
@@ -172,6 +172,35 @@ test('U3, G8: upcoming times group per viewer day with the authoritative time an
   assert.equal(days[0]!.times[0]!.dst, null);
   assert.equal(shifted.policies, 'If a run is still going: skip this one. If ax was off at a fire time: run once when back.');
   assert.deepEqual(upcomingOf({ entries: 'nope' }), { entries: [], capped: false, cap: 0 });
+});
+
+// SPEC-09 09-E: the Overview's next runs are the first upcoming times, each with its day, your time and the schedule's clock.
+test('U3: the next upcoming times are the first in order, each with its day in your zone and the schedule\'s own clock', () => {
+  const read = upcomingOf({ entries: [
+    amsterdam(Date.UTC(2026, 2, 29, 9, 15), '2026-03-29 11:15 +02:00 Europe/Amsterdam', '+02:00', false, 'hourly'),
+    amsterdam(Date.UTC(2026, 2, 28, 1, 30), '2026-03-28 02:30 +01:00 Europe/Amsterdam', '+01:00', false),
+    amsterdam(Date.UTC(2026, 2, 29, 1, 0), '2026-03-29 03:00 +02:00 Europe/Amsterdam', '+02:00', true),
+  ] });
+  const next = nextUpcoming(read.entries, 2, 'America/New_York');
+  assert.deepEqual(next.map((t) => [t.day, t.viewerTime, t.authoritative, t.scheduleId]), [
+    ['Fri 27 Mar', '21:30', '2026-03-28 02:30 +01:00 Europe/Amsterdam', 'nightly'],
+    ['Sat 28 Mar', '21:00', '2026-03-29 03:00 +02:00 Europe/Amsterdam', 'nightly'],
+  ]);
+  assert.equal(next[1]!.dst, 'Clock change: Europe/Amsterdam is now at +02:00');
+  assert.equal(next[0]!.trigger, 'Every day at 02:30 (Europe/Amsterdam)');
+  assert.equal(next[0]!.policies, 'If a run is still going: skip this one. If ax was off at a fire time: run once when back.');
+  assert.equal(nextUpcoming(read.entries, 10, 'UTC').length, 3);
+  assert.deepEqual(nextUpcoming([], 10, 'UTC'), []);
+});
+
+// SPEC-09 G8: one schedule's next fire times, with the schedule's own clock when the server gives it.
+test('G8: the next fire times of one schedule read the entries, or the bare times of an older server', () => {
+  assert.deepEqual(nextTimesOf({ times: [5, 6], entries: [{ at: 5, local: '2026-03-28 02:30 +01:00 Europe/Amsterdam' }, { at: 'x' }, { at: 6 }] }), [
+    { at: 5, local: '2026-03-28 02:30 +01:00 Europe/Amsterdam' }, { at: 6, local: '' },
+  ]);
+  assert.deepEqual(nextTimesOf({ times: [5, 'x', 6] }), [{ at: 5, local: '' }, { at: 6, local: '' }]);
+  assert.deepEqual(nextTimesOf(null), []);
+  assert.deepEqual(nextTimesOf({ entries: 'no' }), []);
 });
 
 test('U3: the week calendar has seven days from the first, empty days included', () => {

@@ -766,3 +766,15 @@ export function weekDays(fromMs: number, entries: readonly UpcomingEntry[], zone
   }
   return week;
 }
+
+/** The first `count` upcoming times in order, each with its day in the viewer's zone (the Overview's next runs). */
+export function nextUpcoming(entries: readonly UpcomingEntry[], count: number, zone: string = viewerZone()): (UpcomingTime & { day: string })[] {
+  return upcomingDays(entries, zone).flatMap((day) => day.times.map((t) => ({ ...t, day: day.label }))).slice(0, count);
+}
+
+/** A `scheduleNext` answer: each time with the schedule's own clock, or bare times from an older server (G8). */
+export function nextTimesOf(raw: unknown): { at: number; local: string }[] {
+  if (!isRecord(raw)) return [];
+  if (Array.isArray(raw.entries)) return list(raw.entries).filter((e) => num(e.at) !== null).map((e) => ({ at: num(e.at)!, local: text(e.local) }));
+  return Array.isArray(raw.times) ? raw.times.filter((t): t is number => num(t) !== null).map((at) => ({ at, local: '' })) : [];
+}

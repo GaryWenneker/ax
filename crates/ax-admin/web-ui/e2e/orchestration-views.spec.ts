@@ -2101,6 +2101,123 @@ for (const size of WIDTHS) {
   });
 }
 
+// ---- SPEC-09 09-E: the agent editor's Scheduling section and the Overview's next runs say what the Schedules page says ----
+
+/** The disabled agent whose fires are refused (as in 09-4). */
+const idleAgent = () => {
+  if (!ax('agent', 'list').includes('e2e-idle')) {
+    fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-idle.yaml'), 'id: e2e-idle\nname: e2e-idle\ndescription: Disabled to refuse its fires\nvendor: claude\n');
+    ax('agent', 'create', 'e2e-idle.yaml');
+  }
+};
+
+test.describe('09-E in Tokyo', () => {
+  test.use({ timezoneId: 'Asia/Tokyo' });
+
+  test('09-6: the agent editor\'s Scheduling section shows "Not firing" after a refused fire, the server\'s description and the next fire in your time and the schedule\'s clock', async ({ page }) => {
+    test.setTimeout(150_000);
+    const ids = ['e2e-idle-manual', 'e2e-idle-cron'];
+    for (const id of ids) dropSchedule(id);
+    idleAgent();
+    ax('agent', 'enable', 'e2e-idle');
+    storeSchedule({ id: 'e2e-idle-manual', agent: 'e2e-idle', trigger: { kind: 'manual' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'idle' }, true);
+    storeSchedule({ id: 'e2e-idle-cron', agent: 'e2e-idle', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'Asia/Kolkata', overlap: 'queue', missed: 'skip', prompt: 'idle' }, true);
+    ax('agent', 'disable', 'e2e-idle');
+    try {
+      fs.mkdirSync(SHOTS_09, { recursive: true });
+      await connect(page);
+      // A refused fire: the agent is disabled.
+      await page.goto('/#/agents/schedules');
+      const row = scheduleRow(page, 'e2e-idle-manual');
+      await row.getByRole('button', { name: 'Run now e2e-idle-manual' }).click();
+      await expect(row).toContainText(/Not firing: .*e2e-idle.*disabled/);
+      const editor = await openEditor(page, 'e2e-idle');
+      await sectionOf(editor, 'Scheduling').click();
+      const list = editor.getByRole('list', { name: 'Schedules of e2e-idle' });
+      const manual = list.locator('[data-schedule="e2e-idle-manual"]');
+      const cron = list.locator('[data-schedule="e2e-idle-cron"]');
+      // The status the Schedules page shows, not "active".
+      await expect(manual).toContainText(/Not firing: .*e2e-idle.*disabled/);
+      await expect(manual.getByText('active', { exact: true })).toHaveCount(0);
+      // The server's description in words.
+      const described = shownSchedule('e2e-idle-cron') as unknown as { description?: { text?: string } };
+      await expect(cron.locator('[data-field="description"]')).toContainText('If a run is still going: queue this one');
+      if (described.description?.text) await expect(cron.locator('[data-field="description"]')).toHaveText(described.description.text);
+      // The next fire: your time (Tokyo) and the schedule's own clock.
+      await expect(cron.locator('[data-field="next-fire"]')).toContainText('12:30');
+      await expect(cron.locator('[data-field="next-fire"]')).toContainText('your time');
+      await expect(cron.locator('[data-field="next-fire"]')).toContainText(/\d{4}-\d\d-\d\d 09:00 \+05:30 Asia\/Kolkata/);
+      await expect(manual.locator('[data-field="next-fire"]')).toContainText('No fire time of its own');
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+        await expect(cron.locator('[data-field="next-fire"]')).toBeVisible();
+        await noSidewaysScroll(page, `agent scheduling at ${width}`);
+        await axeClean(page, `agent scheduling at ${width}`);
+        await page.screenshot({ path: path.join(SHOTS_09, `agent-scheduling-${width}.jpg`), type: 'jpeg', quality: 70 });
+      }
+      // A failed read of a next fire is an error with Try again, never "no fire time".
+      await page.route(TOOL, async (route) => {
+        if (actionOf(route) === 'scheduleNext') return route.fulfill({ json: { text: 'orchestration: e2e refusal of scheduleNext', structuredContent: null, isError: true } });
+        return route.continue();
+      });
+      // A fresh load: the next fires are read again, not taken from the store.
+      await page.reload();
+      const reopened = await openEditor(page, 'e2e-idle');
+      await sectionOf(reopened, 'Scheduling').click();
+      const failed = reopened.locator('[data-schedule="e2e-idle-cron"] [data-field="next-fire"]').getByRole('alert');
+      await expect(failed).toContainText('e2e refusal of scheduleNext');
+      await expect(failed.getByRole('button', { name: 'Try again' })).toBeVisible();
+      await expect(reopened.locator('[data-schedule="e2e-idle-cron"]')).not.toContainText('No fire time of its own');
+      await page.unrouteAll({ behavior: 'wait' });
+    } finally {
+      for (const id of ids) dropSchedule(id);
+    }
+  });
+
+  test('09-7: the Overview\'s next scheduled runs show your time and the schedule\'s clock with its words; a failed read is an error with Try again', async ({ page }) => {
+    test.setTimeout(150_000);
+    dropSchedule('e2e-next');
+    storeSchedule({ id: 'e2e-next', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'Asia/Kolkata', overlap: 'queue', missed: 'skip', prompt: 'next' }, true);
+    try {
+      fs.mkdirSync(SHOTS_09, { recursive: true });
+      await connect(page);
+      await page.goto('/#/agents/overview');
+      const card = page.getByRole('region', { name: 'Next scheduled runs', exact: true });
+      const item = card.locator('[data-schedule="e2e-next"]').first();
+      await expect(item).toContainText('12:30 your time');
+      await expect(item).toContainText(/\d{4}-\d\d-\d\d 09:00 \+05:30 Asia\/Kolkata/);
+      await expect(item).toContainText('If a run is still going: queue this one');
+      await expect(item).toContainText(/(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} [A-Z][a-z]{2}/);
+      for (const size of WIDTHS) {
+        await page.setViewportSize({ width: size.width, height: size.height });
+        await expect(item).toBeVisible();
+        await noSidewaysScroll(page, `overview next runs at ${size.width}`);
+        await axeClean(page, `overview next runs at ${size.width}`);
+        await card.screenshot({ path: path.join(SHOTS_09, `overview-next-runs-${size.width}.jpg`), type: 'jpeg', quality: 70 });
+      }
+      // A failed read is said with the server's text and Try again, never as no runs; an empty window says so.
+      let answer: 'refuse' | 'empty' = 'refuse';
+      await page.route(TOOL, async (route) => {
+        if (actionOf(route) !== 'scheduleUpcoming') return route.continue();
+        if (answer === 'refuse') return route.fulfill({ json: { text: 'orchestration: e2e refusal of scheduleUpcoming', structuredContent: null, isError: true } });
+        return route.fulfill({ json: { text: '0 fire times', structuredContent: { from: 0, to: 1, entries: [], capped: false, cap: 500 }, isError: false } });
+      });
+      await page.reload();
+      const failed = page.getByRole('region', { name: 'Next scheduled runs', exact: true }).getByRole('alert');
+      await expect(failed).toContainText('The next scheduled runs could not be read');
+      await expect(failed).toContainText('e2e refusal of scheduleUpcoming');
+      await expect(page.getByRole('region', { name: 'Next scheduled runs', exact: true }).getByText('No enabled schedule fires')).toHaveCount(0);
+      await page.screenshot({ path: path.join(SHOTS_09, 'overview-next-runs-error-1280.jpg'), type: 'jpeg', quality: 70 });
+      answer = 'empty';
+      await failed.getByRole('button', { name: 'Try again' }).click();
+      await expect(page.getByRole('region', { name: 'Next scheduled runs', exact: true }).getByText('No enabled schedule fires in the next seven days.')).toBeVisible();
+      await page.unrouteAll({ behavior: 'wait' });
+    } finally {
+      dropSchedule('e2e-next');
+    }
+  });
+});
+
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {
   ax('settings', 'set', 'orchestration.enabled=false');
   try {

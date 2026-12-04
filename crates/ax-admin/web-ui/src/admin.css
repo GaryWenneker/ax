@@ -201,6 +201,13 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .orch-filter { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; min-width: 0; }
 .orch-filter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; gap: 6px; align-items: center; }
 .orch-check { flex-direction: row; align-items: center; gap: 8px; }
+.agent-schedules { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.agent-schedules > li { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 4px; padding: 6px 0 6px 10px; border-left: 2px solid var(--border); overflow-wrap: anywhere; }
+.agent-schedules p { margin: 0; }
+.agent-schedule-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.agent-schedule-head .btn { margin-left: auto; }
+/* A "Not firing: ..." reason is long: it wraps inside the drawer instead of running out of it. */
+.agent-schedule-head .admin-badge { height: auto; min-height: 16px; padding-block: 2px; max-width: 100%; white-space: normal; line-height: 1.3; overflow-wrap: anywhere; }
 .orch-upcoming { list-style: none; margin: 4px 0 10px; padding: 0; display: grid; gap: 6px; }
 .orch-upcoming-item { display: flex; flex-direction: column; gap: 2px; padding: 4px 0 4px 10px; border-left: 2px solid var(--border); overflow-wrap: anywhere; }
 .orch-week { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }

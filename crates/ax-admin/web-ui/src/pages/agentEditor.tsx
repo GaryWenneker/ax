@@ -16,7 +16,9 @@ import { restoreArgs, revisionsFrom } from '../agentTemplatesModel';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { orchestrationOn } from '../modulesModel';
 import { ContextPicker, ControlsTable, PreviewView, VendorChoice, type PreviewState } from './agentEditorParts';
+import { useTruthfulSchedules } from './orchestration';
 import { ScheduleDialog } from './orchestrationEditors';
+import { NextFire, ScheduleStatus } from './orchestrationScheduling';
 import { saveRefusal } from '../orchestrationModel';
 import { useQuery } from '../store/hooks';
 import { useOnce } from '../useOnce';
@@ -245,26 +247,37 @@ function SchedulingBody({ name, state, query, onOpen }: { name: string | null; s
   return (
     <div className="agent-scheduling">
       <QueryView query={query} what="the schedules" empty="" lines={3}>
-        {(value) => {
-          const mine = agentSchedules(value, name);
-          // An answer without a list is said, never shown as no schedules (review 08-4).
-          if (!mine) return <p className="orch-error" role="alert">The answer holds no schedules.</p>;
-          return mine.length === 0
-            ? <p className="hint">No schedule runs this agent.</p>
-            : (
-              <ul className="orch-caps" aria-label={`Schedules of ${name}`}>
-                {mine.map((schedule) => (
-                  <li key={schedule.id}>
-                    <span className="mono">{schedule.id}</span> <span className="hint">{schedule.enabled ? 'active' : 'paused'}</span>{' '}
-                    <button type="button" className="btn btn-subtle btn-sm" aria-label={`Edit ${schedule.id}`} onClick={() => onOpen({ editId: schedule.id })}>Edit</button>
-                  </li>
-                ))}
-              </ul>
-            );
-        }}
+        {(value) => <AgentScheduleList name={name} value={value} onOpen={onOpen} />}
       </QueryView>
       <div className="orch-facts"><button type="button" className="btn btn-subtle btn-sm" onClick={() => onOpen({ editId: null })}>Add schedule</button></div>
     </div>
+  );
+}
+
+/**
+ * The agent's schedules with the status the Schedules page shows, "Not firing: ..." included, the
+ * server's description and the next fire in your time and on the schedule's clock (SPEC-09 09-E, U4, U7).
+ */
+function AgentScheduleList({ name, value, onOpen }: { name: string; value: unknown; onOpen: (open: { editId: string | null }) => void }) {
+  const truthful = useTruthfulSchedules();
+  const read = agentSchedules(value, name);
+  // An answer without a list is said, never shown as no schedules (review 08-4).
+  if (!read) return <p className="orch-error" role="alert">The answer holds no schedules.</p>;
+  const mine = truthful(read);
+  if (mine.length === 0) return <p className="hint">No schedule runs this agent.</p>;
+  return (
+    <ul className="agent-schedules" aria-label={`Schedules of ${name}`}>
+      {mine.map((schedule) => (
+        <li key={schedule.id} data-schedule={schedule.id}>
+          <div className="agent-schedule-head">
+            <span className="mono">{schedule.id}</span> <ScheduleStatus row={schedule} />
+            <button type="button" className="btn btn-subtle btn-sm" aria-label={`Edit ${schedule.id}`} onClick={() => onOpen({ editId: schedule.id })}>Edit</button>
+          </div>
+          <p data-field="description">{String(schedule.description ?? schedule.trigger ?? '')}</p>
+          <NextFire row={schedule} />
+        </li>
+      ))}
+    </ul>
   );
 }
 

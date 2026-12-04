@@ -99,11 +99,27 @@ test("an agent's schedules are read from the answer, and an answer without a lis
     { schedule: { agent: 'writer' } },
     'not a record',
   ] };
-  assert.deepEqual(agentSchedules(answer, 'writer'), [{ id: 'nightly', enabled: true }, { id: 'paused', enabled: false }]);
+  assert.deepEqual(agentSchedules(answer, 'writer')?.map((row) => [row.id, row.status]), [['nightly', 'active'], ['paused', 'paused']]);
   assert.deepEqual(agentSchedules({ schedules: [] }, 'writer'), []);
   assert.equal(agentSchedules({}, 'writer'), null);
   assert.equal(agentSchedules({ schedules: 'none' }, 'writer'), null);
   assert.equal(agentSchedules(null, 'writer'), null);
+});
+
+// SPEC-09 09-E (U4, U7): the Scheduling section reads its schedules as the Schedules page does, so it has
+// the server's description and the last fire that makes a status "Not firing: ...".
+test("an agent's schedules carry the server's description and the last fire, as the Schedules page's rows", () => {
+  const answer = { schedules: [{
+    schedule: { id: 'idle-manual', agent: 'idle', trigger: { kind: 'manual' }, timezone: 'UTC' }, enabled: true, nextRunAt: null,
+    description: { text: 'Runs idle only when triggered. If a run is still going: skip this one.', trigger: 'Only when triggered' },
+    lastFire: { at: 7, outcome: 'refused', reason: 'agent idle is disabled' },
+  }] };
+  const [row] = agentSchedules(answer, 'idle') ?? [];
+  assert.equal(row?.description, 'Runs idle only when triggered. If a run is still going: skip this one.');
+  assert.equal(row?.trigger, 'Only when triggered');
+  assert.equal(row?.lastOutcome, 'refused');
+  assert.equal(row?.lastReason, 'agent idle is disabled');
+  assert.equal(row?.lastFireAt, 7);
 });
 
 // Review 08-5 finding 4: the Scheduling section read the schedules on the module state alone, while History

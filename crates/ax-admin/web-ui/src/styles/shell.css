@@ -209,7 +209,8 @@ kbd {
 .policy-row-open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .policy-row-open:focus-visible { outline: none; }
 .policy-row[aria-selected='true'], .policy-row--selected { background: color-mix(in srgb, var(--accent) 8%, var(--bg-panel)); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
-.policy-row--off .policy-row-title, .policy-row--off .policy-row-sub { opacity: 0.55; }
+/* An off row is dimmed by colour, not opacity: its text keeps WCAG AA contrast (opacity 0.55 on the dim sub line fell below it). */
+.policy-row--off .policy-row-title { color: var(--text-dim); }
 .policy-row-main { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
 .policy-row-title { color: var(--text-hi); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .policy-row-sub { color: var(--text-dim); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

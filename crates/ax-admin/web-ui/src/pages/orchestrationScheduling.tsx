@@ -10,8 +10,8 @@ import { Frame } from '../components/cards';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, keptRead, notFiring, runRows, saveRefusal, scheduleRows, upcomingDays, upcomingOf, viewerZone, weekDays, when, eventTypesOf,
-  type LastFire, type Row, type UpcomingTime,
+  agentRows, keptRead, nextTimesOf, notFiring, runRows, saveRefusal, scheduleRows, upcomingDays, upcomingOf, viewerZone, weekDays, when, eventTypesOf,
+  type LastFire, type Row,
 } from '../orchestrationModel';
 import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, type EventFilters } from '../orchestrationPagesModel';
 import { hashFor } from '../pages';
@@ -21,7 +21,7 @@ import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
 import { failureOf } from '../viewState';
-import { Act, Listing, short, State, time, useAction, useHostDegraded, useTruthfulSchedules } from './orchestration';
+import { Act, Listing, short, State, time, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules } from './orchestration';
 import { Facts, ScheduleEditor } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
@@ -46,25 +46,39 @@ export function ScheduleStatus({ row }: { row: Row }) {
 /** The next fire times of one schedule: the viewer's time and the schedule's own clock (SPEC-09 G8). */
 export function NextTimes({ id }: { id: string }) {
   const query = useQuery(TOOL, { action: 'scheduleNext', id });
-  const entriesOf = (data: unknown): { at: number; local: string }[] => {
-    const value = (data ?? null) as { times?: unknown; entries?: unknown } | null;
-    if (Array.isArray(value?.entries)) {
-      return (value.entries as { at?: unknown; local?: unknown }[]).filter((e) => typeof e.at === 'number').map((e) => ({ at: e.at as number, local: typeof e.local === 'string' ? e.local : '' }));
-    }
-    return Array.isArray(value?.times) ? (value.times as unknown[]).filter((t): t is number => typeof t === 'number').map((at) => ({ at, local: '' })) : [];
-  };
   return (
     <section aria-label={`Next fire times of ${id}`}>
       <h3>Next fire times</h3>
-      <QueryView query={query} what="the fire times" lines={3} options={{ isEmpty: (data) => entriesOf(data).length === 0 }}
+      <QueryView query={query} what="the fire times" lines={3} options={{ isEmpty: (data) => nextTimesOf(data).length === 0 }}
         empty={<p className="hint">This schedule has no fire times of its own: it runs on an event, at startup or when triggered.</p>}>
         {(data) => (
           <ol className="orch-times">
-            {entriesOf(data).map((entry) => <li key={entry.at}>{when(entry.at)} <span className="hint">your time</span>{entry.local && <> · <span className="mono">{entry.local}</span></>}</li>)}
+            {nextTimesOf(data).map((entry) => <li key={entry.at}>{when(entry.at)} <span className="hint">your time</span>{entry.local && <> · <span className="mono">{entry.local}</span></>}</li>)}
           </ol>
         )}
       </QueryView>
     </section>
+  );
+}
+
+/**
+ * One schedule's next fire in one line, as the agent editor's Scheduling section lists it (SPEC-09 09-E):
+ * the viewer's time and the schedule's own clock. A paused schedule says it does not fire; a failed read is an error.
+ */
+export function NextFire({ row }: { row: Row }) {
+  const paused = row.enabled === 'paused';
+  const query = useQuery(TOOL, paused ? null : { action: 'scheduleNext', id: row.id, count: 1 });
+  if (paused) return <p className="hint" data-field="next-fire">Paused: it does not fire until it is resumed.</p>;
+  return (
+    <div data-field="next-fire">
+      <QueryView query={query} what={`the next fire of ${row.id}`} lines={1} options={{ isEmpty: (data) => nextTimesOf(data).length === 0 }}
+        empty={<p className="hint">No fire time of its own: it runs on an event, at startup or when triggered.</p>}>
+        {(data) => {
+          const next = nextTimesOf(data)[0]!;
+          return <p>Next fire: {when(next.at)} <span className="hint">your time</span>{next.local && <> · <span className="mono">{next.local}</span></>}</p>;
+        }}
+      </QueryView>
+    </div>
   );
 }
 
@@ -207,18 +221,6 @@ export const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'overlap', label: 'If a run is still going' },
   { key: 'missed', label: 'If ax was off' },
 ];
-
-/** One upcoming time: the viewer's clock, the schedule's own clock, and a clock change in words. */
-function UpcomingItem({ time: at, compact = false }: { time: UpcomingTime; compact?: boolean }) {
-  return (
-    <li className="orch-upcoming-item" data-schedule={at.scheduleId}>
-      <span><strong>{at.viewerTime}</strong> <span className="hint">your time</span> <span className="mono">{at.scheduleId}</span></span>
-      <span className="mono hint" title={at.utc}>{at.authoritative}</span>
-      {at.dst && <span className="orch-dst"><Badge icon="warning" label={at.dst} tone="warn" /></span>}
-      {!compact && <span className="hint">{at.policies}</span>}
-    </li>
-  );
-}
 
 /** SPEC-09 U3: the fire times of every enabled schedule for a week, as a list and as a calendar. */
 export function UpcomingCard() {

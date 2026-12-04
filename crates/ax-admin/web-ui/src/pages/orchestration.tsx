@@ -8,8 +8,9 @@ import { Frame } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, lastFireOf, mergeLogs, nextRunCall, runRows,
-  scheduleStatusWithFire, sourceLink, stateTone, vendorRows, when, workerHost, workflowRows, workflowRunRows, type Cell, type LogLine, type Row,
+  CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, lastFireOf, mergeLogs, nextRunCall, nextUpcoming, runRows,
+  scheduleStatusWithFire, sourceLink, stateTone, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
+  type Cell, type LogLine, type Row, type UpcomingTime,
 } from '../orchestrationModel';
 import { auditRows, limitsBody, limitsForm, overviewFacts, runsFilterOf, type LimitsForm } from '../orchestrationPagesModel';
 import { useNavigation, useQuery, useStore, useToast } from '../store/hooks';
@@ -122,6 +123,44 @@ function KillSwitch({ on }: { on: boolean }) {
   );
 }
 
+/** One upcoming time: the viewer's clock, the schedule's own clock, and a clock change in words; with its day, also when it fires. */
+export function UpcomingItem({ time: at, compact = false, day }: { time: UpcomingTime; compact?: boolean; day?: string }) {
+  return (
+    <li className="orch-upcoming-item" data-schedule={at.scheduleId}>
+      <span>{day && <>{day} </>}<strong>{at.viewerTime}</strong> <span className="hint">your time</span> <span className="mono">{at.scheduleId}</span></span>
+      <span className="mono hint" title={at.utc}>{at.authoritative}</span>
+      {at.dst && <span className="orch-dst"><Badge icon="warning" label={at.dst} tone="warn" /></span>}
+      {!compact && <span className="hint">{day ? [at.trigger, at.policies].filter(Boolean).join(' · ') : at.policies}</span>}
+    </li>
+  );
+}
+
+const NEXT_RUNS = 10;
+const WEEK_MS = 7 * 86_400_000;
+
+/**
+ * SPEC-09 09-E: the Overview's next runs from `scheduleUpcoming`, each in your time and on the
+ * schedule's own clock with its description words. A failed read is an error with Try again, never empty.
+ */
+function NextRuns() {
+  // The window is fixed while the page is open: from now (to the minute), seven days.
+  const [from] = useState(() => Math.floor(Date.now() / 60_000) * 60_000);
+  const query = useQuery(TOOL, { action: 'scheduleUpcoming', from, to: from + WEEK_MS }, { refreshMs: 60_000 });
+  const zone = viewerZone();
+  return (
+    <PageCard title="Next scheduled runs" description={`The next fire times of the enabled schedules in the coming seven days, in your zone (${zone}) and on each schedule's own clock.`}>
+      <QueryView query={query} what="the next scheduled runs" lines={3} options={{ isEmpty: (data) => upcomingOf(data).entries.length === 0 }}
+        empty={<p className="hint">No enabled schedule fires in the next seven days.</p>}>
+        {(data) => (
+          <ol className="orch-upcoming" aria-label="Next scheduled runs">
+            {nextUpcoming(upcomingOf(data).entries, NEXT_RUNS, zone).map((t) => <UpcomingItem key={t.key} time={t} day={t.day} />)}
+          </ol>
+        )}
+      </QueryView>
+    </PageCard>
+  );
+}
+
 /** The dashboard (SPEC-07 U8, scenario 12): every figure names the server field it comes from. */
 export function OverviewPage() {
   const query = useQuery(TOOL, { action: 'overview' }, { refreshMs: 10_000 });
@@ -153,11 +192,7 @@ export function OverviewPage() {
                   ))}
                 </dl>
               </PageCard>
-              <PageCard title="Next scheduled runs">
-                {view.upcoming.length === 0
-                  ? <p className="hint">No enabled schedule has a fire time ahead.</p>
-                  : <ol className="orch-times">{view.upcoming.slice(0, 10).map((entry) => <li key={`${entry.schedule}-${entry.at}`}><span className="mono">{entry.schedule}</span> {when(entry.at)}</li>)}</ol>}
-              </PageCard>
+              <NextRuns />
             </>
           );
         }}

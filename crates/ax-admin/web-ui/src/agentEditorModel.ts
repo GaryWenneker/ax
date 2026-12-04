@@ -2,6 +2,7 @@
 // SPEC-08 U3, U4, U5): the context pickers, the preview of the draft, each control
 // with its enforcement for a vendor, and the readiness of each vendor.
 import type { Draft } from './agentDraft';
+import { scheduleRows, type Row } from './orchestrationModel.ts';
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -157,20 +158,14 @@ export function previewArgs(draft: Draft, vendor: string, prompt: string): Recor
   return args;
 }
 
-/** One schedule of an agent, as the Scheduling section lists it. */
-export interface AgentSchedule { id: string; enabled: boolean }
-
 /**
- * The schedules that run `agent`, from a `schedules` answer (SPEC-08 C2). An answer
- * without a list is null: a failed or unreadable read is never shown as no schedules (review 08-4).
+ * The schedules that run `agent`, from a `schedules` answer (SPEC-08 C2), as the Schedules
+ * page reads them (SPEC-09 09-E): the server's description and the last fire come with each.
+ * An answer without a list is null: a failed or unreadable read is never shown as no schedules (review 08-4).
  */
-export function agentSchedules(answer: unknown, agent: string): AgentSchedule[] | null {
+export function agentSchedules(answer: unknown, agent: string): Row[] | null {
   if (!isObject(answer) || !Array.isArray(answer.schedules)) return null;
-  return answer.schedules.flatMap((record): AgentSchedule[] => {
-    if (!isObject(record) || !isObject(record.schedule)) return [];
-    const { id, agent: owner } = record.schedule;
-    return typeof id === 'string' && id !== '' && owner === agent ? [{ id, enabled: record.enabled === true }] : [];
-  });
+  return scheduleRows(answer).filter((row) => row.id !== '' && row.agent === agent);
 }
 
 /** What the Scheduling section shows: a hint, or the agent's schedules. */
