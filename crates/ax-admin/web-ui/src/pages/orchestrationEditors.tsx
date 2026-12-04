@@ -320,7 +320,9 @@ function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, ca
       <div className="admin-form orch-form">
         <label className="admin-field"><span className="admin-field-label">Id</span><input className="settings-input" value={form.id} disabled={editId !== null} onChange={(e) => set('id', e.target.value)} placeholder="nightly-review" /></label>
         <label className="admin-field"><span className="admin-field-label">Agent</span>
-          <select className="settings-input" value={form.agent} onChange={(e) => set('agent', e.target.value)}>{(form.agent && !agents.includes(form.agent) ? [form.agent, ...agents] : agents).map((agent) => <option key={agent}>{agent}</option>)}</select>
+          <select className="settings-input" value={form.agent} onChange={(e) => set('agent', e.target.value)}>{/* The select shows what the form holds: no agent yet is an option of its own, so a later list can be chosen from. */}
+            {!form.agent && <option value="">Choose an agent</option>}
+            {(form.agent && !agents.includes(form.agent) ? [form.agent, ...agents] : agents).map((agent) => <option key={agent}>{agent}</option>)}</select>
         </label>
         <div className="admin-field"><span className="admin-field-label">Fires</span>
           <Segmented label="Trigger" value={form.kind} options={['cron', 'interval', 'once', 'event', 'startup', 'manual'] as const} onChange={(kind) => set('kind', kind)} />

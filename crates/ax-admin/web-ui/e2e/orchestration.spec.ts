@@ -785,3 +785,33 @@ test('review 13: a new schedule draft stays when a row action reads the agents a
   await toggle.click();
   await expect(prompt).toHaveValue('draft 13');
 });
+
+test('review 14: a new schedule opened with no agents takes an agent from a later list', async ({ page }) => {
+  ensureSchedule();
+  await connectAdmin(page);
+  let none = true;
+  await page.route(TOOL, async (route) => {
+    if (none && actionOf(route) === 'agents') {
+      const answer = await (await route.fetch()).json();
+      answer.structuredContent.agents = [];
+      await route.fulfill({ json: answer });
+    } else {
+      await route.continue();
+    }
+  });
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'New schedule' }).click();
+  const agent = page.getByRole('combobox', { name: 'Agent', exact: true });
+  await expect(agent).toHaveValue('');
+  // The agents appear: a row action reads them again.
+  none = false;
+  const toggle = page.getByRole('button', { name: /^(Pause|Resume) e2e-sched$/ });
+  await toggle.click();
+  await expect(agent.locator('option', { hasText: 'e2e-runner' })).toHaveCount(1);
+  // The select shows what the form holds: no agent yet, so the person can choose one.
+  await expect(agent).toHaveValue('');
+  await agent.selectOption('e2e-runner');
+  await expect(page.getByText('Choose an agent.')).toHaveCount(0);
+  await page.unroute(TOOL);
+  await toggle.click();
+});
