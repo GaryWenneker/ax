@@ -397,7 +397,7 @@ jobs:
       - name: Attest build provenance of every archive
         # Signed SLSA provenance (Sigstore) that ties each archive to this workflow run and
         # main commit. Check one with: gh attestation verify <archive> --repo GaryWenneker/ax
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/ax-*.tar.gz
