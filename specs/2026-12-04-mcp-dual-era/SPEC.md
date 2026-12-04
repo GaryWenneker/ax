@@ -25,7 +25,7 @@ Scope: the MCP protocol surface of `ax-mcp` (stdio and remote HTTP). The tool se
 - Compatibility: legacy clients (2025-11-25, 2025-06-18, 2025-03-26) see no change in behavior. `2024-11-05` is dropped on purpose (see Behavior 12).
 - Authentication and authorization: remote bearer auth, principal and project checks apply to modern requests exactly as they do to legacy ones. Removing the MCP session does not widen access.
 - Idempotency: modern requests are stateless. The ax chat `session` tool argument (from preflight) is an ax concept, not an MCP session, and is unaffected.
-- Blast radius: remote engine lifetime changes for modern clients. Engines are keyed by principal and project rather than by MCP session id. Existing session limits (`session_room`) keep applying to legacy sessions. Modern engines need a separate bounded cache with the same TTL.
+- Blast radius: remote engine lifetime changes for modern clients. Engines are keyed by principal and project rather than by MCP session id. Existing session limits (`session_room`) keep applying to legacy sessions. Modern engines get a separate bounded cache with the same TTL and a per-principal rate limit (Behavior 17).
 - No leakage: `server/discover` returns only what `initialize` returns today (server info, capabilities, instructions).
 
 ## Design
@@ -68,7 +68,9 @@ Scope: the MCP protocol surface of `ax-mcp` (stdio and remote HTTP). The tool se
 12. `2024-11-05` is not in `SUPPORTED`. A stdio `initialize` that requests it is answered with `2025-11-25`.
 13. Over stdio, the proxy (`proxy_pump.rs`) forwards modern requests after a reconnect without sending a handshake. Legacy replay of `initialize` and `notifications/initialized` is unchanged.
 14. `ax-admin`'s MCP client imports its version list from the shared registry. Its connection test against a legacy-only server still succeeds.
-15. A scheduled CI workflow lists the dated spec folders under `schema/` in `modelcontextprotocol/modelcontextprotocol`. It fails with a message naming the missing version, or opens an issue, when the newest one is not in `SUPPORTED`.
+15. A scheduled CI workflow lists the dated spec folders under `schema/` in `modelcontextprotocol/modelcontextprotocol`. When the newest one is not in `SUPPORTED`, it opens one tracking issue naming the missing version, or updates the existing issue. It does not fail the build.
+16. `SUPPORTED` records a `sunset` date of `2027-07-28` for `2025-06-18` and `2025-03-26`. A unit test fails once the current date is past an entry's sunset while that entry is still in the list, so the removal cannot be forgotten.
+17. Remote modern engines live in their own cache, bounded per principal and project, with the legacy session TTL. A principal that exceeds the modern request rate limit gets HTTP 429. The legacy `session_room` cap is unaffected by modern traffic.
 
 ## Tests
 
@@ -84,10 +86,11 @@ Scope: the MCP protocol surface of `ax-mcp` (stdio and remote HTTP). The tool se
 - Server icons and `instructions` content.
 - The ax chat `session` argument semantics and preflight behavior.
 
-## Open questions for review
+## Decisions (user, 2026-12-04)
 
-1. Should legacy support stop at `2025-03-26`, or keep `2025-06-18` and `2025-03-26` only until 12 months after 2026-07-28 (2027-07-28)?
-2. Should Behavior 15's CI job fail the build or only open an issue?
-3. Should modern remote engines share the legacy session cap, or have their own limit?
-4. Should MRTR, `subscriptions/listen` (for `toolsListChanged`) and extensions get a follow-up spec now, or only when a feature needs them?
-5. Before any follow-up work on them: the MRTR field shapes and the stdio fallback details were not read from the spec pages yet. They must be confirmed against the schema first.
+1. **Legacy span:** keep `2025-11-25`, `2025-06-18` and `2025-03-26`. Remove `2025-06-18` and `2025-03-26` after the deprecation window ends on 2027-07-28 (see Behavior 16). `2024-11-05` is dropped now.
+2. **CI check (Behavior 15):** open or update a single tracking issue. Do not fail the build.
+3. **Remote modern cap:** modern engines get their own bounded cache per principal and project, with the legacy TTL and a per-principal request rate limit. The legacy session cap is unchanged.
+4. **Deferred features:** MRTR, `subscriptions/listen` and extensions get a follow-up spec only when a feature needs them. Before that spec, confirm the MRTR field shapes and the stdio fallback details against the 2026-07-28 schema.
+
+These answers settle the open questions. They do not approve the spec.
