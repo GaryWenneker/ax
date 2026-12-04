@@ -702,7 +702,7 @@ pub fn spawn_note_session_event(
     existing_cache_id: Option<String>,
     project: Option<std::path::PathBuf>,
 ) {
-    tokio::spawn(async move {
+    crate::background::spawn_write(async move {
         let _ = note_session_event(
             session_id.as_deref(),
             &tool,

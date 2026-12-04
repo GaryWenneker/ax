@@ -86,7 +86,7 @@ Interactive installer — writes MCP config for detected AI agents (Cursor, Clau
 | `--all` | flag | Configure every supported agent, not only detected ones |
 | `--target <id>` | string | Wire a single agent (e.g. `vscode`, `cursor`); ids are case-insensitive |
 | `--path <dir>` | string | Project root for workspace MCP files (default: current directory). |
-| `--mode <mode>` | `full` \| `cli-only` | `full` (default) wires MCP/hooks; `cli-only` (also `cli_only`, any case) seeds IDE instruction files without MCP, plugins, IDE hooks, or daemons (all supported IDEs — see [CLI-only mode](/guides/cli-only/)). Any other value is rejected |
+| `--mode <mode>` | `full` \| `cli-only` | `full` (default) wires MCP/hooks; `cli-only` (also `cli_only`, any case) seeds IDE instruction files and the same Claude/Cursor agent hooks as `full` (opt out with `AX_CLI_ONLY_NO_HOOKS=1`), without MCP server configs, plugins or daemons (all supported IDEs — see [CLI-only mode](/guides/cli-only/)). Any other value is rejected |
 
 Agent configs and hooks get the first `ax` on your `PATH`, exactly as found there: a shim such as `~/.local/bin/ax` stays the shim, so a later upgrade of the binary behind it needs no reinstall. With no `ax` on `PATH`, the binary running the install is written, and the report says so. When the two differ, the report names both. A Claude Code hook whose `ax` path is stale is repaired in place; your own hooks stay as they are.
 

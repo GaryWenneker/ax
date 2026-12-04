@@ -640,12 +640,7 @@ fn install_cursor_mcp(_project_root: &Path) -> Result<TargetReport, String> {
     let path = home_dir()?.join(".cursor").join("mcp.json");
     let action = upsert_mcp_servers(&path, "cursor")?;
     report.push_file(path, action);
-    let cursor_hooks = home_dir()?.join(".cursor").join("hooks.json");
-    install_read_guard(&mut report, cursor_hooks.clone(), GuardIde::Cursor);
-    match hooks::install_cursor_turn_hooks_file(&cursor_hooks, &ax_bin()) {
-        Ok(action) => report.push_file(cursor_hooks, action),
-        Err(e) => report.note(format!("Turn memory hooks not installed: {e}")),
-    }
+    install_cursor_agent_hooks(&mut report, home_dir()?.join(".cursor").join("hooks.json"));
     report.note("Restart Cursor for MCP changes to take effect.");
     Ok(report)
 }
@@ -673,14 +668,33 @@ fn install_claude_mcp(project_root: &Path) -> Result<TargetReport, String> {
     report.push_file(global.clone(), upsert_mcp_servers(&global, "claude")?);
     let local = project_root.join(".mcp.json");
     report.push_file(local.clone(), upsert_mcp_servers(&local, "claude")?);
-    let settings = home.join(".claude").join("settings.json");
+    install_claude_agent_hooks(&mut report, &home.join(".claude").join("settings.json"))?;
+    Ok(report)
+}
+
+/// The Claude Code hooks every install gets, MCP or CLI-only: prompt hook, turn
+/// memory (`turn-hook start`, `stop-hook`) and the read guard, in `settings`.
+pub(crate) fn install_claude_agent_hooks(
+    report: &mut TargetReport,
+    settings: &Path,
+) -> Result<(), String> {
     for (event, hook_subcommand) in CLAUDE_HOOKS {
-        if let Some((path, action)) = install_claude_hook(&settings, event, hook_subcommand)? {
+        if let Some((path, action)) = install_claude_hook(settings, event, hook_subcommand)? {
             report.push_file(path, action);
         }
     }
-    install_read_guard(&mut report, settings, GuardIde::Claude);
-    Ok(report)
+    install_read_guard(report, settings.to_path_buf(), GuardIde::Claude);
+    Ok(())
+}
+
+/// The Cursor hooks every install gets, MCP or CLI-only: read guard and turn
+/// memory (`turn-hook start|response|end`), in `hooks_file`.
+pub(crate) fn install_cursor_agent_hooks(report: &mut TargetReport, hooks_file: PathBuf) {
+    install_read_guard(report, hooks_file.clone(), GuardIde::Cursor);
+    match hooks::install_cursor_turn_hooks_file(&hooks_file, &ax_bin()) {
+        Ok(action) => report.push_file(hooks_file, action),
+        Err(e) => report.note(format!("Turn memory hooks not installed: {e}")),
+    }
 }
 
 fn uninstall_claude_mcp(project_root: &Path) -> Result<TargetReport, String> {

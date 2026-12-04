@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_TTL: Duration = Duration::from_secs(1800);
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Entry {
     client_name: String,
     chat_id: Option<String>,
@@ -18,6 +18,33 @@ struct Entry {
     chat_session: Option<String>,
     context_epoch: Option<String>,
     context_namespace: Option<String>,
+}
+
+/// One connection's state, serializable (see [`PolicySessions::snapshot`]).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ConnectionState {
+    #[serde(default)]
+    pub client_name: String,
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub delivered: HashMap<String, u64>,
+    /// Unix milliseconds of the connection's last preflight view.
+    #[serde(default)]
+    pub last_seen_ms: Option<i64>,
+    #[serde(default)]
+    pub chat_session: Option<String>,
+    #[serde(default)]
+    pub context_epoch: Option<String>,
+    #[serde(default)]
+    pub context_namespace: Option<String>,
+}
+
+fn unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Default)]
@@ -88,6 +115,45 @@ impl PolicySessions {
             .or_default()
             .delivered
             .extend(delivered);
+    }
+
+    /// The active connection's state, for a client that is a new process each
+    /// call (`ax tool`, `ax preflight`): saved after a call, restored before the next.
+    pub fn snapshot(&self) -> ConnectionState {
+        let entry = self.entries.get(&self.active).cloned().unwrap_or_default();
+        let now_ms = unix_ms();
+        ConnectionState {
+            client_name: entry.client_name,
+            chat_id: entry.chat_id,
+            delivered: entry.delivered,
+            last_seen_ms: entry
+                .last_seen
+                .map(|seen| now_ms - seen.elapsed().as_millis() as i64),
+            chat_session: entry.chat_session,
+            context_epoch: entry.context_epoch,
+            context_namespace: entry.context_namespace,
+        }
+    }
+
+    /// Make `state` the active connection's state (see [`Self::snapshot`]).
+    pub fn restore(&mut self, state: ConnectionState) {
+        let now = Instant::now();
+        let last_seen = state.last_seen_ms.map(|ms| {
+            let age = u64::try_from(unix_ms() - ms).unwrap_or(0);
+            now.checked_sub(Duration::from_millis(age)).unwrap_or(now)
+        });
+        self.entries.insert(
+            self.active,
+            Entry {
+                client_name: state.client_name,
+                chat_id: state.chat_id,
+                delivered: state.delivered,
+                last_seen,
+                chat_session: state.chat_session,
+                context_epoch: state.context_epoch,
+                context_namespace: state.context_namespace,
+            },
+        );
     }
 
     /// A context epoch is independent of durable chat identity. Reset invalidates
@@ -243,5 +309,26 @@ mod tests {
         s.view(None, t, TTL);
         s.record([("rule:a".to_string(), 7)]);
         assert_eq!(s.view(None, t, TTL).delivered, delivered(&[("rule:a", 7)]));
+    }
+
+    #[test]
+    fn a_snapshot_restores_what_the_agent_received_and_the_graph_namespace() {
+        let mut s = PolicySessions::default();
+        s.begin("ax-cli");
+        s.observe_context(None, false);
+        s.view(Some("chat-1"), Instant::now(), Duration::from_secs(60));
+        s.record([("rule:a".to_string(), 7u64)]);
+        let saved = s.snapshot();
+
+        let mut next = PolicySessions::default();
+        next.restore(serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap());
+        assert_eq!(next.context_namespace(), s.context_namespace());
+        let view = next.view(Some("chat-1"), Instant::now(), Duration::from_secs(60));
+        assert_eq!(view.delivered.get("rule:a"), Some(&7));
+        assert_eq!(view.client_name, "ax-cli");
+        // An unchanged epoch keeps the namespace, so graph replies are reused.
+        let before = next.context_namespace();
+        next.observe_context(None, false);
+        assert_eq!(next.context_namespace(), before);
     }
 }

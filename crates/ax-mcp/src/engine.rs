@@ -228,6 +228,9 @@ pub struct McpEngine {
     turns: TurnCounter,
     /// How many times this engine opened an `Ax` handle.
     opens: u64,
+    /// How calls on this engine reach ax, as the call log records it: `mcp`
+    /// (default) or `cli` for `ax tool`, which runs the same pipeline in-process.
+    transport: &'static str,
 }
 
 /// True when the project's spool holds events waiting for import. Cheap: it
@@ -320,6 +323,7 @@ impl McpEngine {
             policy_sessions: PolicySessions::default(),
             turns: TurnCounter::default(),
             opens: 0,
+            transport: "mcp",
         }
     }
 
@@ -335,6 +339,7 @@ impl McpEngine {
             policy_sessions: PolicySessions::default(),
             turns: TurnCounter::default(),
             opens: 0,
+            transport: "mcp",
         }
     }
 
@@ -377,6 +382,41 @@ impl McpEngine {
     /// `x-ax-event-source` header.
     pub fn set_event_source(&mut self, source: crate::event_source::EventSource) {
         self.event_source = source;
+    }
+
+    /// What this engine knows about `chat` that a later process needs to answer
+    /// like the same MCP connection: rule and skill bodies already delivered, the
+    /// graph reuse namespace and the preflight turns since the last session write.
+    pub fn export_chat_state(&self, chat: &str) -> serde_json::Value {
+        serde_json::json!({
+            "connection": self.policy_sessions.snapshot(),
+            "turns": self.turns.count(chat),
+        })
+    }
+
+    /// Restore what [`Self::export_chat_state`] saved. Unknown or broken state is ignored.
+    pub fn import_chat_state(&mut self, chat: &str, state: &serde_json::Value) {
+        if let Some(connection) = state
+            .get("connection")
+            .cloned()
+            .and_then(|c| serde_json::from_value(c).ok())
+        {
+            self.policy_sessions.restore(connection);
+        }
+        if let Some(turns) = state.get("turns").and_then(serde_json::Value::as_u64) {
+            self.turns
+                .set_count(chat, turns.min(u64::from(u32::MAX)) as u32);
+        }
+    }
+
+    /// The transport the call log records for this engine's calls.
+    pub fn transport(&self) -> &'static str {
+        self.transport
+    }
+
+    /// Record this engine's calls under `transport` (`cli` for `ax tool`).
+    pub fn set_transport(&mut self, transport: &'static str) {
+        self.transport = transport;
     }
 
     /// Preflight turns per chat since its last `ax_session` write.

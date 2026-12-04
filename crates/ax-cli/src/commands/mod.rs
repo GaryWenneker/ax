@@ -47,6 +47,8 @@ pub mod policy;
 pub mod policy_pull;
 pub mod policy_share;
 pub mod preflight;
+pub mod tool_cmd;
+pub(crate) mod cli_engine;
 pub mod pricing;
 pub mod prompt_hook;
 pub mod query;

@@ -82,7 +82,7 @@ enum Commands {
             value_name = "MODE",
             value_enum,
             ignore_case = true,
-            help = "Install mode: full (default) or cli-only (no MCP/plugin/hooks)"
+            help = "Install mode: full (default) or cli-only (instruction files and agent hooks, no MCP server)"
         )]
         mode: Option<commands::install::InstallMode>,
         #[arg(
@@ -399,6 +399,8 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Call any ax MCP tool through the MCP server's own pipeline (`ax tool --list`)
+    Tool(commands::tool_cmd::ToolCli),
     /// Working context session (same engine as ax_session MCP)
     Session {
         #[command(subcommand)]
@@ -2869,6 +2871,7 @@ async fn async_main() {
             })
             .await
         }
+        Some(Commands::Tool(tool)) => commands::tool_cmd::run(tool.into()).await,
         Some(Commands::Session { action }) => commands::session_cmd::run(action.into()).await,
         Some(Commands::Durable { action }) => commands::durable_cmd::run(action.into()).await,
         Some(Commands::Turn { action }) => commands::turn_cmd::run(action.into()).await,
@@ -3774,7 +3777,7 @@ fn is_hidden_helper(cmd: &Option<Commands>) -> bool {
 /// Commands an agent runs as the CLI twin of an MCP tool. They are bound to a
 /// session before they run (see `ax_usage::cli_session`).
 fn binds_cli_session(name: &str) -> bool {
-    if matches!(name, "session" | "turn") {
+    if matches!(name, "session" | "turn" | "tool") {
         return false;
     }
     ax_usage::cli_mcp_tool(name).is_some()
@@ -3853,6 +3856,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Files { .. }) => Some("files".into()),
         Some(Commands::Context { .. }) => Some("context".into()),
         Some(Commands::Preflight { .. }) => Some("preflight".into()),
+        Some(Commands::Tool(_)) => Some("tool".into()),
         Some(Commands::Session { .. }) => Some("session".into()),
         Some(Commands::Sessions { .. }) => Some("sessions".into()),
         Some(Commands::Specs { .. }) => Some("specs".into()),

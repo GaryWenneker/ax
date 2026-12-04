@@ -2,6 +2,7 @@
 
 mod activity;
 mod advice;
+mod background;
 mod budget;
 mod cache_status;
 pub mod cli_session;
@@ -50,6 +51,7 @@ pub use activity::{
     session_cli_turns, ActivityEvent, ActivityRecord, ActivitySource, ActivityStatus, CliSession,
     CliTurn, TokenMetrics, ACTIVITY_SCHEMA_VERSION,
 };
+pub use background::{track_background_writes, wait_for_background_writes};
 pub use cli_session::{
     detect_cli_agent, mint_cli_session_id, process_binding, process_session, CliBinding,
 };

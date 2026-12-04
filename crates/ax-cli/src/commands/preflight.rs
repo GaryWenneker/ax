@@ -106,8 +106,11 @@ pub async fn invoke_shared_tool(root: &Path, name: &str, args: Value) -> Result<
     let called = {
         // Cleared before the caller prints the result.
         let _spinner = crate::ui::SpinnerGuard::new(tool_activity(name), false);
-        let mut engine = ax_mcp::McpEngine::with_project_root(root.to_path_buf());
-        ax_mcp::call_tool(&mut engine, name, args).await
+        let session = ax_usage::session_from_args(&args);
+        let mut engine = crate::commands::cli_engine::engine_for(root, session.as_deref());
+        let called = ax_mcp::call_tool(&mut engine, name, args).await;
+        crate::commands::cli_engine::save(&engine, root, session.as_deref());
+        called
     };
     match called {
         Ok(result) => {

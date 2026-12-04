@@ -678,7 +678,7 @@ pub fn format_mcp_call_log(entries: &[McpCallLogEntry]) -> String {
 }
 
 pub fn spawn_record_mcp_call(record: McpCallRecord) {
-    tokio::spawn(async move {
+    crate::background::spawn_write(async move {
         if let Err(err) = record_mcp_call(record).await {
             tracing::warn!("savings log insert failed: {err}");
         }

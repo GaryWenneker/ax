@@ -40,6 +40,7 @@ does: one `ax preflight` per turn, as every instruction file asks.
 ```sh
 cargo build -p ax-cli --bin ax
 docs/specs/cli-session-binding/proof.sh target-dev/debug/ax /tmp/ax-cli-proof
+python3 docs/specs/cli-session-binding/parity.py target-dev/debug/ax /tmp/ax-parity   # MCP vs CLI
 ```
 
 The script copies `test-smoke` into a scratch folder with its own `HOME` and
@@ -221,3 +222,174 @@ $ ax explore main entry 2>err.txt   # stderr is a file, as for an agent
   rely on read-only file permissions, which do not apply to root (this container), and
   neither touches the changed code.
 - `cargo clippy -p ax-usage -p ax-cli --all-targets -- -D warnings` — clean.
+
+## Everything MCP has, from the CLI
+
+### `ax tool`: every MCP tool through the MCP server's own pipeline
+
+`ax tool <name> --args '<json>'` sends a real `tools/call` to
+`ax_mcp::server::handle_request` in the CLI process: argument checks, chat
+resolution, the conversation reuse cache (`[ax cache hit]`), context cache stubs,
+policy delivery, the call log with its savings estimate, session events, the durable
+transcript and the verbose trace. The call log row carries transport `cli`. The
+per-chat connection state an MCP server keeps in memory (policy bodies already
+delivered, graph namespace, turn counter) is saved in
+`.ax/cli-state/<session>.json`. That way the next process continues where the last one stopped.
+`ax tool --list` prints the same tools as MCP `tools/list`.
+
+`parity.py <ax> <scratch>` makes two copies of `test-smoke`, each with its own HOME
+and usage.db. It plays one agent turn through a real stdio MCP server
+(`ax serve --mcp`) on one copy and through `ax tool` on the other, then calls every
+listed tool with `{}` through both paths. Replies are compared after masking ids,
+timings, the project path and the lines added by the MCP server's file watcher
+(staleness banner, the "files pending sync" list, `stale=` on working notes).
+
+```text
+## A. One agent turn, MCP stdio server vs `ax tool`
+
+DIFF  ax_preflight   mcp= 1880 chars  cli=  867 chars  
+      first difference, line 5:
+        mcp: database incident recorded. Run `ax db repair`.
+        cli: 
+SAME  ax_explore     mcp= 1857 chars  cli= 1271 chars  
+SAME  ax_explore     mcp=  254 chars  cli=  254 chars  cache hit
+SAME  ax_search      mcp= 1094 chars  cli=  468 chars  
+SAME  ax_node        mcp= 1247 chars  cli=  753 chars  
+SAME  ax_remember    mcp=  311 chars  cli=  128 chars  
+SAME  ax_recall      mcp=  348 chars  cli=  167 chars  
+SAME  ax_session     mcp=  297 chars  cli=  116 chars  
+DIFF  ax_preflight   mcp= 2074 chars  cli=  908 chars  cache hit
+      first difference, line 5:
+        mcp: database incident recorded. Run `ax db repair`.
+        cli: 
+
+7/9 replies identical after normalising ids and timings.
+```
+
+The two `ax_preflight` differences come from the MCP server process. In this
+run, its file watcher re-indexed the copy while the calls ran. It saw files written
+by `ax init`, then reported "database incident recorded" (orphan file contents) and
+a smaller graph (81 vs 83 nodes). This happens on the MCP side only, and only
+sometimes: it occurred in 2 of 9 runs with this build's server. A server from the
+base commit did not show it in 7 runs, and that difference is not significant.
+None of the changed code touches indexing. The CLI side has no watcher;
+`ax sync` does that work.
+
+```text
+## B. What ax recorded
+
+-- call log (tool, transport, session)
+   mcp: [('ax_preflight', 'mcp', 'parity-chat'), ('ax_explore', 'mcp', 'parity-chat'), ('ax_explore', 'mcp', 'parity-chat'), ('ax_search', 'mcp', 'parity-chat'), ('ax_node', 'mcp', 'parity-chat'), ('ax_remember', 'mcp', 'parity-chat'), ('ax_recall', 'mcp', 'parity-chat'), ('ax_session', 'mcp', 'parity-chat'), ('ax_preflight', 'mcp', 'parity-chat')]
+   cli: [('ax_preflight', 'cli', 'parity-chat'), ('ax_explore', 'cli', 'parity-chat'), ('ax_explore', 'cli', 'parity-chat'), ('ax_search', 'cli', 'parity-chat'), ('ax_node', 'cli', 'parity-chat'), ('ax_remember', 'cli', 'parity-chat'), ('ax_recall', 'cli', 'parity-chat'), ('ax_session', 'cli', 'parity-chat'), ('ax_preflight', 'cli', 'parity-chat')]
+-- session events per tool
+   mcp: [('ax_explore', 1), ('ax_node', 1), ('ax_preflight', 2), ('ax_recall', 1), ('ax_remember', 1), ('ax_search', 1), ('ax_session', 1)]
+   cli: [('ax_explore', 1), ('ax_node', 1), ('ax_preflight', 2), ('ax_recall', 1), ('ax_remember', 1), ('ax_search', 1), ('ax_session', 1)]
+-- session registry
+   mcp: [('parity-chat', 'active')]
+   cli: [('parity-chat', 'active')]
+-- memories (non-policy) kinds
+   mcp: [('note', 'Dashboard render'), ('file_change', 'changed server.ts'), ('graph_diff', 'removed doc package.json')]
+   cli: [('note', 'Dashboard render')]
+-- working-context notes
+   mcp: n/a
+   cli: n/a
+```
+
+The MCP-side `file_change`/`graph_diff` memories come from that same watcher.
+
+```text
+## C. Every tool in tools/list, called with {} through both
+
+  SAME  ax_explore                   ok    / ok
+  SAME  ax_preflight                 ok    / ok  text differs at line 5: mcp «database incident recorded. Run `ax db repair`.» cli «»
+  SAME  ax_policy_capture            ok    / ok
+  SAME  ax_rules                     ok    / ok
+  SAME  ax_skill                     ok    / ok
+  SAME  ax_guard                     error / error
+  SAME  ax_node                      ok    / ok
+  SAME  ax_search                    ok    / ok
+  SAME  ax_status                    ok    / ok  text differs at line 3: mcp «Nodes: 81 | Edges: 68 | Code files: 35» cli «Nodes: 83 | Edges: 73 | Code files: 37»
+  skip  ax_sync
+  SAME  ax_context                   ok    / ok
+  SAME  ax_durable                   ok    / ok  text differs at line 1: mcp «<ax_durable total=0 offset=0 conversation=dcp_6e3faa3da80d575e>» cli «<ax_durable total=0 offset=0 conversation=dcp_f25000075d22d592>»
+  SAME  ax_session                   ok    / ok  text differs at line 2: mcp «Index changed since these notes. Recheck code-dependent facts. ax_sess» cli «Facts:»
+  SAME  ax_callers                   ok    / ok
+  SAME  ax_callees                   ok    / ok
+  SAME  ax_impact                    ok    / ok
+  SAME  ax_cycles                    ok    / ok
+  SAME  ax_path                      error / error
+  SAME  ax_api                       error / error
+  SAME  ax_insights                  ok    / ok  text differs at line 1: mcp «{"communities":[{"communityId":2,"keyNodes":["Home","App.tsx","Home.ts» cli «{"communities":[{"communityId":22,"keyNodes":["greet","greet.ts","main»
+  SAME  ax_report                    ok    / ok  text differs at line 9: mcp «| Nodes | 81 |» cli «| Nodes | 83 |»
+  SAME  ax_affected                  ok    / ok
+  SAME  ax_remember                  error / error
+  SAME  ax_expand                    error / error
+  SAME  ax_cache_status              ok    / ok  text differs at line 1: mcp «cache group=parity-chat lane=context enabled=1 threshold=3000 rows=6 s» cli «cache group=parity-chat lane=context enabled=1 threshold=3000 rows=5 s»
+  SAME  ax_stash                     error / error
+  SAME  ax_history                   error / error
+  SAME  ax_tool_economics            ok    / ok
+  SAME  ax_optimization_advice       ok    / ok  text differs at line 16: mcp «   2,429 tokens» cli «   2,416 tokens»
+  SAME  ax_cost                      ok    / ok
+  SAME  ax_recall                    error / error
+  SAME  ax_neural_status             ok    / ok  text differs at line 1: mcp «{"automaticModelPromotion":false,"automaticTraining":false,"backend":"» cli «{"automaticModelPromotion":false,"automaticTraining":false,"backend":"»
+  SAME  ax_neural_search             ok    / ok
+  SAME  ax_neural_rank               ok    / ok
+  SAME  ax_neural_predict            ok    / ok
+  SAME  ax_neural_explain            ok    / ok
+  SAME  ax_neural_model_list         ok    / ok
+  SAME  ax_neural_model_status       ok    / ok
+  SAME  ax_neural_benchmark          ok    / ok  text differs at line 1: mcp «{"baseline":"hash-v1 with the locked fusion, scored by ax_memory::benc» cli «{"baseline":"hash-v1 with the locked fusion, scored by ax_memory::benc»
+
+38/38 tools give the same ok/error outcome through MCP and `ax tool`; 39 tools listed.
+```
+
+Every tool gives the same ok/error result. The remaining text differences are
+the watcher's graph (node counts, community ids, "Index changed since these
+notes"), generated conversation ids (`dcp_…`) and token totals.
+
+A repeated call in a new process is a cache hit, as it is over MCP
+(`[ax cache hit] tool=ax_explore id=cc_…`). The second preflight in the same chat
+does not resend the policy bodies (908 vs 867 chars, against 1,800+ for a fresh
+chat with the same prompt).
+
+### CLI-only install: the same agent hooks
+
+`ax install --mode cli-only --target claude --target cursor --yes` in an empty HOME:
+
+```text
+claude hooks: {'PreToolUse': ['ax read-guard --ide claude'], 'Stop': ['ax stop-hook'], 'SubagentStop': ['ax stop-hook'], 'UserPromptSubmit': ['ax prompt-hook', 'ax turn-hook start']}
+claude mcpServers in settings: False      ~/.claude.json: no file
+cursor hooks: {'afterAgentResponse': ['ax turn-hook response'], 'beforeSubmitPrompt': ['ax turn-hook start'], 'preToolUse': ['ax read-guard --ide cursor'], 'stop': ['ax turn-hook end']}
+cursor mcp.json: False
+```
+
+The hooks are the same as in a full install, and no MCP server is configured.
+`AX_CLI_ONLY_NO_HOOKS=1` skips them.
+
+A Claude turn played through these hooks: `UserPromptSubmit` (prompt-hook +
+turn-hook start), then `ax preflight --prompt …` and `ax tool explore` as the
+agent's calls, an edit to `Home.tsx`, and `Stop`:
+
+```text
+memories: [('file_change', 'claude-chat-4', '1', 'changed Dashboard.tsx'), ('file_change', 'claude-chat-4', '1', 'changed Home.tsx'), ('turn', 'claude-chat-4', '1', 'Add an error state to Home')]
+call log: [('ax_preflight', 'cli', 'claude-chat-4'), ('ax_explore', 'cli', 'claude-chat-4')]
+session events: [('ax_explore', 1), ('ax_preflight', 1)]
+session: [('claude-chat-4', 'cli', 'claude', 'Add an error state to Home')]
+```
+
+The CLI calls join the agent's own chat id and hook turn (`session=claude-chat-4
+turn=1` in the verbose log). The stop hook writes the turn memory and the
+file changes, as it does next to an MCP server. (`changed Dashboard.tsx` is an edit
+from an earlier test turn that was not committed.)
+
+### Tests for this part
+
+- `cargo test -p ax-mcp -p ax-usage -p ax-installer` passes, including
+  `policy_session::a_snapshot_restores_what_the_agent_received_and_the_graph_namespace`
+  and `cli_only::cli_only_installs_the_same_agent_hooks_as_mcp`. One test fails:
+  `ax-mcp --test catalog_payload_size`, where the `tools/list` payload is 24,102 chars
+  against a 24,000 ceiling. No tool description changed in this work, so the failure
+  came from the base commit.
+- `cargo test -p ax-cli -p ax-policy` passes, except the two root-permission tests
+  named above.
+- `cargo clippy -p ax-usage -p ax-cli -p ax-mcp -p ax-installer --all-targets -- -D warnings` — clean.

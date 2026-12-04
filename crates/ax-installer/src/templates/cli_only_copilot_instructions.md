@@ -1,7 +1,7 @@
 # AX CLI-only workflow (GitHub Copilot)
 
 Use the AX CLI for project context, sessions, turns, memory, and code intelligence.
-Do not require MCP, plugins, IDE hooks, daemons, or network listeners.
+Do not require an MCP server, plugins, daemons, or network listeners. Any MCP tool is `ax tool <name> --args '<json>'` (`ax tool --list`).
 
 ## Every task
 

@@ -6,6 +6,7 @@ When MCP is not available, use the AX CLI for preflight, sessions, turns, memory
 - `ax session start|get|add|compact|…`
 - `ax turn begin|event|finish|fail|status`
 - `ax durable …`, `ax cache …`, `ax doctor --mode cli`
+- any MCP tool: `ax tool <name> --args '<json>'` (`ax tool --list`)
 
 See `.agents/skills/ax-cli/SKILL.md`.
 

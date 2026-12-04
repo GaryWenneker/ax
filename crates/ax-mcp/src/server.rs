@@ -482,6 +482,7 @@ async fn call_tool_and_wrap_as(
 ) -> Result<Value, String> {
     // handle_request already removed private keys and validated the arguments.
     let request_started = std::time::Instant::now();
+    let transport = engine.transport();
     let policy = prepare_engine_for(engine, name).await?;
     // Whether this call is AX activity. A monitoring client's reads
     // (`EventSource::Observer`) write no call log row, session event,
@@ -533,7 +534,7 @@ async fn call_tool_and_wrap_as(
                     savings_eligible: true,
                     response_preview: Some(text),
                     counterfactual_preview: None,
-                    transport: "mcp".into(),
+                    transport: transport.into(),
                     session_id: Some(conversation.clone()),
                 });
             }
@@ -737,7 +738,7 @@ async fn call_tool_and_wrap_as(
                     savings_eligible: est.savings_eligible,
                     response_preview: est.response_preview.clone(),
                     counterfactual_preview: est.counterfactual_preview.clone(),
-                    transport: "mcp".into(),
+                    transport: transport.into(),
                     session_id: Some(conversation.clone()),
                 });
             }
@@ -768,7 +769,7 @@ async fn call_tool_and_wrap_as(
                         Some(ax_usage::truncate_utf8(&text, ax_usage::PREVIEW_MAX_BYTES))
                     },
                     counterfactual_preview: None,
-                    transport: "mcp".into(),
+                    transport: transport.into(),
                     session_id: Some(conversation.clone()),
                 });
             }

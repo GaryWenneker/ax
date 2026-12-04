@@ -1,6 +1,6 @@
 # AX CLI-only mode
 
-Use AX without MCP, plugins, IDE hooks, daemons, or network listeners. The CLI talks to the same shared engines MCP uses (preflight, sessions, durable context, memory, activity, cache).
+Use AX without an MCP server, plugins, daemons, or network listeners. The CLI talks to the same shared engines MCP uses (preflight, sessions, durable context, memory, activity, cache).
 
 ## Install
 
@@ -19,7 +19,7 @@ ax install --mode cli-only --target cline
 ax install --mode cli-only --target zed   # shared AGENTS.md only
 ```
 
-This writes IDE instruction files and the shared `.agents/skills/ax-cli` skill. It does **not** write MCP configs or install hooks.
+This writes IDE instruction files and the shared `.agents/skills/ax-cli` skill. It does **not** write MCP configs. Claude Code and Cursor also get the same agent hooks as an MCP install (prompt hook, turn memory, read guard), which call the `ax` CLI; `AX_CLI_ONLY_NO_HOOKS=1` leaves them out.
 
 | Target | Files |
 |---|---|
@@ -56,6 +56,18 @@ printf '%s' '{"outcome":"…"}' | ax turn finish --outcome-stdin --json   # clos
 ```
 
 **`ax preflight` is the turn boundary:** it finishes the turn still open in the session (its turn memory is written, also for research-only turns) and opens a new turn for its prompt, so an agent that only runs `ax preflight` once per turn still fills Sessions, turns and Memory. `ax turn finish --outcome-stdin` adds the outcome. `ax turn finish|fail|event|checkpoint` use the open turn when `--turn` is omitted; `AX_CLI_AUTO_TURN=0` switches the automatic turns off. An IDE hook's turn is left to the hook. `ax session start` makes its session current; `ax session end` closes it and the next command starts a new one. `ax index`, `ax sync` and `ax status` join the current session but never start one. Set `AX_AGENT=<name>` to record the agent (Claude Code, Cursor, Codex and Gemini are detected). Pass `--session` (or export `AX_SESSION`) when several chats work in one project at the same time.
+
+### Every MCP tool from the CLI
+
+Every MCP tool is also `ax tool <name> --args '<json>'` (`ax tool --list`): it runs the MCP server's own pipeline in-process, so replies, `[ax cache hit]` reuse, policy delivery, call log, session events and memory match an MCP call.
+
+```bash
+ax tool --list
+ax tool ax_explore --args '{"query":"turn lifecycle"}'
+printf '%s' '{"prompt":"…"}' | ax tool ax_preflight --args-stdin
+```
+
+The per-chat connection state an MCP server keeps (rule and skill bodies already delivered, the graph reuse namespace, preflight turns) is saved in `.ax/cli-state/<session>.json`, so consecutive CLI calls in one chat behave like one MCP connection.
 
 Long actions (`ax index`, `ax sync`, `ax preflight`, `ax explore`, `ax recall`, `ax turn finish`, …) show a spinner on a terminal with a word such as *Percolating…* and the elapsed time. It is drawn on stderr only when stderr is a terminal, so agents and pipes never see it; `AX_NO_SPINNER=1` hides it.
 

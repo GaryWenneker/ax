@@ -16,13 +16,26 @@ pub async fn call_tool(engine: &mut McpEngine, name: &str, args: Value) -> Resul
         .ok_or("no initialized project for MCP request")?;
     crate::request_context::validate(&root, &args)?;
     let policy = crate::server::prepare_engine_for(engine, name).await?;
-    let (args, _, _) = crate::server::prepare_call_args(engine, name, args);
+    let (mut args, conversation, _) = crate::server::prepare_call_args(engine, name, args);
+    // Same turn count as the MCP server: preflights since the chat's last session write.
+    if name == "ax_preflight" {
+        let turns = engine.turns().on_preflight(&conversation);
+        args[crate::tools::TURNS_ARG] = serde_json::json!(turns);
+    }
+    let session_write = name == "ax_session"
+        && matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("add" | "update" | "compact" | "clear")
+        );
     engine.wait_for_catch_up(name).await;
     let result = {
         let mut guard = engine.lock_ax().await;
         let ax = guard.as_mut().ok_or("ax not initialized")?;
         ToolHandler::call_tool(ax, name, args).await?
     };
+    if session_write {
+        engine.turns().on_write(&conversation);
+    }
     let result = crate::server::record_policy_delivery(engine, result);
     Ok(policy.annotate(engine.note_catch_up(name, result)))
 }
