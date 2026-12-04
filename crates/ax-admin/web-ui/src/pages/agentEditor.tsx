@@ -9,7 +9,7 @@ import Markdown from '../components/Markdown';
 import { QueryView } from '../components/QueryView';
 import {
   LIST_MODE_FIELDS, SECTIONS, draftFrom, fallbacksText, fallbacksValue, draftSaveArgs, fromSource, getPath, listText, listValue, networkForm, networkValue, newAgentDraft, numberField,
-  setPath, toSource, unknownKeys, renameProblem, draftChanged, withMachineCap, type Draft, type NetworkMode, type SectionId, type SourceFormat,
+  setPath, toSource, unknownKeys, renameProblem, draftChanged, withMachineCap, holdNumber, heldStill, numberText, type Draft, type HeldNumber, type NetworkMode, type SectionId, type SourceFormat,
 } from '../agentDraft';
 import { previewArgs, readinessFrom } from '../agentEditorModel';
 import { restoreArgs, revisionsFrom } from '../agentTemplatesModel';
@@ -101,10 +101,20 @@ function FallbacksField({ draft, onChange }: { draft: Draft; onChange: (path: st
   );
 }
 
-function NumberInput({ draft, path, label, hint, onChange, disabled, rule, onProblem }: FieldProps & { rule: { integer?: boolean; min?: number }; onProblem: (path: string, error: string | null) => void }) {
-  const stored = getPath(draft.frontmatter, path);
-  const storedText = typeof stored === 'number' ? String(stored) : '';
-  const [text, setText] = useState(storedText);
+/**
+ * A number field. Text that does not read is held by the editor with its problem,
+ * so it survives a section switch or source mode, and blocks Save until it is
+ * fixed or the stored value under it is replaced (review 08-3).
+ */
+function NumberInput({ draft, path, label, hint, onChange, disabled, rule, held, onHold }: FieldProps & {
+  rule: { integer?: boolean; min?: number };
+  /** The text this field held when it was last shown, if it did not read. */
+  held: HeldNumber | undefined;
+  onHold: (path: string, entry: HeldNumber | null) => void;
+}) {
+  const storedText = numberText(getPath(draft.frontmatter, path));
+  // Held text counts only over the value it was typed over; a replaced value shows as stored.
+  const [text, setText] = useState(held && held.over === storedText ? held.text : storedText);
   const [seen, setSeen] = useState(storedText);
   if (storedText !== seen) {
     setSeen(storedText);
@@ -112,19 +122,18 @@ function NumberInput({ draft, path, label, hint, onChange, disabled, rule, onPro
   }
   const read = numberField(text, rule);
   const id = fieldId(path);
-  // A field that is no longer shown, or whose value was replaced, holds no problem (review 08-1).
-  useEffect(() => { onProblem(path, null); }, [path, storedText, onProblem]);
-  useEffect(() => () => onProblem(path, null), [path, onProblem]);
   return (
     <Field id={id} label={label} hint={hint ?? 'empty: inherited or no limit'} error={read.error}>
       <input id={id} className="settings-input num" inputMode="decimal" disabled={disabled} value={text} aria-invalid={read.error !== null} aria-describedby={read.error ? `${id}-error` : undefined}
         onChange={(e) => {
           const next = numberField(e.target.value, rule);
           setText(e.target.value);
-          onProblem(path, next.error);
           if (next.error === null) {
-            setSeen(next.value === undefined ? '' : String(next.value));
+            onHold(path, null);
+            setSeen(numberText(next.value));
             onChange(path, next.value);
+          } else {
+            onHold(path, { text: e.target.value, error: next.error, over: storedText });
           }
         }} />
     </Field>
@@ -369,7 +378,8 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   const [mode, setMode] = useState<'Form' | 'Source'>('Form');
   const [format, setFormat] = useState<SourceFormat>('yaml');
   const [source, setSource] = useState('');
-  const [problems, setProblems] = useState<Record<string, string>>({});
+  // Number fields whose text does not read, by path, kept while they are not shown (review 08-3).
+  const [held, setHeld] = useState<Record<string, HeldNumber>>({});
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [stored, setStored] = useState<Draft | null>(null);
   const saving = useOnce();
@@ -387,7 +397,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   useEffect(() => {
     if (!name) return;
     let live = true;
-    load().then((read) => { if (live) { setDraft(read); setLoaded(read); } }, (e: unknown) => { if (live) setLoadError(e instanceof Error ? e.message : 'It could not be read'); });
+    load().then((read) => { if (live) { setDraft(read); setLoaded(read); setHeld({}); } }, (e: unknown) => { if (live) setLoadError(e instanceof Error ? e.message : 'It could not be read'); });
     return () => { live = false; };
   }, [name, load]);
 
@@ -404,13 +414,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
     setDraft((current) => (current ? { ...current, frontmatter: setPath(current.frontmatter, path, value) } : current));
     setRefusal(null);
   }, []);
-  const problem = useCallback((path: string, error: string | null) => {
-    setProblems((current) => {
-      const next = { ...current };
-      if (error) next[path] = error; else delete next[path];
-      return next;
-    });
-  }, []);
+  const hold = useCallback((path: string, entry: HeldNumber | null) => setHeld((current) => holdNumber(current, path, entry)), []);
 
   const toSourceMode = () => {
     if (!draft) return;
@@ -432,12 +436,18 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
 
   // The frontmatter that would be saved now.
   const current: Draft | null = draft && sourceRead?.ok ? { ...draft, frontmatter: sourceRead.frontmatter } : draft;
+  // A value replaced under a held number (in source mode, say) ends its problem (review 08-1).
+  const currentFrontmatter = current?.frontmatter;
+  useEffect(() => {
+    if (currentFrontmatter) setHeld((h) => heldStill(h, currentFrontmatter));
+  }, [currentFrontmatter]);
+  const problems = Object.keys(held);
   const agentName = typeof current?.frontmatter.name === 'string' ? current.frontmatter.name.trim() : '';
   const description = typeof current?.frontmatter.description === 'string' ? current.frontmatter.description.trim() : '';
   const renamed = current ? renameProblem(name, current.frontmatter) : null;
   const blocker = !current ? 'Loading'
     : sourceRead && !sourceRead.ok ? `The source does not read${sourceRead.line ? ` at line ${sourceRead.line}` : ''}: ${sourceRead.error}`
-      : Object.keys(problems).length > 0 ? `Fix ${Object.keys(problems).join(', ')}`
+      : problems.length > 0 ? `Fix ${problems.join(', ')}`
         : renamed ? renamed
         : !NAME_RULE.test(agentName) ? 'A name of a-z, 0-9 and - is needed'
           : description === '' ? 'A description is needed: it says when the agent is used'
@@ -466,8 +476,15 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   });
 
   // Closing with changes that are not saved asks first: Escape, the backdrop, Cancel and Close (review 08-2).
-  const changed = draftChanged(current, loaded) || (sourceRead !== null && !sourceRead.ok) || Object.keys(problems).length > 0;
+  const changed = draftChanged(current, loaded) || (sourceRead !== null && !sourceRead.ok) || problems.length > 0;
   const requestClose = () => (changed ? setDiscarding(true) : onClose());
+  // Closing the tab or reloading with changes that are not saved warns, as Settings does (review 08-3).
+  useEffect(() => {
+    if (!changed) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [changed]);
 
   const unknown = current ? unknownKeys(current.frontmatter) : [];
   const sectionInfo = section === 'preview' ? { title: 'Preview' } : SECTIONS.find((s) => s.id === section) ?? SECTIONS[0]!;
@@ -551,9 +568,9 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
             {live
               ? <ContextPicker draft={d} path="memory.tags" field={null} kind="memoryTags" label="Memory tags" options={contextOptions} preview={stale ? null : shownPreview} onChange={change} />
               : <ListField {...p} path="memory.tags" label="Memories with these tags" />}
-            <NumberInput {...p} path="memory.maxItems" label="At most this many memories" rule={{ integer: true, min: 1 }} onProblem={problem} />
+            <NumberInput {...p} path="memory.maxItems" label="At most this many memories" rule={{ integer: true, min: 1 }} held={held['memory.maxItems']} onHold={hold} />
             <MemoryScopes draft={d} onChange={change} />
-            <NumberInput {...p} path="context.maxTokens" label="Context tokens" hint="empty: 8,000" rule={{ integer: true, min: 1 }} onProblem={problem} />
+            <NumberInput {...p} path="context.maxTokens" label="Context tokens" hint="empty: 8,000" rule={{ integer: true, min: 1 }} held={held['context.maxTokens']} onHold={hold} />
             <div className="admin-field drawer-toggles">
               <label className="toggle-line"><Switch checked={getPath(d.frontmatter, 'context.matching') === true} label="Add what the task text matches" onChange={(on) => change('context.matching', on)} /> Add what the task text matches</label>
               <label className="toggle-line"><Switch checked={getPath(d.frontmatter, 'context.required') === true} label="A run fails without its context" onChange={(on) => change('context.required', on || undefined)} /> A run fails without its context</label>
@@ -627,8 +644,8 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
         return (
           <div className="drawer-meta">
             <FlagField {...p} path="executionPolicy.requiresApproval" label="Needs approval before it runs" />
-            <NumberInput {...p} path="executionPolicy.timeoutSecs" label="Timeout (seconds)" rule={{ integer: true, min: 1 }} onProblem={problem} />
-            <NumberInput {...p} path="executionPolicy.maxRetries" label="Retries" rule={{ integer: true, min: 0 }} onProblem={problem} />
+            <NumberInput {...p} path="executionPolicy.timeoutSecs" label="Timeout (seconds)" rule={{ integer: true, min: 1 }} held={held['executionPolicy.timeoutSecs']} onHold={hold} />
+            <NumberInput {...p} path="executionPolicy.maxRetries" label="Retries" rule={{ integer: true, min: 0 }} held={held['executionPolicy.maxRetries']} onHold={hold} />
             <FlagField {...p} path="executionPolicy.keepWorktree" label="Keep the run's worktree" />
             <ListField {...p} path="executionPolicy.env" label="Environment variables" hint="names; each needs the grant env:NAME" />
           </div>
@@ -636,11 +653,11 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
       case 'budget':
         return (
           <div className="drawer-meta">
-            <NumberInput {...p} path="budget.maxCostUsd" label="Max cost per run (USD)" rule={{ min: 0 }} onProblem={problem} />
-            <NumberInput {...p} path="budget.maxInputTokens" label="Max input tokens" rule={{ integer: true, min: 1 }} onProblem={problem} />
-            <NumberInput {...p} path="budget.maxOutputTokens" label="Max output tokens" rule={{ integer: true, min: 1 }} onProblem={problem} />
-            <NumberInput {...p} path="budget.maxDurationSecs" label="Max duration (seconds)" rule={{ integer: true, min: 1 }} onProblem={problem} />
-            <NumberInput {...p} path="maxTurns" label="Max turns" rule={{ integer: true, min: 1 }} onProblem={problem} />
+            <NumberInput {...p} path="budget.maxCostUsd" label="Max cost per run (USD)" rule={{ min: 0 }} held={held['budget.maxCostUsd']} onHold={hold} />
+            <NumberInput {...p} path="budget.maxInputTokens" label="Max input tokens" rule={{ integer: true, min: 1 }} held={held['budget.maxInputTokens']} onHold={hold} />
+            <NumberInput {...p} path="budget.maxOutputTokens" label="Max output tokens" rule={{ integer: true, min: 1 }} held={held['budget.maxOutputTokens']} onHold={hold} />
+            <NumberInput {...p} path="budget.maxDurationSecs" label="Max duration (seconds)" rule={{ integer: true, min: 1 }} held={held['budget.maxDurationSecs']} onHold={hold} />
+            <NumberInput {...p} path="maxTurns" label="Max turns" rule={{ integer: true, min: 1 }} held={held['maxTurns']} onHold={hold} />
           </div>
         );
       case 'scheduling':
@@ -701,7 +718,8 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
       }
     >
       {!draft ? (loadError ? <div className="orch-error" role="alert"><strong>{name} could not be read</strong><p>{loadError}</p></div> : <Skeleton lines={10} />) : (
-        <div className="drawer-editor agent-editor">
+        // Read-only while Save is in flight: a closed editor would drop what was typed after the click (review 08-3).
+        <fieldset className="drawer-editor agent-editor" disabled={saving.busy} aria-busy={saving.busy}>
           <div className="orch-facts">
             <Segmented label="Edit as" value={mode} options={['Form', 'Source'] as const} onChange={(next) => (next === 'Source' ? toSourceMode() : toFormMode())} />
             {mode === 'Source' && <Segmented label="Source format" value={format} options={['yaml', 'json'] as const} render={(f) => f.toUpperCase()} onChange={switchFormat} />}
@@ -724,7 +742,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
               <h3>Stored now{stored.version !== null ? ` (v${stored.version})` : ''}</h3>
               <pre className="orch-log" tabIndex={0} aria-label="The stored version">{`${toSource(stored.frontmatter, 'yaml')}---\n${stored.body}`}</pre>
               <div className="orch-facts">
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(stored); setLoaded(stored); setStored(null); setRefusal(null); setMode('Form'); }}>Take the stored version</button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(stored); setLoaded(stored); setHeld({}); setStored(null); setRefusal(null); setMode('Form'); }}>Take the stored version</button>
                 <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft((d) => (d ? { ...d, version: stored.version } : d)); setStored(null); setRefusal(null); }}>Keep my changes</button>
               </div>
               <p className="hint">Keeping your changes saves them over v{stored.version ?? '?'}.</p>
@@ -758,7 +776,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
               </section>
             </div>
           )}
-        </div>
+        </fieldset>
       )}
       {discarding && (
         <ConfirmDialog

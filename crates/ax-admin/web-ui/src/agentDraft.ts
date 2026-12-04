@@ -297,6 +297,31 @@ export function numberField(text: string, rule: { integer?: boolean; min?: numbe
   return { value, error: null };
 }
 
+/** A number field's text that does not read, its problem, and the stored text it was typed over (review 08-3). */
+export interface HeldNumber { text: string; error: string; over: string }
+
+/** A stored number as a number field shows it; anything else is empty. */
+export function numberText(value: unknown): string {
+  return typeof value === 'number' ? String(value) : '';
+}
+
+/** The held numbers with `path` held as `entry`, or let go when `entry` is null. */
+export function holdNumber(held: Readonly<Record<string, HeldNumber>>, path: string, entry: HeldNumber | null): Record<string, HeldNumber> {
+  const next = { ...held };
+  if (entry) next[path] = entry; else delete next[path];
+  return next;
+}
+
+/**
+ * The held numbers whose stored value is still the one they were typed over;
+ * `held` itself when none was replaced. A value replaced under a field that is
+ * not shown ends its problem, so it never blocks Save for ever (review 08-1).
+ */
+export function heldStill(held: Record<string, HeldNumber>, frontmatter: Frontmatter): Record<string, HeldNumber> {
+  const kept = Object.entries(held).filter(([path, entry]) => numberText(getPath(frontmatter, path)) === entry.over);
+  return kept.length === Object.keys(held).length ? held : Object.fromEntries(kept);
+}
+
 export type NetworkMode = 'inherit' | 'none' | 'allowlist' | 'any';
 
 /** `permissions.network` for the form: none, any, or an allowlist of hosts; unset inherits. */

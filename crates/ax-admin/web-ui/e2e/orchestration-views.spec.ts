@@ -686,6 +686,192 @@ test('review 08-2: a new agent gets the machine cost cap when it arrives late, a
 });
 
 // SPEC-08 U1: one write path; with the module off the orchestration sections are stored fields.
+// Review 08-3 finding 1: a failed vendors read left the preview loading for ever and said "No vendor can run here".
+test('review 08-3: a failed vendors read in the run dialog is said as one, the preview waits for a vendor, and Try again reads them', async ({ page }) => {
+  let failing = true;
+  await page.route(TOOL, async (route) => {
+    if (failing && actionOf(route) === 'vendors') await route.fulfill({ json: { text: 'orchestration: e2e refusal of vendors', structuredContent: null, isError: true } });
+    else await route.continue();
+  });
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Run e2e-writer' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Run e2e-writer' });
+  const failed = dialog.getByRole('alert').filter({ hasText: 'e2e refusal of vendors' });
+  await expect(failed).toContainText('The vendors could not be read');
+  await expect(dialog.getByRole('note').filter({ hasText: 'The vendors could not be read: orchestration: e2e refusal of vendors' })).toBeVisible();
+  await expect(dialog.getByRole('note').filter({ hasText: 'No vendor can run here' })).toHaveCount(0);
+  const preview = dialog.getByRole('region', { name: 'Preview for this prompt' });
+  await expect(preview).toContainText('There is no preview without a vendor');
+  await expect(preview).not.toContainText('Reading the preview');
+  await expect(dialog.getByRole('button', { name: 'Run', exact: true })).toBeDisabled();
+  failing = false;
+  await failed.getByRole('button', { name: 'Try again' }).click();
+  await expect(failed).toHaveCount(0);
+  await expect(dialog.getByLabel('Vendor').locator('option')).toHaveText(['claude']);
+  await expect(preview.getByRole('status').filter({ hasText: 'Ready to run with claude' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Run', exact: true })).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+});
+
+// Review 08-3 finding 2: Escape, the backdrop or the close button closed the dialog while Run was in flight.
+test('review 08-3: the run dialog stays open while Run is in flight', async ({ page }) => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) === 'runStart') await route.fulfill({ json: await held.then(() => ({ text: 'refused', structuredContent: null, isError: true })) });
+    else await route.continue();
+  });
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Run e2e-writer' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Run e2e-writer' });
+  const run = dialog.getByRole('button', { name: 'Run', exact: true });
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(dialog.getByRole('button', { name: 'Run…' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await page.mouse.click(4, 400);
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(dialog).toBeVisible();
+  release();
+  await expect(dialog.getByRole('alert').filter({ hasText: 'The run was refused' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+});
+
+// Review 08-3 finding 3: Cmd+K opened the palette over the editor; navigating from it lost the draft.
+test('review 08-3: the command palette does not open over an open dialog', async ({ page }) => {
+  await connect(page);
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  const editor = await openEditor(page, 'e2e-reviewer');
+  await editor.getByLabel(/^Description/).fill('Not saved words');
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(editor.getByLabel(/^Description/)).toHaveValue('Not saved words');
+  await expect(palette).toHaveCount(0);
+  // Escape still reaches the editor, which asks before it discards.
+  await page.keyboard.press('Escape');
+  const discard = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+  await expect(discard).toBeVisible();
+  await discard.getByRole('button', { name: 'Discard' }).click();
+  await expect(editor).toHaveCount(0);
+  // With no dialog open the palette opens and closes as before.
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(palette).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(palette).toHaveCount(0);
+});
+
+// Review 08-3 finding 4: an invalid number lost its text and its problem when its field was not shown.
+test('review 08-3: an invalid number keeps its text and blocks Save across sections and source mode, until its value is replaced', async ({ page }) => {
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-held.yaml'), 'id: e2e-held\nname: e2e-held\ndescription: First words\nbudget:\n  maxInputTokens: 20\n');
+  ax('agent', 'create', 'e2e-held.yaml');
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-held');
+  const save = editor.getByRole('button', { name: 'Save', exact: true });
+  const turns = editor.getByLabel(/^Max input tokens/);
+  await sectionOf(editor, 'Budget').click();
+  await turns.fill('0');
+  await expect(editor.getByRole('alert').filter({ hasText: 'At least 1' })).toBeVisible();
+  await expect(save).toBeDisabled();
+  // A section switch keeps it.
+  await sectionOf(editor, 'General').click();
+  await expect(save).toBeDisabled();
+  await expect(editor.getByRole('status').filter({ hasText: 'Fix budget.maxInputTokens' })).toBeVisible();
+  await sectionOf(editor, 'Budget').click();
+  await expect(turns).toHaveValue('0');
+  await expect(editor.getByRole('alert').filter({ hasText: 'At least 1' })).toBeVisible();
+  // So does source mode and back, while the stored value stays the same.
+  const editAs = editor.getByRole('radiogroup', { name: 'Edit as' });
+  await editAs.getByRole('radio', { name: 'Source' }).click();
+  await expect(save).toBeDisabled();
+  await editAs.getByRole('radio', { name: 'Form' }).click();
+  await expect(turns).toHaveValue('0');
+  await expect(save).toBeDisabled();
+  // A value replaced under it in source mode ends the problem (review 08-1).
+  await editAs.getByRole('radio', { name: 'Source' }).click();
+  const source = editor.getByRole('textbox', { name: /^Frontmatter/ });
+  await source.fill((await source.inputValue()).replace('maxInputTokens: 20', 'maxInputTokens: 9'));
+  await editAs.getByRole('radio', { name: 'Form' }).click();
+  await expect(turns).toHaveValue('9');
+  await expect(save).toBeEnabled();
+
+  // Taking the stored version replaces the value: a held problem goes with it, also when the number is the same.
+  await turns.fill('0');
+  await sectionOf(editor, 'General').click();
+  await editor.getByLabel(/^Description/).fill('Changed in the editor');
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-held.yaml'), 'id: e2e-held\nname: e2e-held\ndescription: Second words\nbudget:\n  maxInputTokens: 20\n');
+  ax('agent', 'update', 'e2e-held', path.join(ALPHA_DIR, 'e2e-held.yaml'));
+  // Fix the problem for the save, then hold it again after the conflict.
+  await sectionOf(editor, 'Budget').click();
+  await turns.fill('20');
+  await save.click();
+  const refused = editor.getByRole('alert').filter({ hasText: 'A newer version is stored' });
+  await expect(refused).toBeVisible();
+  await refused.getByRole('button', { name: 'Reload and compare' }).click();
+  const stored = editor.getByRole('region', { name: 'Stored version' });
+  await expect(stored).toContainText('description: Second words');
+  await turns.fill('0');
+  await sectionOf(editor, 'General').click();
+  await expect(save).toBeDisabled();
+  await stored.getByRole('button', { name: 'Take the stored version' }).click();
+  await expect(editor.getByLabel(/^Description/)).toHaveValue('Second words');
+  await expect(save).toBeEnabled();
+  await sectionOf(editor, 'Budget').click();
+  await expect(turns).toHaveValue('20');
+  await expect(editor.getByRole('alert').filter({ hasText: 'At least 1' })).toHaveCount(0);
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+});
+
+// Review 08-3 finding 5: fields stayed editable while Save was in flight, and the editor then closed over the new text.
+test('review 08-3: the agent editor is read-only while Save is in flight', async ({ page }) => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/remote\/tools\/ax_policy_manage$/, async (route) => {
+    if (actionOf(route) === 'save') await route.fulfill({ json: await held.then(() => ({ text: 'orchestration: e2e refusal of save', structuredContent: null, isError: true })) });
+    else await route.continue();
+  });
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-reviewer');
+  const description = editor.getByLabel(/^Description/);
+  await description.fill('Saved words');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(editor.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+  await expect(description).toBeDisabled();
+  await expect(sectionOf(editor, 'Budget')).toBeDisabled();
+  await expect(editor.getByRole('radiogroup', { name: 'Edit as' }).getByRole('radio', { name: 'Source' })).toBeDisabled();
+  release();
+  await expect(editor.getByRole('alert').filter({ hasText: 'e2e refusal of save' })).toBeVisible();
+  await expect(description).toBeEnabled();
+  await expect(description).toHaveValue('Saved words');
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Discard unsaved changes?' }).getByRole('button', { name: 'Discard' }).click();
+  await expect(editor).toHaveCount(0);
+});
+
+// Review 08-3 finding 6: closing the tab gave no warning while the editor held unsaved changes.
+test('review 08-3: closing the tab warns while the agent editor has unsaved changes', async ({ page }) => {
+  const unloadWarns = () => page.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-reviewer');
+  expect(await unloadWarns()).toBe(false);
+  await editor.getByLabel(/^Description/).fill('Not saved words');
+  expect(await unloadWarns()).toBe(true);
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Discard unsaved changes?' }).getByRole('button', { name: 'Discard' }).click();
+  await expect(editor).toHaveCount(0);
+  expect(await unloadWarns()).toBe(false);
+});
+
 test('08 U1: an open editor keeps its draft when the module goes off elsewhere, says nothing runs, and still saves', async ({ page }) => {
   await connect(page);
   const editor = await openEditor(page, 'e2e-reviewer');

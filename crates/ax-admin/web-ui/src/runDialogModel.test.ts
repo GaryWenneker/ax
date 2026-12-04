@@ -33,7 +33,7 @@ test('the controls a run would be refused on are named by their label', () => {
 
 // SPEC-08 U9, scenario 9 and the error cases: Start waits for the checks and is refused with the reason.
 test('Start is refused until validation and the preview for this prompt allow it', () => {
-  const ready = { validation: { valid: true }, vendor: 'claude', preview: { key: 'k', value: PREVIEW }, key: 'k', accepted: true };
+  const ready = { validation: { valid: true }, vendors: { options: ['claude'] }, vendor: 'claude', preview: { key: 'k', value: PREVIEW }, key: 'k', accepted: true };
   assert.equal(startProblem(ready), null);
   assert.equal(startProblem({ ...ready, validation: null }), 'Checking the agent…');
   assert.equal(startProblem({ ...ready, validation: { error: 'store locked' } }), 'The agent could not be checked: store locked');
@@ -67,4 +67,13 @@ test('a limit names its source', () => {
   assert.equal(limitText({ maxTurns: 5 }, 'maxTurns', ''), '5', 'an older server without the source still shows the value');
   assert.equal(limitText({ maxTurns: null, maxTurnsFrom: null }, 'maxTurns', ''), 'No limit set');
   assert.equal(limitText({}, 'timeoutSecs', ' s'), 'No limit set');
+});
+
+// Review 08-3 finding 1: a failed vendors read is said as one, never as "no vendor can run".
+test('review 08-3: Start says why there is no vendor: still reading, a failed read, or none runnable', () => {
+  const ready = { validation: { valid: true }, vendors: { options: ['claude'] }, vendor: 'claude', preview: { key: 'k', value: PREVIEW }, key: 'k', accepted: true };
+  assert.equal(startProblem({ ...ready, vendors: null, vendor: null }), 'Reading the vendors…');
+  assert.equal(startProblem({ ...ready, vendors: { error: 'orchestration: refused' }, vendor: null }), 'The vendors could not be read: orchestration: refused');
+  assert.equal(startProblem({ ...ready, vendors: { options: [] }, vendor: null }), 'No vendor can run here');
+  assert.equal(startProblem({ ...ready, validation: { error: 'store locked' }, vendors: { error: 'x' }, vendor: null }), 'The agent could not be checked: store locked', 'the check is said first');
 });

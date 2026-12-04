@@ -566,6 +566,8 @@ button.tool-bar:hover { background: var(--bg-hover); }
 .dialog--drawer .dialog-body { display: flex; flex-direction: column; overflow: hidden; }
 .dialog--drawer .dialog-foot { display: flex; justify-content: flex-end; }
 .drawer-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 4px 20px 16px; }
+/* The agent editor is a fieldset, so Save in flight makes it read-only (review 08-3). */
+fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .drawer-meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; }
 .drawer-wide { grid-column: span 2; }
 .drawer-toggles { flex-direction: row; align-items: center; gap: 18px; padding-top: 18px; }

@@ -23,6 +23,15 @@ export interface DialogProps {
 const stack: object[] = [];
 
 /**
+ * Whether a dialog is open. The command palette does not open over one (review
+ * 08-3): it is not on this stack, so Escape would go to the dialog under it, and
+ * a page chosen in it would unmount an editor and lose its draft without asking.
+ */
+export function dialogOpen(): boolean {
+  return stack.length > 0;
+}
+
+/**
  * Escape in a field marked `data-escape-clears` that holds text clears the text
  * (the field does that itself); it does not close the dialog. Other fields close it.
  */

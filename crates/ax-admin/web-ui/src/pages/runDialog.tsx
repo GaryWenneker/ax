@@ -56,12 +56,14 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
   // Try again on a failed check or preview reads it again (review 08-2).
   const [checks, setChecks] = useState(0);
   const [previewReads, setPreviewReads] = useState(0);
+  // Try again on a failed vendors read reads them again (review 08-3).
+  const [vendorReads, setVendorReads] = useState(0);
   const starting = useOnce();
   const key = `${vendor ?? ''}\n${prompt}`;
   const latestKey = useRef(key);
   latestKey.current = key;
 
-  // The vendors that can run here, once on open.
+  // The vendors that can run here, on open and on Try again.
   useEffect(() => {
     let live = true;
     read({ action: 'vendors' }).then((answer) => {
@@ -74,7 +76,7 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
     }, (e) => live && setVendors({ error: message(e) }));
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [vendorReads]);
 
   // The agent's checks, on open and on Try again.
   useEffect(() => {
@@ -123,7 +125,7 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run, reads]);
 
-  const problem = run ? null : startProblem({ validation, vendor, preview, key, accepted });
+  const problem = run ? null : startProblem({ validation, vendors, vendor, preview, key, accepted });
   const unaccepted = preview && preview.key === key && 'value' in preview ? unacceptedLabels(preview.value) ?? [] : [];
   const start = () => void starting.run(async () => {
     if (problem || !vendor) return;
@@ -139,8 +141,12 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
     }
   });
 
+  // While Run is in flight the dialog stays open, as ConfirmDialog does: closed and
+  // opened again, a second run could be started before the first one is known (review 08-3).
+  const close = starting.busy ? () => {} : onClose;
+
   return (
-    <Dialog variant="drawer" title={`Run ${id}`} subtitle="What a run of this agent gets, for this prompt and vendor, before it starts." onClose={onClose}
+    <Dialog variant="drawer" title={`Run ${id}`} subtitle="What a run of this agent gets, for this prompt and vendor, before it starts." onClose={close}
       footer={
         <div className="admin-actions admin-actions--end">
           <button type="button" className="btn btn-subtle" onClick={onClose} disabled={starting.busy}>{run ? 'Done' : 'Cancel'}</button>
@@ -169,7 +175,12 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
                 ? <label htmlFor="run-vendor">Vendor</label>
                 : <span className="admin-field-label">Vendor</span>}
               {vendors === null ? <Skeleton lines={1} />
-                : 'error' in vendors ? <p className="orch-error" role="alert">The vendors could not be read: {vendors.error}</p>
+                : 'error' in vendors ? (
+                  <div className="orch-error" role="alert">
+                    <p>The vendors could not be read: {vendors.error}</p>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setVendors(null); setVendorReads((n) => n + 1); }}>Try again</button>
+                  </div>
+                )
                 : vendors.options.length === 0 ? <p className="orch-error" role="alert">No vendor can run on this machine.</p>
                 : (
                   <select id="run-vendor" className="settings-input" value={vendor ?? ''} onChange={(e) => { setVendor(e.target.value); setAccepted(false); }}>
@@ -191,7 +202,10 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
             <section aria-label="Preview for this prompt" className="run-dialog-preview">
               <h3>Preview for this prompt</h3>
               {/* Only the preview of this prompt and vendor is shown (review 08-1). */}
-              {preview === null || preview.key !== key
+              {/* Without a vendor no preview is read: said so, never left loading (review 08-3). */}
+              {!vendor
+                ? <p className="hint" role="status">{vendors === null ? 'Reading the vendors…' : 'There is no preview without a vendor that can run here.'}</p>
+                : preview === null || preview.key !== key
                 ? <p className="hint" role="status">Reading the preview for this prompt…</p>
                 : 'error' in preview
                   ? (

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  SECTIONS, LIST_MODE_FIELDS, fallbacksText, fallbacksValue, getPath, jsonErrorOffset, listText, listValue, numberField, networkForm, networkValue, newAgentDraft, sectionKeys, setPath, fromSource, toSource, unknownKeys, draftSaveArgs, draftFrom, renameProblem, draftChanged, withMachineCap,
+  SECTIONS, LIST_MODE_FIELDS, fallbacksText, fallbacksValue, getPath, jsonErrorOffset, listText, listValue, numberField, networkForm, networkValue, newAgentDraft, sectionKeys, setPath, fromSource, toSource, unknownKeys, draftSaveArgs, draftFrom, renameProblem, draftChanged, withMachineCap, holdNumber, heldStill, numberText,
   type Frontmatter,
 } from './agentDraft.ts';
 
@@ -272,4 +272,22 @@ test('review 08-2: the machine cap is set on a new agent that has none, and neve
   assert.equal(withMachineCap(fresh, Number.NaN), fresh);
   const tokens = { ...fresh, frontmatter: { ...fresh.frontmatter, budget: { maxInputTokens: 10 } } };
   assert.deepEqual(withMachineCap(tokens, 2.5).frontmatter.budget, { maxInputTokens: 10, maxCostUsd: 2.5 });
+});
+
+// Review 08-3 finding 4: a number field that does not read keeps its text and its
+// problem while it is not shown, until the stored value under it is replaced.
+test('review 08-3: an invalid number is held by path until the value under it is replaced', () => {
+  assert.equal(numberText(5), '5');
+  assert.equal(numberText(undefined), '');
+  assert.equal(numberText('5'), '', 'only a stored number is shown as one');
+  const held = holdNumber({}, 'maxTurns', { text: '0', error: 'At least 1', over: '20' });
+  assert.deepEqual(held, { maxTurns: { text: '0', error: 'At least 1', over: '20' } });
+  assert.deepEqual(holdNumber(held, 'maxTurns', null), {}, 'a field that reads again holds nothing');
+  assert.deepEqual(holdNumber(held, 'budget.maxCostUsd', null), held, 'another path is left as it is');
+  const frontmatter: Frontmatter = { name: 'a', maxTurns: 20, budget: { maxCostUsd: 1 } };
+  assert.equal(heldStill(held, frontmatter), held, 'the stored value is the one it was typed over: kept, the same object');
+  assert.deepEqual(heldStill(held, { ...frontmatter, maxTurns: 30 }), {}, 'the stored value was replaced: the problem goes');
+  assert.deepEqual(heldStill(held, { name: 'a' }), {}, 'the stored value was removed: the problem goes');
+  const unset = holdNumber({}, 'context.maxTokens', { text: 'x', error: 'A number', over: '' });
+  assert.equal(heldStill(unset, { name: 'a' }), unset, 'typed over an unset value: kept while it stays unset');
 });

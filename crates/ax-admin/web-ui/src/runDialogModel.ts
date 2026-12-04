@@ -29,19 +29,26 @@ export type HeldPreview = { key: string; value: unknown } | { key: string; error
 const and = (labels: readonly string[]): string =>
   labels.length <= 1 ? labels.join('') : `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
 
+/** The vendors read: the runnable ones, why the read failed, or null while it runs. */
+export type HeldVendors = { options: readonly string[] } | { error: string } | null;
+
 /** Why Start cannot be pressed now; null when it can. The server checks again. */
 export function startProblem(input: {
   validation: Validation | null;
+  /** A failed read is said as one, never as "no vendor can run" (review 08-3). */
+  vendors: HeldVendors;
   vendor: string | null;
   preview: HeldPreview | null;
   /** The prompt and vendor now in the dialog. */
   key: string;
   accepted: boolean;
 }): string | null {
-  const { validation, vendor, preview, key, accepted } = input;
+  const { validation, vendors, vendor, preview, key, accepted } = input;
   if (validation === null) return 'Checking the agent…';
   if ('error' in validation) return `The agent could not be checked: ${validation.error}`;
   if (!validation.valid) return `The agent is not valid: ${validation.problem ?? 'no reason given'}`;
+  if (vendors === null) return 'Reading the vendors…';
+  if ('error' in vendors) return `The vendors could not be read: ${vendors.error}`;
   if (!vendor) return 'No vendor can run here';
   if (preview === null || preview.key !== key) return 'Reading the preview for this prompt…';
   if ('error' in preview) return `The preview could not be read: ${preview.error}`;

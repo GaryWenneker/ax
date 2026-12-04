@@ -23,6 +23,7 @@ import {
 } from './store/hooks';
 import { QueryStore } from './store/queryStore';
 import CommandPalette, { type Command } from './ui/CommandPalette';
+import { dialogOpen } from './ui/Dialog';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import AxMark from './ui/AxMark';
 import Icon from './ui/Icon';
@@ -241,7 +242,9 @@ export default function Shell(props: Props) {
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setPalette((open) => !open);
+        // Not over an open dialog: close that first (review 08-3, see dialogOpen).
+        const blocked = dialogOpen();
+        setPalette((open) => (open ? false : !blocked));
       }
     };
     window.addEventListener('keydown', onKey);
