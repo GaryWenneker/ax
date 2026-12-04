@@ -1,5 +1,8 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import type { Tool } from '../api';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { ApiError, callTool, jsonObjectIn, type Tool } from '../api';
+import { useActiveConnection } from '../activeConnection';
+import GraphView from '../graph/GraphView';
+import { setGraphCaller } from '../graph/graphApi';
 import Badge from '../components/Badge';
 import JsonTree from '../components/JsonTree';
 import Markdown from '../components/Markdown';
@@ -9,8 +12,6 @@ import {
   godNodeId,
   INSIGHTS_ARGS,
   insightsFrom,
-  linkDistance,
-  neighbourhood,
   REPORT_ARGS,
   reportFrom,
   type ArchitectureMap,
@@ -21,38 +22,67 @@ import {
   type MapNode,
 } from '../architectureModel';
 import { kindIcon, plainQuestion } from '../exploreModel';
-import { blend, bounds, easeOutCubic, fitView, layout, seedPositions, zoomAt, type Point, type View } from '../forceLayout';
 import { compact } from '../logModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import CountUp from '../ui/CountUp';
 import Icon from '../ui/Icon';
-import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import { PageCard, PageEmpty, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/insight.css';
+import '../styles/pages/architecture-graph.css';
 
-type Tab = 'map' | 'report';
+type Tab = 'map' | 'insights' | 'report';
 type Selection = string | null;
 
-const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-const ENTRANCE_MS = 1100;
 
-/** Subsystems, the most connected symbols and surprising links, as a map and as a report. */
+/**
+ * Map: the Command Center Graph page, restored (docs/specs/architecture-restore).
+ * Insights: subsystems, the most connected symbols and surprising links.
+ * Report: the Markdown architecture report.
+ */
 export function ArchitecturePage({ tools }: { tools: readonly Tool[] }) {
   const has = (name: string) => tools.some((t) => t.name === name);
+  const hasGraph = has('ax_graph');
   const hasInsights = has('ax_insights');
   const hasReport = has('ax_report');
+  const tabs = (['map', 'insights', 'report'] as const).filter((t) => (t === 'map' ? hasGraph : t === 'insights' ? hasInsights : hasReport));
   const [savedTab, setTab] = usePersistentState<Tab>('architecture:tab', 'map');
-  const tab: Tab = !hasInsights ? 'report' : !hasReport ? 'map' : savedTab;
+  const tab: Tab = tabs.includes(savedTab) ? savedTab : (tabs[0] ?? 'map');
   const showRaw = useModeAllows('hardcore');
   const nav = useNavigation();
   const toast = useToast();
+  const connection = useActiveConnection();
 
-  const insightsQ = useQuery('ax_insights', hasInsights ? INSIGHTS_ARGS : null, { maxAgeMs: 5 * 60_000 });
+  // The restored map calls ax_graph and ax_insights itself, outside the query
+  // store: a graph slice is too large to keep in the store's saved snapshot.
+  // The caller is set during render, not in an effect: the map's own effects
+  // run before this page's and start loading at once.
+  const graphCaller = useMemo(
+    () => async (tool: string, args: Record<string, unknown>) => {
+      try {
+        const r = await callTool(connection.id, tool, args);
+        if (r.isError) throw new Error(r.text.trim().slice(0, 600) || 'The call failed');
+        return r.structuredContent ?? jsonObjectIn(r.text);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'connection_changed') {
+          connection.changed('Another window switched ax-admin to a different environment, so this page now shows that one. Nothing was run.');
+        }
+        throw e;
+      }
+    },
+    [connection],
+  );
+  // Set during render so the map's first request already has it. It is not
+  // cleared on unmount: only this page's map uses it, and under StrictMode the
+  // map's effects re-run before this page's, so clearing cut the map off.
+  setGraphCaller(graphCaller);
+
+  const insightsQ = useQuery('ax_insights', hasInsights && tab === 'insights' ? INSIGHTS_ARGS : null, { maxAgeMs: 5 * 60_000 });
   const reportQ = useQuery('ax_report', hasReport && tab === 'report' ? REPORT_ARGS : null, { maxAgeMs: 5 * 60_000 });
   const insights = useMemo(() => (insightsQ.result && !insightsQ.result.isError ? insightsFrom(insightsQ.result.structuredContent, insightsQ.result.text) : null), [insightsQ.result]);
   const report = useMemo(() => (reportQ.result && !reportQ.result.isError ? reportFrom(reportQ.result.structuredContent, reportQ.result.text) : null), [reportQ.result]);
 
-  const active = tab === 'map' ? insightsQ : reportQ;
+  const active = tab === 'report' ? reportQ : insightsQ;
   const openSymbol = useCallback((name: string) => nav.go('code-symbol', name), [nav]);
 
   const copyReport = async () => {
@@ -65,25 +95,41 @@ export function ArchitecturePage({ tools }: { tools: readonly Tool[] }) {
     }
   };
 
+  // Map, Insights and Report sit in the toolbar: the top bar is the page's only header.
+  const viewSwitch =
+    tabs.length > 1 ? (
+      <Segmented label="View" value={tab} options={tabs} onChange={setTab} render={(v) => (v === 'map' ? 'Map' : v === 'insights' ? 'Insights' : 'Report')} />
+    ) : null;
+
   return (
-    <PageShell className="page--wide arch-page">
-      <PageHero
-        eyebrow="Code"
-        title="Architecture"
-        subtitle="How the code base falls apart into subsystems, which symbols everything runs through, and which links cross the lines."
-        actions={
-          <div className="arch-hero-actions">
-            {hasInsights && hasReport && (
-              <Segmented label="View" value={tab} options={['map', 'report'] as const} onChange={setTab} render={(v) => (v === 'map' ? 'Map' : 'Report')} />
-            )}
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void active.refetch()} disabled={active.loading || active.refreshing}>
-              <Icon name="refresh" className={active.refreshing ? 'ex-spin' : ''} /> Refresh
-            </button>
-          </div>
-        }
-      />
+    <PageShell className={tab === 'map' ? 'page--fill arch-page arch-page--map' : 'page--wide arch-page'}>
+      {tab !== 'map' && (
+        <div className="arch-toolbar" role="toolbar" aria-label="Architecture view">
+          {viewSwitch}
+          <span className="arch-toolbar-hint">
+            {tab === 'insights'
+              ? 'Subsystems, the symbols everything runs through, and the links that cross the lines.'
+              : 'The architecture report, written from the current index.'}
+          </span>
+          <button type="button" className="btn btn-secondary btn-sm arch-toolbar-end" onClick={() => void active.refetch()} disabled={active.loading || active.refreshing}>
+            <Icon name="refresh" className={active.refreshing ? 'ex-spin' : ''} /> Refresh
+          </button>
+        </div>
+      )}
 
       {tab === 'map' ? (
+        hasGraph ? (
+          <div className="arch-graph" data-testid="arch-graph">
+            <GraphView key={connection.id} toolbarStart={viewSwitch} />
+          </div>
+        ) : (
+          <PageCard title="Map">
+            <PageEmpty title="This environment cannot draw the map">
+              <span className="hint">Its ax has no ax_graph tool. Upgrade the ax that serves it.</span>
+            </PageEmpty>
+          </PageCard>
+        )
+      ) : tab === 'insights' ? (
         insightsQ.loading ? (
           <MapSkeleton />
         ) : !insights ? (
@@ -113,7 +159,7 @@ export function ArchitecturePage({ tools }: { tools: readonly Tool[] }) {
         </PageCard>
       )}
 
-      {showRaw && active.result && (
+      {showRaw && tab !== 'map' && active.result && (
         <details className="admin-json ex-raw"><summary>Raw data</summary><JsonTree value={active.result.structuredContent ?? active.result.text} /></details>
       )}
     </PageShell>
@@ -167,7 +213,6 @@ function InsightsView({ insights, refreshing, onOpen, onAsk }: { insights: Insig
       </div>
 
       <div className="arch-layout">
-        <ArchMap map={map} selected={selected} onSelect={select} />
         <div className="arch-side">
           <Detail map={map} selected={selected} godById={godById} communityById={communityById} insights={insights} onSelect={select} onOpen={onOpen} onAsk={onAsk} onClose={() => setSelected(null)} />
           <PageCard title="Communities" description={`${insights.numCommunities.toLocaleString()} found${insights.numCommunities > insights.communities.length ? `; the ${insights.communities.length.toLocaleString()} largest are listed` : ''}${map.hiddenCommunities ? `, ${map.hiddenCommunities.toLocaleString()} of them not on the map` : ''}.`} className="arch-communities">
@@ -228,308 +273,6 @@ function InsightsView({ insights, refreshing, onOpen, onAsk }: { insights: Insig
 }
 
 // ---------- The map ----------
-
-function linkPath(a: Point, b: Point, curved: boolean): string {
-  if (!curved) return `M${a.x},${a.y}L${b.x},${b.y}`;
-  const mx = (a.x + b.x) / 2;
-  const my = (a.y + b.y) / 2;
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  // A gentle bow, always to the same side, so parallel links stay apart.
-  return `M${a.x},${a.y}Q${mx - dy * 0.14},${my + dx * 0.14} ${b.x},${b.y}`;
-}
-
-function ArchMap({ map, selected, onSelect }: { map: ArchitectureMap; selected: Selection; onSelect: (id: Selection) => void }) {
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const svgRef = useRef<SVGSVGElement>(null);
-  // Panning moves this group directly; React draws the map again only when the drag ends.
-  const panRef = useRef<SVGGElement>(null);
-  const [hovered, onHover] = useState<Selection>(null);
-  const [size, setSize] = useState({ w: 800, h: 520 });
-  const [view, setView] = useState<View | null>(null);
-  const [t, setT] = useState(() => (reducedMotion() ? 1 : 0));
-  const drag = useRef<{ x: number; y: number; view: View; moved: boolean; id: number } | null>(null);
-  const [panning, setPanning] = useState(false);
-
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(([entry]) => {
-      if (!entry) return;
-      const w = Math.round(entry.contentRect.width);
-      const h = Math.round(entry.contentRect.height);
-      if (w > 0 && h > 0) setSize((s) => (s.w === w && s.h === h ? s : { w, h }));
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  const byId = useMemo(() => new Map(map.nodes.map((n) => [n.id, n])), [map]);
-  const final = useMemo(
-    () => layout(map.nodes, map.links.flatMap((l) => {
-      const a = byId.get(l.source);
-      const b = byId.get(l.target);
-      return a && b ? [{ source: l.source, target: l.target, distance: linkDistance(l, a, b), strength: l.kind === 'member' ? 0.7 : 0.25 }] : [];
-    }), { padding: 10 }),
-    [map, byId],
-  );
-  const seed = useMemo(() => seedPositions(map.nodes, 3), [map]);
-  const fitted = useMemo(() => fitView(bounds(map.nodes, final), size.w, size.h, 36), [map, final, size]);
-  const fittedRef = useRef(fitted);
-  fittedRef.current = fitted;
-  const v = view ?? fitted;
-  const viewRef = useRef(v);
-  viewRef.current = v;
-  // The drawn map now matches the view: drop the temporary pan offset.
-  useLayoutEffect(() => { panRef.current?.removeAttribute('transform'); }, [v]);
-
-  // Entrance: the circles bloom out from the middle to their places.
-  useEffect(() => {
-    setView(null);
-    if (reducedMotion()) {
-      setT(1);
-      return undefined;
-    }
-    setT(0);
-    let frame = 0;
-    const start = performance.now();
-    const step = (now: number) => {
-      const p = Math.min(1, (now - start) / ENTRANCE_MS);
-      setT(p);
-      if (p < 1) frame = requestAnimationFrame(step);
-    };
-    frame = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(frame);
-  }, [final]);
-
-  const positions = useMemo(() => (t >= 1 ? final : blend(seed, final, easeOutCubic(t))), [t, seed, final]);
-  const screen = useCallback((id: string): Point => {
-    const p = positions.get(id) ?? { x: 0, y: 0 };
-    return { x: p.x * v.k + v.x, y: p.y * v.k + v.y };
-  }, [positions, v]);
-
-  // Wheel zoom needs a non-passive listener to keep the page from scrolling.
-  useEffect(() => {
-    const svg = svgRef.current;
-    if (!svg) return undefined;
-    // Wheel steps are gathered and drawn at most once per frame.
-    let pending: View | null = null;
-    let frame = 0;
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const rect = svg.getBoundingClientRect();
-      const factor = Math.exp(-event.deltaY * (event.deltaMode === 1 ? 0.05 : 0.0015));
-      pending = zoomAt(pending ?? viewRef.current, factor, event.clientX - rect.left, event.clientY - rect.top);
-      if (!frame) {
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          if (pending) setView(pending);
-          pending = null;
-        });
-      }
-    };
-    svg.addEventListener('wheel', onWheel, { passive: false });
-    return () => {
-      svg.removeEventListener('wheel', onWheel);
-      cancelAnimationFrame(frame);
-    };
-  }, []);
-
-  const zoomBy = (factor: number) => setView((old) => zoomAt(old ?? fitted, factor, size.w / 2, size.h / 2));
-
-  const onPointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
-    if (event.button !== 0) return;
-    drag.current = { x: event.clientX, y: event.clientY, view: v, moved: false, id: event.pointerId };
-  };
-  const onPointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
-    const d = drag.current;
-    if (!d || d.id !== event.pointerId) return;
-    const dx = event.clientX - d.x;
-    const dy = event.clientY - d.y;
-    if (!d.moved && Math.hypot(dx, dy) < 4) return;
-    if (!d.moved) {
-      d.moved = true;
-      setPanning(true);
-      onHover(null);
-      svgRef.current?.setPointerCapture(event.pointerId);
-    }
-    panRef.current?.setAttribute('transform', `translate(${dx},${dy})`);
-  };
-  const onPointerUp = (event: ReactPointerEvent<SVGSVGElement>) => {
-    const d = drag.current;
-    drag.current = null;
-    if (!d) return;
-    if (d.moved) {
-      setPanning(false);
-      if (svgRef.current?.hasPointerCapture(event.pointerId)) svgRef.current.releasePointerCapture(event.pointerId);
-      setView({ k: d.view.k, x: d.view.x + event.clientX - d.x, y: d.view.y + event.clientY - d.y });
-      return;
-    }
-    // A click: on a node or link selects it, on empty space clears the selection.
-    const target = (event.target as Element).closest('[data-id]');
-    onSelect(target?.getAttribute('data-id') ?? null);
-  };
-
-  const focus = hovered ?? selected;
-  const near = useMemo(() => neighbourhood(map, focus), [map, focus]);
-  const tip = hovered ? byId.get(hovered) ?? null : null;
-  const tipLink = hovered && !tip ? map.links.find((l) => l.id === hovered) ?? null : null;
-  const tipPoint = tip ? screen(tip.id) : tipLink ? (() => { const a = screen(tipLink.source); const b = screen(tipLink.target); return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; })() : null;
-  const settled = t >= 1;
-
-  const onKey = (event: ReactKeyboardEvent, id: string) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      onSelect(selected === id ? null : id);
-    } else if (event.key === 'Escape') onSelect(null);
-  };
-
-  return (
-    <section className="card arch-map" aria-label="Architecture map">
-      <div className="card-head">
-        <div className="card-head-text">
-          <h2 className="card-title">Map</h2>
-          <p className="card-desc">Circles are communities, sized by members; diamonds are the most connected symbols. Drag to pan, scroll to zoom.</p>
-        </div>
-        <div className="card-actions arch-zoom">
-          <button type="button" className="icon-btn" aria-label="Zoom in" title="Zoom in" onClick={() => zoomBy(1.25)}><Icon name="zoom-in" /></button>
-          <button type="button" className="icon-btn" aria-label="Zoom out" title="Zoom out" onClick={() => zoomBy(0.8)}><Icon name="zoom-out" /></button>
-          <button type="button" className="icon-btn" aria-label="Fit the map" title="Fit the map" onClick={() => setView(null)} disabled={view === null}><Icon name="screen-full" /></button>
-        </div>
-      </div>
-      <div className="arch-canvas" ref={wrapRef}>
-        {map.nodes.length === 0 ? (
-          <PageEmpty title="Nothing to draw"><span className="hint">The index has no communities yet.</span></PageEmpty>
-        ) : (
-          <svg
-            ref={svgRef}
-            className={`arch-svg${panning ? ' arch-svg--panning' : ''}${near ? ' arch-svg--focus' : ''}`}
-            width={size.w}
-            height={size.h}
-            viewBox={`0 0 ${size.w} ${size.h}`}
-            role="group"
-            aria-label="Communities, god nodes and surprising links"
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={() => { drag.current = null; setPanning(false); panRef.current?.removeAttribute('transform'); }}
-          >
-            <defs>
-              <radialGradient id="arch-glow">
-                <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.10" />
-                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
-              </radialGradient>
-            </defs>
-            <g ref={panRef}>
-            <circle cx={v.x} cy={v.y} r={Math.max(size.w, size.h) * 0.45 * v.k} fill="url(#arch-glow)" className="arch-halo" />
-            <g className={`arch-links-layer${settled ? ' arch-links-layer--in' : ''}`}>
-              {map.links.map((l) => {
-                const a = screen(l.source);
-                const b = screen(l.target);
-                const on = near?.has(l.id) ?? false;
-                const d = linkPath(a, b, l.kind === 'surprising');
-                return (
-                  <g key={l.id} className={`arch-edge arch-edge--${l.kind}${on ? ' is-on' : ''}${near && !on ? ' is-dim' : ''}${selected === l.id ? ' is-selected' : ''}`}>
-                    <path d={d} className="arch-edge-line" style={{ strokeWidth: l.kind === 'surprising' ? 1.2 + Math.min(4, l.links.length) * 0.8 : 1 }} />
-                    {l.kind === 'surprising' && (
-                      <path
-                        d={d}
-                        className="arch-edge-hit"
-                        data-id={l.id}
-                        tabIndex={0}
-                        role="button"
-                        aria-label={`${l.links.length} surprising ${l.links.length === 1 ? 'link' : 'links'} between ${byId.get(l.source)?.label ?? ''} and ${byId.get(l.target)?.label ?? ''}`}
-                        aria-pressed={selected === l.id}
-                        onPointerEnter={() => onHover(l.id)}
-                        onPointerLeave={() => onHover(null)}
-                        onFocus={() => onHover(l.id)}
-                        onBlur={() => onHover(null)}
-                        onKeyDown={(e) => onKey(e, l.id)}
-                      />
-                    )}
-                  </g>
-                );
-              })}
-            </g>
-            <g className="arch-nodes-layer">
-              {map.nodes.map((n, i) => {
-                const p = screen(n.id);
-                const r = Math.max(3, n.r * v.k);
-                const on = near?.has(n.id) ?? false;
-                const showLabel = n.kind === 'community' ? r >= 13 || on || selected === n.id : on || v.k >= 1.1 || selected === n.id;
-                return (
-                  <g
-                    key={n.id}
-                    className={`arch-node arch-node--${n.kind}${on ? ' is-on' : ''}${near && !on ? ' is-dim' : ''}${selected === n.id ? ' is-selected' : ''}`}
-                    data-hue={n.hue}
-                    data-id={n.id}
-                    transform={`translate(${p.x},${p.y})`}
-                    tabIndex={0}
-                    role="button"
-                    aria-label={n.kind === 'community' ? `Community ${n.label}, ${n.weight} members` : `${n.label}, ${n.weight} edges`}
-                    aria-pressed={selected === n.id}
-                    onPointerEnter={() => onHover(n.id)}
-                    onPointerLeave={() => onHover(null)}
-                    onFocus={() => onHover(n.id)}
-                    onBlur={() => onHover(null)}
-                    onKeyDown={(e) => onKey(e, n.id)}
-                  >
-                    {selected === n.id && (
-                      <g className="arch-orbit" aria-hidden="true">
-                        <circle r={r + (n.kind === 'community' ? 9 : 8)} className="arch-orbit-ring" />
-                      </g>
-                    )}
-                    <g className="arch-node-shape" style={{ animationDelay: `${Math.min(i, 30) * 22}ms` }}>
-                      {n.kind === 'community' ? (
-                        <>
-                          <circle r={r + 5} className="arch-node-ring" />
-                          <circle r={r} className="arch-node-body" />
-                          {r >= 18 && <text className="arch-node-count num" dy="0.35em" textAnchor="middle">{compact(n.weight)}</text>}
-                        </>
-                      ) : (
-                        <rect x={-r} y={-r} width={r * 2} height={r * 2} rx={2} transform="rotate(45)" className="arch-node-body" />
-                      )}
-                    </g>
-                    {showLabel && (
-                      <text className={`arch-node-label arch-node-label--${n.kind}`} y={r + (n.kind === 'community' ? 15 : 13)} textAnchor="middle">
-                        {n.label.length > 26 ? `${n.label.slice(0, 25)}…` : n.label}
-                      </text>
-                    )}
-                  </g>
-                );
-              })}
-            </g>
-            </g>
-          </svg>
-        )}
-        {tipPoint && (tip || tipLink) && !panning && (
-          <div className="arch-tip" style={{ left: tipPoint.x, top: tipPoint.y }} role="presentation">
-            {tip ? (
-              <>
-                <span className="arch-tip-title">{tip.label}</span>
-                <span className="arch-tip-sub">{tip.kind === 'community' ? `${tip.weight.toLocaleString()} members` : `${tip.weight.toLocaleString()} edges`}</span>
-              </>
-            ) : tipLink ? (
-              <>
-                <span className="arch-tip-title">{byId.get(tipLink.source)?.label} ↔ {byId.get(tipLink.target)?.label}</span>
-                <span className="arch-tip-sub">{tipLink.links.length} surprising {tipLink.links.length === 1 ? 'link' : 'links'}</span>
-              </>
-            ) : null}
-          </div>
-        )}
-      </div>
-      <div className="arch-legend" aria-hidden="true">
-        <span><span className="arch-legend-circle" /> community</span>
-        <span><span className="arch-legend-diamond" /> god node</span>
-        <span><span className="arch-legend-line arch-legend-line--surprising" /> surprising link</span>
-        <span><span className="arch-legend-line" /> belongs to</span>
-        <span className="arch-legend-zoom num">{Math.round(v.k * 100)}%</span>
-      </div>
-    </section>
-  );
-}
-
-// ---------- Side panel ----------
 
 function MemberChips({ names, onOpen }: { names: readonly string[]; onOpen: (name: string) => void }) {
   if (names.length === 0) return <span className="hint">No key members listed.</span>;

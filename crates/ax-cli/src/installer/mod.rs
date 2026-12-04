@@ -49,6 +49,7 @@ pub fn run_installer(project_root: &Path, opts: InstallOptions) -> Result<(), St
         }
     }
     match crate::commands::init::store_seeded_skills_in_global_db_blocking() {
+        Ok(names) if names.is_empty() => {}
         Ok(names) => eprintln!("Stored {} in ~/.ax/global.db", names.join(", ")),
         Err(e) => eprintln!("Note: seeded skills not stored in ~/.ax/global.db: {e}"),
     }

@@ -287,6 +287,107 @@ Triggers keep the FTS5 index in sync automatically on INSERT, UPDATE, and DELETE
 | `mcp` | Agent calling `ax_remember` via MCP |
 | `git` | `ax capture-git` (hooks or manual) |
 | `turn-hook` | `ax turn-hook` (Cursor / Claude Code agent turn hooks) |
+| `offline` | An offline event from `.ax/offline/`, imported by preflight (see below) |
+
+## Offline events
+
+When neither the ax MCP tools nor the `ax` command work, an agent writes its
+decisions, lessons, test results and errors as JSON files in
+`.ax/offline/pending/` (the format is in `.ax/offline/protocol.md`). Every
+`ax_preflight` and `ax preflight` imports up to 25 of them in about 50 ms (`preflight_max_events`,
+`preflight_budget_ms`)
+and reports the counts under `offline` in its reply:
+
+- Each event becomes one memory with source `offline` and tag `offline`. The
+  memory id is the event id, and the import records the event in the
+  `offline_applied` table in the same transaction, so an event delivered
+  twice is stored once.
+- A `memory.updated` event with `expected_updated_at` is applied only when the
+  memory still has that revision. A `memory.deleted` event is never applied
+  by itself: it waits in `.ax/offline/conflicts/` for review.
+- Events that are not valid wait in `.ax/offline/rejected/`, conflicts in
+  `.ax/offline/conflicts/`, each with a receipt in `.ax/offline/receipts/`.
+  Nothing is deleted.
+- Session and turn events become a normal ax session with its turns. An
+  agent that starts a chat offline names it `offline:<something>`; ax maps
+  that name once to a real session id (`axs_…`) and keeps the mapping, so
+  later events of the same chat land in the same session. Turn, spec and
+  plan ids work the same way.
+- Spec and plan events become drafts in the spec registry, with the same
+  revision check as `ax spec-revise`. Plan progress and checkpoints become
+  memories tagged `plan-progress` or `checkpoint`. Working-context events
+  add their notes to the session's working context.
+
+Preflight also writes `.ax/offline/context/latest.json` at most every five
+minutes: what ax knew (recent sessions, working contexts, specs and plans,
+recent decisions, rule names) and until when that is valid (24 hours). An
+agent that cannot reach ax reads it, then the events still in `pending/`.
+Rule bodies and secrets are never in it.
+
+`ax_remember` `operationId` and `ax remember --operation-id` make a write
+idempotent: the same id stores one memory, and an offline copy of the same
+operation is recognised as already imported.
+
+### Recovering and configuring offline events
+
+The [offline memory guide](/guides/offline-memory/) covers fallback,
+integration, troubleshooting, migration and compatibility.
+`ax offline status` and `ax offline doctor` show what waits and what is wrong;
+`ax offline conflicts` lists what needs a person, and `ax offline resolve`
+decides it (see the [CLI reference](/reference/cli/#ax-offline)). A
+`memory.deleted` event is applied only after `ax offline resolve ID --apply --yes`.
+
+Besides preflight, a local MCP server imports waiting events once after it
+opens the project (an agent that reconnects starts a new server) and then
+every 30 seconds while it runs. `ax offline sync` imports on demand, and
+`ax offline sync --remote URL` uploads the events to a remote ax, which cannot
+read your files itself. With it, the client also reports its own counts
+(pending, conflicts, rejected, oldest pending) under an id derived from its
+spool; the server keeps the last report per client, shown by
+`ax offline clients` and the ax-admin page. Such a number is always shown as
+last known, with its age, and a client that never reported is unknown, never
+zero.
+
+Every import that reaches a spool leaves its metrics in
+`.ax/offline/sync-state.json`: when it ran, how long it took, its outcome and
+trigger, the last success and how many failed in a row. A check that finds nothing
+waiting writes nothing, so an idle preflight stays under a millisecond. A failure is logged
+the first time, when its message changes, and after 2, 4, 8 and more repeats,
+so a stuck store does not flood the log; the first success after failures is
+logged once. The **Offline & recovery** page of
+[ax-admin](/guides/remote-admin/#pages) shows all of it, with filters per
+session, turn, spec, plan and step, and edits the settings below.
+
+All of it is set under `"offline"` in `ax.json` (or `~/.ax/config.json` for
+every project):
+
+```json
+{
+  "offline": {
+    "enabled": true,
+    "auto_sync": true,
+    "sync_on_startup": true,
+    "sync_on_preflight": true,
+    "sync_on_reconnect": true,
+    "sync_interval_seconds": 30,
+    "preflight_budget_ms": 50,
+    "preflight_max_events": 25,
+    "max_batch_size": 100,
+    "max_event_size_bytes": 1048576,
+    "max_storage_mb": 100,
+    "archive_synced_events": true,
+    "retention_days": 30,
+    "export_context_snapshots": true,
+    "conflict_policy": "defer"
+  }
+}
+```
+
+The project file wins over the user file, except that `"enabled": false` in
+either one switches offline import off, and the smaller of two size limits
+applies. Values outside their range are clamped and reported by
+`ax offline status`. `conflict_policy` has one value, `defer`: a conflict
+always waits for a person.
 
 ## Git auto-capture
 

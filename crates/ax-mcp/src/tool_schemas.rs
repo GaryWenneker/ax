@@ -203,6 +203,26 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ax_offline",
+            "description": "Offline event spool (.ax/offline). Read: status, list (filters), inspect, validate, conflicts, doctor, clients (last known state of uploading clients), settings. sync imports pending events; import takes a client's uploaded events and returns receipts; retry, resolve (retry or dismiss) and prune handle the queue; configure changes the project's offline settings. Applying a destructive event is CLI-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "list", "inspect", "validate", "conflicts", "doctor", "clients", "settings", "sync", "import", "retry", "resolve", "prune", "configure"], "description": "Default status" },
+                    "folder": { "type": "string", "enum": ["pending", "processing", "conflicts", "rejected", "synced"], "description": "list: default pending" },
+                    "filter": { "type": "object", "description": "list: exact values of projectId, agent, sessionId, turnId, specId, planId, stepId, eventType, receiptStatus" },
+                    "eventId": { "type": "string", "description": "inspect, retry, resolve" },
+                    "resolution": { "type": "string", "enum": ["retry", "dismiss"], "description": "resolve" },
+                    "note": { "type": "string", "description": "resolve: kept in the audit trail" },
+                    "events": { "type": "array", "items": { "type": "object", "properties": { "eventId": { "type": "string" }, "body": { "type": "string", "description": "Exact event JSON text" } }, "required": ["eventId", "body"] }, "description": "import: at most 100" },
+                    "client": { "type": "object", "description": "import: the client's own counts (client_id, label, pending, processing, conflicts, rejected, oldest_pending_age_seconds)" },
+                    "values": { "type": "object", "description": "configure: offline keys to set; null removes one" },
+                    "dryRun": { "type": "boolean", "description": "prune: only list" },
+                    "limit": { "type": "number", "description": "list, validate, conflicts: default 50, maximum 500" }
+                }
+            }
+        }),
+        json!({
             "name": "ax_settings",
             "description": "Read or change the project settings an admin manages: MCP output, context budget, timezone, review comment language, and the ship target branch, test runner, index scope and PR provider, the Command Center dashboard port, policy sync, review and default storage, the name of the rules folder (saving another name moves that folder on the server), and (read-only) the git repositories it found. get returns every value with its schema. set changes only the keys in values and writes nothing when one value is invalid.",
             "inputSchema": {
@@ -236,6 +256,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
                     "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)" },
                     "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
+                    "basedOn": { "type": "integer", "description": "save, kind agent: the version you read (0 for a new agent). A save is refused with a version conflict when the agent has a newer version." },
                     "item": {
                         "type": "object",
                         "description": "save: frontmatter (rule: id, level, ...; skill: name, description, ...; agent: name, description, tools, model, maxTurns, ...) and body. scope must be project or absent.",
@@ -247,6 +268,28 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     }
                 },
                 "required": ["action", "kind"]
+            }
+        }),
+        json!({
+            "name": "ax_seeding",
+            "description": "Which optional bundled skills and rules this project uses. ax works without any of them. list (default): every bundled item with its state (enabled, disabled, available), modified/missing/conflict flags, dependencies and the profile. plan: what a request would change, without changing anything. apply: carry the request out (writes or removes files, re-indexes; a file the user changed is moved to .ax/policy-inactive/, never deleted). export: the selection as JSON. import: plan (dryRun) or apply an exported selection. A request is a profile (clean, recommended, full, custom, existing) or select (exact ids), then enable/disable ids, enableAll/disableAll (rule, skill or all), withDeps, cascade.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "plan", "apply", "export", "import"] },
+                    "scope": { "type": "string", "enum": ["project", "machine"], "description": "project (default) or this machine's ~/.ax" },
+                    "kind": { "type": "string", "enum": ["rule", "skill"], "description": "list: only this kind; plan/apply: how bare ids resolve" },
+                    "profile": { "type": "string", "enum": ["clean", "recommended", "full", "custom", "existing"] },
+                    "select": { "type": "array", "items": { "type": "string" }, "description": "Exactly these ids enabled (rule:<id>, skill:<name> or a bare id)" },
+                    "enable": { "type": "array", "items": { "type": "string" } },
+                    "disable": { "type": "array", "items": { "type": "string" } },
+                    "enableAll": { "type": "string", "enum": ["rule", "skill", "all"] },
+                    "disableAll": { "type": "string", "enum": ["rule", "skill", "all"] },
+                    "withDeps": { "type": "boolean", "description": "Enable what newly enabled items need" },
+                    "cascade": { "type": "boolean", "description": "Switch off what needs an item that is switched off" },
+                    "selection": { "type": "object", "description": "import: an object written by export" },
+                    "dryRun": { "type": "boolean", "description": "import: plan only" }
+                }
             }
         }),
         json!({
@@ -456,6 +499,23 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ax_graph",
+            "description": "The force-directed graph behind the Architecture map: the top nodes by degree with their Leiden community and the edges between them. action=slice (default; limit, origin, recompute), as_of (at: unix ms, from graph history), recent (since: unix ms, nodes created since), domain (the .ax/domain-graph.json overlay), export (format: json|dot|graphml|gexf|cypher|mermaid|plantuml), node (id: one node with callers, callees and source).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["slice", "as_of", "recent", "domain", "export", "node"], "description": "Default slice" },
+                    "limit": { "type": "number", "description": "Nodes, top by degree (default 600, maximum 3000; recent: maximum 200)" },
+                    "origin": { "type": "string", "description": "Replicated system id; empty is this system" },
+                    "recompute": { "type": "boolean", "description": "slice: recompute communities first" },
+                    "at": { "type": "number", "description": "as_of: unix time in milliseconds" },
+                    "since": { "type": "number", "description": "recent: unix time in milliseconds" },
+                    "format": { "type": "string", "description": "export: json|dot|graphml|gexf|cypher|mermaid|plantuml" },
+                    "id": { "type": "string", "description": "node: the node id" }
+                }
+            }
+        }),
+        json!({
             "name": "ax_report",
             "description": "Generate a full Markdown architecture report (god nodes, communities, surprising connections, dead code, unresolved refs, suggested questions). Returns { markdown }.",
             "inputSchema": {
@@ -504,7 +564,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Related project-relative file paths" },
                     "triggers": { "type": "array", "items": { "type": "string" }, "description": "Exact cue names. CLI: --trigger NAME. The reply includes suggested_triggers; those names are not stored unless you pass them." },
                     "action": { "type": "string", "enum": ["confirm", "useful", "wrong", "purge"], "description": "Acts on the memory named by id instead of storing one. confirm enables a candidate long-term memory (CLI: ax remember --confirm ID); useful and wrong record feedback; purge deletes the memory permanently." },
-                    "id": { "type": "string", "description": "Memory id the action applies to" }
+                    "id": { "type": "string", "description": "Memory id the action applies to" },
+                    "operationId": { "type": "string", "description": "Idempotency key, also the memory id (CLI: --operation-id). Retrying with the same id stores nothing new; an offline copy with this event_id is recognised as already imported." }
                 }
             }
         }),

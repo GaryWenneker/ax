@@ -17,12 +17,16 @@ mod durable;
 mod log_brand;
 mod mcp_audit;
 mod mcp_verbose_log;
+pub mod offline;
 mod output_format;
 mod period;
 mod pricing;
 mod pricing_fetch;
 mod pricing_sync;
-mod redact;
+/// The shared redactor; it lives in ax-utils so the orchestrator uses it too.
+mod redact {
+    pub(crate) use ax_utils::redact::{redact_json, redact_text};
+}
 pub mod replay_validation;
 pub mod replication;
 mod retention;
@@ -192,7 +196,7 @@ pub use spec_registry::{
 pub use store::{open_pool, usage_db_path};
 pub use tokenizer::{
     count_file_tokens, count_tokens, token_cache_status, tokenize_text, tokenizer_available,
-    truncate_utf8, TokenCacheStatus, TokenizeResult, FILE_TOKEN_CACHE_CAPACITY,
+    truncate_utf8, warm_tokenizer, TokenCacheStatus, TokenizeResult, FILE_TOKEN_CACHE_CAPACITY,
     TOKENIZE_MAX_INPUT_BYTES, TOKENIZE_MAX_TOKENS,
 };
 pub use tool_trace::{log_tool_error, log_tool_inbound, log_tool_outbound, ToolTrace};

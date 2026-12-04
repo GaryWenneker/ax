@@ -91,11 +91,58 @@ pub struct ApiKey {
 
 pub use ax_remote_client::https_url;
 
+/// Resolves a configuration path given on the command line the same way on
+/// every platform. A leading `~`, `~/` or `~\` becomes the home folder:
+/// PowerShell and cmd pass `~/.ax/remote-mcp.json` to a program unexpanded. A
+/// relative path is taken from the current folder. Drive letters, UNC paths,
+/// spaces and non-ASCII names are kept as given.
+pub fn resolve_config_path(raw: &Path) -> PathBuf {
+    resolve_config_path_with(
+        raw,
+        ax_utils::paths::home_dir(),
+        std::env::current_dir().ok(),
+    )
+}
+
+fn resolve_config_path_with(raw: &Path, home: Option<PathBuf>, cwd: Option<PathBuf>) -> PathBuf {
+    if let (Some(text), Some(home)) = (raw.to_str(), home) {
+        if text == "~" {
+            return home;
+        }
+        if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+            let rest = rest.trim_start_matches(['/', '\\']);
+            let mut path = home;
+            for part in rest.split(['/', '\\']).filter(|p| !p.is_empty()) {
+                path.push(part);
+            }
+            return path;
+        }
+    }
+    if raw.is_relative() {
+        if let Some(cwd) = cwd {
+            return cwd.join(raw);
+        }
+    }
+    raw.to_path_buf()
+}
+
 impl RemoteConfig {
+    /// Loads and validates the configuration at `path`, after
+    /// [`resolve_config_path`]. Errors name the resolved path.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let mut config: Self = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        config.validate()?;
+        let resolved = resolve_config_path(path);
+        let shown = if resolved.as_path() == path {
+            resolved.display().to_string()
+        } else {
+            format!("{} (given as {})", resolved.display(), path.display())
+        };
+        let text = std::fs::read_to_string(&resolved)
+            .map_err(|e| format!("Cannot read the remote MCP configuration {shown}: {e}"))?;
+        let mut config: Self = serde_json::from_str(&text)
+            .map_err(|e| format!("The remote MCP configuration {shown} is not valid: {e}"))?;
+        config
+            .validate()
+            .map_err(|e| format!("The remote MCP configuration {shown} is not valid: {e}"))?;
         Ok(config)
     }
 
@@ -187,6 +234,55 @@ impl RemoteConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn config_paths_resolve_home_and_relative_forms_on_every_platform() {
+        let home = PathBuf::from("/home/someone");
+        let cwd = PathBuf::from("/work dir/ünïcode");
+        let resolve = |raw: &str| {
+            super::resolve_config_path_with(Path::new(raw), Some(home.clone()), Some(cwd.clone()))
+        };
+        let expected = home.join(".ax").join("remote-mcp.json");
+        assert_eq!(resolve("~/.ax/remote-mcp.json"), expected);
+        assert_eq!(resolve("~\\.ax\\remote-mcp.json"), expected);
+        assert_eq!(resolve("~"), home);
+        assert_eq!(resolve("remote mcp.json"), cwd.join("remote mcp.json"));
+        #[cfg(unix)]
+        assert_eq!(
+            resolve("/etc/ax/remote.json"),
+            PathBuf::from("/etc/ax/remote.json")
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                resolve(r"C:\Program Files\ax\remote mcp.json"),
+                PathBuf::from(r"C:\Program Files\ax\remote mcp.json")
+            );
+            assert_eq!(
+                resolve(r"\\server\share\remote.json"),
+                PathBuf::from(r"\\server\share\remote.json")
+            );
+        }
+        // `~user` is not the home folder: kept as a relative name.
+        assert_eq!(resolve("~other/x.json"), cwd.join("~other/x.json"));
+    }
+
+    #[test]
+    fn a_missing_configuration_names_the_resolved_path() {
+        let error = match RemoteConfig::load(Path::new("~/.ax/definitely-missing-remote.json")) {
+            Err(error) => error,
+            Ok(_) => panic!("loaded a missing file"),
+        };
+        assert!(error.contains("definitely-missing-remote.json"), "{error}");
+        assert!(
+            error.contains("given as ~/.ax/definitely-missing-remote.json"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("Cannot read the remote MCP configuration ~"),
+            "{error}"
+        );
+    }
+
     use super::*;
     #[test]
     fn public_origin_is_canonical_but_oauth_issuer_remains_exact() {

@@ -235,6 +235,12 @@
 .stg-banner--warn .codicon { color: var(--stg-warn); }
 .stg-banner--error { border-left-color: var(--stg-danger); }
 .stg-banner--error .codicon { color: var(--stg-danger); }
+.stg-banner--ok { border-left-color: var(--stg-ok); }
+.stg-banner--ok .codicon { color: var(--stg-ok); }
+.stg-banner--info { border-left-color: var(--stg-line-hi); }
+.stg-banner--info .codicon { color: var(--stg-dim); }
+.stg-banner-note { display: block; margin-top: 4px; color: var(--stg-dim); font-size: 0.92em; }
+.stg-panel .stg-banner + .stg-rows { margin-top: 12px; }
 .stg-empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 56px 16px; color: var(--stg-dim); text-align: center; }
 .stg-empty .codicon { font-size: 24px; }
 .stg-loading { display: flex; align-items: center; gap: 10px; padding: 32px 4px; color: var(--stg-dim); }
@@ -404,6 +410,13 @@ section[aria-label='Knowledge export'] .acc-actions { margin-top: 14px; }
 .stg-table thead th { font-family: var(--stg-mono); font-size: 11px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stg-dim); }
 .stg-table tbody th { font-weight: 600; color: var(--stg-hi); }
 .stg-table td .chip + .chip { margin-left: 6px; }
+
+/* Skills & rules (ax_seeding) */
+.seed-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+.seed-profiles { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+.seed-filter { flex: 1 1 160px; min-width: 0; padding: 6px 10px; border: 1px solid var(--stg-line); border-radius: 6px; background: transparent; color: inherit; font: inherit; }
+.seed-group { padding-top: 18px; font-family: var(--stg-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stg-dim); }
+.stg-table code + .chip { margin-left: 6px; }
 
 /* ---------- Slice H: vault folders ---------- */
 .stg-path { font-family: var(--stg-mono); font-size: 12px; overflow-wrap: anywhere; }

@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d3daedb4d4b1bbd0283f07d85c9aa196843d34dcac239830a2b1a5c24ab6f475 # shrinks to properties = Object {"fallbacks": Array [String("codex")]}
+cc 370a5419a264d928488b4404be5061efbb40f4941bb80971bd255653f6e9445c # shrinks to properties = Object {"memory": Array [String("aoo-phase-04")]}
+cc 05394c83bbb553133d9aba090d1cedc2589545d926824bc76c20d1dfd9d56214 # shrinks to properties = Object {"permissions": Object {"commit": Bool(true)}}

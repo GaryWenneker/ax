@@ -99,7 +99,11 @@ async fn initialize(app: &Router, project: &str, token: &str) -> String {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["result"]["protocolVersion"], "2025-11-25");
+    // Legacy era: `initialize` negotiates the newest legacy version.
+    assert_eq!(
+        body["result"]["protocolVersion"],
+        ax_mcp::protocol::LATEST_LEGACY
+    );
     headers["mcp-session-id"].to_str().unwrap().to_owned()
 }
 
@@ -538,7 +542,11 @@ async fn remote_http_wire_negotiates_initializes_lists_and_rejects_a_bad_version
         .unwrap()
         .to_owned();
     let body: Value = response.json().await.unwrap();
-    assert_eq!(body["result"]["protocolVersion"], "2025-11-25");
+    // Legacy era: an unknown `initialize` version falls back to the newest legacy one.
+    assert_eq!(
+        body["result"]["protocolVersion"],
+        ax_mcp::protocol::LATEST_LEGACY
+    );
     for (version, expected) in [
         ("2025-11-25", StatusCode::OK),
         ("unsupported", StatusCode::BAD_REQUEST),

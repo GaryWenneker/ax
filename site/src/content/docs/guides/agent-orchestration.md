@@ -7,19 +7,80 @@ ax can hold the definition of a custom agent, write that definition as a vendor'
 
 Everything on this page works from the CLI. MCP is not needed.
 
-## Off until you turn it on
+## An optional module, off until you turn it on
 
-ax starts no agent until the machine config says so:
+Agent orchestration is an optional module and is off after an install or an upgrade. It is switched on per machine. Use ax-admin (**Settings > Optional modules > Agent orchestration**) or the CLI:
 
-```json
-{ "orchestration": { "enabled": true } }
+```bash
+ax settings set orchestration.enabled=true
+ax settings get          # every setting; machine settings are marked "(whole machine)"
 ```
 
-Put that in `~/.ax/config.json`. A project can turn it off for itself with `"orchestration": { "enabled": false }` in its `ax.json`. A project cannot turn it on. Defining agents, schedules and workflows works either way; only starting a run is refused.
+Both store the switch in `~/.ax/config.json` (`{ "orchestration": { "enabled": true } }`). The machine decides. A project can only take something away: it can switch the module off for itself (`orchestration.project.enabled=false`, stored as `"orchestration": { "enabled": false }` in its `ax.json`) or lower the concurrency. A project cannot switch the module on where the machine has it off.
+
+| Setting | Scope | Default | What it does |
+|---|---|---|---|
+| `orchestration.enabled` | machine | off | The master switch |
+| `orchestration.autoStart` | machine | on | Run the orchestration service inside the long-running ax process (see below). Off: nothing runs by itself |
+| `orchestration.maxConcurrency` | machine | 1 | Most runs active at once in a project (1 to 32) |
+| `orchestration.defaultRuntime` | machine | none | The runtime for an agent that names none (`claude`) |
+| `orchestration.defaultTimeoutSecs` | machine | 900 | The timeout of an agent without its own (30 to 86,400 seconds) |
+| `orchestration.defaultMaxTurns` | machine | none | The turn limit of an agent without its own |
+| `orchestration.defaultMaxCostUsd` | machine | none | Reserved for a run of an agent without a cost limit, so a cost limit can bind it |
+| `orchestration.monthlyLimitUsd` | machine | none | The 30-day cost limit of a project that has set no period limits |
+| `orchestration.project.enabled` | project | on | Switch the module off for this project only |
+| `orchestration.project.maxConcurrency` | project | none | Lower the machine's maximum for this project |
+
+While the module is off:
+
+- Nothing starts: no run, schedule, event, workflow, retry, approval or replay. The command says so and how to switch it on.
+- Reading and stopping still work on what is stored: list, show, logs, cancel, pause, the kill switch. A project that has never used orchestration stays without its tables.
+- ax-admin hides the Agents, Schedules, Workflows, Runs, Workers and Vendors pages and their addresses. The Policy page **Agents** (definitions for the IDE) stays.
+
+Switching it off stops what runs:
+
+- A running agent's process is stopped within a few seconds and the run is recorded as `cancelled`.
+- Runs that wait are cancelled, and the service stops.
+- Agents, schedules, runs, logs and snapshots are kept.
+
+When it is switched on again, a run that was queued before is cancelled instead of started by surprise.
+
+A process that an agent run started (it has `AX_RUN_ID` set) can read these settings but cannot change them.
+
+## The orchestration service
+
+Nothing needs to stay open in a terminal. The long-running ax process of the machine runs the orchestration service for every project it serves:
+
+- `ax mcp remote serve`, the server ax-admin talks to;
+- `ax server run` on a replication node.
+
+The service starts within a few seconds of switching the module on, and stops when it is switched off. `orchestration.autoStart=false` keeps it from starting by itself.
+
+| Part | What it does |
+|---|---|
+| Scheduler | Fires due schedules. A broken schedule is paused and named; the others keep firing. |
+| Events | Records changes (specs, plans, memory, Git) and starts the schedules that wait for them. |
+| Workflows | Moves workflow runs on when their runs end. |
+| Maintenance | Recovers runs whose worker disappeared, and prunes old logs. |
+| Worker pool | Runs up to `orchestration.maxConcurrency` agents at once, each on its own. A long run takes one slot and delays nothing else. |
+
+One process per project runs the service, the holder of its lease. A second process on the same project, such as another server or `ax schedule serve`, stands by and takes over when the first stops or its lease runs out. A replication Replica never runs it: the Primary schedules and executes. If the role cannot be read, nothing runs.
+
+**Stopping.** On Ctrl-C or SIGTERM the service:
+
+1. stops taking new runs;
+2. gives running agents 30 seconds to finish;
+3. then stops each agent's process group: SIGTERM, a 5-second grace period, then SIGKILL.
+
+**After a crash.** If the process dies, the next service records the runs it held as `unknown_outcome` (or `interrupted` if they had not started). It stops the processes they left on this machine. It does not run them again: a person decides with `ax run retry`.
+
+`ax worker status` shows whether the service runs, in which process, and when it last checked in. `ax schedule serve` runs the same service in a terminal for diagnostics; `ax schedule serve --once` does one pass and exits, and refuses while a service holds the lease.
 
 ## Define an agent
 
-An agent is a YAML or JSON file. The database is the authority; the file is how you bring a definition in and take it out.
+A project agent is a policy agent: the file `.agents/agents/<id>.md`, indexed into `.ax/ax.db` like rules and skills (see [Policy engine](/guides/policy-engine/)). The policy `name` is the agent id that schedules, workflows and runs use. `ax agent …`, the remote `ax_orchestration` tool and `ax_policy_manage kind=agent` all read and write that one file, and all of them refuse a save that widens an inherited restriction. `ax agent create` takes a YAML or JSON definition and writes it as that file:
+
+An `ax agent …` command in an indexed project, and each `ax_orchestration` action that passes the module gate (all but `module`), reads `.agents/agents` in first. When that fails (for example the lock file `.ax/agents.lock` cannot be opened), the answer still comes, from the agents indexed before, with a warning: the CLI prints it on stderr, and the remote tool puts it in a `warning` field and at the end of its text. An error answer carries it too, so an agent that was not read in never just looks missing.
 
 ```yaml
 id: reviewer
@@ -51,7 +112,39 @@ ax agent restore reviewer 1
 ax agent enable reviewer
 ```
 
-Every save is a new revision; history is not capped. A new agent is disabled. `--global` stores an agent in the machine store, where every project sees it.
+Every change to the file, through ax or by hand, is a new revision and raises the agent's version; agent history is not capped, because runs record the version they ran. `ax agent history` and `ax agent restore` read that history. A deleted agent that is created again goes on from its last version number. `ax agent` and `ax_orchestration` read `.agents/agents` first, so a file added or changed by hand is the agent they see; listing and showing agents works while orchestration is off and creates no orchestration table. A save based on an older version than the current one is refused as a conflict, also when another process saved in between. A new agent made with `ax agent create` is disabled; a hand-written file without `enabled` is enabled. A run needs the agent enabled and its policy status `approved`.
+
+`--global` stores an agent in the machine store (`~/.ax/global.db`), where every project sees it. A global agent is not written to `.claude/agents`; clone it into the project for that. A project's override of a global agent is a policy file with `overrides: global` that holds only the narrowing fields.
+
+`ax agent delete` is refused while a schedule, an event trigger or a workflow node names the agent; the error lists them.
+
+The frontmatter keys of an agent file:
+
+| Key | Meaning |
+|---|---|
+| `name` | The agent id |
+| `displayName`, `description`, body | Name, description and instructions |
+| `kind`, `parent` | `agent` or `template`; the parent id |
+| `overrides` | `global`: a project override of the global agent with this id |
+| `vendor`, `model`, `fallbacks` | Runtime choice |
+| `tools`, `disallowedTools` | Tools allowed and denied |
+| `maxTurns`, `budget` | `budget` holds `maxCostUsd`, `maxInputTokens`, `maxOutputTokens`, `maxDurationSecs` |
+| `permissions`, `executionPolicy` | What the run may do and its limits |
+| `skills`, `rules`, `specs`, `plans`, `memory` | References, checked at save |
+| `vendorOverrides` | Per-vendor patches |
+| `tags`, `owner` | Metadata |
+
+### Move agents from an older build
+
+Builds before this one kept orchestrator agents in their own tables (`orch_agents`). Until they are moved, `ax agent` refuses to change such an agent and says so.
+
+```bash
+ax agent migrate --dry-run      # each agent with its outcome; writes nothing
+ax agent migrate                # writes a backup, then moves them
+ax agent migrate --rollback     # undoes the last run from its backup
+```
+
+Each project agent becomes a policy file with its id, every revision, its version and its enabled state (an archived agent becomes disabled), plus `importedFrom: orch:<id>@<version>`. This project's overrides of global agents become `overrides: global` files. A Claude Code file the old writer owned, and that nobody edited since, is taken over by policy export. The outcome per agent is `imported`, `merged` (a policy agent with the same content exists) or `conflict` (it differs, or policy keeps the history of an earlier agent with that id, whose version numbers are taken: nothing is written for that agent). An agent that cannot be imported leaves nothing behind, so a second run after the cause is fixed imports it whole. If even that cleanup fails, the error says so and names the agent to remove before the next run. A second run changes nothing. The backup is `.ax/backups/agent-migrate-<time>.json`. A rollback puts an old Claude Code file back only where the file is gone or unchanged, never through a symbolic link; anything else is listed as not restored. The old tables are only read from then on; global agents stay where they are. Before the migration, an agent the old tables hold can still be disabled or archived there.
 
 ### Parents and overrides
 
@@ -70,7 +163,7 @@ ax agent export reviewer --vendor claude
 ax agent import .claude/agents/old.md --vendor claude
 ```
 
-`sync` writes the vendor file (for Claude Code, `.claude/agents/<id>.md`) and remembers its hash. It writes a path only when the file is absent or still has the hash ax wrote. A file you made or edited by hand is a conflict: ax leaves it alone unless you pass `--force`, or you take it in with `ax agent import --vendor`.
+For Claude Code, `sync` runs policy export, the one writer of `.claude/agents/<id>.md`; policy also exports on every save. The file holds what Claude Code reads (`name`, `description`, `tools`, `disallowedTools`, `model`, `maxTurns`) and any keys ax does not know; orchestration keys such as `permissions`, `budget` and `parent` stay in `.agents/agents`. `memory` as text is Claude Code's own key and is exported; as a map it is ax's memory selector and is not. ax writes a path only when the file is absent or still has the hash ax wrote. A file you made or edited by hand is a conflict: ax leaves it alone unless you pass `--force`, or you take it in with `ax agent import --vendor`. `--force` replaces a regular file and never follows a symbolic link. The file of a disabled or deleted agent is removed only when ax owns it.
 
 Each export lists what the vendor file cannot hold, such as permissions and cost limits. Nothing is dropped without a line saying so.
 
@@ -155,12 +248,18 @@ ax schedule serve
 
 A schedule is its own record; an agent can have several. A new schedule is paused. Triggers are `cron` (five fields), `interval` (`everySecs`), `once` (`at`, milliseconds since the epoch), `startup` and `manual`.
 
-`ax schedule serve` is the scheduler and a local worker in the foreground. Run one per project. On a node that replicates as a Replica it refuses to start, because the Primary is where schedules fire; `--allow-replica` is for a setup whose Primary runs none. Each fire time creates at most one run, also when two ticks see it.
+With orchestration on, the orchestration service (above) fires schedules; `ax schedule serve` runs that service in the foreground for diagnostics. A Replica never runs it, and `--allow-replica` is ignored. Each fire time creates at most one run, also when two processes see it.
 
 - **Daylight saving.** A local time that does not exist fires once, right after the gap. A local time that happens twice fires once.
 - **Overlap.** `skip` records a skipped run while the previous one is going; `queue` waits; `replace` cancels the previous one; `parallel` allows up to `maxConcurrent`.
 - **Missed fire times** after the scheduler was down: `skip`, `runOnce`, `catchUp` (at most `catchUpLimit` runs) or `reschedule`.
 - **Lost workers.** A worker holds a run with a lease. When the lease runs out, a run that had not started becomes `interrupted` and a run that had started becomes `unknown_outcome`; the lost worker can no longer write to it.
+- **One writer.** Every write a worker makes to its run (its state, snapshot, log lines, process group, result and retry) carries the fencing token of its claim. A write with an older token is refused and changes nothing. A person who ends a claimed run, such as a cancel before it started, raises the token, so the worker writes nothing more to it.
+- **Cancel wins.** When a person cancels a running run and its process then ends on its own, the run is `cancelled` and keeps the output and exit code the process left.
+- **Stranded runs.** A run a stopped process left `pending` for over a minute goes through its gates again: it is queued, waits for approval, or is over budget. When a gate refuses it (the kill switch, a disabled or removed agent), it is `cancelled` with the message `blocked: <reason>`. A run left `retrying` goes back to the queue.
+- **Retry delay.** A run queued for another attempt is not claimed before its delay is over, also when it is started by id.
+- **Logs.** Output lines are stored in batches of up to 200 lines or half a second, numbered without gaps. When a batch cannot be stored, the run stops and fails with `log store failed: …`; lines are never dropped silently.
+- **No `paused` run state.** Schedules pause; runs do not. A run an older version stored as `paused` becomes `interrupted` when the project is opened, with an event that says why.
 
 ## Workflows
 
@@ -192,7 +291,7 @@ ax workflow cancel <workflow-run-id>
 ax workflow history
 ```
 
-Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them. `when` reads the recorded outcome of another node, never what an agent wrote. A cycle is refused when the workflow is stored. Progress is in the database, so `ax schedule serve` continues a workflow after a restart.
+Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them. `when` reads the recorded outcome of another node, never what an agent wrote. A cycle is refused when the workflow is stored. Progress is in the database, so the orchestration service continues a workflow after a restart.
 
 ## Templates
 
@@ -252,7 +351,7 @@ Every ignored event is written to the audit trail with the reason. When an agent
 
 ## What a run is given
 
-When ax starts a run it builds project context for the task from the code graph, memory and policy (the same context `ax context` prints) and adds it to the prompt as reference material. The snapshot stores that context with its hash, next to the resolved agent, the prompt, the trigger and the repository revision. Text that looks like a credential is masked before the snapshot and the log are stored.
+When ax starts a run it builds project context for the task from the code graph, memory and policy (the same context `ax context` prints) and adds it to the prompt as reference material. The snapshot stores that context with its hash, next to the resolved agent, the prompt, the trigger and the repository revision. Text that looks like a credential is replaced by `[redacted]` before it is stored: the prompt, the output, the error, the snapshot, every log line, run and workflow messages, workflow input, event payloads and audit detail. The redactor is the one ax uses for its own logs. It knows provider keys (GitHub, GitLab, Slack, AWS, OpenAI and Anthropic `sk-` keys and others), bearer tokens, `password=`-style pairs, JSON Web Tokens, private key blocks and passwords in URLs; ids and commit hashes stay. A prompt is stored redacted too, and the run is given the stored prompt, so a token typed into a prompt never reaches the agent.
 
 A run that may write files in a Git repository works in its own worktree under `.ax/runs/<run-id>`, so two runs cannot damage each other's files. Your working tree is not touched.
 
@@ -275,11 +374,11 @@ ax run prune --auto-days 30
 
 A remote ax offers the tool `ax_orchestration` to a credential with the admin grant. ax-admin uses it for six pages under **Agents**: Agents, Schedules, Workflows, Runs, Workers and Vendors. The pages list and sort, show a run's state changes and output, and offer the switches: enable, run, pause, resume, approve, cancel, retry and the kill switch. An agent opens in ten tabs that show what it resolves to. Agents are edited as their JSON definition or installed from a template; a schedule is made in a form that describes the cron expression in words and previews the next fire times and a calendar; a workflow is edited as its source with the graph drawn beside it.
 
-The server records runs. `ax schedule serve` on the machine executes them.
+The server records runs, and the orchestration service in that same server executes them.
 
 ## What is not there yet
 
-- Remote workers. Run `ax schedule serve` on one machine only.
+- Remote workers. Runs execute on the machine that holds the project's service lease.
 - Replication of agents, schedules and workflows.
 - Isolation stronger than a worktree: network, filesystem and Git restrictions are checked, not sandboxed, so a runtime that cannot enforce them is refused.
 - Drag-and-drop editing of a workflow graph: the graph is drawn from the source, not edited directly.

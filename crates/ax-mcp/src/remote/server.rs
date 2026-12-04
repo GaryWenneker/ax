@@ -34,7 +34,10 @@ const MAX_AUTHENTICATING: usize = 32;
 /// Chat ids and cache ids one principal keeps per project; the oldest are
 /// forgotten first.
 const MAX_HANDLES: usize = 4096;
-const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
+/// Requests one principal may send per minute over the stateless (modern)
+/// protocol, which holds no session the session cap could count.
+const MODERN_REQUESTS_PER_MINUTE: u32 = 600;
+const RATE_WINDOW: Duration = Duration::from_secs(60);
 const CONTEXT_TOOLS: &[&str] = &[
     "ax_preflight",
     "ax_rules",
@@ -55,6 +58,7 @@ const CONTEXT_TOOLS: &[&str] = &[
     "ax_durable",
     "ax_affected",
     "ax_insights",
+    "ax_graph",
     "ax_report",
     "ax_status",
     "ax_recall",
@@ -84,9 +88,11 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_cost",
     "ax_tool_economics",
     "ax_budget",
+    "ax_offline",
     "ax_optimization_advice",
     "ax_logs",
     "ax_policy_manage",
+    "ax_seeding",
     "ax_sessions",
     "ax_specs",
     "ax_settings",
@@ -101,6 +107,7 @@ const ADMIN_MUTATING_TOOLS: &[&str] = &[
     "ax_index",
     "ax_policy_index",
     "ax_policy_manage",
+    "ax_seeding",
     "ax_specs",
     "ax_budget",
 ];
@@ -126,6 +133,11 @@ struct Session {
 struct SessionEngine {
     engine: McpEngine,
     current_chat: Option<String>,
+}
+/// The engine that serves one principal's stateless requests on one project.
+struct ModernEngine {
+    last_seen: Instant,
+    engine: Arc<Mutex<SessionEngine>>,
 }
 
 /// Chat and cache ids issued to one principal on one project. They outlive a
@@ -167,6 +179,12 @@ pub struct RemoteState {
     config: Arc<RemoteConfig>,
     verifier: TokenVerifier,
     sessions: Arc<Mutex<HashMap<String, Session>>>,
+    /// Per (principal id, project id): the engine of its stateless requests.
+    /// Kept apart from `sessions`, so modern traffic never uses up the legacy cap.
+    modern: Arc<Mutex<HashMap<HandleOwner, ModernEngine>>>,
+    /// Per principal id: when its rate window opened and the requests in it.
+    modern_rate: Arc<std::sync::Mutex<HashMap<String, (Instant, u32)>>>,
+    modern_rate_limit: u32,
     /// Per (principal id, project id): the chat and cache ids it was issued.
     handles: Arc<std::sync::Mutex<HashMap<HandleOwner, OwnedHandles>>>,
     concurrency: Arc<Semaphore>,
@@ -208,6 +226,9 @@ impl RemoteState {
             config,
             verifier,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            modern: Arc::new(Mutex::new(HashMap::new())),
+            modern_rate: Arc::default(),
+            modern_rate_limit: MODERN_REQUESTS_PER_MINUTE,
             handles: Arc::default(),
             concurrency: Arc::new(Semaphore::new(MAX_REQUESTS)),
             authenticating: Arc::new(Semaphore::new(MAX_AUTHENTICATING)),
@@ -239,6 +260,32 @@ impl RemoteState {
     pub fn with_shutdown(mut self, shutdown: tokio::sync::watch::Sender<bool>) -> Self {
         self.shutdown = Some(shutdown);
         self
+    }
+
+    /// Sets how many stateless requests one principal may send per minute.
+    pub fn with_modern_rate_limit(mut self, per_minute: u32) -> Self {
+        self.modern_rate_limit = per_minute;
+        self
+    }
+
+    /// Counts one stateless request of `principal`; false once it is over its limit.
+    fn modern_rate_allows(&self, principal: &str) -> bool {
+        let mut rates = self.modern_rate.lock().unwrap_or_else(|e| e.into_inner());
+        if rates.len() >= 1024 {
+            rates.retain(|_, (opened, _)| opened.elapsed() < RATE_WINDOW);
+        }
+        let (opened, count) = rates
+            .entry(principal.to_owned())
+            .or_insert((Instant::now(), 0));
+        if opened.elapsed() >= RATE_WINDOW {
+            *opened = Instant::now();
+            *count = 0;
+        }
+        if *count >= self.modern_rate_limit {
+            return false;
+        }
+        *count += 1;
+        true
     }
 
     /// Records plugin trust in `store` instead of the machine's own store.
@@ -403,6 +450,33 @@ fn challenge(state: &RemoteState, status: StatusCode, scope: &str) -> Response {
     }
     response
 }
+/// A JSON-RPC error answered with HTTP `status`, as the 2026-07-28 transport
+/// requires for protocol errors.
+fn rpc_error(
+    status: StatusCode,
+    id: Option<Value>,
+    code: i32,
+    message: &str,
+    data: Option<Value>,
+) -> Response {
+    let mut error = json!({"code": code, "message": message});
+    if let Some(data) = data {
+        error["data"] = data;
+    }
+    no_store((status, Json(json!({"jsonrpc":"2.0","id":id,"error":error}))).into_response())
+}
+
+/// `UnsupportedProtocolVersionError`, listing every version this server speaks.
+fn unsupported_version(id: Option<Value>, requested: Option<&str>) -> Response {
+    rpc_error(
+        StatusCode::BAD_REQUEST,
+        id,
+        crate::protocol::UNSUPPORTED_PROTOCOL_VERSION,
+        crate::protocol::UNSUPPORTED_VERSION_MESSAGE,
+        Some(crate::protocol::unsupported_version_data(requested)),
+    )
+}
+
 fn rpc(id: Option<Value>, result: Result<Value, (&str, i32)>) -> Response {
     let body = match result {
         Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
@@ -541,7 +615,27 @@ fn budget_writes(args: &Value) -> bool {
         .is_some_and(|action| crate::tools::BUDGET_WRITE_ACTIONS.contains(&action))
 }
 
+/// `ax_offline` actions that change the spool or the database.
+fn offline_writes(args: &Value) -> bool {
+    !matches!(
+        args.get("action").and_then(Value::as_str),
+        None | Some(
+            "status" | "list" | "inspect" | "validate" | "conflicts" | "doctor" | "clients" | "settings"
+        )
+    )
+}
+
 pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
+    // A client without the admin grant uploads its offline events: the
+    // remote cannot read the client's files (SPEC.md section 5.3). Only
+    // `status` (to learn the project id) and `import` are open to it.
+    if name == "ax_offline" {
+        return write
+            && matches!(
+                args.get("action").and_then(Value::as_str),
+                Some("status" | "import")
+            );
+    }
     if name == "ax_policy_capture" && args.get("action").and_then(Value::as_str) == Some("save") {
         return write;
     }
@@ -1604,10 +1698,26 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
     if name == "ax_specs" && !specs_writes(args) {
         return false;
     }
+    if name == "ax_seeding" && !seeding_writes(args) {
+        return false;
+    }
     if name == "ax_budget" && !budget_writes(args) {
         return false;
     }
+    if name == "ax_offline" {
+        return offline_writes(args);
+    }
     ADMIN_MUTATING_TOOLS.contains(&name)
+}
+
+/// Whether an `ax_seeding` call changes files: apply, and an import that is
+/// not a dry run.
+fn seeding_writes(args: &Value) -> bool {
+    match args.get("action").and_then(Value::as_str) {
+        Some("apply") => true,
+        Some("import") => args.get("dryRun").and_then(Value::as_bool) != Some(true),
+        _ => false,
+    }
 }
 
 fn client_tool_permitted(
@@ -1646,6 +1756,7 @@ fn client_tool_permitted(
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
+        "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_memory_manage" => "memory:read",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
@@ -1655,6 +1766,8 @@ fn client_tool_permitted(
             "share:write"
         }
         "ax_specs" if specs_writes(args) => "share:write",
+        "ax_seeding" if seeding_writes(args) => "share:write",
+        "ax_seeding" => "share:read",
         "ax_specs" => "share:read",
         "ax_rules" | "ax_skill" | "ax_agents" | "ax_guard" | "ax_policy_capture"
         | "ax_policy_manage" => "share:read",
@@ -1664,6 +1777,47 @@ fn client_tool_permitted(
 }
 
 async fn post(
+    state: State<RemoteState>,
+    project_id: Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let modern = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| {
+            v.get("params")
+                .and_then(crate::protocol::request_version)
+                .map(crate::protocol::is_modern)
+        })
+        .unwrap_or(false);
+    let response = post_request(state, project_id, headers, body).await;
+    if modern {
+        complete_result(response).await
+    } else {
+        response
+    }
+}
+
+/// Gives the result of a stateless-era answer its `resultType`. Some answers
+/// (refusals, unknown ids) are built here and never pass `handle_request`.
+async fn complete_result(response: Response) -> Response {
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Ax request failed");
+    };
+    let mut value = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value) if value.get("result").is_some_and(Value::is_object) => value,
+        _ => return Response::from_parts(parts, axum::body::Body::from(bytes)),
+    };
+    crate::protocol::mark_complete(&mut value["result"]);
+    let Ok(bytes) = serde_json::to_vec(&value) else {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "Ax request failed");
+    };
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(bytes))
+}
+
+async fn post_request(
     State(state): State<RemoteState>,
     Path(project_id): Path<String>,
     headers: HeaderMap,
@@ -1693,30 +1847,69 @@ async fn post(
     if let Err(response) = check_transport(&headers) {
         return *response;
     }
+    // ax-admin marks its requests: its reads are monitoring, not AX activity.
+    let event_source = crate::event_source::EventSource::from_header(
+        headers
+            .get(crate::event_source::EVENT_SOURCE_HEADER)
+            .and_then(|v| v.to_str().ok()),
+    );
     let mut request = match parse_request(&body) {
         Ok(request) => request,
         Err(response) => return *response,
     };
-    if request.method == "initialize" {
-        return initialize(&state, principal, project, request).await;
-    }
-    let engine = match session_engine(&state, &headers, &principal, &project).await {
-        Ok(engine) => engine,
-        Err(response) => return *response,
-    };
-    if request.id.is_none() {
-        return if request.method == "notifications/initialized" {
-            no_store(StatusCode::ACCEPTED.into_response())
-        } else {
-            error(StatusCode::BAD_REQUEST, "Unsupported notification")
+    let modern = request
+        .params
+        .as_ref()
+        .and_then(crate::protocol::request_version)
+        .map(str::to_owned);
+    let engine = if let Some(version) = modern.as_deref() {
+        // Stateless era: everything the handshake carried is in this request.
+        if let Err(response) = check_modern_headers(&headers, &request, version) {
+            return *response;
+        }
+        if !crate::protocol::is_modern(version) {
+            return unsupported_version(request.id, Some(version));
+        }
+        if request.id.is_none() {
+            return error(StatusCode::BAD_REQUEST, "Unsupported notification");
+        }
+        if !matches!(
+            request.method.as_str(),
+            "server/discover" | "tools/list" | "tools/call"
+        ) {
+            return rpc(request.id, Err(("Method not found", -32601)));
+        }
+        if !state.modern_rate_allows(&principal.id) {
+            return error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many requests for this connection",
+            );
+        }
+        modern_engine(&state, &principal, &project).await
+    } else {
+        if request.method == "initialize" {
+            return initialize(&state, principal, project, request).await;
+        }
+        let engine = match session_engine(&state, &headers, &request.id, &principal, &project).await
+        {
+            Ok(engine) => engine,
+            Err(response) => return *response,
         };
-    }
-    if request.method == "ping" {
-        return rpc(request.id, Ok(json!({})));
-    }
-    if !matches!(request.method.as_str(), "tools/list" | "tools/call") {
-        return rpc(request.id, Err(("Method not found", -32601)));
-    }
+        if request.id.is_none() {
+            return if request.method == "notifications/initialized" {
+                no_store(StatusCode::ACCEPTED.into_response())
+            } else {
+                error(StatusCode::BAD_REQUEST, "Unsupported notification")
+            };
+        }
+        if request.method == "ping" {
+            return rpc(request.id, Ok(json!({})));
+        }
+        if !matches!(request.method.as_str(), "tools/list" | "tools/call") {
+            return rpc(request.id, Err(("Method not found", -32601)));
+        }
+        engine
+    };
     let write = principal.can_write(&project);
     let admin = principal.can_admin(&project);
     let mut timeout = TOOL_TIMEOUT;
@@ -1739,6 +1932,8 @@ async fn post(
             (guard, permit)
         }
     };
+    // Per request: one MCP session may mix both, and only the header decides.
+    engine.engine.set_event_source(event_source);
     let owner: HandleOwner = (principal.id.clone(), project.id.clone());
     let mut settings_call = false;
     if request.method == "tools/call" {
@@ -2171,6 +2366,17 @@ async fn post(
                 "Remote policy writes must remain project-local",
             );
         }
+        if name == "ax_seeding"
+            && args
+                .get("scope")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s != "project")
+        {
+            return error(
+                StatusCode::FORBIDDEN,
+                "Remote seeding changes must remain project-local",
+            );
+        }
         let mut args = match validated_call_args(&request.id, &project, args) {
             Ok(args) => args,
             Err(response) => return *response,
@@ -2319,6 +2525,10 @@ async fn post(
     if settings_call {
         add_remote_status(&mut value, &state, &project.id);
     }
+    if request.method == "server/discover" {
+        let base = value["instructions"].as_str().unwrap_or("").to_owned();
+        value["instructions"] = json!(remote_instructions(&base, &project.id));
+    }
     if request.method == "tools/list" {
         rewrite_tool_list(&state, &mut value, &principal, &project, client.as_ref());
     }
@@ -2378,6 +2588,99 @@ fn parse_request(body: &[u8]) -> Result<JsonRpcRequest, Box<Response>> {
     Ok(request)
 }
 
+/// The server instructions a remote client gets, from `initialize` or `server/discover`.
+fn remote_instructions(base: &str, project: &str) -> String {
+    format!("{base}\nRemote project: {project}. This server permits context tools and explicitly granted memory/policy writes only. Index, sync, ship, LSP and shell-running operations are unavailable remotely. Use the session returned by preflight; a new preflight without it starts a new chat.")
+}
+
+/// Refuses a modern request whose transport headers are missing or disagree
+/// with its body. The body is the source of truth.
+fn check_modern_headers(
+    headers: &HeaderMap,
+    request: &JsonRpcRequest,
+    version: &str,
+) -> Result<(), Box<Response>> {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let missing = |name: &str| {
+        reject(rpc_error(
+            StatusCode::BAD_REQUEST,
+            request.id.clone(),
+            -32600,
+            &format!("{name} header is required"),
+            None,
+        ))
+    };
+    let mismatch = |name: &str| {
+        reject(rpc_error(
+            StatusCode::BAD_REQUEST,
+            request.id.clone(),
+            crate::protocol::HEADER_MISMATCH,
+            &format!("{name} header does not match the request body"),
+            None,
+        ))
+    };
+    match header("mcp-protocol-version") {
+        None => return missing("MCP-Protocol-Version"),
+        Some(v) if v != version => return mismatch("MCP-Protocol-Version"),
+        Some(_) => {}
+    }
+    match header("mcp-method") {
+        None => return missing("Mcp-Method"),
+        Some(m) if m != request.method => return mismatch("Mcp-Method"),
+        Some(_) => {}
+    }
+    if request.method == "tools/call" {
+        let name = request
+            .params
+            .as_ref()
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str);
+        match header("mcp-name") {
+            None => return missing("Mcp-Name"),
+            Some(n) if Some(n) != name => return mismatch("Mcp-Name"),
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// The engine that serves `principal`'s stateless requests on `project`. One
+/// per pair, idle ones expire like sessions, and the cache is bounded.
+async fn modern_engine(
+    state: &RemoteState,
+    principal: &Principal,
+    project: &Project,
+) -> Arc<Mutex<SessionEngine>> {
+    let key: HandleOwner = (principal.id.clone(), project.id.clone());
+    let mut engines = state.modern.lock().await;
+    engines.retain(|_, e| e.last_seen.elapsed() < SESSION_TTL);
+    if let Some(entry) = engines.get_mut(&key) {
+        entry.last_seen = Instant::now();
+        return entry.engine.clone();
+    }
+    if engines.len() >= MAX_SESSIONS {
+        let oldest = engines
+            .iter()
+            .min_by_key(|(_, e)| e.last_seen)
+            .map(|(k, _)| k.clone());
+        if let Some(oldest) = oldest {
+            engines.remove(&oldest);
+        }
+    }
+    let engine = Arc::new(Mutex::new(SessionEngine {
+        engine: McpEngine::for_remote(project.root.clone()),
+        current_chat: None,
+    }));
+    engines.insert(
+        key,
+        ModernEngine {
+            last_seen: Instant::now(),
+            engine: engine.clone(),
+        },
+    );
+    engine
+}
+
 /// Answers `initialize`: starts a session for `principal` on `project`.
 async fn initialize(
     state: &RemoteState,
@@ -2389,12 +2692,9 @@ async fn initialize(
         return error(StatusCode::BAD_REQUEST, "initialize needs an ID");
     }
     let params = request.params.clone().unwrap_or(Value::Null);
-    let version = params
-        .get("protocolVersion")
-        .and_then(Value::as_str)
-        .filter(|v| VERSIONS.contains(v))
-        .unwrap_or(VERSIONS[0])
-        .to_string();
+    let version =
+        crate::protocol::negotiate_legacy(params.get("protocolVersion").and_then(Value::as_str))
+            .to_string();
     if !session_room(&mut *state.sessions.lock().await, &principal.id) {
         return error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -2408,7 +2708,8 @@ async fn initialize(
         Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Cannot initialize MCP"),
     };
     result["protocolVersion"] = json!(version);
-    result["instructions"] = json!(format!("{}\nRemote project: {}. This server permits context tools and explicitly granted memory/policy writes only. Index, sync, ship, LSP and shell-running operations are unavailable remotely. Use the session returned by preflight; a new preflight without it starts a new chat.", result["instructions"].as_str().unwrap_or(""), project.id));
+    let base = result["instructions"].as_str().unwrap_or("").to_owned();
+    result["instructions"] = json!(remote_instructions(&base, &project.id));
     let session_id = uuid::Uuid::new_v4().to_string();
     let mut sessions = state.sessions.lock().await;
     if !session_room(&mut sessions, &principal.id) {
@@ -2444,12 +2745,15 @@ async fn initialize(
 async fn session_engine(
     state: &RemoteState,
     headers: &HeaderMap,
+    id: &Option<Value>,
     principal: &Principal,
     project: &Project,
 ) -> Result<Arc<Mutex<SessionEngine>>, Box<Response>> {
     let session_id = match headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
         Some(id) => id,
-        None => return reject(error(StatusCode::BAD_REQUEST, "Mcp-Session-Id is required")),
+        // Neither a session nor a stateless request: answer as a modern
+        // server, so a dual-era client knows to use the stateless protocol.
+        None => return reject(unsupported_version(id.clone(), None)),
     };
     let engine = {
         let mut sessions = state.sessions.lock().await;
@@ -2581,7 +2885,8 @@ fn rewrite_tool_list(
                 && client_tool_permitted(client, t["name"].as_str().unwrap_or(""), &Value::Null)
         });
         // Outside the local default catalog, but context tools remotely.
-        for name in ["ax_memory_manage", "ax_agents"] {
+        // ax_graph feeds the admin's Architecture map (docs/specs/architecture-restore).
+        for name in ["ax_memory_manage", "ax_agents", "ax_graph"] {
             if tool_permitted(name, &Value::Null, write)
                 && client_tool_permitted(client, name, &Value::Null)
                 && !tools.iter().any(|t| t["name"] == name)
@@ -2804,6 +3109,14 @@ async fn delete(
     Path(project_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    // The stateless era has no session to end: DELETE is not part of it.
+    if headers
+        .get("mcp-protocol-version")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(crate::protocol::is_modern)
+    {
+        return error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
     let (principal, project, _client) = match authorize(&state, &headers, &project_id).await {
         Ok(v) => v,
         Err(e) => return *e,
@@ -2918,6 +3231,8 @@ async fn serve_with_launch(
         None => verifier,
     };
     let listener = bind_on(host, port).await?;
+    // Every preflight counts tokens: build the encoder now, not in the first one.
+    ax_usage::warm_tokenizer();
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let bridge = start_socket_bridge(socket.as_deref(), addr).await?;
     let instance =
@@ -2958,6 +3273,11 @@ async fn serve_with_launch(
         .iter()
         .map(|project| ax_core::Ax::spawn_background_watch_as(project.root.clone(), "mcp"))
         .collect();
+    // Agent orchestration: one supervisor per project. It follows the module
+    // setting itself and does nothing while the module is off.
+    let roots: Vec<_> = config.projects.iter().map(|p| p.root.clone()).collect();
+    let orchestration = crate::orchestration_host::Services::start(&roots, "remote-mcp").await;
+    let orchestration_stopper = orchestration.stopper();
     // Remote engines start no connect-time catch-up, so an empty memory vault
     // is seeded here, once per registered project.
     for project in &config.projects {
@@ -3002,9 +3322,14 @@ async fn serve_with_launch(
             // Container platforms stop with SIGTERM; shutting down cleanly releases the
             // publication lease so a restarted container can start at once.
             tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate()=>{},_=receiver.changed()=>{}}
+            // The orchestration service stops taking work at once, while open
+            // connections are still being closed.
+            orchestration_stopper.signal();
         })
         .await
         .map_err(|e| e.to_string());
+    // Running agent runs get their grace period; the service leases are released.
+    orchestration.stop().await;
     // An index run that outlived its request finishes before the process ends.
     if admin_running.try_write().is_err() {
         eprintln!("ax: waiting for a running index operation to finish before stopping (up to {} seconds)", ADMIN_TOOL_TIMEOUT.as_secs());
@@ -3323,6 +3648,37 @@ mod bind_tests {
 #[cfg(test)]
 mod client_scope_tests {
     use super::*;
+    #[test]
+    fn seeding_reads_need_share_read_and_changes_need_share_write() {
+        let reader = ax_global_db::access::ClientPrincipal {
+            member_id: "m1".into(),
+            client_id: "c1".into(),
+            role: ax_global_db::access::MemberRole::Readonly,
+            scopes: vec!["share:read".into()],
+        };
+        for args in [
+            json!({}),
+            json!({"action": "list"}),
+            json!({"action": "plan", "profile": "full"}),
+            json!({"action": "export"}),
+            json!({"action": "import", "dryRun": true}),
+        ] {
+            assert!(
+                client_tool_permitted(Some(&reader), "ax_seeding", &args),
+                "{args}"
+            );
+            assert!(!admin_call_mutates("ax_seeding", &args), "{args}");
+        }
+        for args in [json!({"action": "apply"}), json!({"action": "import"})] {
+            assert!(
+                !client_tool_permitted(Some(&reader), "ax_seeding", &args),
+                "{args}"
+            );
+            assert!(admin_call_mutates("ax_seeding", &args), "{args}");
+        }
+        assert!(ADMIN_TOOLS.contains(&"ax_seeding"));
+    }
+
     #[test]
     fn client_scopes_apply_to_each_tool_and_policy_action() {
         let client = ax_global_db::access::ClientPrincipal {

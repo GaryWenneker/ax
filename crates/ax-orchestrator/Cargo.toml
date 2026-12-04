@@ -6,6 +6,7 @@ edition = "2021"
 description = "Agent registry for ax: definitions, revisions, inheritance and overrides. Runs nothing."
 
 [dependencies]
+ax-utils = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11"
@@ -19,5 +20,6 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 ax-db = { workspace = true }
+ax-policy = { workspace = true }
 proptest = "1"
 tempfile = "3"

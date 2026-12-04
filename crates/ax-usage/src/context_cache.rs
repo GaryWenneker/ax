@@ -33,6 +33,8 @@ const NEVER_STUB: &[&str] = &[
     "ax_tool_economics",
     "ax_budget",
     "ax_optimization_advice",
+    // Receipts of an offline upload: the client must read every one of them.
+    "ax_offline",
 ];
 
 /// Graph answers replace file reads, so they stay inline up to a larger budget

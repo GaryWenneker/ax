@@ -11,6 +11,7 @@ pub mod mutex;
 pub mod node_id;
 pub mod paths;
 pub mod process;
+pub mod redact;
 pub mod security;
 pub mod text;
 pub mod text_encoding;

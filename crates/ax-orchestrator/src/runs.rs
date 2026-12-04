@@ -26,7 +26,6 @@ pub enum RunState {
     Preparing,
     WaitingForApproval,
     Running,
-    Paused,
     Cancelling,
     Completed,
     Failed,
@@ -41,13 +40,12 @@ pub enum RunState {
 
 use RunState::*;
 
-const ALL_STATES: [RunState; 16] = [
+const ALL_STATES: [RunState; 15] = [
     Pending,
     Queued,
     Preparing,
     WaitingForApproval,
     Running,
-    Paused,
     Cancelling,
     Completed,
     Failed,
@@ -69,7 +67,6 @@ impl RunState {
             Preparing => "preparing",
             WaitingForApproval => "waiting_for_approval",
             Running => "running",
-            Paused => "paused",
             Cancelling => "cancelling",
             Completed => "completed",
             Failed => "failed",
@@ -109,12 +106,10 @@ impl RunState {
                 Failed,
                 Cancelling,
                 TimedOut,
-                Paused,
                 Interrupted,
                 UnknownOutcome,
                 BudgetExceeded,
             ],
-            Paused => &[Running, Cancelling],
             Cancelling => &[Cancelled, UnknownOutcome, Failed],
             Failed | TimedOut => &[Retrying],
             Interrupted => &[Retrying, UnknownOutcome],
@@ -125,21 +120,14 @@ impl RunState {
 
     /// True when a worker holds or may hold the run.
     pub fn is_active(self) -> bool {
-        matches!(self, Preparing | Running | Paused | Cancelling)
+        matches!(self, Preparing | Running | Cancelling)
     }
 
     /// True when nothing more happens to the run without a person.
     pub fn is_finished(self) -> bool {
         !matches!(
             self,
-            Pending
-                | Queued
-                | WaitingForApproval
-                | Preparing
-                | Running
-                | Paused
-                | Cancelling
-                | Retrying
+            Pending | Queued | WaitingForApproval | Preparing | Running | Cancelling | Retrying
         )
     }
 }
@@ -270,7 +258,7 @@ pub async fn audit(
     .bind(actor)
     .bind(action)
     .bind(subject)
-    .bind(detail)
+    .bind(crate::redact(detail))
     .execute(pool)
     .await?;
     Ok(())
@@ -285,6 +273,24 @@ pub async fn flag(pool: &SqlitePool, key: &str) -> Result<Option<String>> {
             .fetch_optional(pool)
             .await?,
     )
+}
+
+/// Set a flag to `value` unless it holds that value already, in one
+/// statement. True when this call changed it.
+pub async fn claim_flag(pool: &SqlitePool, key: &str, value: &str) -> Result<bool> {
+    ensure_schema(pool).await?;
+    let changed: Option<String> = sqlx::query_scalar(
+        "INSERT INTO orch_flags (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+         WHERE orch_flags.value != excluded.value
+         RETURNING key",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(now_ms())
+    .fetch_optional(pool)
+    .await?;
+    Ok(changed.is_some())
 }
 
 /// Store a flag.
@@ -366,11 +372,11 @@ pub async fn set_kill_switch(pool: &SqlitePool, on: bool, actor: &str) -> Result
     let mut stopped = Vec::new();
     if on {
         let ids: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM orch_runs WHERE state IN ('running', 'paused')")
+            sqlx::query_scalar("SELECT id FROM orch_runs WHERE state = 'running'")
                 .fetch_all(pool)
                 .await?;
         for id in ids {
-            if transition(pool, &id, Cancelling, "kill switch", None)
+            if transition_by_person(pool, &id, Cancelling, "kill switch")
                 .await
                 .is_ok()
             {
@@ -397,7 +403,7 @@ async fn add_event(
     .bind(now_ms())
     .bind(from.map(RunState::as_str))
     .bind(to.as_str())
-    .bind(message)
+    .bind(crate::redact(message))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -468,13 +474,20 @@ async fn budget_verdict(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: &str,
     reserve: Option<f64>,
+    machine_default: Option<PeriodLimits>,
 ) -> Result<BudgetVerdict> {
     let value: Option<String> =
         sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = 'period_limits'")
             .fetch_optional(&mut **tx)
             .await?;
-    let Some(limits) = value.and_then(|text| serde_json::from_str::<PeriodLimits>(&text).ok())
-    else {
+    // The project's own limits win; the machine's default applies when the
+    // project has none (never set, cleared to `{}`, or a value that does not
+    // parse). Without a machine default an unreadable value still binds
+    // nothing: OD-32 (fail-open), handled with the budget phase.
+    let own = value
+        .and_then(|text| serde_json::from_str::<PeriodLimits>(&text).ok())
+        .filter(|limits| *limits != PeriodLimits::default());
+    let Some(limits) = own.or(machine_default) else {
         return Ok(BudgetVerdict::Fits);
     };
     let now = now_ms();
@@ -511,7 +524,7 @@ async fn budget_verdict(
         // A finished run counts its reported cost, or its reservation when the
         // runtime reported none: unknown is never counted as zero.
         let used: f64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(COALESCE(cost_usd, reserved_usd, 0)), 0.0) FROM orch_runs
+            "SELECT TOTAL(COALESCE(cost_usd, reserved_usd, 0.0)) FROM orch_runs
              WHERE created_at >= ?1 AND id != ?2 AND state NOT IN ('skipped', 'budget_exceeded')",
         )
         .bind(since)
@@ -538,30 +551,78 @@ pub async fn get_run(pool: &SqlitePool, id: &str) -> Result<Run> {
     run_from(&row)
 }
 
-/// Move a run to another state. An invalid move is refused. A worker passes
-/// its fencing token; an older token than the stored one is refused.
-pub async fn transition(
-    pool: &SqlitePool,
+/// A worker's right to write a run: the lease owner and the fencing token of
+/// its claim (SPEC-05 X2). Every write a worker makes takes one; a write whose
+/// token is not the run's current one is refused with [`Error::StaleWorker`].
+/// Writes by a person are the `*_by_person` functions and take none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fence {
+    pub run_id: String,
+    pub owner: String,
+    pub token: i64,
+}
+
+impl Fence {
+    /// The fence of a run a worker just claimed.
+    pub fn of(run: &Run) -> Result<Fence> {
+        let owner = run
+            .lease_owner
+            .clone()
+            .ok_or_else(|| Error::StaleWorker(run.id.clone()))?;
+        Ok(Fence {
+            run_id: run.id.clone(),
+            owner,
+            token: run.fencing,
+        })
+    }
+}
+
+/// Take the run's row for this transaction, as long as the fence still holds:
+/// the token is the run's, and the lease is the worker's or was given up by
+/// the worker's own last move. The first statement writes, so two writers of
+/// one run are serialized.
+async fn hold(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, fence: &Fence) -> Result<()> {
+    let held = sqlx::query(
+        "UPDATE orch_runs SET state = state
+         WHERE id = ?1 AND fencing = ?2 AND (lease_owner = ?3 OR lease_owner IS NULL)",
+    )
+    .bind(&fence.run_id)
+    .bind(fence.token)
+    .bind(&fence.owner)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if held == 0 {
+        // Gone, or another claim (or a person) took it.
+        get_one(&mut **tx, &fence.run_id).await?;
+        return Err(Error::StaleWorker(fence.run_id.clone()));
+    }
+    Ok(())
+}
+
+async fn get_one<'e, E>(executor: E, id: &str) -> Result<sqlx::sqlite::SqliteRow>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    sqlx::query("SELECT * FROM orch_runs WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(executor)
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("run {id}")))
+}
+
+/// Move a run, inside `tx`, from its stored state to `to`. Refused when the
+/// edge is not allowed. A move by a person that takes the run away from its
+/// worker raises the fencing token, so that worker writes nothing more.
+async fn move_run(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: &str,
     to: RunState,
     message: &str,
-    fencing: Option<i64>,
-) -> Result<Run> {
-    let mut tx = pool.begin().await?;
-    // The first statement writes, so two movers of one run are serialized.
-    sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    let row = sqlx::query("SELECT state, fencing FROM orch_runs WHERE id = ?1")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| Error::NotFound(format!("run {id}")))?;
+    by_person: bool,
+) -> Result<()> {
+    let row = get_one(&mut **tx, id).await?;
     let from = RunState::parse(&row.try_get::<String, _>("state")?)?;
-    if fencing.is_some_and(|token| token != row.try_get::<i64, _>("fencing").unwrap_or(-1)) {
-        return Err(Error::StaleWorker(id.to_string()));
-    }
     if !from.next().contains(&to) {
         return Err(Error::InvalidTransition {
             from: from.as_str().into(),
@@ -574,24 +635,199 @@ pub async fn transition(
             started_at = CASE WHEN ?1 = 'running' AND started_at IS NULL THEN ?2 ELSE started_at END,
             ended_at = CASE WHEN ?3 THEN ?2 ELSE ended_at END,
             lease_owner = CASE WHEN ?4 THEN lease_owner ELSE NULL END,
-            lease_expires_at = CASE WHEN ?4 THEN lease_expires_at ELSE NULL END
-         WHERE id = ?5",
+            lease_expires_at = CASE WHEN ?4 THEN lease_expires_at ELSE NULL END,
+            fencing = CASE WHEN ?5 THEN fencing + 1 ELSE fencing END
+         WHERE id = ?6",
     )
     .bind(to.as_str())
     .bind(now)
     .bind(to.is_finished())
     .bind(to.is_active())
+    .bind(by_person && from.is_active() && !to.is_active())
     .bind(id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    add_event(&mut tx, id, Some(from), to, message).await?;
+    add_event(tx, id, Some(from), to, message).await
+}
+
+/// A person (or the system acting for one: the kill switch, the module going
+/// off, recovery) moves a run. An invalid move is refused.
+pub async fn transition_by_person(
+    pool: &SqlitePool,
+    id: &str,
+    to: RunState,
+    message: &str,
+) -> Result<Run> {
+    let mut tx = pool.begin().await?;
+    // The first statement writes, so two movers of one run are serialized.
+    sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    move_run(&mut tx, id, to, message, true).await?;
     tx.commit().await?;
     get_run(pool, id).await
+}
+
+/// A worker moves the run it holds. Refused when the fence no longer holds.
+pub async fn transition_fenced(
+    pool: &SqlitePool,
+    fence: &Fence,
+    to: RunState,
+    message: &str,
+) -> Result<Run> {
+    let mut tx = pool.begin().await?;
+    hold(&mut tx, fence).await?;
+    move_run(&mut tx, &fence.run_id, to, message, false).await?;
+    tx.commit().await?;
+    get_run(pool, &fence.run_id).await
+}
+
+/// A worker stores what its run was given: the sealed snapshot and the
+/// working directory. The snapshot is JSON its caller redacted value by value
+/// (`ax_utils::redact::redact_json`) before hashing it; redacting the text
+/// again here would break the seal.
+pub async fn store_snapshot(
+    pool: &SqlitePool,
+    fence: &Fence,
+    snapshot: &str,
+    hash: &str,
+    workdir: &str,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    hold(&mut tx, fence).await?;
+    sqlx::query(
+        "UPDATE orch_runs SET snapshot = ?1, snapshot_hash = ?2, workdir = ?3 WHERE id = ?4",
+    )
+    .bind(snapshot)
+    .bind(hash)
+    .bind(workdir)
+    .bind(&fence.run_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// A worker records the process group of its run, so recovery after a crash
+/// can stop it.
+pub async fn record_group(pool: &SqlitePool, fence: &Fence, pid: u32) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    hold(&mut tx, fence).await?;
+    sqlx::query("INSERT OR REPLACE INTO orch_flags (key, value, updated_at) VALUES (?1, ?2, ?3)")
+        .bind(format!("pgroup:{}", fence.run_id))
+        .bind(crate::exec::group_record(pid))
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// A worker forgets the process group of its run once the group is stopped.
+pub async fn forget_group(pool: &SqlitePool, fence: &Fence) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    hold(&mut tx, fence).await?;
+    sqlx::query("DELETE FROM orch_flags WHERE key = ?1")
+        .bind(format!("pgroup:{}", fence.run_id))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// How a run's process ended, as its worker saw it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub state: RunState,
+    pub message: String,
+    pub exit_code: Option<i64>,
+    pub output: Option<String>,
+    pub cost_usd: Option<f64>,
+}
+
+/// A worker stores how its run ended, in one transaction. When a person
+/// cancelled the run before the process ended, the run is `cancelled` and its
+/// output is kept: a cancel that came first wins, and the race is no error
+/// (SPEC-05 X3).
+pub async fn finish(pool: &SqlitePool, fence: &Fence, outcome: Outcome) -> Result<Run> {
+    let mut tx = pool.begin().await?;
+    hold(&mut tx, fence).await?;
+    let row = get_one(&mut *tx, &fence.run_id).await?;
+    let current = RunState::parse(&row.try_get::<String, _>("state")?)?;
+    let (state, message) = if current == Cancelling && outcome.state != Cancelled {
+        (
+            Cancelled,
+            format!("cancelled; the runtime had ended: {}", outcome.message),
+        )
+    } else {
+        (outcome.state, outcome.message.clone())
+    };
+    sqlx::query(
+        "UPDATE orch_runs SET exit_code = ?1, output = ?2, cost_usd = ?3, cost_kind = ?4, error = ?5
+         WHERE id = ?6",
+    )
+    .bind(outcome.exit_code)
+    .bind(outcome.output.as_deref().map(crate::redact))
+    .bind(outcome.cost_usd)
+    .bind(if outcome.cost_usd.is_some() { "reported" } else { "unknown" })
+    .bind((state != Completed).then(|| crate::redact(&message)))
+    .bind(&fence.run_id)
+    .execute(&mut *tx)
+    .await?;
+    move_run(&mut tx, &fence.run_id, state, &message, false).await?;
+    // The run's process group has ended with it.
+    sqlx::query("DELETE FROM orch_flags WHERE key = ?1")
+        .bind(format!("pgroup:{}", fence.run_id))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    get_run(pool, &fence.run_id).await
+}
+
+/// The approval and budget gates of a `pending` run, inside the transaction
+/// that moves it on: the state it goes to and why. A run that fits reserves
+/// its budget.
+async fn gates(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    resolved: &crate::resolve::ResolvedAgent,
+    module: &crate::settings::ModuleStatus,
+) -> Result<(RunState, String)> {
+    // The machine's default per-run limit stands in for an agent that sets none.
+    let reserve = resolved
+        .merged
+        .budget
+        .max_cost_usd
+        .or(module.machine.default_max_cost_usd);
+    let fallback = module.machine.monthly_limit_usd.map(|limit| PeriodLimits {
+        max_cost_per_30_days_usd: Some(limit),
+        ..PeriodLimits::default()
+    });
+    let verdict = budget_verdict(tx, id, reserve, fallback).await?;
+    if matches!(verdict, BudgetVerdict::Fits) {
+        sqlx::query("UPDATE orch_runs SET reserved_usd = ?1 WHERE id = ?2")
+            .bind(reserve)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(match verdict {
+        BudgetVerdict::Over(reason) => (BudgetExceeded, reason),
+        BudgetVerdict::NeedsApproval(reason) => (WaitingForApproval, reason),
+        BudgetVerdict::Fits if resolved.merged.execution_policy.requires_approval => (
+            WaitingForApproval,
+            "the agent requires approval".to_string(),
+        ),
+        BudgetVerdict::Fits => (Queued, "queued".to_string()),
+    })
 }
 
 /// Create a run. It is queued, or waits for approval when the agent requires
 /// it. With an idempotency key that already exists, the existing run is returned.
 pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
+    // Before any table is touched: an off module queues nothing and writes nothing.
+    let module = registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     if let Some(key) = &new.idempotency_key {
@@ -623,7 +859,8 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
     let vendor = new
         .vendor
         .clone()
-        .or_else(|| resolved.merged.vendor.clone());
+        .or_else(|| resolved.merged.vendor.clone())
+        .or_else(|| module.machine.default_runtime.clone());
     let id = uuid::Uuid::new_v4().simple().to_string();
     let mut tx = pool.begin().await?;
     let inserted = sqlx::query(
@@ -640,7 +877,7 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
     .bind(record.version)
     .bind(&vendor)
     .bind(&resolved.merged.model)
-    .bind(&new.prompt)
+    .bind(crate::redact(&new.prompt))
     .bind(&new.trigger_kind)
     .bind(&new.trigger_ref)
     .bind(&new.schedule_id)
@@ -683,49 +920,142 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
         &format!("trigger: {}", new.trigger_kind),
     )
     .await?;
-    let reserve = resolved.merged.budget.max_cost_usd;
-    let verdict = if new.skip_reason.is_some() {
-        BudgetVerdict::Fits
-    } else {
-        budget_verdict(&mut tx, &id, reserve).await?
+    let (to, message) = match &new.skip_reason {
+        Some(reason) => (Skipped, reason.clone()),
+        None => gates(&mut tx, &id, &resolved, &module).await?,
     };
-    if matches!(verdict, BudgetVerdict::Fits) && new.skip_reason.is_none() {
-        sqlx::query("UPDATE orch_runs SET reserved_usd = ?1 WHERE id = ?2")
-            .bind(reserve)
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?;
-    }
+    sqlx::query(
+        "UPDATE orch_runs SET state = ?1, ended_at = CASE WHEN ?2 THEN ?3 ELSE ended_at END
+         WHERE id = ?4",
+    )
+    .bind(to.as_str())
+    .bind(to.is_finished())
+    .bind(now_ms())
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+    add_event(&mut tx, &id, Some(Pending), to, &message).await?;
     tx.commit().await?;
-    if let Some(reason) = &new.skip_reason {
-        return transition(pool, &id, Skipped, reason, None).await;
+    get_run(pool, &id).await
+}
+
+/// What [`stop_for_disable`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopReport {
+    /// Runs that had not started and are now cancelled.
+    pub cancelled: Vec<String>,
+    /// Runs whose process is asked to stop; their worker records the end.
+    pub stopping: Vec<String>,
+}
+
+/// The module was turned off: nothing new may start and what runs stops.
+/// Runs that wait (pending, queued, waiting for approval) and runs that are
+/// preparing are cancelled; running runs move to `cancelling`, so
+/// their worker kills the process group and records `cancelled`. Every row,
+/// log and snapshot stays. Writes nothing when the tables do not exist.
+pub async fn stop_for_disable(pool: &SqlitePool, reason: &str) -> Result<StopReport> {
+    let mut report = StopReport::default();
+    if !crate::schema::has_tables(pool).await? {
+        return Ok(report);
     }
-    match verdict {
-        BudgetVerdict::Over(reason) => {
-            return transition(pool, &id, BudgetExceeded, &reason, None).await;
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, state FROM orch_runs WHERE state IN
+            ('pending', 'queued', 'waiting_for_approval', 'preparing', 'running')
+         ORDER BY created_at",
+    )
+    .fetch_all(pool)
+    .await?;
+    let message = format!("orchestration was turned off: {reason}");
+    for (id, state) in rows {
+        let to = if state == "running" {
+            Cancelling
+        } else {
+            Cancelled
+        };
+        // A run that moved on meanwhile is left to its worker.
+        if transition_by_person(pool, &id, to, &message).await.is_ok() {
+            if to == Cancelling {
+                report.stopping.push(id);
+            } else {
+                report.cancelled.push(id);
+            }
         }
-        BudgetVerdict::NeedsApproval(reason) => {
-            return transition(pool, &id, WaitingForApproval, &reason, None).await;
-        }
-        BudgetVerdict::Fits => {}
     }
-    if resolved.merged.execution_policy.requires_approval {
-        transition(
+    if !report.cancelled.is_empty() || !report.stopping.is_empty() {
+        audit(
             pool,
-            &id,
-            WaitingForApproval,
-            "the agent requires approval",
-            None,
+            "ax",
+            "module.disabled",
+            "project",
+            &format!(
+                "{} cancelled, {} stopping",
+                report.cancelled.len(),
+                report.stopping.len()
+            ),
         )
-        .await
-    } else {
-        transition(pool, &id, Queued, "queued", None).await
+        .await?;
     }
+    Ok(report)
+}
+
+/// Cancel queued runs created before the module was last switched on: they
+/// waited through an off period and are not started by surprise.
+pub async fn cancel_stale_queued(
+    pool: &SqlitePool,
+    enabled_at: Option<i64>,
+) -> Result<Vec<String>> {
+    let Some(enabled_at) = enabled_at else {
+        return Ok(Vec::new());
+    };
+    // The time a run last entered the queue, not when it was made: a run a
+    // person retries or approves after the switch is a new request.
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT r.id FROM orch_runs r WHERE r.state = 'queued'
+           AND COALESCE((SELECT MAX(e.at) FROM orch_run_events e
+                         WHERE e.run_id = r.id AND e.to_state = 'queued'), r.created_at) < ?1",
+    )
+    .bind(enabled_at)
+    .fetch_all(pool)
+    .await?;
+    let mut cancelled = Vec::new();
+    for id in ids {
+        let message = "queued before orchestration was last turned on; not started";
+        if transition_by_person(pool, &id, Cancelled, message)
+            .await
+            .is_ok()
+        {
+            cancelled.push(id);
+        }
+    }
+    Ok(cancelled)
+}
+
+/// Runs that hold a worker now: preparing, running or cancelling.
+pub async fn active_count(pool: &SqlitePool) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM orch_runs WHERE state IN ('preparing', 'running', 'cancelling')",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+/// A person approves a waiting run, through the module gate. Interfaces call
+/// this; [`approve`] is the store operation without the gate.
+pub async fn approve_run(registry: &Registry, id: &str, actor: &str) -> Result<Run> {
+    registry.require(crate::settings::Access::Execute)?;
+    approve(project(registry)?, id, actor).await
+}
+
+/// A person queues a failed run again, through the module gate.
+pub async fn retry_run(registry: &Registry, id: &str, actor: &str) -> Result<Run> {
+    registry.require(crate::settings::Access::Execute)?;
+    retry(project(registry)?, id, &format!("retried by {actor}"), 0).await
 }
 
 /// A person approves a waiting run.
 pub async fn approve(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
-    let run = transition(pool, id, Queued, &format!("approved by {actor}"), None).await?;
+    let run = transition_by_person(pool, id, Queued, &format!("approved by {actor}")).await?;
     audit(pool, actor, "run.approve", id, "").await?;
     Ok(run)
 }
@@ -734,31 +1064,96 @@ pub async fn approve(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
 pub async fn cancel(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
     let run = get_run(pool, id).await?;
     let to = match run.state {
-        Running | Paused => Cancelling,
+        Running => Cancelling,
         _ => Cancelled,
     };
-    let run = transition(pool, id, to, &format!("cancelled by {actor}"), None).await?;
+    let run = transition_by_person(pool, id, to, &format!("cancelled by {actor}")).await?;
     audit(pool, actor, "run.cancel", id, "").await?;
     Ok(run)
 }
 
 /// Queue a failed, timed-out or interrupted run again as its next attempt.
+/// One transaction: a crash cannot leave the run in `retrying`.
 pub async fn retry(pool: &SqlitePool, id: &str, reason: &str, delay_ms: i64) -> Result<Run> {
-    transition(pool, id, Retrying, reason, None).await?;
+    let mut tx = pool.begin().await?;
+    // Write first, so the transaction holds the write lock from its start: a
+    // read that later upgrades can fail with SQLITE_BUSY under concurrency.
+    sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    requeue(&mut tx, id, reason, delay_ms).await?;
+    tx.commit().await?;
+    get_run(pool, id).await
+}
+
+/// A worker queues the run it held again after a failed attempt. Refused when
+/// the fence no longer holds.
+pub async fn retry_fenced(
+    pool: &SqlitePool,
+    fence: &Fence,
+    reason: &str,
+    delay_ms: i64,
+) -> Result<Run> {
+    let mut tx = pool.begin().await?;
+    hold(&mut tx, fence).await?;
+    requeue(&mut tx, &fence.run_id, reason, delay_ms).await?;
+    tx.commit().await?;
+    get_run(pool, &fence.run_id).await
+}
+
+async fn requeue(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    reason: &str,
+    delay_ms: i64,
+) -> Result<()> {
+    let state: String = sqlx::query_scalar("SELECT state FROM orch_runs WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("run {id}")))?;
+    let from = RunState::parse(&state)?;
+    if !from.next().contains(&Retrying) {
+        return Err(Error::InvalidTransition {
+            from: from.as_str().into(),
+            to: Retrying.as_str().into(),
+        });
+    }
     sqlx::query(
-        "UPDATE orch_runs SET attempt = attempt + 1, not_before = ?1, ended_at = NULL,
-            exit_code = NULL, error = NULL WHERE id = ?2",
+        "UPDATE orch_runs SET state = 'queued', attempt = attempt + 1, not_before = ?1,
+            ended_at = NULL, exit_code = NULL, error = NULL WHERE id = ?2",
     )
     .bind(now_ms() + delay_ms)
     .bind(id)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
-    transition(pool, id, Queued, "queued for another attempt", None).await
+    add_event(tx, id, Some(from), Retrying, reason).await?;
+    add_event(tx, id, Some(Retrying), Queued, "queued for another attempt").await?;
+    // The process group recorded for the previous attempt is that attempt's
+    // only; the next attempt records its own.
+    sqlx::query("DELETE FROM orch_flags WHERE key = ?1")
+        .bind(format!("pgroup:{id}"))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Claim the next queued run for a worker, atomically. The claim carries a
 /// lease and a fencing token that is higher than every earlier one.
 pub async fn claim_next(pool: &SqlitePool, worker: &str, lease_ms: i64) -> Result<Option<Run>> {
+    claim_next_within(pool, worker, lease_ms, None).await
+}
+
+/// [`claim_next`] that also respects a project-wide maximum of active runs.
+/// The count is part of the claiming statement, so two processes cannot
+/// both take the last slot.
+pub async fn claim_next_within(
+    pool: &SqlitePool,
+    worker: &str,
+    lease_ms: i64,
+    max_active: Option<i64>,
+) -> Result<Option<Run>> {
     if kill_switch(pool).await? {
         return Ok(None);
     }
@@ -773,14 +1168,17 @@ pub async fn claim_next(pool: &SqlitePool, worker: &str, lease_ms: i64) -> Resul
                AND (q.schedule_id IS NULL OR (
                     SELECT COUNT(*) FROM orch_runs a
                     WHERE a.schedule_id = q.schedule_id
-                      AND a.state IN ('preparing', 'running', 'paused', 'cancelling')
+                      AND a.state IN ('preparing', 'running', 'cancelling')
                    ) < q.concurrency_limit)
+               AND (?4 IS NULL OR (SELECT COUNT(*) FROM orch_runs b
+                    WHERE b.state IN ('preparing', 'running', 'cancelling')) < ?4)
              ORDER BY q.priority DESC, q.created_at, q.id LIMIT 1)
          RETURNING id",
     )
     .bind(worker)
     .bind(now + lease_ms)
     .bind(now)
+    .bind(max_active)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(id) = id else { return Ok(None) };
@@ -798,6 +1196,18 @@ pub async fn claim_next(pool: &SqlitePool, worker: &str, lease_ms: i64) -> Resul
 
 /// Claim one specific queued run, for a caller that starts it and waits.
 pub async fn claim(pool: &SqlitePool, id: &str, worker: &str, lease_ms: i64) -> Result<Run> {
+    claim_within(pool, id, worker, lease_ms, None).await
+}
+
+/// [`claim`] within a project-wide maximum of active runs, counted in the
+/// claiming statement. At the limit: `Error::AtCapacity`.
+pub async fn claim_within(
+    pool: &SqlitePool,
+    id: &str,
+    worker: &str,
+    lease_ms: i64,
+    max_active: Option<i64>,
+) -> Result<Run> {
     if kill_switch(pool).await? {
         return Err(Error::Disabled("the kill switch is on".into()));
     }
@@ -805,17 +1215,36 @@ pub async fn claim(pool: &SqlitePool, id: &str, worker: &str, lease_ms: i64) -> 
     let claimed = sqlx::query(
         "UPDATE orch_runs
          SET state = 'preparing', lease_owner = ?1, lease_expires_at = ?2, fencing = fencing + 1
-         WHERE id = ?3 AND state = 'queued'",
+         WHERE id = ?3 AND state = 'queued' AND not_before <= ?5
+           AND (?4 IS NULL OR (SELECT COUNT(*) FROM orch_runs b
+                WHERE b.state IN ('preparing', 'running', 'cancelling')) < ?4)",
     )
     .bind(worker)
     .bind(now_ms() + lease_ms)
     .bind(id)
+    .bind(max_active)
+    .bind(now_ms())
     .execute(&mut *tx)
     .await?
     .rows_affected();
     if claimed == 0 {
         drop(tx);
         let run = get_run(pool, id).await?;
+        let not_before: i64 = sqlx::query_scalar("SELECT not_before FROM orch_runs WHERE id = ?1")
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+        if run.state == Queued && not_before > now_ms() {
+            return Err(Error::Invalid(format!(
+                "run {id} waits until {not_before} before another attempt"
+            )));
+        }
+        if let (Queued, Some(max)) = (run.state, max_active) {
+            return Err(Error::AtCapacity(format!(
+                "{} runs are active, the maximum is {max}",
+                active_count(pool).await?
+            )));
+        }
         return Err(Error::InvalidTransition {
             from: run.state.as_str().into(),
             to: Preparing.as_str().into(),
@@ -865,7 +1294,7 @@ pub async fn recover_expired(pool: &SqlitePool) -> Result<Vec<Run>> {
     ensure_schema(pool).await?;
     let rows = sqlx::query(
         "SELECT id, state FROM orch_runs
-         WHERE state IN ('preparing', 'running', 'paused', 'cancelling')
+         WHERE state IN ('preparing', 'running', 'cancelling')
            AND lease_expires_at IS NOT NULL AND lease_expires_at < ?1",
     )
     .bind(now_ms())
@@ -874,20 +1303,142 @@ pub async fn recover_expired(pool: &SqlitePool) -> Result<Vec<Run>> {
     let mut recovered = Vec::new();
     for row in rows {
         let id: String = row.try_get("id")?;
-        let to = match RunState::parse(&row.try_get::<String, _>("state")?)? {
+        let from = RunState::parse(&row.try_get::<String, _>("state")?)?;
+        // Never back to running, and never started again by itself.
+        let to = match from {
             Preparing => Interrupted,
-            Paused => continue,
             _ => UnknownOutcome,
         };
-        sqlx::query("UPDATE orch_runs SET fencing = fencing + 1 WHERE id = ?1")
-            .bind(&id)
-            .execute(pool)
-            .await?;
-        if let Ok(run) = transition(pool, &id, to, "the worker's lease expired", None).await {
-            recovered.push(run);
+        // One transaction, and the lease is checked again in the statement:
+        // a worker that renewed meanwhile keeps its run.
+        let mut tx = pool.begin().await?;
+        let taken = sqlx::query(
+            "UPDATE orch_runs SET fencing = fencing + 1, state = ?1, ended_at = ?2, lease_owner = NULL
+             WHERE id = ?3 AND state = ?4 AND lease_expires_at < ?2",
+        )
+        .bind(to.as_str())
+        .bind(now_ms())
+        .bind(&id)
+        .bind(from.as_str())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if taken == 0 {
+            continue;
+        }
+        add_event(&mut tx, &id, Some(from), to, "the worker's lease expired").await?;
+        tx.commit().await?;
+        recovered.push(get_run(pool, &id).await?);
+    }
+    Ok(recovered)
+}
+
+/// Runs that a crash left between two steps with no worker: `pending` (made,
+/// not yet queued) and `retrying` (between attempts) for over a minute. No
+/// runtime ever started for them. A `pending` run goes through its gates
+/// again, now (SPEC-05 X4): it is queued, waits for approval, is over budget,
+/// or, when a gate refuses it (the kill switch, a disabled or removed agent),
+/// is cancelled with `blocked: <reason>`. A `retrying` run goes back to the
+/// queue: its gates passed for the attempt before.
+pub async fn recover_stranded(registry: &Registry) -> Result<Vec<String>> {
+    let pool = project(registry)?;
+    ensure_schema(pool).await?;
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT r.id, r.state, r.agent_id, r.vendor FROM orch_runs r
+         WHERE r.state IN ('pending', 'retrying')
+           AND COALESCE((SELECT MAX(e.at) FROM orch_run_events e WHERE e.run_id = r.id), r.created_at) < ?1",
+    )
+    .bind(now_ms() - 60_000)
+    .fetch_all(pool)
+    .await?;
+    let mut recovered = Vec::new();
+    for (id, state, agent_id, vendor) in rows {
+        let moved = if state == "pending" {
+            regate(registry, pool, &id, &agent_id, vendor.as_deref()).await
+        } else {
+            transition_by_person(
+                pool,
+                &id,
+                Queued,
+                "recovered: left between two attempts by a stopped process",
+            )
+            .await
+            .map(|_| ())
+        };
+        // A run another process moved meanwhile is left alone.
+        if moved.is_ok() {
+            recovered.push(id);
         }
     }
     Ok(recovered)
+}
+
+/// Why a gate refuses a stranded run before its budget is looked at, if one does.
+async fn refusal(
+    registry: &Registry,
+    pool: &SqlitePool,
+    agent_id: &str,
+    vendor: Option<&str>,
+) -> Result<std::result::Result<crate::resolve::ResolvedAgent, String>> {
+    if kill_switch(pool).await? {
+        return Ok(Err("the kill switch is on".into()));
+    }
+    let record = match registry.get(agent_id).await {
+        Ok(record) => record,
+        Err(error) => return Ok(Err(error.to_string())),
+    };
+    if record.definition.kind == AgentKind::Template {
+        return Ok(Err("a template cannot run".into()));
+    }
+    if !record.enabled {
+        return Ok(Err(format!("agent {agent_id} is disabled")));
+    }
+    Ok(registry
+        .resolve(agent_id, vendor)
+        .await
+        .map_err(|error| error.to_string()))
+}
+
+async fn regate(
+    registry: &Registry,
+    pool: &SqlitePool,
+    id: &str,
+    agent_id: &str,
+    vendor: Option<&str>,
+) -> Result<()> {
+    let module = registry.require(crate::settings::Access::Execute)?;
+    let checked = refusal(registry, pool, agent_id, vendor).await?;
+    let mut tx = pool.begin().await?;
+    let held =
+        sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1 AND state = 'pending'")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    if held == 0 {
+        return Err(Error::InvalidTransition {
+            from: "not pending".into(),
+            to: Queued.as_str().into(),
+        });
+    }
+    let (to, message) = match checked {
+        Err(reason) => (Cancelled, format!("blocked: {reason}")),
+        Ok(resolved) => gates(&mut tx, id, &resolved, &module).await?,
+    };
+    move_run(&mut tx, id, to, &message, true).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The active runs a worker holds.
+pub async fn active_of(pool: &SqlitePool, owner: &str) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM orch_runs WHERE lease_owner = ?1
+           AND state IN ('preparing', 'running')",
+    )
+    .bind(owner)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Runs, newest first.
@@ -956,19 +1507,37 @@ pub struct LogLine {
     pub text: String,
 }
 
-/// Append a line of output to a run's log.
-pub async fn append_log(pool: &SqlitePool, id: &str, stream: &str, text: &str) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO orch_run_logs (run_id, seq, at, stream, text)
-         VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_run_logs WHERE run_id = ?1),
-                 ?2, ?3, ?4)",
-    )
-    .bind(id)
-    .bind(now_ms())
-    .bind(stream)
-    .bind(text)
-    .execute(pool)
-    .await?;
+/// A worker appends lines of output to its run's log, in one transaction:
+/// `(stream, text)` pairs, numbered on from the last stored line.
+pub async fn append_logs(
+    pool: &SqlitePool,
+    fence: &Fence,
+    lines: &[(String, String)],
+) -> Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    hold(&mut tx, fence).await?;
+    let last: i64 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM orch_run_logs WHERE run_id = ?1")
+            .bind(&fence.run_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let at = now_ms();
+    for (n, (stream, text)) in lines.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO orch_run_logs (run_id, seq, at, stream, text) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(&fence.run_id)
+        .bind(last + 1 + n as i64)
+        .bind(at)
+        .bind(stream)
+        .bind(crate::redact(text))
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1004,6 +1573,7 @@ pub async fn replay(
     vendor: Option<String>,
     actor: &str,
 ) -> Result<Run> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     if !matches!(mode, "original" | "latest") {
         return Err(Error::Invalid(

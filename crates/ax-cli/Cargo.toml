@@ -48,6 +48,7 @@ ax-policy = { workspace = true }
 ax-skill-catalog = { workspace = true }
 ax-share = { workspace = true }
 ax-memory = { workspace = true }
+ax-offline = { workspace = true }
 ax-git = { workspace = true }
 ax-tia = { workspace = true }
 ax-ship = { workspace = true }

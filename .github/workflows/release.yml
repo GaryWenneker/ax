@@ -55,8 +55,18 @@ jobs:
             echo "publish=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          CI=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$SHA" --limit 20 --json status,conclusion --jq '[.[] | select(.status=="completed" and .conclusion=="success")] | length')
-          [ "$CI" -ge 1 ] || { echo "::error::main CI must pass before release"; exit 1; }
+          # CI must have passed on this commit, or on a commit with the same source tree:
+          # a pull request branch that was up to date with main has the tree of its merge
+          # commit, so its green CI run counts and main needs no second run.
+          TREE=$(git rev-parse "$SHA^{tree}")
+          VERIFIED=""
+          for c in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --status success --limit 100 --json headSha --jq '.[].headSha' | awk '!seen[$0]++'); do
+            if [ "$c" = "$SHA" ]; then VERIFIED="$c"; break; fi
+            t=$(gh api "repos/$GITHUB_REPOSITORY/commits/$c" --jq '.commit.tree.sha' 2>/dev/null || true)
+            if [ "$t" = "$TREE" ]; then VERIFIED="$c"; break; fi
+          done
+          [ -n "$VERIFIED" ] || { echo "::error::CI must pass on main HEAD, or on a commit with the same source tree ($TREE), before release"; exit 1; }
+          echo "CI passed on $VERIFIED (source tree $TREE)"
           VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/ax-cli/Cargo.toml | head -1)
           TAG="v$VERSION"
           [ -z "$REQUESTED_TAG" ] || [ "$REQUESTED_TAG" = "$TAG" ] || { echo "::error::Requested tag differs from main version"; exit 1; }
@@ -149,17 +159,28 @@ jobs:
           cargo build --locked -p ax-cli \
             --no-default-features --features "minimal-grammars mimalloc replication" \
             --profile release-slim --target ${{ matrix.target }}
-      - name: Check the binary
+      - name: Take the built program
         run: |
           bin="target-dev/${{ matrix.target }}/release-slim/ax"
           [ -f "$bin" ] || bin="target/${{ matrix.target }}/release-slim/ax"
           cp "$bin" ./ax-slim
+      - name: Code-sign (Developer ID and notarization; ad-hoc until set up)
+        uses: ./.github/actions/sign-macos
+        with:
+          file: ax-slim
+          identity: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          certificate-p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          apple-id: ${{ secrets.APPLE_ID }}
+          team-id: ${{ secrets.APPLE_TEAM_ID }}
+          app-password: ${{ secrets.APPLE_APP_PASSWORD }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
+      - name: Check the binary
+        run: |
           file ./ax-slim
           [ "$(lipo -archs ./ax-slim)" = "${{ matrix.cpu }}" ]
+          codesign --verify --strict ./ax-slim
           if [ "${{ matrix.cpu }}" = arm64 ]; then
-            # Apple silicon runs only signed code; stripping must not leave a stale signature.
-            codesign --force --sign - ./ax-slim
-            codesign --verify --strict ./ax-slim
             ./ax-slim version
           elif arch -x86_64 /usr/bin/true 2>/dev/null; then
             arch -x86_64 ./ax-slim version
@@ -179,6 +200,12 @@ jobs:
     if: needs.prepare.outputs.publish == 'true'
     name: build-slim-win32-${{ matrix.arch }}
     runs-on: windows-latest
+    # Link the C runtime into the Windows programs, so they start on a clean Windows
+    # without the VC++ Redistributable (Chocolatey's test machine is one). Applies to
+    # the --target build only, not to build scripts and proc macros.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
     strategy:
       fail-fast: false
       matrix:
@@ -210,11 +237,23 @@ jobs:
           bin="target-dev/${{ matrix.target }}/release-slim/ax.exe"
           [ -f "$bin" ] || bin="target/${{ matrix.target }}/release-slim/ax.exe"
           cp "$bin" ./ax-slim.exe
+      - name: Code-sign (Azure Trusted Signing)
+        uses: ./.github/actions/sign-windows
+        with:
+          file: ax-slim.exe
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          account: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          profile: ${{ vars.AZURE_SIGNING_PROFILE }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
       - name: Check and package
         shell: bash
         run: |
           # The x64 runner cannot run the arm64 program.
           if [ "${{ matrix.arch }}" = x64 ]; then ./ax-slim.exe version; fi
+          bash scripts/check-windows-crt.sh ./ax-slim.exe
           bash scripts/package-slim-release.sh win32-${{ matrix.arch }} ./ax-slim.exe
       - uses: actions/upload-artifact@v4
         with:
@@ -226,6 +265,12 @@ jobs:
     if: needs.prepare.outputs.publish == 'true'
     name: build-admin-${{ matrix.bundle }}
     runs-on: ${{ matrix.os }}
+    # Link the C runtime into the Windows programs, so they start on a clean Windows
+    # without the VC++ Redistributable (Chocolatey's test machine is one). Applies to
+    # the --target build only, not to build scripts and proc macros.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
     strategy:
       fail-fast: false
       matrix:
@@ -291,12 +336,37 @@ jobs:
           [ -f "$bin" ] || bin="target-dev/${{ matrix.target }}/release/ax-admin.exe"
           mkdir -p staged
           case "$bin" in *.exe) cp "$bin" staged/ax-admin.exe ;; *) cp "$bin" staged/ax-admin ;; esac
+      - name: Code-sign (Azure Trusted Signing)
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/sign-windows
+        with:
+          file: staged/ax-admin.exe
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          account: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          profile: ${{ vars.AZURE_SIGNING_PROFILE }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
+      - name: Code-sign (Developer ID and notarization; ad-hoc until set up)
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/sign-macos
+        with:
+          file: staged/ax-admin
+          identity: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          certificate-p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          apple-id: ${{ secrets.APPLE_ID }}
+          team-id: ${{ secrets.APPLE_TEAM_ID }}
+          app-password: ${{ secrets.APPLE_APP_PASSWORD }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
       - name: Package archive
         shell: bash
         run: |
           bin=staged/ax-admin
           [ -f "$bin" ] || bin=staged/ax-admin.exe
           if [ "${{ runner.os }}" = Linux ]; then bash scripts/check-glibc.sh "$bin" 2.35; fi
+          if [ "${{ runner.os }}" = Windows ]; then bash scripts/check-windows-crt.sh "$bin"; fi
           bash scripts/package-admin-release.sh ${{ matrix.bundle }} "$bin"
       - uses: actions/upload-artifact@v4
         with:
@@ -327,7 +397,7 @@ jobs:
       - name: Attest build provenance of every archive
         # Signed SLSA provenance (Sigstore) that ties each archive to this workflow run and
         # main commit. Check one with: gh attestation verify <archive> --repo GaryWenneker/ax
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/ax-*.tar.gz
@@ -415,6 +485,29 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
           (cd /tmp/uploaded && grep ' ax-slim-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c -)
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+  # Packs ax-agent (headless ax) and ax-admin for Chocolatey from the published
+  # release, installs both on a Windows runner and pushes them to the Community
+  # repository for moderation.
+  chocolatey:
+    needs: [prepare, release]
+    uses: ./.github/workflows/chocolatey.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      ref: ${{ needs.prepare.outputs.sha }}
+      push: true
+    secrets: inherit
+
+  # Writes the Homebrew formulas of ax (headless) and ax-admin from the published
+  # release, installs both on macOS and Linux runners and commits them to the
+  # tap GaryWenneker/homebrew-ax.
+  homebrew:
+    needs: [prepare, release]
+    uses: ./.github/workflows/homebrew.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      push: true
+    secrets: inherit
 
   publish-slim-image:
     needs: [prepare, release]

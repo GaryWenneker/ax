@@ -34,6 +34,24 @@ irm https://getax.wenneker.io/install-slim.ps1 | iex
 
 The installer picks the binary for the system and CPU and puts it in `/usr/local/bin` as root, otherwise in `~/.local/bin`; on Windows in `%LOCALAPPDATA%\ax-slim\bin`, which it adds to your user `PATH`. It does not configure agents and does not create an `~/.ax` install tree. Headless ax never updates itself: run the installer again to upgrade. On a machine that still runs the full ax, it replaces the full ax (see below), and it tells you when another `ax` comes first on `PATH`. Options such as `--version`, `--bin-dir` and `--uninstall` are in [Headless ax](/guides/headless-ax/#install).
 
+With [Chocolatey](https://community.chocolatey.org/packages/ax-agent) on Windows, the package is `ax-agent`:
+
+```powershell
+choco install ax-agent -y
+choco upgrade ax-agent -y
+```
+
+Chocolatey installs `ax.exe` in its own package folder and puts an `ax` shim on `PATH`; `choco uninstall ax-agent` removes both. Each release is packaged automatically and is listed on Chocolatey once its moderators have approved that version. Use one way to install per machine: Chocolatey or `install-slim.ps1`.
+
+With [Homebrew](https://brew.sh) on macOS and Linux, from the tap `garywenneker/ax`:
+
+```bash
+brew install garywenneker/ax/ax
+brew upgrade garywenneker/ax/ax
+```
+
+The formula installs the same release archive as `install-slim.sh`, checked against its checksum, in Homebrew's own prefix (`/opt/homebrew/bin` on Apple silicon, `/usr/local/bin` on Intel Macs, `/home/linuxbrew/.linuxbrew/bin` on Linux); `brew uninstall ax` removes it. Each release updates the tap automatically. Use one way to install per machine: Homebrew or `install-slim.sh`. An `ax` the installer put in `~/.local/bin` comes first on `PATH` when that folder is listed first; `which -a ax` shows every `ax` on `PATH`.
+
 - **Windows**: `install-slim.ps1` in PowerShell installs the Windows program. See [Windows](/guides/headless-ax/#windows).
 - **WSL2**: to run ax inside WSL, run the shell installer in your WSL2 Linux terminal. See [WSL2](/guides/headless-ax/#wsl2-on-windows).
 - **macOS**: `~/.local/bin` is not on `PATH` by default. See [macOS](/guides/headless-ax/#macos).
@@ -49,7 +67,7 @@ To run it in the cloud without installing anything locally, deploy it as a hoste
 <div class="ax-deploy-row">
 <a class="ax-deploy" data-provider="azure" href="https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgetax.wenneker.io%2Fdeploy%2Fazure%2Fcontainer-apps%2Fazuredeploy.json" target="_blank" rel="noopener noreferrer">Deploy to Azure</a>
 <a class="ax-deploy" data-provider="render" href="https://render.com/deploy?repo=https://github.com/GaryWenneker/ax" target="_blank" rel="noopener noreferrer">Deploy to Render</a>
-<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3A2026.2.0-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
+<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3A2026.3.0-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
 </div>
 
 See [Deploy to the cloud](/guides/headless-ax/#deploy-to-the-cloud) for what each button creates and the API key it needs, and [Headless ax](/guides/headless-ax/) for options, container images, an Azure job that indexes once, and Vercel Sandbox.
@@ -70,6 +88,18 @@ Windows (PowerShell):
 
 ```powershell
 irm https://getax.wenneker.io/install-admin.ps1 | iex
+```
+
+With Chocolatey on Windows:
+
+```powershell
+choco install ax-admin -y
+```
+
+With Homebrew on macOS and Linux:
+
+```bash
+brew install garywenneker/ax/ax-admin
 ```
 
 `ax-admin` connects to an Ax through its remote MCP address, so that Ax must run `ax mcp remote serve`. See [ax-admin](/guides/remote-admin/) for installer options, the connect screen and the pages, and [Remote MCP](/guides/remote-mcp/) for the server side.
@@ -236,6 +266,18 @@ curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --uninstall
 ```
 
 `ax-admin` is removed the same way with its own installer; see [ax-admin](/guides/remote-admin/#install).
+
+Installed with Chocolatey, remove them with Chocolatey:
+
+```powershell
+choco uninstall ax-agent ax-admin -y
+```
+
+Installed with Homebrew, remove them with Homebrew:
+
+```bash
+brew uninstall ax ax-admin
+```
 
 ## Published versions
 

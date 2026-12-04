@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ax.offline/event-v1.schema.json",
+  "title": "ax offline event, schema version 1",
+  "description": "Reference schema. ax validates events in Rust (crates/ax-offline/src/validate.rs); payload rules per event_type are in protocol.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "schema_version", "event_id", "event_type", "project_id", "stream_id", "sequence", "source", "payload"],
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?!\\.)(?!.*\\.\\.)[A-Za-z0-9._:-]+$" },
+    "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?!\\.)(?!.*\\.\\.)[A-Za-z0-9._-]+$" }
+  },
+  "properties": {
+    "protocol": { "const": "ax.offline" },
+    "schema_version": { "const": 1 },
+    "event_id": { "$ref": "#/$defs/eventId" },
+    "event_type": {
+      "enum": [
+        "memory.created", "memory.updated", "memory.deleted", "decision.recorded", "lesson.learned",
+        "session.started", "session.updated", "session.completed",
+        "turn.started", "turn.completed", "turn.failed",
+        "spec.created", "spec.updated",
+        "plan.created", "plan.updated", "plan.step.started", "plan.step.completed", "plan.step.failed", "plan.step.blocked", "plan.completed",
+        "context.updated", "context.checkpoint", "test.result", "error.recorded"
+      ]
+    },
+    "publication": { "enum": ["atomic", "marker"] },
+    "created_at": { "type": "string", "format": "date-time" },
+    "project_id": { "$ref": "#/$defs/id" },
+    "session_id": { "$ref": "#/$defs/id" },
+    "agent_chat_id": { "$ref": "#/$defs/id" },
+    "turn_id": { "$ref": "#/$defs/id" },
+    "stream_id": { "$ref": "#/$defs/id" },
+    "sequence": { "type": "integer", "minimum": 0 },
+    "depends_on": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/id" } },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent"],
+      "properties": {
+        "agent": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "transport": { "type": "string", "maxLength": 32 },
+        "reason": { "type": "string", "maxLength": 256 }
+      }
+    },
+    "references": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "work_item_id": { "$ref": "#/$defs/id" },
+        "spec_id": { "$ref": "#/$defs/id" },
+        "plan_id": { "$ref": "#/$defs/id" },
+        "step_id": { "$ref": "#/$defs/id" }
+      }
+    },
+    "payload": { "type": "object" }
+  }
+}

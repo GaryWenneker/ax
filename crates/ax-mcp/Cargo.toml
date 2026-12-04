@@ -20,6 +20,7 @@ ax-orchestrator = { workspace = true }
 ax-policy = { workspace = true }
 ax-skill-catalog = { workspace = true }
 ax-memory = { workspace = true }
+ax-offline = { workspace = true }
 ax-extraction = { workspace = true }
 ax-context = { workspace = true }
 ax-telemetry = { workspace = true }
@@ -40,8 +41,10 @@ ax-ship = { workspace = true }
 dirs = { workspace = true }
 async-trait = { workspace = true }
 sysinfo = "0.40"
+anyhow = { workspace = true }
 sha2 = "0.11"
 hex = "0.4"
+blake3 = { workspace = true }
 axum = "0.8"
 reqwest = { workspace = true }
 jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }

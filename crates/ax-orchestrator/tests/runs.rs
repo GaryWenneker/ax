@@ -27,7 +27,8 @@ async fn fixture(agent: serde_json::Value) -> Fixture {
     };
     let global = open("global.db").await.unwrap();
     let pool = open("ax.db").await.unwrap();
-    let registry = Registry::new(global, Some(pool.clone()));
+    let registry = Registry::new(global, Some(pool.clone()))
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
     let definition: AgentDefinition = serde_json::from_value(agent).unwrap();
     let id = definition.id.clone();
     registry
@@ -349,12 +350,11 @@ async fn one_claim_wins_and_a_stale_worker_cannot_write() {
         Err(Error::StaleWorker(_))
     ));
     assert!(matches!(
-        runs::transition(
+        runs::transition_fenced(
             &f.pool,
-            &run.id,
+            &runs::Fence::of(claimed).unwrap(),
             RunState::Retrying,
-            "late",
-            Some(claimed.fencing)
+            "late"
         )
         .await,
         Err(Error::StaleWorker(_))

@@ -1073,7 +1073,15 @@ mod tests {
         }
         // The normalized snapshot is still a database SQLite opens and reads.
         let copy = a.path().join("copy.db");
-        std::fs::write(&copy, read_chunk(a.path(), &first.graph.chunks[0]).unwrap()).unwrap();
+        // Rebuilt from every chunk: the snapshot can span more than one.
+        let bytes: Vec<u8> = first
+            .graph
+            .chunks
+            .iter()
+            .flat_map(|hash| read_chunk(a.path(), hash).unwrap())
+            .collect();
+        assert_eq!(bytes.len() as u64, first.graph.bytes);
+        std::fs::write(&copy, bytes).unwrap();
         let pool = SqlitePool::connect(&format!("sqlite://{}?mode=ro", copy.display()))
             .await
             .unwrap();

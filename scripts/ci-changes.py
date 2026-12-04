@@ -16,6 +16,8 @@ def classify(paths):
         or p.startswith('.cargo/')
         or p.startswith('database/')
         or p == 'scripts/check-home-dir.sh'
+        # How the Rust tests run: a change here must run them.
+        or p in {'.github/workflows/ci.yml', '.config/nextest.toml'}
         for p in paths
     )
     frontend = backend or any(

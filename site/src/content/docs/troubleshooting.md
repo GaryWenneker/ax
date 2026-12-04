@@ -34,6 +34,9 @@ ax hardens this by default:
 - Writers **wait up to 180s** for `.ax/ax.lock` instead of failing immediately
 - Stale `ax.lock` / dead daemon PIDs are cleared on open and on `ax daemon restart`
 - Maintenance uses `wal_checkpoint(PASSIVE)` so optimize does not starve readers
+- `ax_status` is read-only: it never refreshes or imports policy, so admin polling cannot lock the database
+- Policy tools refresh policy only when a policy file, a config file or a stored rule changed. An unchanged policy takes no write lock; a changed one waits for other writers (`BEGIN IMMEDIATE`) instead of failing. `ax_preflight`, `ax_rules` and `ax_skill` wait at most **750 ms** for a refresh (`AX_POLICY_REFRESH_BUDGET_MS`, 50 to 30000) and then answer from the last verified policy with `policyFreshness.state = "refreshing"`; `ax_guard` and `ax_policy_capture` always wait. Policy is re-verified at least every **60 s** (`AX_POLICY_RECONCILE_SECS`, 0 to 3600)
+- A repeated warning is logged once a minute with how often it occurred; `ax_status` returns the counts and p50/p95/p99/max latency per tool in `performance` (structured content), including one series per preflight stage (`preflight.<stage>`) and the time a call queued behind another call on the same server (`tool.<name>.engine_wait`). Each `ax_preflight` reply carries `timings` with the milliseconds of every stage, and a preflight slower than one second logs its three slowest stages
 
 Healthy path: each IDE attaches as a thin **stdio proxy** to one **shared per-project daemon**. If the daemon fails to start within ~10s when the IDE first connects, ax falls back to an **embedded** MCP engine inside each client — multiple writers → locks → DEGRADED. Once attached, a proxy reconnects by itself when the daemon restarts.
 
@@ -99,6 +102,22 @@ irm https://getax.wenneker.io/install-slim.ps1 | iex
 ```
 
 An `ax` that does have `ax upgrade` is an older full ax. The full ax is no longer released; `ax upgrade` there installs headless ax. See [Existing installations](#existing-installations).
+
+## Install: "Cannot find the newest release" or a 403 from the GitHub API
+
+The installers ask the GitHub API which release is newest. A company proxy can block that API, and a shared office connection can use up GitHub's limit per address, which answers `403 Forbidden`. The installers then read the newest version from `https://getax.wenneker.io/releases/latest.txt`, and after that from GitHub's latest-release page, and install it. The download itself comes from `github.com`, not from the API.
+
+When neither can be read either, name the release yourself:
+
+```powershell
+$env:AX_VERSION = 'v2026.1.0'; irm https://getax.wenneker.io/install-admin.ps1 | iex
+```
+
+```bash
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v2026.1.0
+```
+
+The newest version is listed on [GitHub Releases](https://github.com/GaryWenneker/ax/releases/latest).
 
 ## Windows: "Access is denied" during install
 

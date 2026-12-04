@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>ax-admin</id>
+    <version>__AX_VERSION__</version>
+    <title>ax-admin (admin app for ax)</title>
+    <authors>Gary Wenneker</authors>
+    <owners>Gary Wenneker</owners>
+    <copyright>Gary Wenneker and contributors</copyright>
+    <licenseUrl>https://github.com/GaryWenneker/ax/blob/main/LICENSE</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <iconUrl>https://raw.githubusercontent.com/GaryWenneker/ax/main/packaging/chocolatey/ax-admin/icon.png</iconUrl>
+    <projectUrl>https://getax.wenneker.io/</projectUrl>
+    <projectSourceUrl>https://github.com/GaryWenneker/ax</projectSourceUrl>
+    <packageSourceUrl>https://github.com/GaryWenneker/ax/tree/main/packaging/chocolatey</packageSourceUrl>
+    <docsUrl>https://getax.wenneker.io/docs/getting-started/installation/</docsUrl>
+    <bugTrackerUrl>https://github.com/GaryWenneker/ax/issues</bugTrackerUrl>
+    <tags>ax ax-admin mcp code-intelligence developer-tools admin rust</tags>
+    <summary>The visual interface for a remote ax, served on this computer only.</summary>
+    <description><![CDATA[
+ax-admin is the admin application for ax, a code-intelligence server for AI coding agents.
+It connects to an ax through its remote MCP endpoint and serves its interface on a
+loopback address of this computer, then opens it in the browser.
+
+This package installs `ax-admin.exe` from the official GitHub release of the same
+version and puts `ax-admin` on the PATH.
+
+## Getting started
+
+```
+ax-admin
+```
+
+Add a connection to your ax in the page that opens. `ax-admin --port 0 --no-open`
+picks a free port and leaves the browser closed. The headless ax itself is the
+`ax-agent` package.
+]]></description>
+    <releaseNotes>https://github.com/GaryWenneker/ax/releases/tag/v__AX_VERSION__</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

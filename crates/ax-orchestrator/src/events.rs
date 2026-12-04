@@ -98,7 +98,8 @@ pub async fn emit(pool: &SqlitePool, new: NewEvent) -> Result<Event> {
             "an event type is 1 to 100 of a-z, 0-9, dot, dash and underscore".into(),
         ));
     }
-    let payload = new.payload.to_string();
+    // A payload comes from outside: it is stored without the secrets in it.
+    let payload = ax_utils::redact::redact_json(&new.payload).to_string();
     if payload.len() > 64 * 1024 {
         return Err(Error::Invalid("an event payload is at most 64 KiB".into()));
     }
@@ -182,6 +183,7 @@ fn matches(
 /// folds a burst of events into one run. Every ignored event is written to
 /// the audit trail with the reason.
 pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store is open".into()))?;

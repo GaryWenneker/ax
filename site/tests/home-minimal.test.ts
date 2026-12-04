@@ -215,7 +215,8 @@ test('homepage installer offers headless ax as Ax and the admin app, and not the
   assert.equal(installProducts.slim.guide, '/getting-started/installation/');
   assert.equal(installProducts.admin.guide, '/guides/remote-admin/');
   const installation = read('src/content/docs/getting-started/installation.md');
-  assert.doesNotMatch(installation, /getax\.wenneker\.io\/install\.(sh|ps1)|brew install|choco install|npm install -g @garywenneker|cargo install/);
+  // Chocolatey's ax-agent and ax-admin install headless ax and the admin app.
+  assert.doesNotMatch(installation, /getax\.wenneker\.io\/install\.(sh|ps1)|brew install|choco install (?!ax-agent|ax-admin)|npm install -g @garywenneker|cargo install/);
   // The menu is built from installProducts, so its order and labels are the ones above.
   assert.match(download, /productOptions = Object\.entries\(installProducts\)\.map\(\(\[id, product\]\) => \(\{ id, label: product\.label \}\)\)/);
   assert.match(download, /data-ax-product=\{product\.id\} aria-pressed=\{product\.id === defaultProduct \? 'true' : 'false'\}/);

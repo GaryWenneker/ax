@@ -1,9 +1,10 @@
-//! The registry's tables. Created on first use in whichever pool is given.
+//! The registry's tables. Created on first use in whichever pool is given,
+//! in numbered steps recorded in `orch_schema_version`.
 
 use crate::error::Result;
 use sqlx::SqlitePool;
 
-const TABLES: [&str; 18] = [
+const TABLES: [&str; 19] = [
     "orch_agents",
     "orch_agent_revisions",
     "orch_agent_overrides",
@@ -22,6 +23,7 @@ const TABLES: [&str; 18] = [
     "orch_workflow_runs",
     "orch_workflow_nodes",
     "orch_events",
+    "orch_service_lease",
 ];
 
 const SCHEMA: &str = "
@@ -202,6 +204,16 @@ CREATE TABLE IF NOT EXISTS orch_workflow_nodes (
     message TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (workflow_run_id, node_id)
 );
+CREATE TABLE IF NOT EXISTS orch_service_lease (
+    key TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    host TEXT NOT NULL,
+    fencing INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    started_at INTEGER NOT NULL,
+    heartbeat_at INTEGER NOT NULL,
+    health TEXT NOT NULL DEFAULT '{}'
+);
 CREATE TABLE IF NOT EXISTS orch_events (
     id TEXT PRIMARY KEY,
     envelope_version INTEGER NOT NULL DEFAULT 1,
@@ -217,22 +229,224 @@ CREATE TABLE IF NOT EXISTS orch_events (
     processed_at INTEGER
 )";
 
-/// Create the tables that are missing. A complete schema is only read, so a
-/// read-only pool works once the tables exist.
-pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
-    let present: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'orch_%'",
+/// The number of schema steps this build knows (SPEC-04 R14).
+///
+/// - Step 1 creates the tables that are missing.
+/// - Step 2 adds the columns an older store lacks, then the indexes.
+/// - Step 3 moves runs in the removed state `paused` to `interrupted`, with
+///   an event that says why (SPEC-05 X11). Nothing ever set that state.
+pub const SCHEMA_VERSION: i64 = 3;
+
+/// The last schema step this store recorded; `0` when it has none. Creates
+/// nothing, so it works on a read-only pool and on a module that is off.
+pub async fn schema_version(pool: &SqlitePool) -> Result<i64> {
+    let found: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'orch_schema_version'",
     )
-    .fetch_all(pool)
+    .fetch_optional(pool)
     .await?;
-    if TABLES
-        .iter()
-        .all(|table| present.iter().any(|name| name == table))
-    {
+    if found.is_none() {
+        return Ok(0);
+    }
+    let step: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(step), 0) FROM orch_schema_version")
+        .fetch_one(pool)
+        .await?;
+    Ok(step)
+}
+
+/// Bring the store to [`SCHEMA_VERSION`]. A current store is only read, so a
+/// read-only pool works once the steps are recorded. The steps run in one
+/// transaction: a store that cannot be repaired is left as it was, and the
+/// error names the table and the column.
+pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
+    if schema_version(pool).await? >= SCHEMA_VERSION {
         return Ok(());
     }
-    for statement in SCHEMA.split(';') {
-        sqlx::query(statement).execute(pool).await?;
+    let reference = reference_columns().await?;
+    // BEGIN IMMEDIATE takes the write lock first, so two processes that start
+    // together run the steps one after the other.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS orch_schema_version (
+            step INTEGER PRIMARY KEY,
+            applied_at INTEGER NOT NULL
+        )",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let done: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(step), 0) FROM orch_schema_version")
+        .fetch_one(&mut *tx)
+        .await?;
+    let now = crate::runs::now_ms();
+    if done < 1 {
+        for statement in statements().filter(|s| s.starts_with("CREATE TABLE")) {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        record(&mut tx, 1, now).await?;
+    }
+    if done < 2 {
+        repair(&mut tx, &reference).await?;
+        for statement in statements().filter(|s| !s.starts_with("CREATE TABLE")) {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        record(&mut tx, 2, now).await?;
+    }
+    if done < 3 {
+        let paused: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM orch_runs WHERE state = 'paused'")
+                .fetch_all(&mut *tx)
+                .await?;
+        for id in paused {
+            sqlx::query(
+                "UPDATE orch_runs SET state = 'interrupted', ended_at = ?1, lease_owner = NULL,
+                    lease_expires_at = NULL, fencing = fencing + 1 WHERE id = ?2",
+            )
+            .bind(now)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO orch_run_events (run_id, seq, at, from_state, to_state, message)
+                 VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_run_events WHERE run_id = ?1),
+                         ?2, 'paused', 'interrupted',
+                         'paused is no longer a run state; the run was interrupted')",
+            )
+            .bind(&id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        record(&mut tx, 3, now).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+fn statements() -> impl Iterator<Item = &'static str> {
+    SCHEMA.split(';').map(str::trim).filter(|s| !s.is_empty())
+}
+
+async fn record(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, step: i64, now: i64) -> Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO orch_schema_version (step, applied_at) VALUES (?, ?)")
+        .bind(step)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// One column as the current schema declares it.
+struct Column {
+    table: &'static str,
+    name: String,
+    kind: String,
+    not_null: bool,
+    default: Option<String>,
+    primary: bool,
+    unique: bool,
+}
+
+/// The columns of the current schema, read from a private in-memory copy.
+async fn reference_columns() -> Result<Vec<Column>> {
+    use sqlx::Connection;
+    let mut memory = sqlx::SqliteConnection::connect("sqlite::memory:").await?;
+    for statement in statements() {
+        sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+            .execute(&mut memory)
+            .await?;
+    }
+    let mut columns = Vec::new();
+    for table in TABLES {
+        let unique: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT info.name FROM pragma_index_list('{table}') AS list
+             JOIN pragma_index_info(list.name) AS info
+             WHERE list.\"unique\" = 1 AND list.origin = 'u'"
+        )))
+        .fetch_all(&mut memory)
+        .await?;
+        let rows: Vec<(String, String, i64, Option<String>, i64)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('{table}')"
+            )))
+            .fetch_all(&mut memory)
+            .await?;
+        for (name, kind, not_null, default, pk) in rows {
+            columns.push(Column {
+                table,
+                unique: unique.contains(&name),
+                name,
+                kind,
+                not_null: not_null != 0,
+                default,
+                primary: pk != 0,
+            });
+        }
+    }
+    memory.close().await?;
+    Ok(columns)
+}
+
+/// Add every column the store lacks. SQLite adds a column only without a
+/// primary or unique key and, when it is NOT NULL, only with a default; a
+/// unique column gets a unique index instead. Anything else is refused.
+async fn repair(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, reference: &[Column]) -> Result<()> {
+    for table in TABLES {
+        let present: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM pragma_table_info('{table}')"
+        )))
+        .fetch_all(&mut **tx)
+        .await?;
+        for column in reference.iter().filter(|c| c.table == table) {
+            if present.contains(&column.name) {
+                continue;
+            }
+            if column.primary || (column.not_null && column.default.is_none()) {
+                return Err(crate::Error::Storage(format!(
+                    "the orchestration store cannot be repaired: table {table} lacks column {}, \
+                     which cannot be added to existing rows; move the database aside to start \
+                     a new store",
+                    column.name
+                )));
+            }
+            let mut sql = format!(
+                "ALTER TABLE {table} ADD COLUMN {} {}",
+                column.name, column.kind
+            );
+            if column.not_null {
+                sql.push_str(" NOT NULL");
+            }
+            if let Some(default) = &column.default {
+                sql.push_str(" DEFAULT ");
+                sql.push_str(default);
+            }
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut **tx)
+                .await?;
+            if column.unique {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS {table}_{0}_unique ON {table} ({0})",
+                    column.name
+                )))
+                .execute(&mut **tx)
+                .await?;
+            }
+        }
     }
     Ok(())
+}
+
+/// Whether this store holds orchestration data (the run table), without
+/// creating anything. An off module uses it to answer reads with "nothing
+/// stored" instead of creating tables.
+pub async fn has_tables(pool: &SqlitePool) -> Result<bool> {
+    let found: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'orch_runs'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
 }
