@@ -95,6 +95,70 @@ fn save_error(error: String) -> ax_orchestrator::Error {
     }
 }
 
+impl PolicyDefinitions {
+    /// Write `definition` to policy. The switch (when `enabled` is `None`)
+    /// and the review status come from its own stored file; the keys the
+    /// orchestrator does not know come from the file of `keys_from` (the
+    /// agent itself, or the original of a copy).
+    async fn write_agent(
+        &self,
+        definition: &ax_orchestrator::AgentDefinition,
+        enabled: Option<bool>,
+        based_on: Option<i64>,
+        keys_from: &str,
+    ) -> ax_orchestrator::Result<()> {
+        let existing = ax_policy::get_agent(&self.pool, &self.root, &definition.id)
+            .await
+            .map_err(policy_error)?;
+        // `None` keeps the stored switch, not the run gate (which is also
+        // off while the agent waits for review).
+        let enabled = enabled
+            .or_else(|| existing.as_ref().map(|e| e.frontmatter.enabled))
+            .unwrap_or(false);
+        let (frontmatter, body) =
+            ax_orchestrator::policy_view::policy_from_definition(definition, enabled)?;
+        let mut frontmatter = frontmatter;
+        // Keys the orchestrator does not know stay as they are (a copy
+        // takes them from its original), and so does the review status.
+        let keys = if keys_from == definition.id {
+            existing.clone()
+        } else {
+            ax_policy::get_agent(&self.pool, &self.root, keys_from)
+                .await
+                .map_err(policy_error)?
+        };
+        let map = frontmatter.as_object_mut().expect("an object");
+        if let Some(keys) = &keys {
+            for (key, value) in &keys.frontmatter.properties {
+                // Claude Code's `memory` (text) is not the orchestrator's
+                // selector (a map), so it is kept like an unknown key.
+                let vendor_memory = key == "memory" && value.is_string();
+                if vendor_memory
+                    || !ax_orchestrator::policy_view::ORCHESTRATION_KEYS.contains(&key.as_str())
+                {
+                    map.entry(key.clone()).or_insert_with(|| value.clone());
+                }
+            }
+        }
+        if let Some(existing) = &existing {
+            map.insert("status".into(), existing.frontmatter.status.clone().into());
+        }
+        let frontmatter =
+            ax_policy::AgentFrontmatter::from_json(&frontmatter).map_err(policy_error)?;
+        match based_on {
+            Some(based_on) => {
+                ax_policy::save_agent_based_on(&self.pool, &self.root, frontmatter, &body, based_on)
+                    .await
+                    .map_err(save_error)?
+            }
+            None => ax_policy::save_agent(&self.pool, &self.root, frontmatter, &body)
+                .await
+                .map_err(policy_error)?,
+        };
+        Ok(())
+    }
+}
+
 impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
     fn save<'a>(
         &'a self,
@@ -103,52 +167,16 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
         based_on: Option<i64>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
     {
-        Box::pin(async move {
-            let existing = ax_policy::get_agent(&self.pool, &self.root, &definition.id)
-                .await
-                .map_err(policy_error)?;
-            // `None` keeps the stored switch, not the run gate (which is also
-            // off while the agent waits for review).
-            let enabled = enabled
-                .or_else(|| existing.as_ref().map(|e| e.frontmatter.enabled))
-                .unwrap_or(false);
-            let (frontmatter, body) =
-                ax_orchestrator::policy_view::policy_from_definition(definition, enabled)?;
-            let mut frontmatter = frontmatter;
-            // Keys the orchestrator does not know stay as they are, and so
-            // does the review status.
-            if let Some(existing) = &existing {
-                let map = frontmatter.as_object_mut().expect("an object");
-                for (key, value) in &existing.frontmatter.properties {
-                    // Claude Code's `memory` (text) is not the orchestrator's
-                    // selector (a map), so it is kept like an unknown key.
-                    let vendor_memory = key == "memory" && value.is_string();
-                    if vendor_memory
-                        || !ax_orchestrator::policy_view::ORCHESTRATION_KEYS.contains(&key.as_str())
-                    {
-                        map.entry(key.clone()).or_insert_with(|| value.clone());
-                    }
-                }
-                map.insert("status".into(), existing.frontmatter.status.clone().into());
-            }
-            let frontmatter =
-                ax_policy::AgentFrontmatter::from_json(&frontmatter).map_err(policy_error)?;
-            match based_on {
-                Some(based_on) => ax_policy::save_agent_based_on(
-                    &self.pool,
-                    &self.root,
-                    frontmatter,
-                    &body,
-                    based_on,
-                )
-                .await
-                .map_err(save_error)?,
-                None => ax_policy::save_agent(&self.pool, &self.root, frontmatter, &body)
-                    .await
-                    .map_err(policy_error)?,
-            };
-            Ok(())
-        })
+        Box::pin(self.write_agent(definition, enabled, based_on, &definition.id))
+    }
+
+    fn save_copy<'a>(
+        &'a self,
+        definition: &'a ax_orchestrator::AgentDefinition,
+        keys_from: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(self.write_agent(definition, Some(false), Some(0), keys_from))
     }
 
     fn revisions<'a>(
@@ -326,12 +354,32 @@ fn policy_row(
     }
 }
 
+tokio::task_local! {
+    /// Who makes the current tool call, when it is not the person at this
+    /// machine: the remote server sets it around each call (review 08-6).
+    static CALLER: ax_orchestrator::gate::Identity;
+}
+
+/// Run `call` as `identity`: the agent checks and audits that policy tools
+/// make on the way (grants above all, SPEC-05 X15) judge that caller, not
+/// the process that serves it.
+pub async fn as_caller<F: std::future::Future>(
+    identity: ax_orchestrator::gate::Identity,
+    call: F,
+) -> F::Output {
+    CALLER.scope(identity, call).await
+}
+
 async fn registry_over(pool: &sqlx::SqlitePool, root: &Path) -> Result<Registry, String> {
     let global_path = ax_global_db::global_db_path().map_err(|e| e.to_string())?;
     let global = ax_global_db::open_and_init(&global_path)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(Registry::new(global, Some(pool.clone())).with_module(module_source(root)))
+    let registry = Registry::new(global, Some(pool.clone())).with_module(module_source(root));
+    Ok(match CALLER.try_with(Clone::clone) {
+        Ok(identity) => registry.with_identity(identity),
+        Err(_) => registry,
+    })
 }
 
 /// What `ax_policy_manage` refuses in a frontmatter before it maps it: a scope
@@ -352,19 +400,22 @@ pub fn save_shape_problem(frontmatter: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// Whether a project agent with this id is stored outside policy, in the
-/// orchestrator's own tables (not yet migrated): a `create` of that id is
-/// refused with `exists`, as `agentSave {create}` refuses it (review 08-4).
+/// Whether a project agent with this id is stored: in the orchestrator's own
+/// tables (not yet migrated), or as a file that cannot be read. A `create`
+/// of that id is refused with `exists`, as `agentSave {create}` refuses it
+/// (reviews 08-4 and 08-6).
 pub async fn project_agent_stored(
     pool: &sqlx::SqlitePool,
     root: &Path,
     id: &str,
 ) -> Result<bool, String> {
     let registry = registry_over(pool, root).await?;
-    match registry.get(id).await {
-        Ok(record) => Ok(record.scope == ax_orchestrator::Scope::Project),
-        Err(ax_orchestrator::Error::NotFound(_)) => Ok(false),
-        Err(error) => Err(error.to_string()),
+    // A stored agent whose file cannot be read takes its id all the same
+    // (review 08-6).
+    match registry.lookup(id).await.map_err(|e| e.to_string())? {
+        (Some(record), _) if record.scope == ax_orchestrator::Scope::Project => Ok(true),
+        (_, Some(_)) => Ok(true),
+        _ => Ok(false),
     }
 }
 

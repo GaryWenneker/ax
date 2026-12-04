@@ -2224,6 +2224,19 @@ async fn post(
         }
     }
     let durable_branch = durable_branch(request.params.as_ref());
+    // The agent checks inside policy tools judge this credential (review 08-6):
+    // the project admin grant is an operator's, any other key a client's.
+    let caller = {
+        let actor = principal
+            .subject
+            .clone()
+            .unwrap_or_else(|| principal.id.clone());
+        if admin {
+            ax_orchestrator::gate::Identity::ProjectAdmin { actor }
+        } else {
+            ax_orchestrator::gate::Identity::Client { actor }
+        }
+    };
     let method = request.method.clone();
     let params = request.params.take().unwrap_or(Value::Null);
     let (outcome, mut engine) = if let Some((lock, slot)) = mutation {
@@ -2235,7 +2248,11 @@ async fn post(
         let mut task = tokio::spawn(async move {
             let _held = (permit, principal_permit, slot, running);
             let _exclusive = lock.write_owned().await;
-            let outcome = handle_request(&mut engine.engine, &method, params).await;
+            let outcome = crate::orchestration_host::as_caller(
+                caller,
+                handle_request(&mut engine.engine, &method, params),
+            )
+            .await;
             (outcome, engine)
         });
         match tokio::time::timeout(timeout, &mut task).await {
@@ -2295,8 +2312,14 @@ async fn post(
             },
             None => None,
         };
-        match tokio::time::timeout(timeout, handle_request(&mut engine.engine, &method, params))
-            .await
+        match tokio::time::timeout(
+            timeout,
+            crate::orchestration_host::as_caller(
+                caller,
+                handle_request(&mut engine.engine, &method, params),
+            ),
+        )
+        .await
         {
             Ok(outcome) => (outcome, engine),
             Err(_) => return error(StatusCode::GATEWAY_TIMEOUT, "Ax tool timed out"),

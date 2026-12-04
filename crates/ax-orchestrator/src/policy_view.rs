@@ -264,6 +264,14 @@ pub trait DefinitionWriter: Send + Sync + std::fmt::Debug {
         enabled: Option<bool>,
         based_on: Option<i64>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
+    /// Create `definition` as a new, disabled agent (based on 0, as a create
+    /// is) that keeps the keys the orchestrator does not know from the file
+    /// of the agent `keys_from` (a copy, review 08-6).
+    fn save_copy<'a>(
+        &'a self,
+        definition: &'a AgentDefinition,
+        keys_from: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
     /// Every numbered revision of the agent, oldest first.
     fn revisions<'a>(
         &'a self,

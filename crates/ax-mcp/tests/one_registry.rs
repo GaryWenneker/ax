@@ -1437,3 +1437,27 @@ async fn an_override_with_a_key_the_patch_drops_is_named() {
         .unwrap_or_default();
     assert!(problem.contains("grants"), "{problem}");
 }
+
+/// Review 08-6 (scenario 11): a stale restore is refused with `conflict`,
+/// also when the version it restores equals the stored one.
+#[tokio::test]
+async fn a_stale_restore_of_equal_content_is_a_conflict() {
+    isolate();
+    let p = Project::new().await;
+    let registry = p.registry().await;
+    let id = format!("rst-{}", uuid::Uuid::new_v4().simple());
+    let agent = |model: &str| definition(json!({"id": id, "name": "G", "model": model}));
+    registry
+        .create(Scope::Global, agent("a"), "gary")
+        .await
+        .unwrap();
+    registry.save(&id, agent("b"), 1, "gary").await.unwrap();
+    registry.save(&id, agent("a"), 2, "gary").await.unwrap();
+    match registry.restore_based_on(&id, 1, Some(2), "gary").await {
+        Err(Error::Conflict {
+            current: 3,
+            based_on: 2,
+        }) => {}
+        other => panic!("{other:?}"),
+    }
+}

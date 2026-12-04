@@ -805,3 +805,38 @@ async fn a_restore_brings_back_the_keys_the_orchestrator_does_not_know() {
         restored.frontmatter.properties
     );
 }
+
+/// Review 08-6: a copy of a project agent keeps the keys the orchestrator
+/// does not know (here Claude Code's `permissionMode`), as a restore does.
+#[tokio::test]
+async fn a_clone_keeps_the_keys_the_orchestrator_does_not_know() {
+    let p = Project::new().await;
+    p.ok(json!({"action": "agentSave", "body": {"id": "base", "name": "base"}}))
+        .await;
+    let pool = p.db.pool();
+    let root = p.dir.path();
+    let agent = ax_policy::get_agent(pool, root, "base")
+        .await
+        .unwrap()
+        .unwrap();
+    let mut frontmatter = agent.frontmatter;
+    frontmatter
+        .properties
+        .insert("permissionMode".into(), json!("plan"));
+    ax_policy::save_agent(pool, root, frontmatter, &agent.body)
+        .await
+        .unwrap();
+    p.ok(json!({"action": "agentClone", "id": "base", "newId": "base-copy"}))
+        .await;
+    let copy = ax_policy::get_agent(pool, root, "base-copy")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        copy.frontmatter.properties.get("permissionMode"),
+        Some(&json!("plan")),
+        "{:?}",
+        copy.frontmatter.properties
+    );
+    assert!(!copy.frontmatter.enabled);
+}

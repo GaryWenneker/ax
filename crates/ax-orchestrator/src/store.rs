@@ -675,7 +675,7 @@ impl Registry {
         actor: &str,
         source: &str,
     ) -> Result<AgentRecord> {
-        self.create_from(scope, definition, actor, source, None)
+        self.create_from(scope, definition, actor, source, None, None)
             .await
     }
 
@@ -961,6 +961,7 @@ impl Registry {
         actor: &str,
         source: &str,
         cloned_from: Option<&str>,
+        keys_from: Option<&str>,
     ) -> Result<AgentRecord> {
         self.pool(scope)?;
         validate::definition(&definition, scope)?;
@@ -996,16 +997,17 @@ impl Registry {
             // A new agent waits to be switched on, as it always did (R7). A
             // create that lost the race for its id is `exists`, not a
             // conflict over an agent the caller never read (review 08-2).
-            writer
-                .save(&definition, Some(false), Some(0))
-                .await
-                .map_err(|error| match error {
-                    Error::Conflict { based_on: 0, .. } => Error::AlreadyExists {
-                        id: definition.id.clone(),
-                        scope,
-                    },
-                    error => error,
-                })?;
+            let saved = match keys_from {
+                Some(keys_from) => writer.save_copy(&definition, keys_from).await,
+                None => writer.save(&definition, Some(false), Some(0)).await,
+            };
+            saved.map_err(|error| match error {
+                Error::Conflict { based_on: 0, .. } => Error::AlreadyExists {
+                    id: definition.id.clone(),
+                    scope,
+                },
+                error => error,
+            })?;
         } else {
             self.write(
                 scope,
@@ -1028,7 +1030,7 @@ impl Registry {
         definition: AgentDefinition,
         actor: &str,
     ) -> Result<AgentRecord> {
-        self.create_from(scope, definition, actor, "create", None)
+        self.create_from(scope, definition, actor, "create", None, None)
             .await
     }
 
@@ -1058,6 +1060,14 @@ impl Registry {
         // A policy restore also brings back keys the definition does not
         // hold, so an equal definition is not yet the same file.
         let policy_restore = writer.is_some() && restore_of.is_some();
+        // A restore names the version it was asked from: a stale one is a
+        // conflict even when it would change nothing (review 08-6).
+        if source == "restore" && based_on != current.version {
+            return Err(Error::Conflict {
+                current: current.version,
+                based_on,
+            });
+        }
         if !policy_restore && content_hash(&canonical_json(&definition)?) == current.content_hash {
             return Ok(current);
         }
@@ -1253,7 +1263,15 @@ impl Registry {
         };
         let cloned_from = format!("{source}@{}", original.version);
         let mut copy = self
-            .create_from(scope, definition, actor, "clone", Some(&cloned_from))
+            .create_from(
+                scope,
+                definition,
+                actor,
+                "clone",
+                Some(&cloned_from),
+                // A policy file's keys the orchestrator does not know go along.
+                (original.source == "policy").then_some(source),
+            )
             .await?;
         // A policy file does not keep where it came from; the answer still
         // names it.

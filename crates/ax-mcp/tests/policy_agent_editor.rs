@@ -151,3 +151,23 @@ async fn create_is_refused_for_an_agent_not_yet_migrated() {
     let refused = manage(&mut ax, args).await.unwrap_err();
     assert!(refused.contains("exists:"), "{refused}");
 }
+
+/// Review 08-6: `create` on the id of a stored agent whose file cannot be
+/// read is refused with `exists`, not with that file's problem: the id is
+/// taken all the same.
+#[tokio::test]
+async fn create_on_the_id_of_an_unreadable_agent_is_exists() {
+    let (dir, mut ax) = project().await;
+    // Written past the checks, as a hand edit would be.
+    let frontmatter = ax_policy::AgentFrontmatter::from_json(&json!({
+        "name": "broken", "description": "x", "permissions": {"colour": "red"}
+    }))
+    .unwrap();
+    ax_policy::save_agent(ax.db_pool(), dir.path(), frontmatter, "x")
+        .await
+        .unwrap();
+    let mut args = save(json!({ "name": "broken", "description": "New." }));
+    args["create"] = json!(true);
+    let refused = manage(&mut ax, args).await.unwrap_err();
+    assert!(refused.contains("exists:"), "{refused}");
+}

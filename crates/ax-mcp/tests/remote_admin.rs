@@ -5860,3 +5860,48 @@ async fn agents_need_the_admin_grant_to_change_and_not_to_read() {
     .await;
     assert!(!is_error(&deleted), "{deleted}");
 }
+
+/// Review 08-6 (SPEC-05 X15, SPEC-08 scenario 10): remotely,
+/// `ax_policy_manage` needs the project admin grant (a credential without it
+/// is refused before the tool runs, see `e2_…`), and a grant change made with
+/// it is audited as that credential, not as "policy".
+#[tokio::test]
+async fn a_remote_grant_change_through_policy_manage_is_the_credentials() {
+    let (dir, app) = fixture().await;
+    let admin = open(&app, "alpha", ADMIN_KEY).await;
+    // The orchestration tables exist, so a grant change is audited.
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite:{}",
+        dir.path().join("alpha/.ax/ax.db").display()
+    ))
+    .await
+    .unwrap();
+    ax_orchestrator::ensure_schema(&pool).await.unwrap();
+    let save = |grants: Value| {
+        json!({"action":"save","kind":"agent","item":{
+            "frontmatter":{"name":"granted","description":"An agent","grants":grants},
+            "body":"Do the work."}})
+    };
+    // The admin grant is an operator: it may add the grant, as itself.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &admin,
+        "ax_policy_manage",
+        save(json!({"network":"unenforced-accepted"})),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let actors: Vec<String> = sqlx::query_scalar(
+        "SELECT actor FROM orch_audit WHERE action = 'agent.grants' ORDER BY rowid",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actors.len(), 1, "{actors:?}");
+    assert!(
+        actors[0] != "policy" && actors[0].contains("adm"),
+        "{actors:?}"
+    );
+}
