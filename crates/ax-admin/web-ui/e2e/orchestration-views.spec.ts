@@ -398,9 +398,10 @@ test('08 scenario 1: each section of the agent editor edits its fields, saves, a
       await expect(editor.getByLabel(/^Max turns/)).toHaveValue('12');
     }],
     ['Version history', async () => {
-      await expect(editor.getByText('v1', { exact: true })).toBeVisible();
+      await expect(editor.getByRole('rowheader', { name: 'v1 (stored now)' })).toBeVisible();
     }, async () => {
-      await expect(editor.getByText('v2', { exact: true })).toBeVisible();
+      await expect(editor.getByRole('rowheader', { name: 'v2 (stored now)' })).toBeVisible();
+      await expect(editor.getByRole('rowheader', { name: 'v1', exact: true })).toBeVisible();
     }],
     ['Advanced', async () => {
       await editor.getByLabel('skills: with the parent\'s list').selectOption('append');
