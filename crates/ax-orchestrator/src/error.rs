@@ -61,6 +61,10 @@ pub enum Error {
         current: i64,
         based_on: i64,
     },
+    /// A schedule's own safeguard held a fire back before anything was
+    /// stored (SPEC-09 U6, C6): `outcome` is `cooldown` or `rate_limited`.
+    #[error("{reason}")]
+    Throttled { outcome: String, reason: String },
     /// A delete of something a run still uses (SPEC-07 U4).
     #[error("{kind} {id} has the active run {run}; cancel it before deleting")]
     Active {

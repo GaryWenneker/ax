@@ -1,5 +1,6 @@
 //! Schedules: when an agent runs. A schedule is its own entity; an agent has
-//! zero or more. Only time triggers and manual triggers exist here.
+//! zero or more. Time, startup and manual fires start here; event fires
+//! (`crate::events`) go through the same fire path.
 
 use crate::cron::{self, Cron};
 use crate::error::{Error, Result};
@@ -33,10 +34,11 @@ pub enum Trigger {
         /// Payload fields that must equal these values.
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         filter: std::collections::BTreeMap<String, String>,
-        /// Fold events inside this window into one run.
+        /// Trailing edge: a matching event waits until no other came for
+        /// this long, and the run gets the last one's payload (SPEC-09 C3).
         #[serde(default)]
         debounce_secs: u64,
-        /// After a run, ignore events for this long.
+        /// After the last started run, ignore events for this long.
         #[serde(default)]
         cooldown_secs: u64,
         /// Ignore events more than this many hops from their first cause.
@@ -636,18 +638,67 @@ async fn record_fire(
     Ok(())
 }
 
+/// One fire of a schedule: what the run is made from. A time fire uses
+/// [`FireRequest::at_time`]; an event fire (`crate::events`) names its event.
+#[derive(Debug, Clone)]
+pub(crate) struct FireRequest {
+    /// The time of the fire, stored as the schedule's last fire.
+    pub time: i64,
+    pub trigger_kind: String,
+    pub trigger_ref: String,
+    /// One run per key: a second fire with it returns the first run.
+    pub key: String,
+    pub prompt: String,
+    pub correlation_id: Option<String>,
+    pub event_depth: i64,
+    /// The time the cooldown is measured at; `None` for a trigger without one.
+    pub cooldown: Option<(u64, i64)>,
+}
+
+impl FireRequest {
+    fn at_time(schedule: &Schedule, time: i64, trigger_kind: &str, key: String) -> Self {
+        FireRequest {
+            time,
+            trigger_kind: trigger_kind.to_string(),
+            trigger_ref: format!("{}@{time}", schedule.id),
+            key,
+            prompt: schedule.prompt.clone(),
+            correlation_id: None,
+            event_depth: 0,
+            cooldown: None,
+        }
+    }
+}
+
 /// Fire one schedule for `time`, and store the attempt as its last fire:
-/// `started`, `skipped` by the overlap policy, or `refused` with the reason
-/// run creation gave. A refusal by the module writes nothing.
+/// `started`, `skipped` by the overlap policy, `rate_limited` or `cooldown`
+/// by its safeguards, or `refused` with the reason run creation gave. A
+/// refusal by the module writes nothing.
 async fn fire(
     registry: &Registry,
     record: &ScheduleRecord,
     time: i64,
     trigger_kind: &str,
 ) -> Result<Run> {
+    let key = format!("schedule:{}:{time}", record.schedule.id);
+    let request = FireRequest::at_time(&record.schedule, time, trigger_kind, key);
+    fire_request(registry, record, &request)
+        .await
+        .map(|(run, _)| run)
+}
+
+/// [`fire`] for any request, the one path of time, manual and event fires
+/// (SPEC-09 C8). Returns the run and, when the overlap policy skipped it,
+/// why.
+pub(crate) async fn fire_request(
+    registry: &Registry,
+    record: &ScheduleRecord,
+    request: &FireRequest,
+) -> Result<(Run, Option<String>)> {
     let pool = project(registry)?;
-    let attempt = fire_unrecorded(registry, record, time, trigger_kind).await;
+    let attempt = fire_unrecorded(registry, record, request).await;
     let id = &record.schedule.id;
+    let time = request.time;
     match &attempt {
         Ok((run, Some(reason))) => {
             record_fire(pool, id, time, "skipped", reason, Some(&run.id)).await?
@@ -658,88 +709,121 @@ async fn fire(
         }
         Err(Error::Storage(_)) => {}
         Err(Error::Disabled(_)) if registry.require(crate::settings::Access::Execute).is_err() => {}
+        Err(Error::Throttled { outcome, reason }) => {
+            record_fire(pool, id, time, outcome, reason, None).await?
+        }
         Err(error) => record_fire(pool, id, time, "refused", &error.to_string(), None).await?,
     }
-    attempt.map(|(run, _)| run)
+    attempt
 }
 
 async fn fire_unrecorded(
     registry: &Registry,
     record: &ScheduleRecord,
-    time: i64,
-    trigger_kind: &str,
+    request: &FireRequest,
 ) -> Result<(Run, Option<String>)> {
     let pool = project(registry)?;
     let schedule = &record.schedule;
-    let active: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM orch_runs WHERE schedule_id = ?1
-         AND state IN ('pending', 'queued', 'waiting_for_approval', 'preparing', 'running',
-                       'paused', 'cancelling', 'retrying')",
-    )
-    .bind(&schedule.id)
-    .fetch_one(pool)
-    .await?;
-    let mut skip_reason = None;
-    match schedule.overlap {
-        Overlap::Skip if active > 0 => {
-            skip_reason = Some("the previous run is still going".to_string());
+    if schedule.overlap == Overlap::Replace {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM orch_runs WHERE schedule_id = ?1
+             AND state IN ('pending', 'queued', 'waiting_for_approval', 'running', 'paused')",
+        )
+        .bind(&schedule.id)
+        .fetch_all(pool)
+        .await?;
+        for id in ids {
+            // A run that just finished cannot be cancelled; that is fine.
+            let _ = runs::cancel(pool, &id, "scheduler").await;
         }
-        Overlap::Parallel if active >= i64::from(schedule.max_concurrent) => {
-            skip_reason = Some(format!(
-                "{active} runs are going; the limit is {}",
-                schedule.max_concurrent
-            ));
-        }
-        Overlap::Replace if active > 0 => {
-            let ids: Vec<String> = sqlx::query_scalar(
-                "SELECT id FROM orch_runs WHERE schedule_id = ?1
-                 AND state IN ('pending', 'queued', 'waiting_for_approval', 'running', 'paused')",
-            )
-            .bind(&schedule.id)
-            .fetch_all(pool)
-            .await?;
-            for id in ids {
-                // A run that just finished cannot be cancelled; that is fine.
-                let _ = runs::cancel(pool, &id, "scheduler").await;
-            }
-        }
-        _ => {}
     }
-    runs::create_run(
+    // Overlap, cooldown and the hourly limit are checked by `create_run`
+    // inside the transaction that stores the run (SPEC-09 U9).
+    let (cooldown_ms, cooldown_from) = request
+        .cooldown
+        .map(|(secs, from)| ((secs as i64).saturating_mul(1000), from))
+        .unwrap_or((0, 0));
+    let guard = runs::FireGuard {
+        max_runs_per_hour: schedule.runs_per_hour_limit(),
+        cooldown_ms,
+        cooldown_from,
+        max_active: match schedule.overlap {
+            Overlap::Skip => Some(1),
+            Overlap::Parallel => Some(i64::from(schedule.max_concurrent)),
+            Overlap::Queue | Overlap::Replace => None,
+        },
+    };
+    let run = runs::create_run(
         registry,
         NewRun {
             agent_id: schedule.agent.clone(),
-            prompt: schedule.prompt.clone(),
-            trigger_kind: trigger_kind.to_string(),
-            trigger_ref: Some(format!("{}@{time}", schedule.id)),
+            prompt: request.prompt.clone(),
+            trigger_kind: request.trigger_kind.clone(),
+            trigger_ref: Some(request.trigger_ref.clone()),
             schedule_id: Some(schedule.id.clone()),
-            idempotency_key: Some(format!("schedule:{}:{time}", schedule.id)),
+            idempotency_key: Some(request.key.clone()),
+            correlation_id: request.correlation_id.clone(),
             priority: schedule.priority,
             concurrency_limit: Some(match schedule.overlap {
                 Overlap::Parallel => i64::from(schedule.max_concurrent),
                 _ => 1,
             }),
-            skip_reason: skip_reason.clone(),
+            event_depth: request.event_depth,
+            guard: Some(guard),
             ..NewRun::default()
         },
     )
-    .await
-    .map(|run| {
-        // An existing run returned for the same fire time was not skipped now.
-        let skipped = skip_reason.filter(|_| run.state == runs::RunState::Skipped);
-        (run, skipped)
-    })
+    .await?;
+    let skipped = if run.state == runs::RunState::Skipped {
+        runs::events(pool, &run.id)
+            .await?
+            .last()
+            .map(|event| event.message.clone())
+    } else {
+        None
+    };
+    Ok((run, skipped))
 }
 
-/// Run a schedule now, whatever its trigger. A paused schedule can be triggered.
+/// Run a schedule now, whatever its trigger. A paused schedule can be
+/// triggered. Two calls within one 2-second bucket are one run; see
+/// [`trigger_with_request`] for a caller's own key.
 pub async fn trigger_now(registry: &Registry, id: &str, actor: &str) -> Result<Run> {
+    trigger_with_request(registry, id, actor, None).await
+}
+
+/// [`trigger_now`] with the caller's request id (SPEC-09 U9): a repeated
+/// request with the same id is the first run, not a new one. Without one,
+/// the request falls in a 2-second bucket, so a double click starts one run.
+pub async fn trigger_with_request(
+    registry: &Registry,
+    id: &str,
+    actor: &str,
+    request_id: Option<&str>,
+) -> Result<Run> {
     registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     let record = get(pool, id).await?;
-    let run = fire(registry, &record, now_ms(), "manual").await?;
+    let now = now_ms();
+    let key = match request_id {
+        Some(request) => {
+            if request.is_empty() || request.len() > 128 || request.chars().any(char::is_control) {
+                return Err(Error::Invalid(
+                    "requestId is 1 to 128 characters without control characters".into(),
+                ));
+            }
+            format!("manual:{id}:request:{request}")
+        }
+        None => format!("manual:{id}:{}", now - now.rem_euclid(MANUAL_BUCKET_MS)),
+    };
+    let request = FireRequest::at_time(&record.schedule, now, "manual", key);
+    let (run, _) = fire_request(registry, &record, &request).await?;
     runs::audit(pool, actor, "schedule.trigger", id, &run.id).await?;
     Ok(run)
 }
+
+/// Manual triggers without a request id within this many milliseconds are one.
+const MANUAL_BUCKET_MS: i64 = 2_000;
 
 /// Fire every `startup` schedule once. Called when the scheduler starts.
 pub async fn fire_startup(registry: &Registry) -> Result<Vec<Run>> {
@@ -896,14 +980,18 @@ async fn tick_one(
         schedule,
         resume_after.max(if late { now - 1 } else { resume_after }),
     )?;
+    // By CAS on the time this tick fired: a second scheduler that fired the
+    // same time (and got the same run back) changes nothing (SPEC-09 U9).
     sqlx::query(
         "UPDATE orch_schedules SET next_run_at = ?1,
-            last_run_at = CASE WHEN ?2 THEN ?3 ELSE last_run_at END WHERE id = ?4",
+            last_run_at = CASE WHEN ?2 THEN ?3 ELSE last_run_at END
+         WHERE id = ?4 AND next_run_at IS ?5",
     )
     .bind(next)
     .bind(fired)
     .bind(now)
     .bind(&schedule.id)
+    .bind(record.next_run_at)
     .execute(pool)
     .await?;
     Ok(())

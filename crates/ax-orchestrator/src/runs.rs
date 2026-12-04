@@ -245,6 +245,107 @@ pub struct NewRun {
     pub event_depth: i64,
     pub replay_of: Option<String>,
     pub replay_mode: Option<String>,
+    /// The safeguards of the schedule that fires this run, checked inside the
+    /// transaction that stores it (SPEC-09 U9). Needs `schedule_id`.
+    pub guard: Option<FireGuard>,
+}
+
+/// What a schedule allows when it fires (SPEC-09 C6, C8, U6). Every check
+/// runs again inside the transaction that inserts the run, after the insert
+/// took the write lock, so two schedulers on one database cannot both take
+/// the last place.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FireGuard {
+    /// Refuse (`rate_limited`) when the schedule created this many runs in
+    /// the last hour. Skipped and over-budget runs do not count.
+    pub max_runs_per_hour: Option<u32>,
+    /// Refuse (`cooldown`) when the schedule's last started run is less than
+    /// `cooldown_ms` before `cooldown_from` (the time of the triggering event).
+    pub cooldown_ms: i64,
+    pub cooldown_from: i64,
+    /// Store the run as skipped when this many runs of the schedule are
+    /// active (the overlap policy: 1 for skip, maxConcurrent for parallel).
+    pub max_active: Option<i64>,
+}
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// The refusal of `guard` for a new run of `schedule`, not counting the run
+/// `except` (the one being inserted), or `None` when it may go on.
+async fn throttled(
+    conn: &mut sqlx::SqliteConnection,
+    schedule: &str,
+    guard: &FireGuard,
+    except: &str,
+) -> Result<Option<Error>> {
+    if guard.cooldown_ms > 0 {
+        let last: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(created_at) FROM orch_runs WHERE schedule_id = ?1 AND id != ?2
+             AND state NOT IN ('skipped', 'budget_exceeded')",
+        )
+        .bind(schedule)
+        .bind(except)
+        .fetch_one(&mut *conn)
+        .await?;
+        if let Some(last) = last.filter(|last| guard.cooldown_from - last < guard.cooldown_ms) {
+            let left = (guard.cooldown_ms - (guard.cooldown_from - last)).max(0);
+            return Ok(Some(Error::Throttled {
+                outcome: "cooldown".into(),
+                reason: format!(
+                    "inside the cooldown of {} seconds after the last run of schedule {schedule} \
+                     ({} ms left)",
+                    guard.cooldown_ms / 1000,
+                    left
+                ),
+            }));
+        }
+    }
+    if let Some(limit) = guard.max_runs_per_hour {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM orch_runs WHERE schedule_id = ?1 AND id != ?2
+             AND created_at > ?3 AND state NOT IN ('skipped', 'budget_exceeded')",
+        )
+        .bind(schedule)
+        .bind(except)
+        .bind(now_ms() - HOUR_MS)
+        .fetch_one(&mut *conn)
+        .await?;
+        if count >= i64::from(limit) {
+            return Ok(Some(Error::Throttled {
+                outcome: "rate_limited".into(),
+                reason: format!(
+                    "rate limited: schedule {schedule} started {count} runs in the last hour; \
+                     its maxRunsPerHour is {limit}"
+                ),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Why the overlap policy skips a new run of `schedule`, or `None`.
+async fn overlap_skip(
+    conn: &mut sqlx::SqliteConnection,
+    schedule: &str,
+    max_active: i64,
+    except: &str,
+) -> Result<Option<String>> {
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM orch_runs WHERE schedule_id = ?1 AND id != ?2
+         AND state IN ('pending', 'queued', 'waiting_for_approval', 'preparing', 'running',
+                       'paused', 'cancelling', 'retrying')",
+    )
+    .bind(schedule)
+    .bind(except)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok((active >= max_active).then(|| {
+        if max_active <= 1 {
+            "the previous run is still going".to_string()
+        } else {
+            format!("{active} runs are going; the limit is {max_active}")
+        }
+    }))
 }
 
 fn project(registry: &Registry) -> Result<&SqlitePool> {
@@ -399,6 +500,7 @@ pub async fn kill_switch(pool: &SqlitePool) -> Result<bool> {
 /// Turn the kill switch on or off. Turning it on asks every active run to stop.
 pub async fn set_kill_switch(pool: &SqlitePool, on: bool, actor: &str) -> Result<Vec<String>> {
     ensure_schema(pool).await?;
+    let was_on = kill_switch(pool).await?;
     sqlx::query(
         "INSERT OR REPLACE INTO orch_flags (key, value, updated_at) VALUES ('kill_switch', ?1, ?2)",
     )
@@ -414,6 +516,11 @@ pub async fn set_kill_switch(pool: &SqlitePool, on: bool, actor: &str) -> Result
         if on { "on" } else { "off" },
     )
     .await?;
+    if was_on && !on {
+        // What the sources saw change while the switch was on starts nothing
+        // now (SPEC-09 C11).
+        crate::sources::skip_to_now(pool).await?;
+    }
     let mut stopped = Vec::new();
     if on {
         let ids: Vec<String> =
@@ -1002,6 +1109,14 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
     if kill_switch(pool).await? {
         return Err(Error::Disabled("the kill switch is on".into()));
     }
+    // A first look without the lock, so a storm is refused cheaply; the
+    // transaction below decides.
+    if let (Some(guard), Some(schedule)) = (&new.guard, &new.schedule_id) {
+        let mut conn = pool.acquire().await?;
+        if let Some(refusal) = throttled(&mut conn, schedule, guard, "").await? {
+            return Err(refusal);
+        }
+    }
     let record = registry.get(&new.agent_id).await?;
     if record.definition.kind == AgentKind::Template {
         return Err(Error::Invalid("a template cannot run".into()));
@@ -1099,7 +1214,19 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
         &format!("trigger: {}", new.trigger_kind),
     )
     .await?;
-    let (to, message) = match &new.skip_reason {
+    // The safeguards of the schedule, now that this transaction holds the
+    // write lock: of two schedulers only one sees room (SPEC-09 U9).
+    let mut skip_reason = new.skip_reason.clone();
+    if let (Some(guard), Some(schedule)) = (&new.guard, &new.schedule_id) {
+        if let Some(refusal) = throttled(&mut tx, schedule, guard, &id).await? {
+            drop(tx);
+            return Err(refusal);
+        }
+        if let (None, Some(max)) = (&skip_reason, guard.max_active) {
+            skip_reason = overlap_skip(&mut tx, schedule, max, &id).await?;
+        }
+    }
+    let (to, message) = match &skip_reason {
         Some(reason) => (Skipped, reason.clone()),
         None => gates(&mut tx, &id, &resolved, &module).await?,
     };

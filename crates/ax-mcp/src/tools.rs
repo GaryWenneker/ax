@@ -22,6 +22,27 @@ use crate::tool_schemas::{
 
 pub struct ToolHandler;
 
+/// The run this process works for and what the attributable tables hold
+/// now, or `None` outside a run. Only a process that carries a run's
+/// variables (`AX_RUN_TOKEN`, `AX_RUN_ID`) is asked, so the owner's own
+/// server pays nothing; the run is then confirmed by the gate (its token,
+/// its process group, or an active run's id).
+async fn run_write_window(
+    pool: &sqlx::SqlitePool,
+) -> Option<(String, ax_orchestrator::sources::WriteWindow)> {
+    if std::env::var_os(ax_orchestrator::gate::TOKEN_VAR).is_none()
+        && std::env::var_os("AX_RUN_ID").is_none()
+    {
+        return None;
+    }
+    let identity = ax_orchestrator::gate::detect_local(Some(pool)).await;
+    let run = identity.run_id()?.to_string();
+    let window = ax_orchestrator::sources::WriteWindow::open(pool)
+        .await
+        .ok()?;
+    Some((run, window))
+}
+
 impl ToolHandler {
     pub async fn list_tools(project_has_policy: bool) -> Value {
         let mut tools = vec![explore_tool()];
@@ -56,7 +77,24 @@ impl ToolHandler {
             .collect()
     }
 
+    /// Run one tool. In an MCP server an agent run started, what the call
+    /// writes to specs, plans, approvals and memory is attributed to that
+    /// run, so the events it causes cannot trigger its own agent again
+    /// (SPEC-09 C5).
     pub async fn call_tool(ax: &mut Ax, name: &str, params: Value) -> Result<Value, String> {
+        let window = run_write_window(ax.db_pool()).await;
+        // Boxed: the tool futures are large, and holding one inline next to
+        // the write window deepens every caller's stack.
+        let result = Box::pin(Self::dispatch_tool(ax, name, params)).await;
+        if let Some((run, window)) = window {
+            if let Err(error) = window.attribute(ax.db_pool(), &run).await {
+                tracing::warn!("the writes of run {run} were not attributed: {error}");
+            }
+        }
+        result
+    }
+
+    async fn dispatch_tool(ax: &mut Ax, name: &str, params: Value) -> Result<Value, String> {
         crate::request_context::validate(ax.project_root(), &params)?;
         match name {
             "ax_explore" => explore(ax, params).await,

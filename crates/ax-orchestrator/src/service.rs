@@ -770,6 +770,9 @@ fn events_step(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
     Box::pin(async move {
         let pool = shared.pool()?;
+        // Switched off and on since the last look: what changed meanwhile
+        // starts nothing (SPEC-09 C11).
+        sources::resume_after_enable(pool, shared.registry.module().enabled_at).await?;
         sources::poll(pool, &shared.options.project_root).await?;
         events::process(&shared.registry).await.map(|_| ())
     })
@@ -1090,6 +1093,7 @@ async fn pass(
     for run in schedule::tick(registry, now_ms()).await? {
         report.scheduled.push(run.id);
     }
+    sources::resume_after_enable(pool, module.enabled_at).await?;
     sources::poll(pool, &options.project_root).await?;
     for run in events::process(registry).await? {
         report.from_events.push(run.id);

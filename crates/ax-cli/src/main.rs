@@ -2509,6 +2509,14 @@ async fn async_main() {
     let should_check_update = should_notify_update(&cli.command);
     let started = std::time::Instant::now();
     let busy_notice = spawn_busy_notice(&cli.command);
+    // A command an agent run calls that writes specs, plans, approvals or
+    // memory: what it writes is the run's (SPEC-09 C5).
+    let attribution = match cmd_name.as_deref() {
+        Some(name) if commands::orch::writes_attributable(name) => {
+            commands::orch::run_write_window().await
+        }
+        _ => None,
+    };
     let result = match cli.command {
         None => commands::welcome::run(),
         Some(Commands::Install {
@@ -3485,6 +3493,11 @@ async fn async_main() {
 
     if let Some(notice) = busy_notice {
         notice.abort();
+    }
+    if let Some((pool, run, window)) = attribution {
+        if let Err(error) = window.attribute(&pool, &run).await {
+            tracing::warn!("the writes of run {run} were not attributed: {error}");
+        }
     }
 
     if result.is_ok() && should_check_update {

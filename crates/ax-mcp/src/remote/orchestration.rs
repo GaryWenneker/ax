@@ -70,7 +70,7 @@ const ACTIONS: &[&str] = &[
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules (each with lastFire {at, outcome, reason, runId}: the last fire attempt, started, skipped, refused or missed), scheduleShow (id: one schedule with its lastFire), scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDuplicate (id, newId: a copy with every other field, stored paused; refused with exists when newId is taken), scheduleDelete, schedulePause, scheduleResume, scheduleTrigger, runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules (each with lastFire {at, outcome, reason, runId}: the last fire attempt, started, skipped, refused or missed), scheduleShow (id: one schedule with its lastFire), scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDuplicate (id, newId: a copy with every other field, stored paused; refused with exists when newId is taken), scheduleDelete, schedulePause, scheduleResume, scheduleTrigger (requestId?: a repeated request is the first run), runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -88,7 +88,8 @@ pub fn definition() -> Value {
                 "afterSeq": { "type": "integer", "minimum": 0, "description": "run: return only the log lines after this sequence number" },
                 "newId": { "type": "string", "description": "agentClone, templateInstall: the id of the new agent; scheduleDuplicate: the id of the copy" },
                 "version": { "type": "integer", "minimum": 1, "description": "agentRestore: the version to write again" },
-                "acceptUnenforced": { "type": "boolean", "description": "runStart: run although the runtime does not enforce a restriction (operator only)" }
+                "acceptUnenforced": { "type": "boolean", "description": "runStart: run although the runtime does not enforce a restriction (operator only)" },
+                "requestId": { "type": "string", "maxLength": 128, "description": "scheduleTrigger: the caller's key for this request; the same key again returns the first run. Without it, triggers within 2 seconds are one run" }
             },
             "required": ["action"],
             "additionalProperties": false
@@ -296,6 +297,7 @@ pub const ARGUMENT_TAKERS: &[(&str, &[&str])] = &[
     ("version", &["agentRestore"]),
     ("acceptUnenforced", &["runStart"]),
     ("item", &["agentPreview", "agentValidate"]),
+    ("requestId", &["scheduleTrigger"]),
 ];
 
 /// Runs one `ax_orchestration` action for a remote credential: the gate
@@ -331,6 +333,7 @@ async fn tool_as(
         "version",
         "acceptUnenforced",
         "item",
+        "requestId",
     ];
     if let Some(unknown) = arguments.keys().find(|key| !KNOWN.contains(&key.as_str())) {
         return Err(format!("unknown argument {unknown}"));
@@ -829,7 +832,12 @@ async fn tool_as(
             (format!("{id}: {action}"), value(&record)?)
         }
         "scheduleTrigger" => {
-            let run = schedule::trigger_now(&registry, text(args, "id")?, actor)
+            let request = match args.get("requestId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(request)) => Some(request.as_str()),
+                Some(_) => return Err("requestId is a string".into()),
+            };
+            let run = schedule::trigger_with_request(&registry, text(args, "id")?, actor, request)
                 .await
                 .map_err(err)?;
             (

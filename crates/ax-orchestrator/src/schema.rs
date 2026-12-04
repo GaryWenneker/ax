@@ -4,7 +4,7 @@
 use crate::error::Result;
 use sqlx::SqlitePool;
 
-const TABLES: [&str; 22] = [
+const TABLES: [&str; 24] = [
     "orch_agents",
     "orch_agent_revisions",
     "orch_agent_overrides",
@@ -27,6 +27,8 @@ const TABLES: [&str; 22] = [
     "orch_run_tokens",
     "orch_context_manifests",
     "orch_event_outcomes",
+    "orch_event_pending",
+    "orch_write_marks",
 ];
 
 const SCHEMA: &str = "
@@ -248,7 +250,8 @@ CREATE TABLE IF NOT EXISTS orch_events (
     depth INTEGER NOT NULL DEFAULT 0,
     dedupe_key TEXT UNIQUE,
     payload TEXT NOT NULL DEFAULT '{}',
-    processed_at INTEGER
+    processed_at INTEGER,
+    external INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS orch_event_outcomes (
     event_id TEXT NOT NULL,
@@ -258,6 +261,20 @@ CREATE TABLE IF NOT EXISTS orch_event_outcomes (
     reason TEXT NOT NULL DEFAULT '',
     at INTEGER NOT NULL,
     PRIMARY KEY (event_id, schedule_id)
+);
+CREATE TABLE IF NOT EXISTS orch_event_pending (
+    schedule_id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    first_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    deadline INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS orch_write_marks (
+    source TEXT NOT NULL,
+    position TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (source, position)
 )";
 
 /// The number of schema steps this build knows (SPEC-04 R14).
@@ -273,7 +290,11 @@ CREATE TABLE IF NOT EXISTS orch_event_outcomes (
 /// - Step 7 adds a schedule's last fire attempt (`last_fire_*`) and the
 ///   per-event outcomes `orch_event_outcomes` (SPEC-09 C7). Old schedules
 ///   have no last fire until they fire again.
-pub const SCHEMA_VERSION: i64 = 7;
+/// - Step 8 adds the debounce of event triggers (`orch_event_pending`, one
+///   waiting fire per schedule), whether an event came from outside
+///   (`orch_events.external`), and the writes a run made
+///   (`orch_write_marks`, SPEC-09 C3, U6, C5). Old events count as ax's own.
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -396,6 +417,16 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         }
         repair(&mut tx, &reference).await?;
         record(&mut tx, 7, now).await?;
+    }
+    if done < 8 {
+        // Debounce, external events and run writes (SPEC-09 C3, U6, C5).
+        for statement in statements().filter(|s| s.starts_with("CREATE TABLE")) {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        repair(&mut tx, &reference).await?;
+        record(&mut tx, 8, now).await?;
     }
     tx.commit().await?;
     Ok(())

@@ -201,7 +201,7 @@ async fn debounce_folds_a_burst_and_cooldown_holds_back_the_next_run() {
         &f,
         "burst",
         "site",
-        json!({ "kind": "event", "eventType": "custom.file.changed", "debounceSecs": 3600 }),
+        json!({ "kind": "event", "eventType": "custom.file.changed", "debounceSecs": 60 }),
     )
     .await;
     for n in 0..5 {
@@ -217,9 +217,13 @@ async fn debounce_folds_a_burst_and_cooldown_holds_back_the_next_run() {
         .await
         .unwrap();
     }
-    let created = events::process(&f.registry).await.unwrap();
-    let ids: std::collections::BTreeSet<&str> = created.iter().map(|run| run.id.as_str()).collect();
-    assert_eq!(ids.len(), 1, "five events in one window are one run");
+    // Trailing edge (SPEC-09 C3): nothing while the burst may go on, one run
+    // once it was quiet for the debounce.
+    assert!(events::process(&f.registry).await.unwrap().is_empty());
+    let created = events::process_at(&f.registry, runs::now_ms() + 61_000)
+        .await
+        .unwrap();
+    assert_eq!(created.len(), 1, "five events in one burst are one run");
     on_event(
         &f,
         "calm",
@@ -637,4 +641,74 @@ async fn automatic_pruning_runs_only_when_set_and_at_most_once_an_hour() {
         .await
         .unwrap();
     assert_eq!(runs::retention_days(&f.pool).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_commit_made_in_a_runs_worktree_is_caused_by_that_run_once_merged() {
+    let f = fixture(&["site"]).await;
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(f.dir.path())
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(f.dir.path().join("README.md"), "hello\n").unwrap();
+    std::fs::write(f.dir.path().join(".gitignore"), ".ax/\n*.db*\n").unwrap();
+    git(&["add", "README.md", ".gitignore"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "-m",
+        "init",
+    ]);
+    assert!(sources::poll(&f.pool, f.dir.path())
+        .await
+        .unwrap()
+        .is_empty());
+    let run = runs::create_run(
+        &f.registry,
+        NewRun {
+            agent_id: "site".into(),
+            trigger_kind: "manual".into(),
+            ..NewRun::default()
+        },
+    )
+    .await
+    .unwrap();
+    // The agent commits in its worktree, without any trailer.
+    let runtime = shell(
+        "echo changed > README.md && git -c user.name=agent -c user.email=a@example.com \
+         commit -q -am 'by the agent'",
+        Enforced::default(),
+    );
+    let done = exec::work_once(&f.registry, &options(&f), Some(&runtime))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.state, RunState::Completed, "{:?}", done.error);
+    let marked: Vec<String> = sqlx::query_scalar(
+        "SELECT position FROM orch_write_marks WHERE source = 'git' AND run_id = ?1",
+    )
+    .bind(&run.id)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(marked.len(), 1, "the run's one commit");
+    // A person merges the run's commit.
+    git(&["merge", "-q", "--ff-only", &marked[0]]);
+    let found = sources::poll(&f.pool, f.dir.path()).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].payload["revision"], marked[0].as_str());
+    assert_eq!(found[0].causation_run.as_deref(), Some(run.id.as_str()));
+    assert_eq!(found[0].origin_agent.as_deref(), Some("site"));
 }

@@ -585,10 +585,12 @@ async fn every_fire_attempt_is_stored_as_the_schedules_last_fire() {
     let mut skipping = schedule_of("skip", json!({ "kind": "manual" }));
     skipping.overlap = ax_orchestrator::schedule::Overlap::Skip;
     schedule::save(&f.registry, skipping, "gary").await.unwrap();
-    schedule::trigger_now(&f.registry, "skip", "gary")
+    // Two separate requests (SPEC-09 U9: one request id, or one 2-second
+    // bucket, is one run).
+    schedule::trigger_with_request(&f.registry, "skip", "gary", Some("first"))
         .await
         .unwrap();
-    let skipped = schedule::trigger_now(&f.registry, "skip", "gary")
+    let skipped = schedule::trigger_with_request(&f.registry, "skip", "gary", Some("second"))
         .await
         .unwrap();
     assert_eq!(skipped.state, RunState::Skipped);

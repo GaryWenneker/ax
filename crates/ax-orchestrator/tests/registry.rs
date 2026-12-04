@@ -1494,8 +1494,11 @@ async fn ensure_schema_is_idempotent_and_writes_nothing_when_complete() {
     .await
     .unwrap();
     // 18 tables, plus the service lease (SPEC-03), the schema steps (SPEC-04
-    // R14) and the event outcomes (SPEC-09 C7).
-    assert_eq!(tables.len(), 23);
+    // R14), the event outcomes (SPEC-09 C7), the debounce of event triggers
+    // and the writes of runs (SPEC-09 C3, C5).
+    assert_eq!(tables.len(), 25);
+    assert!(tables.contains(&"orch_event_pending".to_string()));
+    assert!(tables.contains(&"orch_write_marks".to_string()));
     assert!(tables.contains(&"orch_event_outcomes".to_string()));
     assert!(tables.contains(&"orch_schema_version".to_string()));
     assert!(
@@ -2115,7 +2118,7 @@ async fn a_partly_created_schema_is_completed() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(tables, 23);
+    assert_eq!(tables, 25);
 }
 
 #[tokio::test]

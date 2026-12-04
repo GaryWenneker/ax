@@ -707,6 +707,9 @@ pub async fn execute(
 struct Leftovers {
     run_id: String,
     worktree: Option<PathBuf>,
+    /// The project's head when the worktree was made: the run's commits are
+    /// the ones after it.
+    base: Option<String>,
     keep_worktree: bool,
     temporary: Vec<PathBuf>,
 }
@@ -723,6 +726,12 @@ impl Leftovers {
         let Some(worktree) = self.worktree else {
             return;
         };
+        // The commits the run made are its own (SPEC-09 C5), recorded before
+        // the worktree can go. Best effort: the run's result stands.
+        if let (Some(pool), Some(base)) = (registry.project(), &self.base) {
+            let _ =
+                crate::sources::mark_worktree_commits(pool, &self.run_id, &worktree, base).await;
+        }
         if self.keep_worktree {
             return;
         }
@@ -737,6 +746,22 @@ impl Leftovers {
         }
         remove_worktree(&options.project_root, &worktree).await;
     }
+}
+
+/// The commit `root` is at, or `None` outside Git or before a first commit.
+async fn head_of(root: &Path) -> Option<String> {
+    let output = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .await
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|head| !head.is_empty())
 }
 
 /// Whether a worktree holds changes: modified, added or untracked files. A
@@ -905,6 +930,7 @@ async fn execute_claimed(
         Err(message) => return fail(registry, &run, &format!("blocked: {message}")).await,
     };
     if workdir != options.project_root {
+        leftovers.base = head_of(&options.project_root).await;
         leftovers.worktree = Some(workdir.clone());
         leftovers.keep_worktree = agent.merged.execution_policy.keep_worktree;
     }

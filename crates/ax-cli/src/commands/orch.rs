@@ -283,6 +283,11 @@ pub enum ScheduleCommand {
     /// Run a schedule's agent now
     Trigger {
         id: String,
+        #[arg(
+            long,
+            help = "Your own key for this request: repeating it returns the first run. Without it, triggers within 2 seconds are one run"
+        )]
+        request_id: Option<String>,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -410,7 +415,11 @@ pub enum EventCommand {
             help = "JSON payload; schedules can filter on its fields"
         )]
         payload: String,
-        #[arg(long, default_value = "cli")]
+        #[arg(
+            long,
+            default_value = "cli",
+            help = "Who sends it; stored as given and shown as external: <source>"
+        )]
         source: String,
         #[arg(
             long,
@@ -662,6 +671,39 @@ fn scope(global: bool) -> Scope {
 struct Session {
     root: PathBuf,
     registry: Registry,
+}
+
+/// Whether `ax <command>` may write specs, plans, approvals or memory, so
+/// that a run calling it has those writes attributed (SPEC-09 C5).
+pub fn writes_attributable(command: &str) -> bool {
+    matches!(command, "remember" | "memory" | "specs" | "capture-git")
+        || command.starts_with("spec")
+}
+
+/// The run this process works for, with the project store and what its
+/// attributable tables hold now; `None` outside a run. Only a process that
+/// carries a run's variables is asked; the gate confirms the run.
+pub async fn run_write_window() -> Option<(
+    sqlx::SqlitePool,
+    String,
+    ax_orchestrator::sources::WriteWindow,
+)> {
+    if std::env::var_os(ax_orchestrator::gate::TOKEN_VAR).is_none()
+        && std::env::var_os("AX_RUN_ID").is_none()
+    {
+        return None;
+    }
+    let database = resolve_project_root(None).join(".ax").join("ax.db");
+    if !database.is_file() {
+        return None;
+    }
+    let pool = ax_db::Database::open(&database).await.ok()?.pool().clone();
+    let identity = ax_orchestrator::gate::detect_local(Some(&pool)).await;
+    let run = identity.run_id()?.to_string();
+    let window = ax_orchestrator::sources::WriteWindow::open(&pool)
+        .await
+        .ok()?;
+    Some((pool, run, window))
 }
 
 async fn open() -> Result<Session, String> {
@@ -1682,8 +1724,12 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             show(&record);
             Ok(())
         }
-        ScheduleCommand::Trigger { id, json } => {
-            let run = schedule::trigger_now(registry, &id, &who)
+        ScheduleCommand::Trigger {
+            id,
+            request_id,
+            json,
+        } => {
+            let run = schedule::trigger_with_request(registry, &id, &who, request_id.as_deref())
                 .await
                 .map_err(err)?;
             if json {
@@ -2329,7 +2375,9 @@ pub async fn run_event(command: EventCommand) -> Result<(), String> {
         } => {
             let payload: serde_json::Value =
                 serde_json::from_str(&payload).map_err(|error| format!("--payload: {error}"))?;
-            let event = events::emit(
+            // From outside ax: a reserved type is refused and the source is
+            // marked external (SPEC-09 U6).
+            let event = events::emit_external(
                 pool,
                 NewEvent {
                     r#type,
@@ -2357,7 +2405,7 @@ pub async fn run_event(command: EventCommand) -> Result<(), String> {
                     "{} {:<20} {:<10} depth {} {}",
                     event.id,
                     event.r#type,
-                    event.source,
+                    event.source_label(),
                     event.depth,
                     if event.processed {
                         "handled"
