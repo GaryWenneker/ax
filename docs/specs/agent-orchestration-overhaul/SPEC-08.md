@@ -2,7 +2,7 @@
 
 Master spec: [SPEC.md](SPEC.md) · Plan: [PLAN-08.md](PLAN-08.md) · Previous: [SPEC-07.md](SPEC-07.md)
 
-Status: **draft, waiting for the owner.** Scope: the owner's instruction "Continue" after phase 07 (2026-12-04), which follows PLAN-08. Everything is built in the headless admin (`crates/ax-admin/web-ui`) and slim ax (`crates/ax-mcp`, `crates/ax-orchestrator`, `crates/ax-policy`, `crates/ax-cli`); `slim-ax-only` applies.
+Status: **approved by the owner on 2026-12-04**, with the answers Q8-1 "Policy path", Q8-2 "Off for all", Q8-3 "Restrictive new-agent defaults", Q8-4 "Readiness without auth probe" and Q8-5 "YAML": U1, C1, U6, U5 and U8 stand as written. Scope: the owner's instruction "Continue" after phase 07 (2026-12-04), which follows PLAN-08. Everything is built in the headless admin (`crates/ax-admin/web-ui`) and slim ax (`crates/ax-mcp`, `crates/ax-orchestrator`, `crates/ax-policy`, `crates/ax-cli`); `slim-ax-only` applies.
 
 ## Audit (base `66e32d28`)
 
