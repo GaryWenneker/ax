@@ -457,6 +457,11 @@ export function agentRead(data: unknown): { version: number | null; definition: 
   return {
     version: typeof agent.version === 'number' ? agent.version : null,
     definition: agent.definition,
-    moduleOff: isRecord(read.module) && read.module.enabled === false,
+    moduleOff: readSaysOff(read),
   };
+}
+
+/** True when a read of stored data says the module is off (it carries `module.enabled: false`). */
+export function readSaysOff(data: unknown): boolean {
+  return isRecord(data) && isRecord(data.module) && data.module.enabled === false;
 }

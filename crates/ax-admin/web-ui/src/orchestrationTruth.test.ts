@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   CANCELLABLE_RUN_STATES, FINISHED_RUN_STATES, nextRunCall, mergeLogs, scheduleBody, scheduleStatus, sourceLink,
-  editedSchedule, saveArgs, saveRefusal, scheduleForm, vendorRows, wallTimeIn, workerHost, zonedToUtc, EMPTY_SCHEDULE, hostDegraded, keptRead, agentRead,
+  editedSchedule, saveArgs, saveRefusal, scheduleForm, vendorRows, wallTimeIn, workerHost, zonedToUtc, EMPTY_SCHEDULE, hostDegraded, keptRead, agentRead, readSaysOff,
 } from './orchestrationModel.ts';
 
 const contract = JSON.parse(readFileSync(new URL('./orchestrationContract.json', import.meta.url), 'utf8')) as {
@@ -173,4 +173,11 @@ test('review 6: a failed refresh keeps the last good read of an agent, its versi
   assert.deepEqual(agentRead(good.structuredContent), { version: 4, definition: { id: 'a' }, moduleOff: true });
   assert.deepEqual(agentRead(newer.structuredContent), { version: 5, definition: { id: 'a' }, moduleOff: false });
   assert.deepEqual(agentRead(null), { version: null, definition: undefined, moduleOff: false });
+});
+
+test('review 10: a list read marked with the module off says so, for the schedule and workflow editors', () => {
+  assert.equal(readSaysOff({ schedules: [], module: { enabled: false, reason: 'agent orchestration is off for this project' } }), true);
+  assert.equal(readSaysOff({ workflows: [], module: { enabled: true } }), false);
+  assert.equal(readSaysOff({ workflows: [] }), false);
+  assert.equal(readSaysOff(null), false);
 });

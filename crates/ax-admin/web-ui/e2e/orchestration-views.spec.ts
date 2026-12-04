@@ -384,6 +384,43 @@ test('review 6: while the module is off a failed refresh does not enable Save', 
   }
 });
 
+test('review 10: a schedule editor open when the module is switched off elsewhere disables Save and says why', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'Edit e2e-nightly' }).click();
+  await page.getByRole('button', { name: 'Check and preview' }).click();
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeEnabled();
+  ax('settings', 'set', 'orchestration.enabled=false');
+  try {
+    await expect(save).toBeDisabled({ timeout: 25_000 });
+    const note = page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.');
+    await expect(note).toBeVisible();
+    // Said above Save, where the person looks before saving.
+    expect((await note.boundingBox())!.y).toBeLessThan((await save.boundingBox())!.y);
+    await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+  } finally {
+    ax('settings', 'set', 'orchestration.enabled=true');
+  }
+});
+
+test('review 10: a workflow editor open when the module is switched off elsewhere disables Save and says why', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-release' }).click();
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeEnabled();
+  ax('settings', 'set', 'orchestration.enabled=false');
+  try {
+    await expect(save).toBeDisabled({ timeout: 25_000 });
+    const note = page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.');
+    await expect(note).toBeVisible();
+    expect((await note.boundingBox())!.y).toBeLessThan((await save.boundingBox())!.y);
+  } finally {
+    ax('settings', 'set', 'orchestration.enabled=true');
+  }
+});
+
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {
   ax('settings', 'set', 'orchestration.enabled=false');
   try {

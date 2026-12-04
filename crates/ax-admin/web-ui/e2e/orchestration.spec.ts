@@ -723,6 +723,8 @@ test('review 8: a refused schedule reload opens no comparison, also once the rea
   await refusal.getByRole('button', { name: 'Reload and compare' }).click();
   const failedLine = page.getByRole('alert').filter({ hasText: 'could not be read again' });
   await expect(failedLine).toContainText('e2e refusal of the schedules');
+  // Said above Save, as the guide says.
+  expect((await failedLine.boundingBox())!.y).toBeLessThan((await page.getByRole('button', { name: 'Save', exact: true }).boundingBox())!.y);
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
   // A good read arrives later (the page's Try again): the refused reload still opens nothing.
   refuse = false;
@@ -752,6 +754,7 @@ test('review 8: a refused workflow reload opens no comparison', async ({ page })
   await page.getByRole('button', { name: 'Reload and compare' }).click();
   const failedLine = page.getByRole('alert').filter({ hasText: 'could not be read again' });
   await expect(failedLine).toContainText('e2e refusal of the workflows');
+  expect((await failedLine.boundingBox())!.y).toBeLessThan((await page.getByRole('button', { name: 'Save', exact: true }).boundingBox())!.y);
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
   // A good read arrives later (the page's Try again): the refused reload still opens nothing.
   refuse = false;
