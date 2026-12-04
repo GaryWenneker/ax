@@ -648,3 +648,27 @@ test('review 1 (U2): with no service the lists say they are degraded, and still 
   await page.goto('/#/agents/workflows');
   await expect(page.getByRole('main').getByRole('status').filter({ hasText: 'The orchestration service does not run here' }).first()).toBeVisible();
 });
+
+test('review 7: a refused reload does not open the comparison with the old version as stored', async ({ page }) => {
+  await connectAdmin(page);
+  await page.goto('/#/shared/agents/e2e-runner');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Edit run settings' }).click();
+  const source = page.getByRole('textbox', { name: 'Definition' });
+  await expect(source).toHaveValue(/"id": "e2e-runner"/);
+  const yaml = ax('agent', 'export', 'e2e-runner').replace(/^description:.*$/m, 'description: from elsewhere again');
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-runner-elsewhere-2.yaml'), yaml);
+  ax('agent', 'update', 'e2e-runner', path.join(ALPHA_DIR, 'e2e-runner-elsewhere-2.yaml'));
+  const draft = JSON.parse(await source.inputValue()) as Record<string, unknown>;
+  await source.fill(JSON.stringify({ ...draft, description: 'from the browser again' }, null, 2));
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'A newer version is stored' })).toBeVisible();
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) === 'agent') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the reload', structuredContent: null, isError: true } });
+    else await route.continue();
+  });
+  await page.getByRole('button', { name: 'Reload and compare' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the reload');
+  await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
+  expect(await source.inputValue()).toContain('from the browser again');
+});

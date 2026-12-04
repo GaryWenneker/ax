@@ -147,7 +147,11 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
   const parsed = parseSource(source);
   const { save, busy, refusal, clearRefusal } = useSave(onClose);
   const reloading = useOnce();
-  const reload = () => void reloading.run(async () => { await existing.refetch(); setComparing(true); });
+  // The comparison opens only on a good answer: a failed reload would show the old version as stored.
+  const reload = () => void reloading.run(async () => {
+    const answer = await existing.refetch();
+    if (answer && !answer.isError) setComparing(true);
+  });
   const list = fields(templates.result?.structuredContent).templates;
   const failed = id && !shellOff ? failureOf(existing) : null;
   // Off in this window (the shell) or elsewhere (a read marked with the module state).
@@ -165,7 +169,7 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
             <span className="admin-field-hint">{parsed.error ?? 'Valid JSON. The environment checks the fields, the references and that no layer widens a permission.'}</span>
           </label>
           <RefusalPanel refusal={refusal} onReload={id ? reload : undefined} reloading={reloading.busy} />
-          {comparing && (
+          {comparing && !failed && (
             <CompareStored version={storedVersion} stored={JSON.stringify(stored ?? null, null, 2)}
               onTake={() => { setDraft(JSON.stringify(stored ?? null, null, 2)); setBase(storedVersion); setComparing(false); clearRefusal(); }}
               onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
