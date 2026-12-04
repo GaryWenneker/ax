@@ -365,6 +365,151 @@ pub fn next_times(schedule: &Schedule, from_ms: i64, count: usize) -> Result<Vec
     Ok(times)
 }
 
+/// The most entries [`upcoming`] returns.
+pub const UPCOMING_CAP: usize = 500;
+
+/// One upcoming fire time of a schedule (SPEC-09 U3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpcomingEntry {
+    pub schedule_id: String,
+    pub agent: String,
+    /// Milliseconds since the epoch.
+    pub at: i64,
+    /// `at` as ISO 8601 UTC: `2026-03-29T01:00:00Z`.
+    pub at_utc: String,
+    /// `at` on the schedule's clock: `2026-03-29 03:00 +02:00 Europe/Amsterdam`.
+    pub local: String,
+    pub timezone: String,
+    /// The UTC offset of the schedule's zone at `at`: `+02:00`.
+    pub offset: String,
+    /// The offset differs from the one of this schedule's previous entry (for
+    /// its first entry: from the offset at the start of the window).
+    pub dst_shift: bool,
+    /// The trigger in words.
+    pub trigger: String,
+    /// The overlap policy in words.
+    pub overlap: String,
+    /// The missed policy in words.
+    pub missed: String,
+}
+
+/// The fire times of the enabled time schedules in a window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Upcoming {
+    pub from: i64,
+    pub to: i64,
+    pub entries: Vec<UpcomingEntry>,
+    /// More fire times fall in the window than [`UPCOMING_CAP`].
+    pub capped: bool,
+    pub cap: usize,
+}
+
+/// The fire times of every enabled `cron`, `interval` and `once` schedule
+/// from `from` to `to` (both included), ordered by time and then id.
+pub fn upcoming(
+    records: &[ScheduleRecord],
+    from: i64,
+    to: i64,
+    ids: Option<&[String]>,
+) -> Result<Upcoming> {
+    if to <= from {
+        return Err(Error::Invalid(
+            "the window ends before it starts: to is after from".into(),
+        ));
+    }
+    if to - from > MAX_UPCOMING_WINDOW_MS {
+        return Err(Error::Invalid(
+            "the window is at most 366 days: choose a later from or an earlier to".into(),
+        ));
+    }
+    if let Some(ids) = ids {
+        if let Some(missing) = ids
+            .iter()
+            .find(|id| !records.iter().any(|record| &record.schedule.id == *id))
+        {
+            return Err(Error::NotFound(format!("schedule {missing}")));
+        }
+    }
+    let mut entries = Vec::new();
+    let mut capped = false;
+    for record in records {
+        let schedule = &record.schedule;
+        if !record.enabled || ids.is_some_and(|ids| !ids.contains(&schedule.id)) {
+            continue;
+        }
+        let times = window_times(record, from, to)?;
+        // More than the cap from one schedule: the window holds more than the cap.
+        capped |= times.len() > UPCOMING_CAP;
+        let trigger = crate::describe::trigger(schedule);
+        let overlap = crate::describe::overlap(schedule);
+        let missed = crate::describe::missed(schedule);
+        let mut previous = crate::describe::offset(from, &schedule.timezone);
+        for at in times.into_iter().take(UPCOMING_CAP) {
+            let offset = crate::describe::offset(at, &schedule.timezone);
+            entries.push(UpcomingEntry {
+                schedule_id: schedule.id.clone(),
+                agent: schedule.agent.clone(),
+                at,
+                at_utc: crate::describe::utc_iso(at),
+                local: crate::describe::wall_time(at, &schedule.timezone),
+                timezone: schedule.timezone.clone(),
+                dst_shift: offset != previous,
+                offset: offset.clone(),
+                trigger: trigger.clone(),
+                overlap: overlap.clone(),
+                missed: missed.clone(),
+            });
+            previous = offset;
+        }
+    }
+    entries.sort_by(|a, b| {
+        a.at.cmp(&b.at)
+            .then_with(|| a.schedule_id.cmp(&b.schedule_id))
+    });
+    capped |= entries.len() > UPCOMING_CAP;
+    entries.truncate(UPCOMING_CAP);
+    Ok(Upcoming {
+        from,
+        to,
+        entries,
+        capped,
+        cap: UPCOMING_CAP,
+    })
+}
+
+/// The longest window [`upcoming`] reads: 366 days.
+const MAX_UPCOMING_WINDOW_MS: i64 = 366 * 86_400_000;
+
+/// The fire times of one enabled schedule from `from` to `to`, at most one
+/// more than [`UPCOMING_CAP`]. A cron follows the clock from `from`; an
+/// interval and a once follow the stored next fire time, which is what the
+/// scheduler fires (an interval counts from it in steps of its interval).
+fn window_times(record: &ScheduleRecord, from: i64, to: i64) -> Result<Vec<i64>> {
+    let schedule = &record.schedule;
+    let first = match (&schedule.trigger, record.next_run_at) {
+        (Trigger::Cron { .. }, _) => next_time(schedule, from - 1)?,
+        (Trigger::Interval { every_secs }, Some(next)) if next < from => {
+            let every = (*every_secs as i64).max(1) * 1000;
+            let steps = (from - next + every - 1) / every;
+            Some(next + steps * every).filter(|at| schedule.end_at.is_none_or(|end| *at <= end))
+        }
+        (Trigger::Interval { .. } | Trigger::Once { .. }, next) => next,
+        _ => None,
+    };
+    let mut times = Vec::new();
+    let mut next = first.filter(|at| *at >= from);
+    while let Some(at) = next.filter(|at| *at <= to) {
+        times.push(at);
+        if times.len() > UPCOMING_CAP {
+            break;
+        }
+        next = next_time(schedule, at)?;
+    }
+    Ok(times)
+}
+
 fn project(registry: &Registry) -> Result<&SqlitePool> {
     registry
         .project()

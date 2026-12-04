@@ -9,6 +9,8 @@
 
 /// Five-field cron expressions in a timezone.
 pub mod cron;
+/// Schedules in plain language, shared by the CLI and the admin.
+pub mod describe;
 mod error;
 /// Events and event triggers with loop protection.
 pub mod events;

@@ -382,3 +382,188 @@ fn schedules_are_duplicated_and_show_their_last_fire() {
         serde_json::from_str(&ok(root, &["schedule", "show", "nightly", "--json"])).unwrap();
     assert_eq!(shown["lastFire"]["outcome"], "refused", "{shown}");
 }
+
+/// SPEC-09 U3, U4, U5, U10, `cli-mcp-parity`: the CLI twins of the 09-C
+/// reads: `ax schedule upcoming` (`scheduleUpcoming`), `ax schedule next`
+/// with ISO times (`scheduleNext {count}`), `ax schedule history` with the
+/// last fire (`scheduleHistory`), `ax schedule preview <file>`
+/// (`schedulePreview`), descriptions in `schedule list/show`, `ax event
+/// list` filters (`events`), `ax event show` (`event`), `ax event types`
+/// (`eventTypes`), and `ax run list --event/--correlation` (`runs`).
+#[test]
+fn schedule_and_event_reads_have_cli_twins() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write(
+                "agent.json",
+                r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+            ),
+        ],
+    );
+    let nightly = write(
+        "nightly.json",
+        r#"{"id": "nightly", "agent": "helper", "trigger": {"kind": "cron", "expression": "0 2 * * *"}, "timezone": "Europe/Amsterdam"}"#,
+    );
+    ok(root, &["schedule", "create", &nightly]);
+    ok(root, &["schedule", "resume", "nightly"]);
+
+    // Upcoming: from now for --days, in the schedule's zone and in UTC.
+    let upcoming: serde_json::Value = serde_json::from_str(&ok(
+        root,
+        &["schedule", "upcoming", "--days", "3", "--json"],
+    ))
+    .unwrap();
+    let entries = upcoming["entries"].as_array().unwrap();
+    assert!((2..=4).contains(&entries.len()), "{upcoming}");
+    assert_eq!(entries[0]["scheduleId"], "nightly");
+    assert!(entries[0]["local"]
+        .as_str()
+        .unwrap()
+        .ends_with("Europe/Amsterdam"));
+    assert_eq!(
+        upcoming["to"].as_i64().unwrap() - upcoming["from"].as_i64().unwrap(),
+        3 * 86_400_000
+    );
+    let text = ok(root, &["schedule", "upcoming"]);
+    assert!(text.contains("Europe/Amsterdam"), "{text}");
+    assert!(text.contains(":00Z"), "{text}");
+    assert!(text.contains("nightly"), "{text}");
+
+    // Next: ISO times in both zones; --json stays the list of milliseconds.
+    let next = ok(root, &["schedule", "next", "nightly", "--count", "2"]);
+    assert_eq!(next.lines().count(), 2, "{next}");
+    assert!(next.contains(":00Z"), "{next}");
+    assert!(next.contains("Europe/Amsterdam"), "{next}");
+    let times: Vec<i64> = serde_json::from_str(&ok(
+        root,
+        &["schedule", "next", "nightly", "--count", "2", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(times.len(), 2);
+
+    // Descriptions in words, the ones `ax_orchestration` serves.
+    let list = ok(root, &["schedule", "list"]);
+    assert!(
+        list.contains("Every day at 02:00 (Europe/Amsterdam)"),
+        "{list}"
+    );
+    let show = ok(root, &["schedule", "show", "nightly"]);
+    assert!(
+        show.contains("If a run is still going: skip this one."),
+        "{show}"
+    );
+    assert!(show.contains("a repeated time runs once"), "{show}");
+    let shown: serde_json::Value =
+        serde_json::from_str(&ok(root, &["schedule", "show", "nightly", "--json"])).unwrap();
+    assert_eq!(
+        shown["description"]["trigger"],
+        "Every day at 02:00 (Europe/Amsterdam)"
+    );
+
+    // History: the runs and the last fire.
+    let history = ok(root, &["schedule", "history", "nightly"]);
+    assert!(history.contains("Last fire: none yet"), "{history}");
+
+    // Preview a file, nothing stored.
+    let draft = write(
+        "draft.json",
+        r#"{"id": "draft", "agent": "helper", "trigger": {"kind": "interval", "everySecs": 3600}}"#,
+    );
+    let preview: serde_json::Value = serde_json::from_str(&ok(
+        root,
+        &["schedule", "preview", &draft, "--count", "3", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(preview["valid"], true, "{preview}");
+    assert_eq!(preview["times"].as_array().map(Vec::len), Some(3));
+    assert_eq!(preview["description"]["trigger"], "Every hour");
+    let text = ok(root, &["schedule", "preview", &draft]);
+    assert!(text.contains("valid"), "{text}");
+    assert!(text.contains("Every hour"), "{text}");
+    let bad = write(
+        "bad.json",
+        r#"{"id": "bad", "agent": "helper", "trigger": {"kind": "event", "eventType": "git.push"}}"#,
+    );
+    let refused_bad = refused(root, &["schedule", "preview", &bad]);
+    assert!(refused_bad.contains("eventType"), "{refused_bad}");
+    let listed = ok(root, &["schedule", "list", "--json"]);
+    assert!(!listed.contains("\"draft\""), "{listed}");
+
+    // Events: emit, filter, show, types; runs by event and correlation.
+    let reserved = refused(root, &["event", "emit", "run.completed"]);
+    assert!(reserved.contains("reserved"), "{reserved}");
+    let emitted: serde_json::Value = serde_json::from_str(&ok(
+        root,
+        &[
+            "event",
+            "emit",
+            "custom.deploy",
+            "--source",
+            "ci",
+            "--payload",
+            r#"{"env": "prod"}"#,
+            "--json",
+        ],
+    ))
+    .unwrap();
+    let id = emitted["id"].as_str().unwrap().to_string();
+    ok(root, &["event", "emit", "custom.other"]);
+    let found: serde_json::Value = serde_json::from_str(&ok(
+        root,
+        &["event", "list", "--type", "custom.deploy", "--json"],
+    ))
+    .unwrap();
+    let found = found.as_array().unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["id"], json_str(&id));
+    assert_eq!(found[0]["sourceLabel"], "external: ci");
+    assert_eq!(found[0]["outcomeSummary"], "waiting to be handled");
+    for filter in [
+        ["--outcome", "started"],
+        ["--correlation", "nothing"],
+        ["--from-run", "nothing"],
+    ] {
+        let none = ok(root, &["event", "list", filter[0], filter[1], "--json"]);
+        assert_eq!(none.trim(), "[]", "{filter:?}: {none}");
+    }
+    let text = ok(root, &["event", "list"]);
+    assert!(text.contains("external: ci"), "{text}");
+    assert!(text.contains("waiting to be handled"), "{text}");
+    let detail: serde_json::Value =
+        serde_json::from_str(&ok(root, &["event", "show", &id, "--json"])).unwrap();
+    assert_eq!(detail["type"], "custom.deploy");
+    assert_eq!(detail["payload"]["env"], "prod");
+    assert!(detail["rows"].as_array().unwrap().is_empty(), "{detail}");
+    let text = ok(root, &["event", "show", &id]);
+    assert!(text.contains("custom.deploy"), "{text}");
+    assert!(text.contains("external: ci"), "{text}");
+    let missing = refused(root, &["event", "show", "ghost"]);
+    assert!(missing.contains("ghost"), "{missing}");
+    let types = ok(root, &["event", "types"]);
+    for known in ["git.commit", "run.completed", "memory.changed", "custom."] {
+        assert!(types.contains(known), "{known}: {types}");
+    }
+    let types: serde_json::Value =
+        serde_json::from_str(&ok(root, &["event", "types", "--json"])).unwrap();
+    assert_eq!(types["types"].as_array().map(Vec::len), Some(8), "{types}");
+    for filter in [["--event", id.as_str()], ["--correlation", "nothing"]] {
+        let runs = ok(root, &["run", "list", filter[0], filter[1], "--json"]);
+        assert_eq!(runs.trim(), "[]", "{filter:?}: {runs}");
+    }
+}
+
+fn json_str(text: &str) -> serde_json::Value {
+    serde_json::Value::String(text.to_string())
+}

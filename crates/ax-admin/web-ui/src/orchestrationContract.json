@@ -48,7 +48,12 @@
     "agentClone",
     "agentRestore",
     "scheduleDuplicate",
-    "scheduleShow"
+    "scheduleShow",
+    "scheduleUpcoming",
+    "scheduleHistory",
+    "event",
+    "eventTypes",
+    "eventEmit"
   ],
   "argumentTakers": {
     "acceptUnenforced": [
@@ -63,22 +68,60 @@
       "workflowSave",
       "agentRestore"
     ],
+    "correlation": [
+      "events",
+      "runs"
+    ],
+    "count": [
+      "scheduleNext"
+    ],
     "create": [
       "agentSave",
       "scheduleSave",
       "workflowSave"
     ],
+    "event": [
+      "runs"
+    ],
+    "from": [
+      "scheduleUpcoming"
+    ],
+    "fromRun": [
+      "events"
+    ],
+    "ids": [
+      "scheduleUpcoming"
+    ],
     "item": [
       "agentPreview",
       "agentValidate"
+    ],
+    "key": [
+      "eventEmit"
     ],
     "newId": [
       "agentClone",
       "templateInstall",
       "scheduleDuplicate"
     ],
+    "outcome": [
+      "events"
+    ],
+    "payload": [
+      "eventEmit"
+    ],
     "requestId": [
       "scheduleTrigger"
+    ],
+    "source": [
+      "eventEmit"
+    ],
+    "to": [
+      "scheduleUpcoming"
+    ],
+    "type": [
+      "events",
+      "eventEmit"
     ],
     "version": [
       "agentRestore"

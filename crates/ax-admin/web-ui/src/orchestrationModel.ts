@@ -304,20 +304,46 @@ function partsIn(ms: number, zone: string): { y: number; mo: number; d: number; 
   return { y: Number(part.year), mo: Number(part.month), d: Number(part.day), h: Number(part.hour) % 24, mi: Number(part.minute) };
 }
 
-/** `YYYY-MM-DDTHH:MM` read as a clock in `zone`, as UTC milliseconds; null when either cannot be read. */
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+/** The UTC offset of `zone` at `ms`, in milliseconds; null for an unknown zone. */
+function offsetAt(ms: number, zone: string): number | null {
+  const at = ms - (((ms % MINUTE) + MINUTE) % MINUTE);
+  const p = partsIn(at, zone);
+  return p ? Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi) - at : null;
+}
+
+/** The earliest instant whose clock in `zone` shows `wall` (a wall time as UTC ms); undefined when none does. */
+function firstInstant(wall: number, zone: string): number | undefined {
+  // The offsets around the wall time cover both sides of a clock change.
+  const offsets = new Set<number>();
+  for (const probe of [wall - 14 * HOUR, wall, wall + 14 * HOUR]) {
+    const offset = offsetAt(probe, zone);
+    if (offset !== null) offsets.add(offset);
+  }
+  const instants = [...offsets].map((offset) => wall - offset).filter((at) => offsetAt(at, zone) === wall - at);
+  return instants.length ? Math.min(...instants) : undefined;
+}
+
+/**
+ * `YYYY-MM-DDTHH:MM` read as a clock in `zone`, as UTC milliseconds; null when either cannot be read.
+ *
+ * Clock changes (SPEC-09 C9), as the server fires a schedule: a wall time that does not exist (the
+ * spring gap) is the first valid minute after it, and a wall time that happens twice (the autumn
+ * fold) is its first occurrence.
+ */
 export function zonedToUtc(wall: string, zone: string): number | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(wall.trim());
   if (!m) return null;
   const want = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
-  // Guess, see what the zone's clock shows at the guess, and correct by the difference; twice covers a DST change.
-  let guess = want;
-  for (let i = 0; i < 2; i++) {
-    const p = partsIn(guess, zone);
-    if (!p) return null;
-    const shown = Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi);
-    guess += want - shown;
+  if (offsetAt(want, zone) === null) return null;
+  // Inside a gap no instant shows the wall time: step a minute at a time, as the server does (at most 3 hours).
+  for (let step = 0; step <= 180; step++) {
+    const found = firstInstant(want + step * MINUTE, zone);
+    if (found !== undefined) return found;
   }
-  return guess;
+  return null;
 }
 
 /** UTC milliseconds as `YYYY-MM-DDTHH:MM` on a clock in `zone` (the form's value); '' for an unknown zone. */

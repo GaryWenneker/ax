@@ -65,6 +65,9 @@ test('a cron expression is described in words and never beyond what it says', ()
   assert.equal(describeCron('0 9 * * 1-5'), 'Weekdays at 09:00');
   assert.equal(describeCron('0 8 * * 1'), 'Every Monday at 08:00');
   assert.equal(describeCron('0 6 1 * *'), 'Day 1 of every month at 06:00');
+  // The same words as the server's describe::cron (crates/ax-orchestrator/src/describe.rs, SPEC-09 U4).
+  assert.equal(describeCron('15 * * * *'), 'Every hour at minute 15');
+  assert.equal(describeCron('0 12 * * 7'), 'Every Sunday at 12:00');
   assert.equal(describeCron('5 4 1,15 * *'), 'minute 5, hour 4, day of month 1,15, month *, day of week *');
   assert.match(describeCron('* *'), /five fields/);
   for (const preset of CRON_PRESETS) assert.equal(describeCron(preset.expression), preset.label === 'Every hour' ? 'Every hour, on the hour' : preset.label === 'Mondays at 08:00' ? 'Every Monday at 08:00' : preset.label === 'First day of the month at 06:00' ? 'Day 1 of every month at 06:00' : preset.label);

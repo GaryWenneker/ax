@@ -10,8 +10,8 @@ use ax_orchestrator::schedule::{self, Schedule};
 use ax_orchestrator::sync::{self, SyncOptions};
 use ax_orchestrator::workflow::{self, Workflow};
 use ax_orchestrator::{
-    templates, vendor, yaml, Access, AgentDefinition, ModuleSource, ModuleStatus, Patch, Registry,
-    Scope,
+    describe, templates, vendor, yaml, Access, AgentDefinition, ModuleSource, ModuleStatus, Patch,
+    Registry, Scope,
 };
 use clap::Subcommand;
 use serde::Serialize;
@@ -291,15 +291,32 @@ pub enum ScheduleCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// The next fire times of a schedule
+    /// The next fire times of a schedule, in UTC and on the schedule's clock
     Next {
         id: String,
+        #[arg(long, default_value_t = 10)]
+        count: usize,
+        #[arg(long, help = "JSON output: the times in milliseconds since the epoch")]
+        json: bool,
+    },
+    /// The fire times of every active cron, interval and once schedule, from now
+    Upcoming {
+        #[arg(long, default_value_t = 7, help = "How many days ahead (at most 366)")]
+        days: u32,
+        #[arg(long = "id", help = "Only this schedule; repeat for more")]
+        ids: Vec<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Check a schedule file without storing it and say when it would fire
+    Preview {
+        file: String,
         #[arg(long, default_value_t = 10)]
         count: usize,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// The runs a schedule created
+    /// The runs a schedule created, and its last fire attempt
     History {
         id: String,
         #[arg(long, default_value_t = 20)]
@@ -327,6 +344,10 @@ pub enum RunCommand {
     List {
         #[arg(long)]
         agent: Option<String>,
+        #[arg(long, help = "Only runs this event started")]
+        event: Option<String>,
+        #[arg(long, help = "Only runs with this correlation id")]
+        correlation: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: i64,
         #[arg(long, help = "JSON output")]
@@ -429,10 +450,32 @@ pub enum EventCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Recorded events, newest first
+    /// Recorded events, newest first, with what came of each per schedule
     List {
+        #[arg(long = "type", help = "Only this event type")]
+        r#type: Option<String>,
+        #[arg(
+            long,
+            help = "Only events with this outcome for a schedule (started, pending, cooldown, ...)"
+        )]
+        outcome: Option<String>,
+        #[arg(long, help = "Only events with this correlation id")]
+        correlation: Option<String>,
+        #[arg(long, help = "Only events caused by this run")]
+        from_run: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: i64,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// One event: its payload and a row per listening schedule
+    Show {
+        id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The event types ax records, with their source, and the custom rule
+    Types {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -918,9 +961,12 @@ fn agent_operations(command: &AgentCommand) -> Vec<Operation> {
 fn schedule_operations(command: &ScheduleCommand) -> Vec<Operation> {
     use ScheduleCommand as C;
     match command {
-        C::List { .. } | C::Show { .. } | C::Next { .. } | C::History { .. } => {
-            vec![Operation::Read]
-        }
+        C::List { .. }
+        | C::Show { .. }
+        | C::Next { .. }
+        | C::History { .. }
+        | C::Upcoming { .. }
+        | C::Preview { .. } => vec![Operation::Read],
         C::Trigger { .. } | C::Serve { .. } => vec![Operation::StartRun],
         _ => vec![Operation::ChangeSchedule],
     }
@@ -969,7 +1015,9 @@ fn workflow_operations(command: &WorkflowCommand) -> Vec<Operation> {
 fn event_operations(command: &EventCommand) -> Vec<Operation> {
     vec![match command {
         EventCommand::Emit { .. } => Operation::EmitEvent,
-        EventCommand::List { .. } => Operation::Read,
+        EventCommand::List { .. } | EventCommand::Show { .. } | EventCommand::Types { .. } => {
+            Operation::Read
+        }
     }]
 }
 
@@ -999,7 +1047,12 @@ fn agent_access(command: &AgentCommand) -> Option<Access> {
 fn schedule_access(command: &ScheduleCommand) -> Access {
     use ScheduleCommand as C;
     match command {
-        C::List { .. } | C::Show { .. } | C::Next { .. } | C::History { .. } => Access::Read,
+        C::List { .. }
+        | C::Show { .. }
+        | C::Next { .. }
+        | C::History { .. }
+        | C::Upcoming { .. }
+        | C::Preview { .. } => Access::Read,
         C::Pause { .. } => Access::Shutdown,
         C::Trigger { .. } | C::Serve { .. } => Access::Execute,
         _ => Access::Author,
@@ -1040,7 +1093,9 @@ fn workflow_access(command: &WorkflowCommand) -> Option<Access> {
 
 fn event_access(command: &EventCommand) -> Access {
     match command {
-        EventCommand::List { .. } => Access::Read,
+        EventCommand::List { .. } | EventCommand::Show { .. } | EventCommand::Types { .. } => {
+            Access::Read
+        }
         EventCommand::Emit { .. } => Access::Execute,
     }
 }
@@ -1624,6 +1679,20 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
     }
 }
 
+/// The last fire attempt of a schedule, in words (SPEC-09 C7).
+fn print_last_fire(record: &schedule::ScheduleRecord) {
+    match &record.last_fire {
+        None => println!("Last fire: none yet"),
+        Some(fire) => println!(
+            "Last fire: {} at {}{}{}",
+            fire.outcome,
+            describe::wall_time(fire.at, &record.schedule.timezone),
+            if fire.reason.is_empty() { "" } else { ": " },
+            fire.reason
+        ),
+    }
+}
+
 pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
     let session = open().await?;
     if let Gate::Nothing = gate(&session, Some(schedule_access(&command))).await? {
@@ -1641,15 +1710,25 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             record.schedule.agent,
             record
                 .next_run_at
-                .map(|at| at.to_string())
+                .map(|at| describe::wall_time(at, &record.schedule.timezone))
                 .unwrap_or_else(|| "-".into())
         );
+        println!("  {}", describe::trigger(&record.schedule));
+    };
+    // A fire time in UTC and on the schedule's clock (SPEC-09 U3).
+    let both = |at: i64, zone: &str| {
+        format!(
+            "{}  {}",
+            describe::utc_iso(at),
+            describe::wall_time(at, zone)
+        )
     };
     match command {
         ScheduleCommand::List { json } => {
             let schedules = schedule::list(pool).await.map_err(err)?;
             if json {
-                return print_json(&schedules);
+                let described: Vec<_> = schedules.iter().map(describe::described).collect();
+                return print_json(&described);
             }
             schedules.iter().for_each(show);
             Ok(())
@@ -1675,19 +1754,16 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
         ScheduleCommand::Show { id, json } => {
             let record = schedule::get(pool, &id).await.map_err(err)?;
             if json {
-                return print_json(&record);
+                return print_json(&describe::described(&record));
             }
             show(&record);
-            match &record.last_fire {
-                None => println!("Last fire: none yet"),
-                Some(fire) => println!(
-                    "Last fire: {} at {}{}{}",
-                    fire.outcome,
-                    fire.at,
-                    if fire.reason.is_empty() { "" } else { ": " },
-                    fire.reason
-                ),
+            let words = describe::schedule(&record.schedule);
+            println!("  {}", words.overlap);
+            println!("  {}", words.missed);
+            for line in words.clock_changes.iter().chain(&words.window) {
+                println!("  {line}");
             }
+            print_last_fire(&record);
             print!("{}", serde_yaml::to_string(&record.schedule).map_err(err)?);
             Ok(())
         }
@@ -1745,18 +1821,91 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             if json {
                 return print_json(&times);
             }
-            times.iter().for_each(|time| println!("{time}"));
+            let zone = &record.schedule.timezone;
+            times
+                .iter()
+                .for_each(|time| println!("{}", both(*time, zone)));
+            Ok(())
+        }
+        ScheduleCommand::Upcoming { days, ids, json } => {
+            if !(1..=366).contains(&days) {
+                return Err(format!("--days is 1 to 366, not {days}"));
+            }
+            let from = runs::now_ms();
+            let to = from + i64::from(days) * 86_400_000;
+            let schedules = schedule::list(pool).await.map_err(err)?;
+            let ids = (!ids.is_empty()).then_some(ids);
+            let upcoming = schedule::upcoming(&schedules, from, to, ids.as_deref()).map_err(err)?;
+            if json {
+                return print_json(&upcoming);
+            }
+            for entry in &upcoming.entries {
+                println!(
+                    "{}  {:<24} agent {}{}",
+                    both(entry.at, &entry.timezone),
+                    entry.schedule_id,
+                    entry.agent,
+                    if entry.dst_shift {
+                        "  (clock change)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            if upcoming.entries.is_empty() {
+                println!(
+                    "No active cron, interval or once schedule fires in the next {days} days."
+                );
+            }
+            if upcoming.capped {
+                println!(
+                    "More fire times fall in the window; the first {} are listed.",
+                    upcoming.cap
+                );
+            }
+            Ok(())
+        }
+        ScheduleCommand::Preview { file, count, json } => {
+            // The twin of `schedulePreview`: the checks of a save, nothing stored.
+            let draft: Schedule = parse(&file)?;
+            schedule::validate(&draft).map_err(err)?;
+            let times = schedule::next_times(&draft, runs::now_ms(), count).map_err(err)?;
+            let words = describe::schedule(&draft);
+            if json {
+                let entries: Vec<serde_json::Value> = times
+                    .iter()
+                    .map(|at| {
+                        serde_json::json!({ "at": at, "atUtc": describe::utc_iso(*at),
+                            "local": describe::wall_time(*at, &draft.timezone) })
+                    })
+                    .collect();
+                return print_json(&serde_json::json!({
+                    "valid": true, "times": times, "entries": entries, "description": words,
+                }));
+            }
+            println!("valid; {} fire times ahead", times.len());
+            println!("  {}", words.text);
+            times
+                .iter()
+                .for_each(|time| println!("{}", both(*time, &draft.timezone)));
             Ok(())
         }
         ScheduleCommand::History { id, limit, json } => {
+            let record = schedule::get(pool, &id).await.map_err(err)?;
             let found = runs::list_runs(pool, None, Some(&id), limit)
                 .await
                 .map_err(err)?;
             if json {
                 return print_json(&found);
             }
+            print_last_fire(&record);
             for run in found {
-                println!("{} {:<18} {}", run.id, run.state.as_str(), run.created_at);
+                println!(
+                    "{} {:<18} {}",
+                    run.id,
+                    run.state.as_str(),
+                    describe::utc_iso(run.created_at)
+                );
             }
             Ok(())
         }
@@ -1831,8 +1980,20 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
     let pool = project(&session)?;
     let who = actor();
     match command {
-        RunCommand::List { agent, limit, json } => {
-            let found = runs::list_runs(pool, agent.as_deref(), None, limit)
+        RunCommand::List {
+            agent,
+            event,
+            correlation,
+            limit,
+            json,
+        } => {
+            let filter = runs::RunFilter {
+                agent,
+                event,
+                correlation,
+                ..runs::RunFilter::default()
+            };
+            let found = runs::list_runs_where(pool, &filter, limit)
                 .await
                 .map_err(err)?;
             if json {
@@ -2395,25 +2556,90 @@ pub async fn run_event(command: EventCommand) -> Result<(), String> {
             println!("event {} ({}) recorded", event.id, event.r#type);
             Ok(())
         }
-        EventCommand::List { limit, json } => {
-            let found = events::list(pool, limit).await.map_err(err)?;
+        EventCommand::List {
+            r#type,
+            outcome,
+            correlation,
+            from_run,
+            limit,
+            json,
+        } => {
+            let query = events::EventQuery {
+                r#type,
+                outcome,
+                correlation,
+                from_run,
+                limit,
+            };
+            let found = events::query(pool, &query).await.map_err(err)?;
             if json {
                 return print_json(&found);
             }
-            for event in found {
+            for summary in found {
+                let event = &summary.event;
                 println!(
-                    "{} {:<20} {:<10} depth {} {}",
+                    "{} {} {:<20} {:<10} depth {} correlation {}: {}",
                     event.id,
+                    describe::utc_iso(event.at),
                     event.r#type,
-                    event.source_label(),
+                    summary.source_label,
                     event.depth,
-                    if event.processed {
-                        "handled"
-                    } else {
-                        "waiting"
-                    }
+                    event.correlation_id,
+                    summary.outcome_summary
                 );
             }
+            Ok(())
+        }
+        EventCommand::Show { id, json } => {
+            let detail = events::detail(pool, &id).await.map_err(err)?;
+            if json {
+                return print_json(&detail);
+            }
+            let event = &detail.event;
+            println!(
+                "event {} ({}) from {} at {}",
+                event.id,
+                event.r#type,
+                detail.source_label,
+                describe::utc_iso(event.at)
+            );
+            println!(
+                "  correlation {}, depth {}{}",
+                event.correlation_id,
+                event.depth,
+                match (&event.causation_run, &event.origin_agent) {
+                    (Some(run), Some(agent)) => format!(", caused by run {run} of {agent}"),
+                    (Some(run), None) => format!(", caused by run {run}"),
+                    _ => String::new(),
+                }
+            );
+            println!("  payload: {}", event.payload);
+            if detail.rows.is_empty() {
+                println!("  No schedule listens for {}.", event.r#type);
+            }
+            for row in &detail.rows {
+                println!(
+                    "  {:<24} {:<12} {}{}",
+                    row.schedule_id,
+                    row.outcome,
+                    row.reason,
+                    row.run_id
+                        .as_deref()
+                        .map(|run| format!(" (run {run})"))
+                        .unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        EventCommand::Types { json } => {
+            let types = events::types();
+            if json {
+                return print_json(&types);
+            }
+            for known in &types.types {
+                println!("{:<16} {}", known.r#type, known.description);
+            }
+            println!("{:<16} {}", "custom.*", types.custom);
             Ok(())
         }
     }

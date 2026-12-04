@@ -583,3 +583,345 @@ fn the_schema_lists_the_phase_09_schedule_actions() {
     assert!(description.contains("scheduleDuplicate"), "{description}");
     assert!(description.contains("scheduleShow"), "{description}");
 }
+
+/// 2026-03-28T12:00Z and friends, as milliseconds.
+fn utc_ms(y: i32, mo: u32, d: u32, h: u32) -> i64 {
+    use chrono::TimeZone;
+    chrono::Utc
+        .with_ymd_and_hms(y, mo, d, h, 0, 0)
+        .unwrap()
+        .timestamp_millis()
+}
+
+/// SPEC-09 U3, U4, U10, scenario 5: `scheduleUpcoming {from, to, ids}` with
+/// zone, UTC, the DST mark and the policies in words; `description` on
+/// `schedules` and `scheduleShow`; `scheduleNext {count}` with ISO times;
+/// `scheduleHistory {id, limit}` with the runs and the last fire.
+#[tokio::test]
+async fn schedule_reads_serve_upcoming_times_descriptions_next_and_history() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "nightly", "agent": "helper",
+        "trigger": {"kind": "cron", "expression": "0 2 * * *"}, "timezone": "Europe/Amsterdam"}}),
+    )
+    .await;
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "hourly", "agent": "helper",
+        "trigger": {"kind": "cron", "expression": "0 * * * *"}}}),
+    )
+    .await;
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "paused", "agent": "helper",
+        "trigger": {"kind": "cron", "expression": "* * * * *"}}}),
+    )
+    .await;
+    for id in ["nightly", "hourly"] {
+        p.ok(json!({"action": "scheduleResume", "id": id})).await;
+    }
+    let upcoming = p
+        .ok(
+            json!({"action": "scheduleUpcoming", "from": utc_ms(2026, 3, 28, 12),
+            "to": utc_ms(2026, 3, 30, 12), "ids": ["nightly"]}),
+        )
+        .await;
+    let entries = upcoming["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{upcoming}");
+    assert_eq!(entries[0]["scheduleId"], "nightly");
+    assert_eq!(entries[0]["at"], json!(utc_ms(2026, 3, 29, 1)));
+    assert_eq!(entries[0]["atUtc"], "2026-03-29T01:00:00Z");
+    assert_eq!(
+        entries[0]["local"],
+        "2026-03-29 03:00 +02:00 Europe/Amsterdam"
+    );
+    assert_eq!(entries[0]["dstShift"], json!(true));
+    assert_eq!(entries[1]["dstShift"], json!(false));
+    assert_eq!(
+        entries[0]["missed"],
+        "If ax was off at a fire time: run once when back."
+    );
+    assert_eq!(
+        entries[0]["overlap"],
+        "If a run is still going: skip this one."
+    );
+    assert_eq!(upcoming["capped"], json!(false));
+    assert!(
+        upcoming["text"].as_str().unwrap().contains('2'),
+        "{upcoming}"
+    );
+    // Without a window: from now for 7 days, every enabled time schedule.
+    let week = p.ok(json!({"action": "scheduleUpcoming"})).await;
+    let ids: std::collections::BTreeSet<&str> = week["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["scheduleId"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        ["hourly", "nightly"].into_iter().collect(),
+        "paused is left out"
+    );
+    let span = week["to"].as_i64().unwrap() - week["from"].as_i64().unwrap();
+    assert_eq!(span, 7 * 86_400_000);
+    for (args, word) in [
+        (
+            json!({"action": "scheduleUpcoming", "ids": ["ghost"]}),
+            "ghost",
+        ),
+        (
+            json!({"action": "scheduleUpcoming", "from": 10, "to": 5}),
+            "to",
+        ),
+        (
+            json!({"action": "scheduleUpcoming", "from": "soon"}),
+            "from",
+        ),
+        (
+            json!({"action": "scheduleUpcoming", "ids": "nightly"}),
+            "ids",
+        ),
+    ] {
+        let refused = p.refused(args.clone()).await;
+        assert!(refused.contains(word), "{args}: {refused}");
+    }
+
+    // Descriptions in words, the same the CLI prints.
+    let shown = p
+        .ok(json!({"action": "scheduleShow", "id": "nightly"}))
+        .await;
+    assert_eq!(
+        shown["description"]["trigger"],
+        "Every day at 02:00 (Europe/Amsterdam)"
+    );
+    assert!(
+        shown["description"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("a repeated time runs once"),
+        "{shown}"
+    );
+    let listed = p.ok(json!({"action": "schedules"})).await;
+    assert!(
+        listed["schedules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["description"]["text"].is_string()),
+        "{listed}"
+    );
+
+    // Next times: a count, ISO in UTC and on the schedule's clock.
+    let next = p
+        .ok(json!({"action": "scheduleNext", "id": "nightly", "count": 3}))
+        .await;
+    assert_eq!(next["times"].as_array().map(Vec::len), Some(3), "{next}");
+    assert_eq!(next["entries"][0]["at"], next["times"][0]);
+    assert!(next["entries"][0]["atUtc"].as_str().unwrap().ends_with('Z'));
+    assert!(next["entries"][0]["local"]
+        .as_str()
+        .unwrap()
+        .ends_with("Europe/Amsterdam"));
+    assert_eq!(next["timezone"], "Europe/Amsterdam");
+    let ten = p
+        .ok(json!({"action": "scheduleNext", "id": "nightly"}))
+        .await;
+    assert_eq!(ten["times"].as_array().map(Vec::len), Some(10));
+    let refused = p
+        .refused(json!({"action": "scheduleNext", "id": "nightly", "count": 101}))
+        .await;
+    assert!(refused.contains("count"), "{refused}");
+
+    // History: the schedule's runs and its last fire.
+    p.sql(
+        "INSERT INTO orch_runs (id, agent_id, state, trigger_kind, schedule_id, created_at)
+         VALUES ('r-1', 'helper', 'completed', 'schedule', 'nightly', 1),
+                ('r-2', 'helper', 'completed', 'schedule', 'hourly', 2)",
+    )
+    .await;
+    let history = p
+        .ok(json!({"action": "scheduleHistory", "id": "nightly", "limit": 5}))
+        .await;
+    let runs = history["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{history}");
+    assert_eq!(runs[0]["id"], "r-1");
+    assert_eq!(history["lastFire"], Value::Null, "{history}");
+    assert_eq!(history["id"], "nightly");
+    let missing = p
+        .refused(json!({"action": "scheduleHistory", "id": "ghost"}))
+        .await;
+    assert!(missing.contains("ghost"), "{missing}");
+}
+
+/// SPEC-09 U5, U6, U10, scenario 7: `eventEmit` (reserved types refused,
+/// source shown as external), `events` with server-side filters and an
+/// outcome summary, `event {id}` with a row per schedule, `eventTypes`, and
+/// `runs` by event and by correlation.
+#[tokio::test]
+async fn events_are_emitted_filtered_detailed_and_typed() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    let reserved = p
+        .refused(json!({"action": "eventEmit", "type": "run.completed"}))
+        .await;
+    assert!(reserved.contains("reserved"), "{reserved}");
+    let emitted = p
+        .ok(
+            json!({"action": "eventEmit", "type": "custom.deploy", "source": "ci",
+            "payload": {"env": "prod", "token": "ghp_R8xKq2mZ7vLp4Ns9Tc3Wd6Yb1Hf5Jg0Ae2Q"},
+            "key": "deploy-1"}),
+        )
+        .await;
+    let id = emitted["id"].as_str().unwrap().to_string();
+    assert_eq!(emitted["external"], json!(true), "{emitted}");
+    assert_eq!(emitted["source"], "ci");
+    assert!(!emitted.to_string().contains("ghp_R8xKq2mZ"), "{emitted}");
+    // The same key again is the same event.
+    let again = p
+        .ok(json!({"action": "eventEmit", "type": "custom.deploy", "key": "deploy-1"}))
+        .await;
+    assert_eq!(again["id"], json!(id));
+    p.ok(json!({"action": "eventEmit", "type": "custom.other"}))
+        .await;
+    // A schedule listens; the engine's outcome and run as a worker leaves them.
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "on-deploy", "agent": "helper",
+        "trigger": {"kind": "event", "eventType": "custom.deploy"}}}),
+    )
+    .await;
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "on-other", "agent": "helper",
+        "trigger": {"kind": "event", "eventType": "custom.other"}}}),
+    )
+    .await;
+    p.sql(&format!(
+        "UPDATE orch_events SET processed_at = 1 WHERE id = '{id}';
+         INSERT INTO orch_event_outcomes (event_id, schedule_id, run_id, outcome, reason, at)
+         VALUES ('{id}', 'on-deploy', 'r-ev', 'started', 'run r-ev is queued', 5);
+         INSERT INTO orch_runs (id, agent_id, state, trigger_kind, trigger_ref, correlation_id,
+             schedule_id, created_at)
+         VALUES ('r-ev', 'helper', 'queued', 'custom.deploy', '{id}', 'corr-1', 'on-deploy', 6),
+                ('r-x', 'helper', 'queued', 'manual', NULL, NULL, NULL, 7)"
+    ))
+    .await;
+
+    let all = p.ok(json!({"action": "events"})).await;
+    assert_eq!(all["events"].as_array().map(Vec::len), Some(2), "{all}");
+    let typed = p
+        .ok(json!({"action": "events", "type": "custom.deploy"}))
+        .await;
+    let found = typed["events"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{typed}");
+    assert_eq!(found[0]["id"], json!(id));
+    assert_eq!(found[0]["sourceLabel"], "external: ci");
+    assert_eq!(found[0]["outcomeCounts"]["started"], json!(1));
+    assert_eq!(found[0]["outcomeSummary"], "1 schedule: 1 started");
+    let started = p
+        .ok(json!({"action": "events", "outcome": "started"}))
+        .await;
+    assert_eq!(started["events"].as_array().map(Vec::len), Some(1));
+    let none = p
+        .ok(json!({"action": "events", "correlation": "nothing", "fromRun": "r-ev"}))
+        .await;
+    assert_eq!(none["events"].as_array().map(Vec::len), Some(0));
+
+    let detail = p.ok(json!({"action": "event", "id": id})).await;
+    assert_eq!(detail["type"], "custom.deploy");
+    assert_eq!(detail["sourceLabel"], "external: ci");
+    assert!(!detail.to_string().contains("ghp_R8xKq2mZ"), "{detail}");
+    let rows = detail["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{detail}");
+    assert_eq!(rows[0]["scheduleId"], "on-deploy");
+    assert_eq!(rows[0]["outcome"], "started");
+    assert_eq!(rows[0]["runId"], "r-ev");
+    let other = p
+        .ok(json!({"action": "events", "type": "custom.other"}))
+        .await;
+    let other_id = other["events"][0]["id"].as_str().unwrap().to_string();
+    let waiting = p.ok(json!({"action": "event", "id": other_id})).await;
+    assert_eq!(waiting["rows"][0]["scheduleId"], "on-other");
+    assert_eq!(waiting["rows"][0]["outcome"], "paused", "{waiting}");
+    let missing = p.refused(json!({"action": "event", "id": "ghost"})).await;
+    assert!(missing.contains("ghost"), "{missing}");
+
+    let types = p.ok(json!({"action": "eventTypes"})).await;
+    assert_eq!(types["types"].as_array().map(Vec::len), Some(8), "{types}");
+    assert!(types["custom"].as_str().unwrap().contains("custom."));
+
+    let by_event = p.ok(json!({"action": "runs", "event": id})).await;
+    let runs = by_event["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{by_event}");
+    assert_eq!(runs[0]["id"], "r-ev");
+    let by_correlation = p
+        .ok(json!({"action": "runs", "correlation": "corr-1"}))
+        .await;
+    assert_eq!(by_correlation["runs"].as_array().map(Vec::len), Some(1));
+    let all_runs = p.ok(json!({"action": "runs"})).await;
+    assert_eq!(all_runs["runs"].as_array().map(Vec::len), Some(2));
+    // A filter is an argument of the actions that read it only.
+    let refused = p
+        .refused(json!({"action": "agents", "correlation": "corr-1"}))
+        .await;
+    assert!(refused.contains("correlation"), "{refused}");
+}
+
+/// SPEC-09 U5: `eventEmit` is not for a client key, which reads and stops only.
+#[tokio::test]
+async fn a_client_key_cannot_emit_an_event() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    let client = ax_orchestrator::gate::Identity::Client {
+        actor: "client-3".into(),
+    };
+    let refused = ax_mcp::remote::orchestration::remote_tool(
+        p.dir.path(),
+        &json!({"action": "eventEmit", "type": "custom.deploy"}),
+        &client,
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("cannot emit an event"), "{refused}");
+    ax_mcp::remote::orchestration::remote_tool(
+        p.dir.path(),
+        &json!({"action": "eventTypes"}),
+        &client,
+    )
+    .await
+    .unwrap();
+}
+
+#[test]
+fn the_schema_lists_the_phase_09_read_actions_and_arguments() {
+    let schema = definition();
+    let actions = schema["inputSchema"]["properties"]["action"]["enum"].to_string();
+    let description = schema["description"].as_str().unwrap();
+    for action in [
+        "scheduleUpcoming",
+        "scheduleHistory",
+        "event",
+        "eventTypes",
+        "eventEmit",
+    ] {
+        assert!(actions.contains(&format!("\"{action}\"")), "{action}");
+        assert!(description.contains(action), "{action}");
+    }
+    for argument in [
+        "from",
+        "to",
+        "ids",
+        "count",
+        "type",
+        "outcome",
+        "correlation",
+        "fromRun",
+        "event",
+        "payload",
+        "source",
+        "key",
+    ] {
+        assert!(
+            schema["inputSchema"]["properties"].get(argument).is_some(),
+            "{argument}"
+        );
+    }
+}

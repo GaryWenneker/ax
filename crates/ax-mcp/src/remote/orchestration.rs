@@ -10,8 +10,8 @@ use std::path::Path;
 use ax_orchestrator::gate::{Identity, Operation};
 use ax_orchestrator::runs::{self, NewRun};
 use ax_orchestrator::{
-    events, schedule, vendor, workflow, Access, ConfigFiles, Expect, ModuleSource, ModuleStatus,
-    Registry,
+    describe, events, schedule, vendor, workflow, Access, ConfigFiles, Expect, ModuleSource,
+    ModuleStatus, Registry,
 };
 use serde_json::{json, Value};
 
@@ -65,12 +65,17 @@ const ACTIONS: &[&str] = &[
     "agentRestore",
     "scheduleDuplicate",
     "scheduleShow",
+    "scheduleUpcoming",
+    "scheduleHistory",
+    "event",
+    "eventTypes",
+    "eventEmit",
 ];
 
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules (each with lastFire {at, outcome, reason, runId}: the last fire attempt, started, skipped, refused or missed), scheduleShow (id: one schedule with its lastFire), scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDuplicate (id, newId: a copy with every other field, stored paused; refused with exists when newId is taken), scheduleDelete, schedulePause, scheduleResume, scheduleTrigger (requestId?: a repeated request is the first run), runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules (each with lastFire {at, outcome, reason, runId}: the last fire attempt, started, skipped, refused or missed, and description: the trigger, overlap and missed policies and clock changes in words), scheduleShow (id: one schedule with its lastFire and description), scheduleUpcoming (from?, to?: milliseconds, default now to 7 days later; ids?: the fire times of every enabled cron, interval and once schedule in the window, ordered, at most 500 (capped says when more fall in it); each with at, atUtc, local (on the schedule's clock with offset and zone), dstShift (its offset differs from the schedule's previous entry), trigger, overlap and missed in words), scheduleNext (id, count?: 1 to 100, default 10; times and entries with atUtc and local), scheduleHistory (id, limit?: the schedule's runs, newest first, and its lastFire), schedulePreview, runs (id?: agent; event?: the event that started them; correlation?), run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events (type?, outcome?, correlation?, fromRun?, limit: filtered by the server, newest first; each with sourceLabel, outcomeCounts per outcome and outcomeSummary), event (id: the event with its redacted payload and rows: one per schedule outcome (scheduleId, outcome, reason, runId) and one per listening schedule without one (paused, waiting, not_matched)), eventTypes (the event types ax records, with their source, and the custom.* rule), workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDuplicate (id, newId: a copy with every other field, stored paused; refused with exists when newId is taken), scheduleDelete, schedulePause, scheduleResume, scheduleTrigger (requestId?: a repeated request is the first run), runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel, eventEmit (type, payload?, source?, key?: record an event from outside ax, as `ax event emit`; run.*, git.*, spec.*, plan.* and memory.* are reserved for ax and refused; the source is shown as external: <source>; a repeated key is the first event). agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -89,7 +94,19 @@ pub fn definition() -> Value {
                 "newId": { "type": "string", "description": "agentClone, templateInstall: the id of the new agent; scheduleDuplicate: the id of the copy" },
                 "version": { "type": "integer", "minimum": 1, "description": "agentRestore: the version to write again" },
                 "acceptUnenforced": { "type": "boolean", "description": "runStart: run although the runtime does not enforce a restriction (operator only)" },
-                "requestId": { "type": "string", "maxLength": 128, "description": "scheduleTrigger: the caller's key for this request; the same key again returns the first run. Without it, triggers within 2 seconds are one run" }
+                "requestId": { "type": "string", "maxLength": 128, "description": "scheduleTrigger: the caller's key for this request; the same key again returns the first run. Without it, triggers within 2 seconds are one run" },
+                "from": { "type": "integer", "description": "scheduleUpcoming: the start of the window, milliseconds since the epoch (default now)" },
+                "to": { "type": "integer", "description": "scheduleUpcoming: the end of the window, milliseconds since the epoch (default from + 7 days; at most 366 days)" },
+                "ids": { "type": "array", "items": { "type": "string" }, "description": "scheduleUpcoming: only these schedules" },
+                "count": { "type": "integer", "minimum": 1, "maximum": 100, "description": "scheduleNext: how many fire times (default 10)" },
+                "type": { "type": "string", "description": "events: only this event type; eventEmit: the type to record (custom.<name>)" },
+                "outcome": { "type": "string", "description": "events: only events with this outcome for a schedule (started, skipped, pending, debounced, cooldown, rate_limited, expired, refused, ...)" },
+                "correlation": { "type": "string", "description": "events, runs: only this correlation id" },
+                "fromRun": { "type": "string", "description": "events: only events caused by this run" },
+                "event": { "type": "string", "description": "runs: only runs this event started" },
+                "payload": { "description": "eventEmit: the event's JSON payload (default {}); schedules can filter on its fields" },
+                "source": { "type": "string", "description": "eventEmit: who sends it (default mcp); shown as external: <source>" },
+                "key": { "type": "string", "description": "eventEmit: a second event with this key is the first one" }
             },
             "required": ["action"],
             "additionalProperties": false
@@ -110,6 +127,27 @@ fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 
 fn value(item: &impl serde::Serialize) -> Result<Value, String> {
     serde_json::to_value(item).map_err(err)
+}
+
+/// An optional whole-number argument.
+fn whole(args: &Value, key: &str) -> Result<Option<i64>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| format!("{key} is a whole number")),
+    }
+}
+
+/// An optional string argument; an empty string is no filter.
+fn optional_text(args: &Value, key: &str) -> Result<Option<String>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.is_empty() => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("{key} is a string")),
+    }
 }
 
 /// What a save expects to find stored: `create` or `basedOn` (SPEC-07 U4).
@@ -231,7 +269,7 @@ fn access(action: &str, args: &Value) -> Access {
         "runCancel" | "schedulePause" | "agentDisable" | "workflowCancel" => Access::Shutdown,
         "killSwitch" if args.get("state").and_then(Value::as_str) == Some("on") => Access::Shutdown,
         "runStart" | "runApprove" | "runRetry" | "scheduleTrigger" | "workflowStart"
-        | "workflowApprove" => Access::Execute,
+        | "workflowApprove" | "eventEmit" => Access::Execute,
         "agentMigrate" if args.get("state").and_then(Value::as_str) == Some("dryRun") => {
             Access::Read
         }
@@ -264,6 +302,9 @@ fn operation(action: &str, args: &Value) -> Operation {
         "scheduleTrigger" | "runStart" | "runRetry" | "workflowStart" => Operation::StartRun,
         "runCancel" | "workflowCancel" => Operation::Cancel,
         "runApprove" | "workflowApprove" => Operation::Approve,
+        // Remote callers are the owner, a project admin or a client key: only
+        // the first two may emit, as only they may do operator actions.
+        "eventEmit" => Operation::EmitEvent,
         "killSwitch" if args.get("state").and_then(Value::as_str) == Some("on") => {
             Operation::KillSwitchOn
         }
@@ -298,6 +339,18 @@ pub const ARGUMENT_TAKERS: &[(&str, &[&str])] = &[
     ("acceptUnenforced", &["runStart"]),
     ("item", &["agentPreview", "agentValidate"]),
     ("requestId", &["scheduleTrigger"]),
+    ("from", &["scheduleUpcoming"]),
+    ("to", &["scheduleUpcoming"]),
+    ("ids", &["scheduleUpcoming"]),
+    ("count", &["scheduleNext"]),
+    ("type", &["events", "eventEmit"]),
+    ("outcome", &["events"]),
+    ("correlation", &["events", "runs"]),
+    ("fromRun", &["events"]),
+    ("event", &["runs"]),
+    ("payload", &["eventEmit"]),
+    ("source", &["eventEmit"]),
+    ("key", &["eventEmit"]),
 ];
 
 /// Runs one `ax_orchestration` action for a remote credential: the gate
@@ -334,6 +387,18 @@ async fn tool_as(
         "acceptUnenforced",
         "item",
         "requestId",
+        "from",
+        "to",
+        "ids",
+        "count",
+        "type",
+        "outcome",
+        "correlation",
+        "fromRun",
+        "event",
+        "payload",
+        "source",
+        "key",
     ];
     if let Some(unknown) = arguments.keys().find(|key| !KNOWN.contains(&key.as_str())) {
         return Err(format!("unknown argument {unknown}"));
@@ -767,9 +832,10 @@ async fn tool_as(
         }
         "schedules" => {
             let schedules = schedule::list(&pool).await.map_err(err)?;
+            let described: Vec<_> = schedules.iter().map(describe::described).collect();
             (
                 format!("{} schedules", schedules.len()),
-                json!({ "schedules": value(&schedules)? }),
+                json!({ "schedules": value(&described)? }),
             )
         }
         "scheduleSave" => {
@@ -786,7 +852,49 @@ async fn tool_as(
             let record = schedule::get(&pool, text(args, "id")?)
                 .await
                 .map_err(err)?;
-            (schedule_text(&record), value(&record)?)
+            (schedule_text(&record), value(&describe::described(&record))?)
+        }
+        "scheduleUpcoming" => {
+            let from = whole(args, "from")?.unwrap_or_else(runs::now_ms);
+            let to = whole(args, "to")?.unwrap_or(from + 7 * 86_400_000);
+            let ids = match args.get("ids") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(items)) => Some(
+                    items
+                        .iter()
+                        .map(|item| {
+                            item.as_str()
+                                .map(str::to_string)
+                                .ok_or("ids is a list of schedule ids".to_string())
+                        })
+                        .collect::<Result<Vec<String>, String>>()?,
+                ),
+                Some(_) => return Err("ids is a list of schedule ids".into()),
+            };
+            let schedules = schedule::list(&pool).await.map_err(err)?;
+            let upcoming =
+                schedule::upcoming(&schedules, from, to, ids.as_deref()).map_err(err)?;
+            let text = if upcoming.capped {
+                format!(
+                    "{} fire times; more fall in the window, the first {} are listed",
+                    upcoming.entries.len(),
+                    upcoming.cap
+                )
+            } else {
+                format!("{} fire times", upcoming.entries.len())
+            };
+            (text, value(&upcoming)?)
+        }
+        "scheduleHistory" => {
+            let id = text(args, "id")?;
+            let record = schedule::get(&pool, id).await.map_err(err)?;
+            let found = runs::list_runs(&pool, None, Some(id), limit)
+                .await
+                .map_err(err)?;
+            (
+                format!("{} runs of schedule {id}", found.len()),
+                json!({ "id": id, "runs": value(&found)?, "lastFire": value(&record.last_fire)? }),
+            )
         }
         "scheduleDuplicate" => {
             let id = text(args, "id")?;
@@ -846,15 +954,34 @@ async fn tool_as(
             )
         }
         "scheduleNext" => {
+            let count = whole(args, "count")?.unwrap_or(10);
+            if !(1..=100).contains(&count) {
+                return Err(format!("count is 1 to 100, not {count}"));
+            }
             let record = schedule::get(&pool, text(args, "id")?).await.map_err(err)?;
-            let times = schedule::next_times(&record.schedule, runs::now_ms(), 10).map_err(err)?;
+            let zone = &record.schedule.timezone;
+            let times = schedule::next_times(&record.schedule, runs::now_ms(), count as usize)
+                .map_err(err)?;
+            let entries: Vec<Value> = times
+                .iter()
+                .map(|at| {
+                    json!({ "at": at, "atUtc": describe::utc_iso(*at),
+                        "local": describe::wall_time(*at, zone) })
+                })
+                .collect();
             (
                 format!("{} fire times", times.len()),
-                json!({ "times": times }),
+                json!({ "times": times, "entries": entries, "timezone": zone }),
             )
         }
         "runs" => {
-            let found = runs::list_runs(&pool, args.get("id").and_then(Value::as_str), None, limit)
+            let filter = runs::RunFilter {
+                agent: optional_text(args, "id")?,
+                event: optional_text(args, "event")?,
+                correlation: optional_text(args, "correlation")?,
+                ..runs::RunFilter::default()
+            };
+            let found = runs::list_runs_where(&pool, &filter, limit)
                 .await
                 .map_err(err)?;
             (
@@ -1110,10 +1237,59 @@ async fn tool_as(
             )
         }
         "events" => {
-            let found = events::list(&pool, limit).await.map_err(err)?;
+            let query = events::EventQuery {
+                r#type: optional_text(args, "type")?,
+                outcome: optional_text(args, "outcome")?,
+                correlation: optional_text(args, "correlation")?,
+                from_run: optional_text(args, "fromRun")?,
+                limit,
+            };
+            let found = events::query(&pool, &query).await.map_err(err)?;
             (
                 format!("{} events", found.len()),
                 json!({ "events": value(&found)? }),
+            )
+        }
+        "event" => {
+            let detail = events::detail(&pool, text(args, "id")?)
+                .await
+                .map_err(err)?;
+            (
+                format!(
+                    "event {} ({}) from {}: {} schedule rows",
+                    detail.event.id,
+                    detail.event.r#type,
+                    detail.source_label,
+                    detail.rows.len()
+                ),
+                value(&detail)?,
+            )
+        }
+        "eventTypes" => {
+            let types = events::types();
+            (
+                format!("{} event types ax records, and custom.*", types.types.len()),
+                value(&types)?,
+            )
+        }
+        "eventEmit" => {
+            // From outside ax: a reserved type is refused and the source is
+            // marked external (SPEC-09 U6), as `ax event emit` does.
+            let event = events::emit_external(
+                &pool,
+                events::NewEvent {
+                    r#type: text(args, "type")?.to_string(),
+                    source: optional_text(args, "source")?.unwrap_or_else(|| "mcp".into()),
+                    payload: args.get("payload").cloned().unwrap_or_else(|| json!({})),
+                    dedupe_key: optional_text(args, "key")?,
+                    causation_run: identity.run_id().map(str::to_string),
+                },
+            )
+            .await
+            .map_err(err)?;
+            (
+                format!("event {} ({}) recorded", event.id, event.r#type),
+                value(&event)?,
             )
         }
         "vendors" => {

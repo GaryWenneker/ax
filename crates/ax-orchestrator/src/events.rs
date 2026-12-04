@@ -112,6 +112,279 @@ pub async fn list(pool: &SqlitePool, limit: i64) -> Result<Vec<Event>> {
         .collect()
 }
 
+/// What [`query`] keeps: every field that is set must match (SPEC-09 U5).
+#[derive(Debug, Clone, Default)]
+pub struct EventQuery {
+    pub r#type: Option<String>,
+    /// Events with this outcome for at least one schedule.
+    pub outcome: Option<String>,
+    pub correlation: Option<String>,
+    /// Events caused by this run.
+    pub from_run: Option<String>,
+    pub limit: i64,
+}
+
+/// An event with what came of it per schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventSummary {
+    #[serde(flatten)]
+    pub event: Event,
+    pub source_label: String,
+    /// The number of schedules per outcome.
+    pub outcome_counts: std::collections::BTreeMap<String, i64>,
+    /// `2 schedules: 1 started, 1 cooldown`, or what is waiting.
+    pub outcome_summary: String,
+}
+
+/// One schedule's row in an event's detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailRow {
+    pub schedule_id: String,
+    /// The schedule's agent, while the schedule exists.
+    pub agent: Option<String>,
+    pub outcome: String,
+    pub reason: String,
+    pub run_id: Option<String>,
+    /// The outcome was stored by the events engine; `false` for a listening
+    /// schedule without one, whose outcome says why.
+    pub recorded: bool,
+    pub at: Option<i64>,
+}
+
+/// One event with a row per schedule (SPEC-09 U5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventDetail {
+    #[serde(flatten)]
+    pub event: Event,
+    pub source_label: String,
+    pub rows: Vec<DetailRow>,
+}
+
+/// One event type ax records, with its source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventType {
+    pub r#type: String,
+    pub description: String,
+    /// Only ax itself records it.
+    pub reserved: bool,
+}
+
+/// The event types an event trigger can name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventTypes {
+    pub types: Vec<EventType>,
+    /// The rule for custom types.
+    pub custom: String,
+}
+
+/// Events that match `query`, newest first, each with its outcomes. The
+/// filters are applied by the database, so `limit` counts matching events.
+pub async fn query(pool: &SqlitePool, query: &EventQuery) -> Result<Vec<EventSummary>> {
+    ensure_schema(pool).await?;
+    let found: Vec<Event> = sqlx::query(
+        "SELECT * FROM orch_events
+         WHERE (?1 IS NULL OR type = ?1)
+           AND (?2 IS NULL OR id IN (SELECT event_id FROM orch_event_outcomes WHERE outcome = ?2))
+           AND (?3 IS NULL OR correlation_id = ?3)
+           AND (?4 IS NULL OR causation_run = ?4)
+         ORDER BY at DESC, rowid DESC LIMIT ?5",
+    )
+    .bind(&query.r#type)
+    .bind(&query.outcome)
+    .bind(&query.correlation)
+    .bind(&query.from_run)
+    .bind(query.limit.max(1))
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(event_from)
+    .collect::<Result<_>>()?;
+    let mut summaries = Vec::with_capacity(found.len());
+    for event in found {
+        let counts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT outcome, COUNT(*) FROM orch_event_outcomes WHERE event_id = ?1
+             GROUP BY outcome ORDER BY outcome",
+        )
+        .bind(&event.id)
+        .fetch_all(pool)
+        .await?;
+        let outcome_counts: std::collections::BTreeMap<String, i64> = counts.into_iter().collect();
+        let total: i64 = outcome_counts.values().sum();
+        let outcome_summary = if total > 0 {
+            let parts: Vec<String> = outcome_counts
+                .iter()
+                .map(|(outcome, count)| format!("{count} {outcome}"))
+                .collect();
+            format!(
+                "{total} schedule{}: {}",
+                if total == 1 { "" } else { "s" },
+                parts.join(", ")
+            )
+        } else if event.processed {
+            "no schedule acted on it".to_string()
+        } else {
+            "waiting to be handled".to_string()
+        };
+        summaries.push(EventSummary {
+            source_label: event.source_label(),
+            event,
+            outcome_counts,
+            outcome_summary,
+        });
+    }
+    Ok(summaries)
+}
+
+/// One event with a row per schedule: each stored outcome, and each schedule
+/// with an event trigger for its type that has none, with why: `paused`,
+/// `waiting` (not handled yet), `not_matched` (its filter), or `none` (it
+/// listened only after the event was handled). A debounced event that waits
+/// for its quiet period has its stored outcome `pending`.
+pub async fn detail(pool: &SqlitePool, id: &str) -> Result<EventDetail> {
+    ensure_schema(pool).await?;
+    let event = get(pool, id).await?;
+    let schedules = schedule::list(pool).await?;
+    let agent_of = |schedule_id: &str| {
+        schedules
+            .iter()
+            .find(|record| record.schedule.id == schedule_id)
+            .map(|record| record.schedule.agent.clone())
+    };
+    let mut rows: Vec<DetailRow> = outcomes(pool, id)
+        .await?
+        .into_iter()
+        .map(|outcome| DetailRow {
+            agent: agent_of(&outcome.schedule_id),
+            schedule_id: outcome.schedule_id,
+            outcome: outcome.outcome,
+            reason: outcome.reason,
+            run_id: outcome.run_id,
+            recorded: true,
+            at: Some(outcome.at),
+        })
+        .collect();
+    for record in &schedules {
+        let Trigger::Event {
+            event_type, filter, ..
+        } = &record.schedule.trigger
+        else {
+            continue;
+        };
+        if event_type != &event.r#type
+            || rows.iter().any(|row| row.schedule_id == record.schedule.id)
+        {
+            continue;
+        }
+        let (outcome, reason) = if !record.enabled {
+            ("paused", "the schedule is paused".to_string())
+        } else if !event.processed {
+            (
+                "waiting",
+                "the event is not handled yet; the scheduler handles it on its next pass"
+                    .to_string(),
+            )
+        } else if !matches(filter, &event.payload) {
+            let rows: Vec<String> = filter.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+            (
+                "not_matched",
+                format!(
+                    "its filter ({}) does not match the payload",
+                    rows.join(", ")
+                ),
+            )
+        } else {
+            (
+                "none",
+                "no outcome was stored: the schedule listened only after the event was handled"
+                    .to_string(),
+            )
+        };
+        rows.push(DetailRow {
+            schedule_id: record.schedule.id.clone(),
+            agent: Some(record.schedule.agent.clone()),
+            outcome: outcome.to_string(),
+            reason,
+            run_id: None,
+            recorded: false,
+            at: None,
+        });
+    }
+    rows.sort_by(|a, b| a.schedule_id.cmp(&b.schedule_id));
+    Ok(EventDetail {
+        source_label: event.source_label(),
+        event,
+        rows,
+    })
+}
+
+/// What records each known event type (`crate::sources`, the run executor).
+const TYPE_SOURCES: [(&str, &str); 8] = [
+    (
+        "run.completed",
+        "ax records it when a run of an agent ends completed (payload: runId, agent, state, attempt)",
+    ),
+    (
+        "run.failed",
+        "ax records it when a run of an agent ends failed or timed out (payload: runId, agent, \
+         state, attempt)",
+    ),
+    (
+        "spec.updated",
+        "ax records it when a new spec revision is stored (payload: id, version, status, origin)",
+    ),
+    (
+        "spec.approved",
+        "ax records it when a spec revision is approved or its approval changes (payload: id, \
+         version, action)",
+    ),
+    (
+        "plan.updated",
+        "ax records it when a new plan revision is stored (payload: id, version, status)",
+    ),
+    (
+        "plan.approved",
+        "ax records it when a plan revision is approved or its approval changes (payload: id, \
+         version, action)",
+    ),
+    (
+        "memory.changed",
+        "ax records it when a memory is added or changed (payload: id, kind, title)",
+    ),
+    (
+        "git.commit",
+        "ax records it for each new commit on the project's checked-out branch (payload: \
+         branch, revision, previous)",
+    ),
+];
+
+/// The event types ax records, and the custom rule.
+pub fn types() -> EventTypes {
+    EventTypes {
+        types: schedule::KNOWN_EVENT_TYPES
+            .iter()
+            .map(|name| EventType {
+                r#type: name.to_string(),
+                description: TYPE_SOURCES
+                    .iter()
+                    .find(|(known, _)| known == name)
+                    .map(|(_, text)| text.to_string())
+                    .unwrap_or_default(),
+                reserved: is_reserved(name),
+            })
+            .collect(),
+        custom: format!(
+            "{}<name> (a-z, 0-9, dot, dash, underscore; 100 characters at most): recorded by \
+             `ax event emit` or the eventEmit action, from outside ax; shown as external: <source>",
+            schedule::CUSTOM_EVENT_PREFIX
+        ),
+    }
+}
+
 /// Record an event as ax itself (its sources, run results). With a dedupe
 /// key that exists, the stored event is returned.
 pub async fn emit(pool: &SqlitePool, new: NewEvent) -> Result<Event> {

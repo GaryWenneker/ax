@@ -1771,6 +1771,41 @@ pub async fn active_of(pool: &SqlitePool, owner: &str) -> Result<Vec<String>> {
     .await?)
 }
 
+/// What [`list_runs_where`] keeps: every field that is set must match.
+#[derive(Debug, Clone, Default)]
+pub struct RunFilter {
+    pub agent: Option<String>,
+    pub schedule: Option<String>,
+    /// The event that started the run (its `trigger_ref`).
+    pub event: Option<String>,
+    pub correlation: Option<String>,
+}
+
+/// Runs that match `filter`, newest first.
+pub async fn list_runs_where(
+    pool: &SqlitePool,
+    filter: &RunFilter,
+    limit: i64,
+) -> Result<Vec<Run>> {
+    ensure_schema(pool).await?;
+    sqlx::query(
+        "SELECT * FROM orch_runs
+         WHERE (?1 IS NULL OR agent_id = ?1) AND (?2 IS NULL OR schedule_id = ?2)
+           AND (?3 IS NULL OR trigger_ref = ?3) AND (?4 IS NULL OR correlation_id = ?4)
+         ORDER BY created_at DESC, id LIMIT ?5",
+    )
+    .bind(&filter.agent)
+    .bind(&filter.schedule)
+    .bind(&filter.event)
+    .bind(&filter.correlation)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(run_from)
+    .collect()
+}
+
 /// Runs, newest first.
 pub async fn list_runs(
     pool: &SqlitePool,
@@ -1778,20 +1813,12 @@ pub async fn list_runs(
     schedule: Option<&str>,
     limit: i64,
 ) -> Result<Vec<Run>> {
-    ensure_schema(pool).await?;
-    sqlx::query(
-        "SELECT * FROM orch_runs
-         WHERE (?1 IS NULL OR agent_id = ?1) AND (?2 IS NULL OR schedule_id = ?2)
-         ORDER BY created_at DESC, id LIMIT ?3",
-    )
-    .bind(agent)
-    .bind(schedule)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?
-    .iter()
-    .map(run_from)
-    .collect()
+    let filter = RunFilter {
+        agent: agent.map(str::to_string),
+        schedule: schedule.map(str::to_string),
+        ..RunFilter::default()
+    };
+    list_runs_where(pool, &filter, limit).await
 }
 
 /// The ids of the latest `limit` runs (as [`list_runs`] orders them) that were

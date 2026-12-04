@@ -28,6 +28,33 @@ test('U9: a once schedule is the wall time in its own timezone, whatever the bro
   assert.equal(zonedToUtc('', 'UTC'), null);
 });
 
+// SPEC-09 C9, scenario 4 (admin model): a wall time in the spring gap is the
+// first valid minute after the gap, as the server fires it; a wall time that
+// happens twice in the autumn is its first occurrence. Whatever the browser zone.
+test('C9: zonedToUtc puts a gap time at the first minute after it and a repeated time at its first occurrence', () => {
+  for (const browser of ['UTC', 'America/New_York', 'Asia/Tokyo', 'Europe/Amsterdam']) {
+    process.env.TZ = browser;
+    // Amsterdam, 2026-03-29: 02:00 CET jumps to 03:00 CEST; 02:00-02:59 does not exist.
+    assert.equal(zonedToUtc('2026-03-29T02:00', 'Europe/Amsterdam'), Date.UTC(2026, 2, 29, 1, 0), browser);
+    assert.equal(zonedToUtc('2026-03-29T02:30', 'Europe/Amsterdam'), Date.UTC(2026, 2, 29, 1, 0), browser);
+    assert.equal(zonedToUtc('2026-03-29T01:59', 'Europe/Amsterdam'), Date.UTC(2026, 2, 29, 0, 59), browser);
+    assert.equal(zonedToUtc('2026-03-29T03:00', 'Europe/Amsterdam'), Date.UTC(2026, 2, 29, 1, 0), browser);
+    // Amsterdam, 2026-10-25: 03:00 CEST goes back to 02:00 CET; 02:30 happens at 00:30 and 01:30 UTC.
+    assert.equal(zonedToUtc('2026-10-25T02:30', 'Europe/Amsterdam'), Date.UTC(2026, 9, 25, 0, 30), browser);
+    assert.equal(zonedToUtc('2026-10-25T02:00', 'Europe/Amsterdam'), Date.UTC(2026, 9, 25, 0, 0), browser);
+    assert.equal(zonedToUtc('2026-10-25T03:00', 'Europe/Amsterdam'), Date.UTC(2026, 9, 25, 2, 0), browser);
+    // Sydney springs forward in October: 2026-10-04 02:00 AEST becomes 03:00 AEDT.
+    assert.equal(zonedToUtc('2026-10-04T02:30', 'Australia/Sydney'), Date.UTC(2026, 9, 3, 16, 0), browser);
+    // Sydney goes back in April: 2027-04-04 03:00 AEDT becomes 02:00 AEST; 02:30 is first at +11:00.
+    assert.equal(zonedToUtc('2027-04-04T02:30', 'Australia/Sydney'), Date.UTC(2027, 3, 3, 15, 30), browser);
+    // Kolkata: +05:30 all year.
+    assert.equal(zonedToUtc('2026-03-29T09:00', 'Asia/Kolkata'), Date.UTC(2026, 2, 29, 3, 30), browser);
+    // Back to the wall time: the gap time shows as 03:00, the time it fires.
+    assert.equal(wallTimeIn(zonedToUtc('2026-03-29T02:30', 'Europe/Amsterdam') ?? 0, 'Europe/Amsterdam'), '2026-03-29T03:00', browser);
+  }
+  process.env.TZ = 'UTC';
+});
+
 test('U10: RunDetail stops at a finished state and asks only for lines after the last seq', () => {
   assert.deepEqual([...FINISHED_RUN_STATES].sort(), [...contract.finishedRunStates].sort());
   let calls = 0;

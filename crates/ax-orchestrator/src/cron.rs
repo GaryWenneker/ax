@@ -219,4 +219,114 @@ mod tests {
         let second = cron.next_after(zone, first).unwrap();
         assert_eq!(local(zone, second), "2026-10-26 02:30 CET");
     }
+
+    /// Every fire time of `expression` in `zone` after `from` up to `to`, as
+    /// local wall times with the zone abbreviation.
+    fn walk(expression: &str, zone: Tz, from: i64, to: i64) -> Vec<String> {
+        let cron = Cron::parse(expression).unwrap();
+        let mut times = Vec::new();
+        let mut after = from;
+        while let Some(next) = cron.next_after(zone, after).filter(|next| *next <= to) {
+            times.push(local(zone, next));
+            after = next;
+        }
+        times
+    }
+
+    // SPEC-09 scenario 4 and C9: a time in the gap fires at the first valid
+    // minute after it; a repeated time fires once, at its first occurrence,
+    // also for sub-hourly expressions.
+
+    #[test]
+    fn daily_at_two_fires_once_at_three_on_the_spring_day_in_amsterdam() {
+        let zone = chrono_tz::Europe::Amsterdam;
+        // 2026-03-29: 02:00 CET jumps to 03:00 CEST; 02:00 does not exist.
+        let times = walk(
+            "0 2 * * *",
+            zone,
+            at(zone, 2026, 3, 28, 12, 0),
+            at(zone, 2026, 3, 30, 12, 0),
+        );
+        assert_eq!(times, ["2026-03-29 03:00 CEST", "2026-03-30 02:00 CEST"]);
+    }
+
+    #[test]
+    fn a_quarter_hourly_cron_runs_the_repeated_hour_once_in_the_autumn() {
+        let zone = chrono_tz::Europe::Amsterdam;
+        // 2026-10-25: 03:00 CEST goes back to 02:00 CET; 02:00-02:59 happens twice.
+        let from = at(zone, 2026, 10, 25, 1, 40);
+        let to = from + 3 * 3_600_000;
+        let times = walk("*/15 * * * *", zone, from, to);
+        let repeated: Vec<&String> = times.iter().filter(|t| t.contains(" 02:")).collect();
+        // Four times in the repeated hour, not eight: only its first pass.
+        assert_eq!(
+            repeated,
+            [
+                "2026-10-25 02:00 CEST",
+                "2026-10-25 02:15 CEST",
+                "2026-10-25 02:30 CEST",
+                "2026-10-25 02:45 CEST"
+            ]
+        );
+        // After the first pass the next time is 03:00 CET: a gap of 75
+        // minutes in real time, while the clock shows 02:00-02:59 again.
+        let after = times
+            .iter()
+            .position(|t| t == "2026-10-25 02:45 CEST")
+            .unwrap();
+        assert_eq!(times[after + 1], "2026-10-25 03:00 CET");
+        // Asked from inside the second pass, the next time is 03:00 CET too.
+        let second_pass = chrono_tz::UTC
+            .with_ymd_and_hms(2026, 10, 25, 1, 10, 0)
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(local(zone, second_pass), "2026-10-25 02:10 CET");
+        let next = Cron::parse("*/15 * * * *")
+            .unwrap()
+            .next_after(zone, second_pass)
+            .unwrap();
+        assert_eq!(local(zone, next), "2026-10-25 03:00 CET");
+    }
+
+    #[test]
+    fn a_quarter_hourly_cron_runs_the_skipped_hour_once_at_its_end_in_the_spring() {
+        let zone = chrono_tz::Europe::Amsterdam;
+        let from = at(zone, 2026, 3, 29, 1, 40);
+        let times = walk("*/15 * * * *", zone, from, from + 3_600_000);
+        // 02:00, 02:15, 02:30 and 02:45 do not exist: one fire at 03:00.
+        assert_eq!(
+            times,
+            [
+                "2026-03-29 01:45 CET",
+                "2026-03-29 03:00 CEST",
+                "2026-03-29 03:15 CEST",
+                "2026-03-29 03:30 CEST"
+            ]
+        );
+    }
+
+    #[test]
+    fn sydney_springs_forward_in_october() {
+        let zone = chrono_tz::Australia::Sydney;
+        // 2026-10-04: 02:00 AEST jumps to 03:00 AEDT.
+        let times = walk(
+            "30 2 * * *",
+            zone,
+            at(zone, 2026, 10, 3, 12, 0),
+            at(zone, 2026, 10, 5, 12, 0),
+        );
+        assert_eq!(times, ["2026-10-04 03:00 AEDT", "2026-10-05 02:30 AEDT"]);
+    }
+
+    #[test]
+    fn kolkata_keeps_its_half_hour_offset() {
+        let zone = chrono_tz::Asia::Kolkata;
+        let first = Cron::parse("0 9 * * *")
+            .unwrap()
+            .next_after(zone, at(zone, 2026, 3, 28, 12, 0))
+            .unwrap();
+        // 09:00 IST is 03:30 UTC, all year.
+        assert_eq!(local(chrono_tz::UTC, first), "2026-03-29 03:30 UTC");
+        assert_eq!(local(zone, first), "2026-03-29 09:00 IST");
+    }
 }
