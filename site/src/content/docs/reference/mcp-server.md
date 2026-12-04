@@ -12,6 +12,12 @@ ax runs as a [Model Context Protocol](https://modelcontextprotocol.io/) server. 
 ax serve --mcp
 ```
 
+**Protocol versions.** The server speaks MCP **2026-07-28** (stateless) and the legacy **2025-11-25**, **2025-06-18** and **2025-03-26** versions. 2025-06-18 and 2025-03-26 are removed after 2027-07-28.
+
+- **Legacy clients** start with `initialize`, which never negotiates 2026-07-28, and keep working as before.
+- **Stateless clients** send `io.modelcontextprotocol/protocolVersion` in each request's `params._meta` and skip the handshake. They can call `server/discover` to get the supported versions, capabilities and instructions. Their results carry `resultType`. `notifications/message` log lines go only to requests that name `io.modelcontextprotocol/logLevel`.
+- **An unsupported stateless version** gets error `-32022`, with the supported versions in `error.data.supported`.
+
 When a `.ax/` index exists, the agent gets the tools below. In a workspace with **no** index, the server announces itself inactive and lists **no** graph tools — the agent works normally with its built-in tools, and indexing stays your decision.
 
 When `.agents/` is indexed, policy tools are listed automatically. See [Policy Engine](/guides/policy-engine/).

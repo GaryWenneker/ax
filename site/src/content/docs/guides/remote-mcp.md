@@ -357,7 +357,12 @@ Each transport session is bound to the authenticated principal and selected proj
 
 Remote chat IDs are issued by the server. Pass the `session` from preflight on subsequent calls. Omit it for a new chat. Chat IDs and `ax_expand` cache IDs belong to the principal and project they were issued to, not to one transport session: after a reconnect (an expired session or a client restart) the same principal keeps using them. The server remembers the latest 4096 of each per principal and project, and forgets them when it restarts. A chat or cache ID that this principal was not issued, or that the server no longer knows, gets a tool error (`isError`) that says to omit `session` and start a new chat, or to run the query again. Local Cursor hooks are never used to identify a remote conversation. Keep the returned context hash only while the model still holds its snapshot.
 
-The HTTP endpoint supports Ax's existing **2025-03-26, 2025-06-18 and 2025-11-25** Streamable HTTP behavior with initialize and a transport session. It does not claim the revised 2026-07-28 protocol. POST returns JSON; notifications return empty 202; authenticated DELETE closes the transport session. There is no standalone GET notification stream.
+The HTTP endpoint speaks two eras of MCP on the same URL:
+
+- **2026-07-28 (stateless).** A request whose `params._meta` carries `io.modelcontextprotocol/protocolVersion` needs no `initialize` and no transport session. Each POST must send `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`, matching the body. `server/discover` returns the supported versions, capabilities and instructions. Results carry `resultType`. GET and DELETE answer 405, and an `Mcp-Session-Id` header is ignored. Stateless requests run under the same principal, project and permission checks as sessions. They have their own engine per principal and project, with the same 30-minute idle expiry, and a limit of 600 requests per principal per minute. They never count against the session limits above.
+- **2025-11-25, 2025-06-18 and 2025-03-26 (legacy).** `initialize` opens a transport session as before. `initialize` never negotiates 2026-07-28. 2025-06-18 and 2025-03-26 are removed after 2027-07-28. Notifications return empty 202; authenticated DELETE closes the transport session.
+
+POST returns JSON. There is no standalone GET notification stream. A POST with neither a stateless version nor a session gets HTTP 400 with error `-32022`, which lists the supported versions.
 
 ## Smart Output, preflight and token use
 
@@ -398,7 +403,9 @@ Run native browser login on the laptop that will use the connection: its callbac
 | 403 | Account/project/scope or Origin denied. Inspect the explicit grant and requested scope. |
 | 404 for session | Unknown/expired transport session. Reconnect; do not reuse a session from another project. |
 | 400 protocol mismatch | Send the version negotiated by initialize with subsequent requests. |
-| 429 | Session or request limit reached: the server is busy, or this principal already has 4 requests in flight. Retry after active requests finish. |
+| 400 with `-32022` | Unsupported protocol version, or a request with neither a stateless version nor a session. Retry with a version from `error.data.supported`. |
+| 400 with `-32020` | A stateless request's `MCP-Protocol-Version`, `Mcp-Method` or `Mcp-Name` header disagrees with its body. |
+| 429 | Session or request limit reached: the server is busy, this principal already has 4 requests in flight, or it sent more than 600 stateless requests this minute. Retry after active requests finish. |
 | Credential store unavailable | Unlock/configure the OS credential store. Ax does not write plaintext credentials as a workaround. |
 | Tunnel cannot reach Ax after restart | Update a TCP upstream to the emitted actual port, or use the stable Unix socket option on macOS/Linux. |
 | OAuth works but connection fails | Check Ax's subject/project grant and that the access token targets the configured Ax resource. |

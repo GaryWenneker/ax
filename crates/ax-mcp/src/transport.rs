@@ -90,6 +90,15 @@ impl StdioTransport {
     }
 
     pub fn send_error(id: Option<Value>, code: i32, message: &str) -> Result<(), io::Error> {
+        Self::send_error_with_data(id, code, message, None)
+    }
+
+    pub fn send_error_with_data(
+        id: Option<Value>,
+        code: i32,
+        message: &str,
+        data: Option<Value>,
+    ) -> Result<(), io::Error> {
         Self::send_response(&JsonRpcResponse {
             jsonrpc: "2.0".to_string(),
             id,
@@ -97,7 +106,7 @@ impl StdioTransport {
             error: Some(JsonRpcError {
                 code,
                 message: message.to_string(),
-                data: None,
+                data,
             }),
         })
     }

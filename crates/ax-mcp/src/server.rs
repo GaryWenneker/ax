@@ -27,6 +27,11 @@ pub struct RequestOutcome {
     pub verbose_lines: Vec<String>,
     /// The JSON-RPC error code to answer with when `result` is an error.
     pub error_code: i32,
+    /// The JSON-RPC error `data`, when the error carries one.
+    pub error_data: Option<Value>,
+    /// Whether `verbose_lines` may go to the client as `notifications/message`.
+    /// A modern request that names no log level gets none.
+    pub emit_log_notifications: bool,
 }
 
 impl RequestOutcome {
@@ -40,23 +45,35 @@ impl RequestOutcome {
             result,
             verbose_lines,
             error_code: INTERNAL_ERROR,
+            error_data: None,
+            emit_log_notifications: true,
         }
     }
 
     /// The request's arguments were rejected before any work ran.
     fn invalid_params(message: String) -> Self {
         Self {
-            result: Err(message),
-            verbose_lines: Vec::new(),
             error_code: INVALID_PARAMS,
+            ..Self::with_lines(Err(message), Vec::new())
         }
     }
 
     fn method_not_found(method: &str) -> Self {
         Self {
-            result: Err(format!("method not found: {method}")),
-            verbose_lines: Vec::new(),
             error_code: METHOD_NOT_FOUND,
+            ..Self::with_lines(Err(format!("method not found: {method}")), Vec::new())
+        }
+    }
+
+    /// A modern request named a version this server does not speak.
+    fn unsupported_version(requested: &str) -> Self {
+        Self {
+            error_code: crate::protocol::UNSUPPORTED_PROTOCOL_VERSION,
+            error_data: Some(crate::protocol::unsupported_version_data(Some(requested))),
+            ..Self::with_lines(
+                Err(crate::protocol::UNSUPPORTED_VERSION_MESSAGE.to_string()),
+                Vec::new(),
+            )
         }
     }
 }
@@ -113,7 +130,12 @@ pub async fn run_stdio_server(
                 let id = req.id.clone().unwrap_or(Value::Null);
                 match outcome.result {
                     Ok(value) => StdioTransport::send_result(id, value)?,
-                    Err(msg) => StdioTransport::send_error(Some(id), outcome.error_code, &msg)?,
+                    Err(msg) => StdioTransport::send_error_with_data(
+                        Some(id),
+                        outcome.error_code,
+                        &msg,
+                        outcome.error_data,
+                    )?,
                 }
                 // Embedded stdio path (no daemon proxy): stderr + log file +
                 // MCP logging notifications on stdout for Cursor Output.
@@ -121,9 +143,12 @@ pub async fn run_stdio_server(
                     &outcome.verbose_lines,
                     engine.project_root().map(|p| p.as_path()),
                 );
-                for text in &outcome.verbose_lines {
-                    let _ =
-                        StdioTransport::send_notification_line(&format_mcp_log_notification(text));
+                if outcome.emit_log_notifications {
+                    for text in &outcome.verbose_lines {
+                        let _ = StdioTransport::send_notification_line(
+                            &format_mcp_log_notification(text),
+                        );
+                    }
                 }
             }
             // The client closed stdin: stop instead of reading a closed pipe.
@@ -149,19 +174,46 @@ pub(crate) fn resolve_request_project_root(engine: &McpEngine) -> Option<PathBuf
         .or_else(|| resolve_mcp_project_root(None))
 }
 
-const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
-    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-
-fn negotiate_protocol_version(params: &Value) -> &'static str {
-    let requested = params.get("protocolVersion").and_then(|v| v.as_str());
-    SUPPORTED_PROTOCOL_VERSIONS
-        .iter()
-        .find(|v| Some(**v) == requested)
-        .copied()
-        .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0])
+/// Answers one JSON-RPC request. A request whose `params._meta` names a
+/// protocol version is a modern (stateless) one; anything else is legacy.
+pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value) -> RequestOutcome {
+    // `Some(logs)` for a modern request.
+    let modern = match crate::protocol::request_version(&params) {
+        None => None,
+        Some(version) if !crate::protocol::is_modern(version) => {
+            return RequestOutcome::unsupported_version(version);
+        }
+        Some(_) => Some(crate::protocol::wants_logs(&params)),
+    };
+    if modern.is_some() {
+        if let Some(client) = crate::protocol::client_name(&params) {
+            engine.policy_sessions().set_client_name(client);
+        }
+        // The handshake and `ping` do not exist in the stateless era.
+        if matches!(method, "initialize" | "notifications/initialized" | "ping") {
+            return RequestOutcome::method_not_found(method);
+        }
+    }
+    // Boxed: the dispatch future is large, and callers that nest it (the
+    // daemon, the remote server, tests) would otherwise carry it on the stack.
+    let mut outcome = Box::pin(dispatch(engine, method, params, modern.is_some())).await;
+    if let Some(logs) = modern {
+        if let Ok(value) = outcome.result.as_mut() {
+            if !value.is_null() {
+                crate::protocol::mark_complete(value);
+            }
+        }
+        outcome.emit_log_notifications = logs;
+    }
+    outcome
 }
 
-pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value) -> RequestOutcome {
+async fn dispatch(
+    engine: &mut McpEngine,
+    method: &str,
+    params: Value,
+    modern: bool,
+) -> RequestOutcome {
     let project_root = resolve_request_project_root(engine);
     let has_policy = project_root
         .as_ref()
@@ -176,7 +228,9 @@ pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value)
                 .unwrap_or("");
             engine.policy_sessions().begin(client);
             RequestOutcome::ok(json!({
-            "protocolVersion": negotiate_protocol_version(&params),
+            "protocolVersion": crate::protocol::negotiate_legacy(
+                params.get("protocolVersion").and_then(Value::as_str),
+            ),
             "capabilities": { "tools": {} },
             "serverInfo": {
                 "name": "ax",
@@ -190,7 +244,16 @@ pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value)
             "instructions": server_instructions(has_policy),
             }))
         }
-        "tools/list" => RequestOutcome::ok(ToolHandler::list_tools(has_policy).await),
+        "server/discover" => RequestOutcome::ok(crate::protocol::discover_result(
+            &server_instructions(has_policy),
+        )),
+        "tools/list" => {
+            let mut tools = ToolHandler::list_tools(has_policy).await;
+            if modern {
+                crate::protocol::mark_cacheable(&mut tools);
+            }
+            RequestOutcome::ok(tools)
+        }
         "tools/call" => {
             let name = params
                 .get("name")
@@ -3260,5 +3323,174 @@ mod event_source_integration {
             "agent calls are still recorded: {rows:?}"
         );
         assert_eq!(session_events(&observer).await, 0, "no session events");
+    }
+}
+
+/// Dual-era MCP: stateless 2026-07-28 requests next to the legacy handshake.
+/// Spec: specs/2026-12-04-mcp-dual-era/SPEC.md.
+#[cfg(test)]
+mod dual_era {
+    use super::*;
+    use crate::protocol::{self, Era, SUPPORTED};
+
+    fn modern(version: &str, mut params: Value) -> Value {
+        params["_meta"] = json!({
+            protocol::META_PROTOCOL_VERSION: version,
+            protocol::META_CLIENT_CAPABILITIES: {},
+            protocol::META_CLIENT_INFO: {"name": "modern-test", "version": "1"},
+        });
+        params
+    }
+
+    async fn engine() -> (tempfile::TempDir, McpEngine) {
+        let dir = tempfile::tempdir().unwrap();
+        ax_core::Ax::init(dir.path()).await.unwrap();
+        let engine = McpEngine::with_project_root(dir.path().canonicalize().unwrap());
+        (dir, engine)
+    }
+
+    #[tokio::test]
+    async fn stateless_tools_list_needs_no_initialize() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        let outcome =
+            handle_request(&mut engine, "tools/list", modern("2026-07-28", json!({}))).await;
+        let value = outcome.result.expect("tools/list");
+        assert_eq!(value["resultType"], "complete");
+        assert_eq!(value["ttlMs"], protocol::LIST_TTL_MS);
+        assert_eq!(value["cacheScope"], protocol::CACHE_SCOPE);
+        assert!(value["tools"].as_array().is_some_and(|t| !t.is_empty()));
+        assert_eq!(engine.policy_sessions().client_name(), "modern-test");
+    }
+
+    #[tokio::test]
+    async fn discover_matches_initialize() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        let discover = handle_request(
+            &mut engine,
+            "server/discover",
+            modern("2026-07-28", json!({})),
+        )
+        .await
+        .result
+        .expect("discover");
+        let init = handle_request(
+            &mut engine,
+            "initialize",
+            json!({"protocolVersion": "2025-11-25", "clientInfo": {"name": "legacy"}}),
+        )
+        .await
+        .result
+        .expect("initialize");
+        assert_eq!(discover["resultType"], "complete");
+        assert_eq!(
+            discover["supportedVersions"],
+            json!(protocol::supported_ids())
+        );
+        assert_eq!(discover["capabilities"], json!({"tools": {}}));
+        assert_eq!(discover["instructions"], init["instructions"]);
+        assert_eq!(discover["_meta"][protocol::META_SERVER_INFO]["name"], "ax");
+        assert_eq!(
+            discover["_meta"][protocol::META_SERVER_INFO]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+
+    #[tokio::test]
+    async fn unsupported_version_lists_supported_ones() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        let outcome =
+            handle_request(&mut engine, "tools/list", modern("1900-01-01", json!({}))).await;
+        assert!(outcome.result.is_err());
+        assert_eq!(outcome.error_code, protocol::UNSUPPORTED_PROTOCOL_VERSION);
+        let data = outcome.error_data.expect("error data");
+        assert_eq!(data["supported"], json!(protocol::supported_ids()));
+        assert_eq!(data["requested"], "1900-01-01");
+    }
+
+    #[tokio::test]
+    async fn handshake_methods_do_not_exist_statelessly() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        for method in ["initialize", "ping"] {
+            let outcome =
+                handle_request(&mut engine, method, modern("2026-07-28", json!({}))).await;
+            assert_eq!(outcome.error_code, METHOD_NOT_FOUND, "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_initialize_never_offers_the_stateless_era() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        for requested in ["2026-07-28", "2024-11-05", "1900-01-01"] {
+            let value = handle_request(
+                &mut engine,
+                "initialize",
+                json!({"protocolVersion": requested}),
+            )
+            .await
+            .result
+            .unwrap();
+            assert_eq!(
+                value["protocolVersion"],
+                protocol::LATEST_LEGACY,
+                "{requested}"
+            );
+            assert!(value.get("resultType").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn log_notifications_only_when_asked() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        let quiet =
+            handle_request(&mut engine, "tools/list", modern("2026-07-28", json!({}))).await;
+        assert!(!quiet.emit_log_notifications);
+        let mut params = modern("2026-07-28", json!({}));
+        params["_meta"][protocol::META_LOG_LEVEL] = json!("info");
+        let loud = handle_request(&mut engine, "tools/list", params).await;
+        assert!(loud.emit_log_notifications);
+        let legacy = handle_request(&mut engine, "tools/list", json!({})).await;
+        assert!(legacy.emit_log_notifications);
+    }
+
+    /// Every supported version works in its own era.
+    #[tokio::test]
+    async fn protocol_matrix() {
+        let _env = crate::test_env::shared().await;
+        for version in SUPPORTED {
+            let (_dir, mut engine) = engine().await;
+            let call = json!({"name": "ax_status", "arguments": {}});
+            let value = match version.era {
+                Era::Modern => {
+                    handle_request(&mut engine, "tools/call", modern(version.id, call)).await
+                }
+                Era::Legacy => {
+                    let init = handle_request(
+                        &mut engine,
+                        "initialize",
+                        json!({"protocolVersion": version.id}),
+                    )
+                    .await
+                    .result
+                    .unwrap();
+                    assert_eq!(init["protocolVersion"], version.id);
+                    handle_request(&mut engine, "tools/call", call).await
+                }
+            }
+            .result
+            .unwrap_or_else(|e| panic!("{}: {e}", version.id));
+            assert!(value["content"].is_array(), "{}: {value}", version.id);
+            assert_eq!(
+                value.get("resultType").is_some(),
+                version.era == Era::Modern,
+                "{}",
+                version.id
+            );
+        }
     }
 }

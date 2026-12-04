@@ -16,8 +16,10 @@ pub const EVENT_SOURCE_HEADER: &str = "x-ax-event-source";
 /// ax-admin's event source: an observer of AX.
 pub const OBSERVER: &str = "observer";
 
-/// Newest first. The server answers with the version it will speak.
-pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
+/// Newest first. The server answers with the version it will speak. ax-admin
+/// uses the `initialize` handshake, so it offers the legacy versions of the
+/// shared registry: that also reaches servers that predate the stateless era.
+pub const PROTOCOL_VERSIONS: &[&str] = ax_remote_client::mcp_versions::LEGACY_VERSIONS;
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 /// The remote server gives a context tool 120 seconds.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(130);

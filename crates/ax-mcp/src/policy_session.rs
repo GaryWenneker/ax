@@ -49,6 +49,15 @@ impl PolicySessions {
         );
     }
 
+    /// A modern request names its client on every call. Unlike `begin`, this
+    /// keeps what the connection's agent already received.
+    pub fn set_client_name(&mut self, client_name: &str) {
+        let entry = self.entries.entry(self.active).or_default();
+        if entry.client_name != client_name {
+            entry.client_name = client_name.to_string();
+        }
+    }
+
     /// The client name the active connection sent in `initialize`; empty when unknown.
     pub fn client_name(&self) -> &str {
         self.entries
