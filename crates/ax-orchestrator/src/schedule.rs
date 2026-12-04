@@ -45,7 +45,31 @@ pub enum Trigger {
         /// Let the agent's own events trigger it again.
         #[serde(default)]
         allow_self: bool,
+        /// The longest a debounced burst waits before it fires; unset means
+        /// 10 x `debounceSecs` (see [`Trigger::max_wait_secs`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_wait_secs: Option<u64>,
+        /// An event older than this when it is handled is not acted on.
+        #[serde(default = "hour")]
+        max_age_secs: u64,
     },
+}
+
+impl Trigger {
+    /// The longest wait of a debounced burst: the stored `maxWaitSecs`, else
+    /// 10 x `debounceSecs`; `None` for a trigger without debounce.
+    pub fn max_wait_secs(&self) -> Option<u64> {
+        match self {
+            Trigger::Event {
+                max_wait_secs: Some(wait),
+                ..
+            } => Some(*wait),
+            Trigger::Event { debounce_secs, .. } if *debounce_secs > 0 => {
+                Some(debounce_secs.saturating_mul(10))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What happens when the previous run of a schedule is still going.
@@ -59,12 +83,15 @@ pub enum Overlap {
     Parallel,
 }
 
-/// What happens to fire times that passed while the scheduler was down.
+/// What happens to fire times that passed while the scheduler was down. A
+/// `once` trigger fires once when it was missed, whatever this says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Missed {
-    #[default]
     Skip,
+    /// The default for a new schedule (master spec N6, SPEC-09 C2). A stored
+    /// schedule keeps the value in its body.
+    #[default]
     RunOnce,
     CatchUp,
     Reschedule,
@@ -79,6 +106,35 @@ fn one() -> u32 {
 fn three() -> u32 {
     3
 }
+fn hour() -> u64 {
+    3600
+}
+
+/// The event types ax itself emits (`crate::sources`, runs, `ax event emit`
+/// of a run). An event trigger names one of these or a custom type.
+pub const KNOWN_EVENT_TYPES: &[&str] = &[
+    "run.completed",
+    "run.failed",
+    "spec.updated",
+    "spec.approved",
+    "plan.updated",
+    "plan.approved",
+    "memory.changed",
+    "git.commit",
+];
+
+/// The prefix of a custom event type, as `ax event emit custom.deploy` records it.
+pub const CUSTOM_EVENT_PREFIX: &str = "custom.";
+
+/// The longest `maxWaitSecs`: 10 x the longest debounce.
+pub const MAX_WAIT_SECS: u64 = 864_000;
+
+/// The longest `maxAgeSecs`: one week.
+pub const MAX_AGE_SECS: u64 = 604_800;
+
+/// The runs per hour an event trigger allows when `maxRunsPerHour` is unset
+/// (SPEC-09 Q9-5). A time trigger has no default limit.
+pub const DEFAULT_EVENT_RUNS_PER_HOUR: u32 = 12;
 
 /// One schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +163,32 @@ pub struct Schedule {
     pub end_at: Option<i64>,
     #[serde(default)]
     pub priority: i64,
+    /// The most runs this schedule creates in one hour. Unset: 12 for an
+    /// event trigger (SPEC-09 C6), no limit for any other trigger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs_per_hour: Option<u32>,
+}
+
+impl Schedule {
+    /// The runs-per-hour limit that applies: the stored one, else
+    /// [`DEFAULT_EVENT_RUNS_PER_HOUR`] for an event trigger, else none.
+    pub fn runs_per_hour_limit(&self) -> Option<u32> {
+        self.max_runs_per_hour.or(match self.trigger {
+            Trigger::Event { .. } => Some(DEFAULT_EVENT_RUNS_PER_HOUR),
+            _ => None,
+        })
+    }
+}
+
+/// The last fire attempt of a schedule (SPEC-09 C7): when, what came of it
+/// (`started`, `skipped`, `refused`, `missed`), why, and the run it made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastFire {
+    pub at: i64,
+    pub outcome: String,
+    pub reason: String,
+    pub run_id: Option<String>,
 }
 
 /// A schedule with its stored state.
@@ -118,6 +200,8 @@ pub struct ScheduleRecord {
     pub enabled: bool,
     pub next_run_at: Option<i64>,
     pub last_run_at: Option<i64>,
+    /// The last fire attempt, or `None` before the first.
+    pub last_fire: Option<LastFire>,
 }
 
 /// A fire time later than this is a missed one.
@@ -139,7 +223,15 @@ pub fn validate(schedule: &Schedule) -> Result<()> {
         Trigger::Interval { every_secs } if *every_secs < 10 => {
             return Err(Error::Invalid("an interval is at least 10 seconds".into()));
         }
+        Trigger::Event { .. } => validate_event(&schedule.trigger)?,
         _ => {}
+    }
+    if let Some(limit) = schedule.max_runs_per_hour {
+        if !(1..=3600).contains(&limit) {
+            return Err(Error::Invalid(format!(
+                "maxRunsPerHour is 1 to 3600, not {limit}"
+            )));
+        }
     }
     if schedule.max_concurrent == 0 || schedule.max_concurrent > 100 {
         return Err(Error::Invalid("maxConcurrent is 1 to 100".into()));
@@ -149,6 +241,96 @@ pub fn validate(schedule: &Schedule) -> Result<()> {
     }
     if matches!((schedule.start_at, schedule.end_at), (Some(start), Some(end)) if end <= start) {
         return Err(Error::Invalid("endAt is after startAt".into()));
+    }
+    Ok(())
+}
+
+/// Whether `name` is a custom event type: `custom.` and then one or more of
+/// a-z, 0-9, dot, dash and underscore, 100 characters in all at most.
+pub fn is_custom_event_type(name: &str) -> bool {
+    name.len() <= 100
+        && name.strip_prefix(CUSTOM_EVENT_PREFIX).is_some_and(|rest| {
+            !rest.is_empty()
+                && rest.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_')
+                })
+        })
+}
+
+fn valid_filter_key(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// The checks of an event trigger (SPEC-09 U2). Each error names its field.
+fn validate_event(trigger: &Trigger) -> Result<()> {
+    let Trigger::Event {
+        event_type,
+        filter,
+        debounce_secs,
+        cooldown_secs,
+        max_depth,
+        max_wait_secs,
+        max_age_secs,
+        ..
+    } = trigger
+    else {
+        return Ok(());
+    };
+    if !KNOWN_EVENT_TYPES.contains(&event_type.as_str()) && !is_custom_event_type(event_type) {
+        return Err(Error::Invalid(format!(
+            "eventType {event_type:?} is not an event ax records; use one of {} or a custom \
+             type custom.<name> (a-z, 0-9, dot, dash, underscore), as `ax event emit` records it",
+            KNOWN_EVENT_TYPES.join(", ")
+        )));
+    }
+    if filter.len() > 16 {
+        return Err(Error::Invalid(format!(
+            "filter has {} rows; at most 16",
+            filter.len()
+        )));
+    }
+    for (key, value) in filter {
+        if !valid_filter_key(key) {
+            return Err(Error::Invalid(format!(
+                "filter key {key:?} is 1 to 64 of A-Z, a-z, 0-9, underscore, dot and dash"
+            )));
+        }
+        if value.chars().count() > 256 {
+            return Err(Error::Invalid(format!(
+                "filter value of {key:?} is at most 256 characters"
+            )));
+        }
+    }
+    if !(1..=10).contains(max_depth) {
+        return Err(Error::Invalid(format!(
+            "maxDepth is 1 to 10, not {max_depth}"
+        )));
+    }
+    if *debounce_secs > 86_400 {
+        return Err(Error::Invalid(format!(
+            "debounceSecs is 0 to 86400, not {debounce_secs}"
+        )));
+    }
+    if *cooldown_secs > 86_400 {
+        return Err(Error::Invalid(format!(
+            "cooldownSecs is 0 to 86400, not {cooldown_secs}"
+        )));
+    }
+    if let Some(wait) = max_wait_secs {
+        if wait < debounce_secs || *wait > MAX_WAIT_SECS {
+            return Err(Error::Invalid(format!(
+                "maxWaitSecs is at least debounceSecs ({debounce_secs}) and at most \
+                 {MAX_WAIT_SECS}, not {wait}"
+            )));
+        }
+    }
+    if !(1..=MAX_AGE_SECS).contains(max_age_secs) {
+        return Err(Error::Invalid(format!(
+            "maxAgeSecs is 1 to {MAX_AGE_SECS}, not {max_age_secs}"
+        )));
     }
     Ok(())
 }
@@ -195,6 +377,19 @@ fn record(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduleRecord> {
         enabled: row.try_get::<i64, _>("enabled")? != 0,
         next_run_at: row.try_get("next_run_at")?,
         last_run_at: row.try_get("last_run_at")?,
+        last_fire: match row.try_get::<Option<i64>, _>("last_fire_at")? {
+            Some(at) => Some(LastFire {
+                at,
+                outcome: row
+                    .try_get::<Option<String>, _>("last_fire_outcome")?
+                    .unwrap_or_default(),
+                reason: row
+                    .try_get::<Option<String>, _>("last_fire_reason")?
+                    .unwrap_or_default(),
+                run_id: row.try_get("last_fire_run")?,
+            }),
+            None => None,
+        },
     })
 }
 
@@ -236,6 +431,7 @@ pub async fn save_as(
     actor: &str,
     expect: Expect,
 ) -> Result<ScheduleRecord> {
+    registry.require(crate::settings::Access::Author)?;
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     validate(&schedule)?;
@@ -321,18 +517,30 @@ pub async fn save_as(
     get(pool, &schedule.id).await
 }
 
-/// Pause or resume. Resuming computes the next fire time from now.
+/// Pause or resume. Resuming computes the next fire time from now; a `once`
+/// schedule resumed after its time that has not fired yet is due at once
+/// (SPEC-09 G5). Pausing stops work, so it is allowed while the module is
+/// off; resuming is not.
 pub async fn set_enabled(
-    pool: &SqlitePool,
+    registry: &Registry,
     id: &str,
     enabled: bool,
     actor: &str,
 ) -> Result<ScheduleRecord> {
-    let current = get(pool, id).await?;
-    let next = if enabled {
-        next_time(&current.schedule, now_ms())?
+    registry.require(if enabled {
+        crate::settings::Access::Author
     } else {
-        None
+        crate::settings::Access::Shutdown
+    })?;
+    let pool = project(registry)?;
+    let current = get(pool, id).await?;
+    let now = now_ms();
+    let next = match (&current.schedule.trigger, enabled) {
+        (_, false) => None,
+        (Trigger::Once { at }, true) if *at <= now && current.last_run_at.is_none() => {
+            Some(*at).filter(|at| current.schedule.end_at.is_none_or(|end| *at <= end))
+        }
+        (_, true) => next_time(&current.schedule, now)?,
     };
     sqlx::query(
         "UPDATE orch_schedules SET enabled = ?1, next_run_at = ?2, updated_at = ?3 WHERE id = ?4",
@@ -359,7 +567,9 @@ pub async fn set_enabled(
 }
 
 /// Remove a schedule and its revisions. Its runs stay.
-pub async fn delete(pool: &SqlitePool, id: &str, actor: &str) -> Result<()> {
+pub async fn delete(registry: &Registry, id: &str, actor: &str) -> Result<()> {
+    registry.require(crate::settings::Access::Author)?;
+    let pool = project(registry)?;
     get(pool, id).await.map_err(|error| match error {
         Error::NotFound(_) => Error::MissingReference {
             kind: "schedule".into(),
@@ -378,12 +588,87 @@ pub async fn delete(pool: &SqlitePool, id: &str, actor: &str) -> Result<()> {
     runs::audit(pool, actor, "schedule.delete", id, "").await
 }
 
+/// Copy schedule `id` to `new_id` with every other field as it is. The copy
+/// is a new schedule: stored paused at version 1, refused with `exists` when
+/// `new_id` is taken.
+pub async fn duplicate(
+    registry: &Registry,
+    id: &str,
+    new_id: &str,
+    actor: &str,
+) -> Result<ScheduleRecord> {
+    registry.require(crate::settings::Access::Author)?;
+    let pool = project(registry)?;
+    let mut copy = get(pool, id).await?.schedule;
+    copy.id = new_id.to_string();
+    let saved = save_as(registry, copy, actor, Expect::New).await?;
+    runs::audit(
+        pool,
+        actor,
+        "schedule.duplicate",
+        new_id,
+        &format!("from {id}"),
+    )
+    .await?;
+    Ok(saved)
+}
+
+/// Store the last fire attempt of a schedule (SPEC-09 C7).
+async fn record_fire(
+    pool: &SqlitePool,
+    id: &str,
+    at: i64,
+    outcome: &str,
+    reason: &str,
+    run_id: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE orch_schedules SET last_fire_at = ?1, last_fire_outcome = ?2,
+            last_fire_reason = ?3, last_fire_run = ?4 WHERE id = ?5",
+    )
+    .bind(at)
+    .bind(outcome)
+    .bind(reason)
+    .bind(run_id)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Fire one schedule for `time`, and store the attempt as its last fire:
+/// `started`, `skipped` by the overlap policy, or `refused` with the reason
+/// run creation gave. A refusal by the module writes nothing.
 async fn fire(
     registry: &Registry,
     record: &ScheduleRecord,
     time: i64,
     trigger_kind: &str,
 ) -> Result<Run> {
+    let pool = project(registry)?;
+    let attempt = fire_unrecorded(registry, record, time, trigger_kind).await;
+    let id = &record.schedule.id;
+    match &attempt {
+        Ok((run, Some(reason))) => {
+            record_fire(pool, id, time, "skipped", reason, Some(&run.id)).await?
+        }
+        Ok((run, None)) => {
+            let reason = format!("run {} is {}", run.id, run.state.as_str());
+            record_fire(pool, id, time, "started", &reason, Some(&run.id)).await?
+        }
+        Err(Error::Storage(_)) => {}
+        Err(Error::Disabled(_)) if registry.require(crate::settings::Access::Execute).is_err() => {}
+        Err(error) => record_fire(pool, id, time, "refused", &error.to_string(), None).await?,
+    }
+    attempt.map(|(run, _)| run)
+}
+
+async fn fire_unrecorded(
+    registry: &Registry,
+    record: &ScheduleRecord,
+    time: i64,
+    trigger_kind: &str,
+) -> Result<(Run, Option<String>)> {
     let pool = project(registry)?;
     let schedule = &record.schedule;
     let active: i64 = sqlx::query_scalar(
@@ -434,11 +719,16 @@ async fn fire(
                 Overlap::Parallel => i64::from(schedule.max_concurrent),
                 _ => 1,
             }),
-            skip_reason,
+            skip_reason: skip_reason.clone(),
             ..NewRun::default()
         },
     )
     .await
+    .map(|run| {
+        // An existing run returned for the same fire time was not skipped now.
+        let skipped = skip_reason.filter(|_| run.state == runs::RunState::Skipped);
+        (run, skipped)
+    })
 }
 
 /// Run a schedule now, whatever its trigger. A paused schedule can be triggered.
@@ -552,18 +842,33 @@ async fn tick_one(
             passed.push(next);
         }
         resume_after = *passed.last().unwrap_or(&first);
-        times = match schedule.missed {
-            Missed::Skip => Vec::new(),
-            Missed::Reschedule => {
+        times = match (&schedule.trigger, schedule.missed) {
+            // A `once` trigger has one fire time: missed, it fires once.
+            (Trigger::Once { .. }, _) => vec![first],
+            (_, Missed::Skip) => Vec::new(),
+            (_, Missed::Reschedule) => {
                 resume_after = now;
                 Vec::new()
             }
-            Missed::RunOnce => vec![resume_after],
-            Missed::CatchUp => {
+            (_, Missed::RunOnce) => vec![resume_after],
+            (_, Missed::CatchUp) => {
                 let keep = schedule.catch_up_limit as usize;
                 passed.split_off(passed.len().saturating_sub(keep))
             }
         };
+        if times.is_empty() {
+            let reason = format!(
+                "{} fire time(s) passed while ax was off or the schedule was late; the missed \
+                 policy {} runs none of them",
+                passed.len(),
+                if schedule.missed == Missed::Skip {
+                    "skip"
+                } else {
+                    "reschedule"
+                }
+            );
+            record_fire(pool, &schedule.id, now, "missed", &reason, None).await?;
+        }
     }
     let mut fired = false;
     for time in times {

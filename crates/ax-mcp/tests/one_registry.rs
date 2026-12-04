@@ -168,7 +168,7 @@ async fn one_store_for_both_interfaces() {
         "trigger": { "kind": "once", "at": 4_102_444_800_000_i64 } }))
     .unwrap();
     schedule::save(&registry, job, "gary").await.unwrap();
-    schedule::set_enabled(p.db.pool(), "nightly", false, "gary")
+    schedule::set_enabled(&registry, "nightly", false, "gary")
         .await
         .unwrap();
     match registry.delete("writer").await {

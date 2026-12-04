@@ -19,7 +19,7 @@ pub const ENVELOPE_VERSION: i64 = 1;
 pub struct Event {
     pub id: String,
     pub envelope_version: i64,
-    /// For example `git.push`, `spec.updated`, `run.completed`, `webhook.deploy`.
+    /// For example `git.commit`, `spec.updated`, `run.completed`, `custom.deploy`.
     pub r#type: String,
     pub source: String,
     pub at: i64,
@@ -161,6 +161,85 @@ pub async fn emit(pool: &SqlitePool, new: NewEvent) -> Result<Event> {
     }
 }
 
+/// What became of one event for one listening schedule (SPEC-09 C7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventOutcome {
+    pub event_id: String,
+    pub schedule_id: String,
+    pub run_id: Option<String>,
+    pub outcome: String,
+    pub reason: String,
+    pub at: i64,
+}
+
+/// Store what became of an event for a schedule. One outcome per event and
+/// schedule: a later one replaces it.
+pub async fn record_outcome(pool: &SqlitePool, outcome: &EventOutcome) -> Result<()> {
+    ensure_schema(pool).await?;
+    sqlx::query(
+        "INSERT OR REPLACE INTO orch_event_outcomes
+            (event_id, schedule_id, run_id, outcome, reason, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )
+    .bind(&outcome.event_id)
+    .bind(&outcome.schedule_id)
+    .bind(&outcome.run_id)
+    .bind(&outcome.outcome)
+    .bind(&outcome.reason)
+    .bind(outcome.at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The outcomes of one event, by schedule.
+pub async fn outcomes(pool: &SqlitePool, event_id: &str) -> Result<Vec<EventOutcome>> {
+    ensure_schema(pool).await?;
+    let rows: Vec<(String, String, Option<String>, String, String, i64)> = sqlx::query_as(
+        "SELECT event_id, schedule_id, run_id, outcome, reason, at FROM orch_event_outcomes
+         WHERE event_id = ?1 ORDER BY schedule_id",
+    )
+    .bind(event_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(event_id, schedule_id, run_id, outcome, reason, at)| EventOutcome {
+                event_id,
+                schedule_id,
+                run_id,
+                outcome,
+                reason,
+                at,
+            },
+        )
+        .collect())
+}
+
+async fn note(
+    pool: &SqlitePool,
+    event: &str,
+    schedule: &str,
+    run_id: Option<String>,
+    outcome: &str,
+    reason: String,
+) -> Result<()> {
+    record_outcome(
+        pool,
+        &EventOutcome {
+            event_id: event.to_string(),
+            schedule_id: schedule.to_string(),
+            run_id,
+            outcome: outcome.to_string(),
+            reason,
+            at: now_ms(),
+        },
+    )
+    .await
+}
+
 fn matches(
     filter: &std::collections::BTreeMap<String, String>,
     payload: &serde_json::Value,
@@ -216,6 +295,7 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
                 cooldown_secs,
                 max_depth,
                 allow_self,
+                ..
             } = &target.trigger
             else {
                 continue;
@@ -226,11 +306,17 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
             let refusal = if !allow_self
                 && event.origin_agent.as_deref() == Some(target.agent.as_str())
             {
-                Some("the event was caused by this schedule's own agent".to_string())
+                Some((
+                    "self_trigger",
+                    "the event was caused by this schedule's own agent".to_string(),
+                ))
             } else if event.depth >= i64::from(*max_depth) {
-                Some(format!(
-                    "the event is {} hops deep; the limit is {max_depth}",
-                    event.depth
+                Some((
+                    "too_deep",
+                    format!(
+                        "the event is {} hops deep; the limit is {max_depth}",
+                        event.depth
+                    ),
                 ))
             } else {
                 let last: Option<i64> = sqlx::query_scalar(
@@ -240,9 +326,14 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
                 .fetch_one(pool)
                 .await?;
                 last.filter(|at| event.at - at < (*cooldown_secs as i64) * 1000)
-                    .map(|_| format!("inside the cooldown of {cooldown_secs} seconds"))
+                    .map(|_| {
+                        (
+                            "cooldown",
+                            format!("inside the cooldown of {cooldown_secs} seconds"),
+                        )
+                    })
             };
-            if let Some(reason) = refusal {
+            if let Some((outcome, reason)) = refusal {
                 runs::audit(
                     pool,
                     "scheduler",
@@ -251,6 +342,7 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
                     &format!("{}: {reason}", event.id),
                 )
                 .await?;
+                note(pool, &event.id, &target.id, None, outcome, reason).await?;
                 continue;
             }
             let window = (*debounce_secs as i64) * 1000;
@@ -283,7 +375,19 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
             )
             .await;
             match started {
-                Ok(run) => created.push(run),
+                Ok(run) => {
+                    let reason = format!("run {} is {}", run.id, run.state.as_str());
+                    note(
+                        pool,
+                        &event.id,
+                        &target.id,
+                        Some(run.id.clone()),
+                        "started",
+                        reason,
+                    )
+                    .await?;
+                    created.push(run);
+                }
                 Err(error) => {
                     runs::audit(
                         pool,
@@ -291,6 +395,15 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
                         "event.error",
                         &target.id,
                         &error.to_string(),
+                    )
+                    .await?;
+                    note(
+                        pool,
+                        &event.id,
+                        &target.id,
+                        None,
+                        "refused",
+                        error.to_string(),
                     )
                     .await?;
                 }

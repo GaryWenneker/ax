@@ -253,9 +253,16 @@ pub enum ScheduleCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Show one schedule
+    /// Show one schedule, with its last fire attempt
     Show {
         id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Copy a schedule to a new id; the copy starts paused
+    Duplicate {
+        id: String,
+        new_id: String,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -393,7 +400,9 @@ pub enum RunCommand {
 pub enum EventCommand {
     /// Record an event; schedules with a matching event trigger start on the next tick
     Emit {
-        /// For example git.push, spec.updated, webhook.deploy
+        /// For example custom.deploy. Event triggers listen for the types ax
+        /// records (run.completed, spec.updated, git.commit, ...) and for
+        /// custom.<name>; another type is recorded but no trigger can name it
         r#type: String,
         #[arg(
             long,
@@ -1627,23 +1636,47 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                 return print_json(&record);
             }
             show(&record);
+            match &record.last_fire {
+                None => println!("Last fire: none yet"),
+                Some(fire) => println!(
+                    "Last fire: {} at {}{}{}",
+                    fire.outcome,
+                    fire.at,
+                    if fire.reason.is_empty() { "" } else { ": " },
+                    fire.reason
+                ),
+            }
             print!("{}", serde_yaml::to_string(&record.schedule).map_err(err)?);
             Ok(())
         }
+        ScheduleCommand::Duplicate { id, new_id, json } => {
+            let copy = schedule::duplicate(registry, &id, &new_id, &who)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&copy);
+            }
+            show(&copy);
+            println!(
+                "It is paused. Start it with `ax schedule resume {}`.",
+                copy.schedule.id
+            );
+            Ok(())
+        }
         ScheduleCommand::Delete { id } => {
-            schedule::delete(pool, &id, &who).await.map_err(err)?;
+            schedule::delete(registry, &id, &who).await.map_err(err)?;
             println!("Deleted {id}.");
             Ok(())
         }
         ScheduleCommand::Pause { id } => {
-            schedule::set_enabled(pool, &id, false, &who)
+            schedule::set_enabled(registry, &id, false, &who)
                 .await
                 .map_err(err)?;
             println!("{id} is paused.");
             Ok(())
         }
         ScheduleCommand::Resume { id } => {
-            let record = schedule::set_enabled(pool, &id, true, &who)
+            let record = schedule::set_enabled(registry, &id, true, &who)
                 .await
                 .map_err(err)?;
             show(&record);

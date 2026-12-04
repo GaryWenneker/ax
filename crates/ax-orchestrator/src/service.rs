@@ -1080,8 +1080,12 @@ async fn pass(
     }
     report.requeued = runs::recover_stranded(registry).await?;
     runs::cancel_stale_queued(pool, module.enabled_at).await?;
-    for run in schedule::fire_startup(registry).await? {
-        report.scheduled.push(run.id);
+    // A pass is not a service start: it fires the startup schedules only
+    // while no service or earlier pass has claimed them (SPEC-09 G6, U9).
+    if runs::claim_unset_flag(pool, "service.startup_fired", &options.owner).await? {
+        for run in schedule::fire_startup(registry).await? {
+            report.scheduled.push(run.id);
+        }
     }
     for run in schedule::tick(registry, now_ms()).await? {
         report.scheduled.push(run.id);

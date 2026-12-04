@@ -154,7 +154,8 @@ pub async fn install(
 }
 
 /// The reference schedule of the Website Maintainer: every 30 minutes, one
-/// run at a time, skip while a run is going. It is stored paused.
+/// run at a time, skip while a run is going, one run when ax was off at a
+/// fire time (the missed default of SPEC-09 C2). It is stored paused.
 pub fn website_maintainer_schedule(agent: &str) -> Schedule {
     Schedule {
         id: format!("{agent}-every-30-minutes"),
@@ -162,13 +163,14 @@ pub fn website_maintainer_schedule(agent: &str) -> Schedule {
         trigger: Trigger::Interval { every_secs: 1800 },
         timezone: "UTC".into(),
         overlap: Overlap::Skip,
-        missed: Missed::Skip,
+        missed: Missed::RunOnce,
         max_concurrent: 1,
         catch_up_limit: 0,
         prompt: "Check whether the website needs an update. If it does not, stop without changing anything.".into(),
         start_at: None,
         end_at: None,
         priority: 0,
+        max_runs_per_hour: None,
     }
 }
 

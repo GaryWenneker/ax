@@ -71,14 +71,14 @@ async fn on_event(f: &Fixture, id: &str, agent: &str, trigger: serde_json::Value
     body["trigger"] = trigger;
     let schedule: Schedule = serde_json::from_value(body).unwrap();
     schedule::save(&f.registry, schedule, "gary").await.unwrap();
-    schedule::set_enabled(&f.pool, id, true, "gary")
+    schedule::set_enabled(&f.registry, id, true, "gary")
         .await
         .unwrap();
 }
 
 fn push(branch: &str, key: &str) -> NewEvent {
     NewEvent {
-        r#type: "git.push".into(),
+        r#type: "custom.git.push".into(),
         source: "git".into(),
         payload: json!({ "branch": branch }),
         dedupe_key: Some(key.into()),
@@ -93,7 +93,7 @@ async fn an_event_starts_the_matching_schedule_once_however_often_it_is_delivere
         &f,
         "on-push",
         "site",
-        json!({ "kind": "event", "eventType": "git.push", "filter": { "branch": "main" } }),
+        json!({ "kind": "event", "eventType": "custom.git.push", "filter": { "branch": "main" } }),
     )
     .await;
     let first = events::emit(&f.pool, push("main", "delivery-1"))
@@ -110,7 +110,7 @@ async fn an_event_starts_the_matching_schedule_once_however_often_it_is_delivere
         .unwrap();
     let created = events::process(&f.registry).await.unwrap();
     assert_eq!(created.len(), 1, "only the push to main matches");
-    assert_eq!(created[0].trigger_kind, "git.push");
+    assert_eq!(created[0].trigger_kind, "custom.git.push");
     assert_eq!(
         created[0].correlation_id.as_deref(),
         Some(first.id.as_str())
@@ -201,14 +201,14 @@ async fn debounce_folds_a_burst_and_cooldown_holds_back_the_next_run() {
         &f,
         "burst",
         "site",
-        json!({ "kind": "event", "eventType": "file.changed", "debounceSecs": 3600 }),
+        json!({ "kind": "event", "eventType": "custom.file.changed", "debounceSecs": 3600 }),
     )
     .await;
     for n in 0..5 {
         events::emit(
             &f.pool,
             NewEvent {
-                r#type: "file.changed".into(),
+                r#type: "custom.file.changed".into(),
                 source: "watcher".into(),
                 payload: json!({ "n": n }),
                 ..Default::default()

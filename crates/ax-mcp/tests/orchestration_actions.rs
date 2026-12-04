@@ -457,3 +457,129 @@ async fn a_read_while_the_module_is_off_says_so() {
         .await;
     assert!(history.get("module").is_none(), "{history}");
 }
+
+/// SPEC-09 U1/U10 (G1): `scheduleDuplicate {id, newId}` copies every field
+/// but the id, stores the copy paused, refuses a taken id with `exists`,
+/// and is a schedule change for the gate.
+#[tokio::test]
+async fn schedule_duplicate_copies_a_schedule_paused_and_refuses_a_taken_id() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    let body = json!({"id": "nightly", "agent": "helper", "prompt": "go",
+        "trigger": {"kind": "cron", "expression": "0 3 * * *"}, "timezone": "Europe/Amsterdam",
+        "overlap": "queue", "missed": "catchUp", "priority": 4, "maxRunsPerHour": 2});
+    p.ok(json!({"action": "scheduleSave", "body": body})).await;
+    p.ok(json!({"action": "scheduleResume", "id": "nightly"}))
+        .await;
+    let copy = p
+        .ok(json!({"action": "scheduleDuplicate", "id": "nightly", "newId": "nightly-2"}))
+        .await;
+    assert_eq!(copy["enabled"], json!(false), "{copy}");
+    assert_eq!(copy["version"], json!(1), "{copy}");
+    let mut expected = body.clone();
+    expected["id"] = json!("nightly-2");
+    for field in [
+        "agent",
+        "prompt",
+        "trigger",
+        "timezone",
+        "overlap",
+        "missed",
+        "priority",
+        "maxRunsPerHour",
+    ] {
+        assert_eq!(copy["schedule"][field], expected[field], "{field}: {copy}");
+    }
+    assert_eq!(copy["schedule"]["id"], json!("nightly-2"), "{copy}");
+    let taken = p
+        .refused(json!({"action": "scheduleDuplicate", "id": "nightly", "newId": "nightly-2"}))
+        .await;
+    assert!(taken.starts_with("exists:"), "{taken}");
+    let no_new = p
+        .refused(json!({"action": "scheduleDuplicate", "id": "nightly"}))
+        .await;
+    assert!(no_new.contains("newId"), "{no_new}");
+    let audit = p.ok(json!({"action": "audit", "limit": 5})).await;
+    assert!(audit.to_string().contains("nightly-2"), "{audit}");
+}
+
+/// SPEC-09 C7 (Q9-6): `scheduleShow {id}` and `schedules` serve `lastFire`,
+/// with the reason a fire was refused.
+#[tokio::test]
+async fn schedule_show_and_schedules_serve_the_last_fire() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    p.ok(json!({"action": "scheduleSave", "body": {"id": "button", "agent": "helper", "trigger": {"kind": "manual"}}}))
+        .await;
+    let before = p
+        .ok(json!({"action": "scheduleShow", "id": "button"}))
+        .await;
+    assert_eq!(before["schedule"]["id"], json!("button"), "{before}");
+    assert_eq!(before["lastFire"], Value::Null, "{before}");
+    // The agent is disabled (agentSave stores it so): the fire is refused.
+    p.refused(json!({"action": "scheduleTrigger", "id": "button"}))
+        .await;
+    let shown = p
+        .ok(json!({"action": "scheduleShow", "id": "button"}))
+        .await;
+    assert_eq!(shown["lastFire"]["outcome"], json!("refused"), "{shown}");
+    assert!(
+        shown["lastFire"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("helper"),
+        "{shown}"
+    );
+    assert!(
+        shown["text"].as_str().unwrap().contains("refused"),
+        "{shown}"
+    );
+    let listed = p.ok(json!({"action": "schedules"})).await;
+    assert_eq!(
+        listed["schedules"][0]["lastFire"]["outcome"],
+        json!("refused"),
+        "{listed}"
+    );
+    let missing = p
+        .refused(json!({"action": "scheduleShow", "id": "ghost"}))
+        .await;
+    assert!(missing.contains("ghost"), "{missing}");
+}
+
+/// SPEC-09 U2: a schedule save names the event-trigger field it refuses.
+#[tokio::test]
+async fn schedule_save_names_the_event_trigger_field_it_refuses() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    for (trigger, field) in [
+        (
+            json!({"kind": "event", "eventType": "git.push"}),
+            "eventType",
+        ),
+        (
+            json!({"kind": "event", "eventType": "git.commit", "filter": {"a b": "x"}}),
+            "filter",
+        ),
+        (
+            json!({"kind": "event", "eventType": "git.commit", "maxDepth": 0}),
+            "maxDepth",
+        ),
+    ] {
+        let refused = p
+            .refused(json!({"action": "scheduleSave", "body": {"id": "on", "agent": "helper", "trigger": trigger}}))
+            .await;
+        assert!(refused.contains(field), "{field}: {refused}");
+    }
+}
+
+#[test]
+fn the_schema_lists_the_phase_09_schedule_actions() {
+    let schema = definition();
+    let actions = schema["inputSchema"]["properties"]["action"]["enum"].to_string();
+    for action in ["scheduleDuplicate", "scheduleShow"] {
+        assert!(actions.contains(&format!("\"{action}\"")), "{action}");
+    }
+    let description = schema["description"].as_str().unwrap();
+    assert!(description.contains("scheduleDuplicate"), "{description}");
+    assert!(description.contains("scheduleShow"), "{description}");
+}

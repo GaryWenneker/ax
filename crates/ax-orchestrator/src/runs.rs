@@ -321,6 +321,23 @@ pub async fn claim_flag(pool: &SqlitePool, key: &str, value: &str) -> Result<boo
     Ok(changed.is_some())
 }
 
+/// Store `value` under `key` only when the key is unset. Returns whether
+/// this call set it.
+pub async fn claim_unset_flag(pool: &SqlitePool, key: &str, value: &str) -> Result<bool> {
+    ensure_schema(pool).await?;
+    let changed = sqlx::query(
+        "INSERT INTO orch_flags (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO NOTHING",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(now_ms())
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(changed == 1)
+}
+
 /// Store a flag.
 pub async fn set_flag(pool: &SqlitePool, key: &str, value: &str) -> Result<()> {
     ensure_schema(pool).await?;

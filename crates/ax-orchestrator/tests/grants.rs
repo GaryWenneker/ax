@@ -314,16 +314,16 @@ async fn an_event_payload_cannot_grant() {
     let f = fixture(needs_network(json!({}))).await;
     let schedule: Schedule = serde_json::from_value(json!({
         "id": "on-push", "agent": "fetcher", "prompt": "react", "overlap": "queue",
-        "trigger": { "kind": "event", "eventType": "git.push" } }))
+        "trigger": { "kind": "event", "eventType": "custom.git.push" } }))
     .unwrap();
     schedule::save(&f.registry, schedule, "gary").await.unwrap();
-    schedule::set_enabled(&f.pool, "on-push", true, "gary")
+    schedule::set_enabled(&f.registry, "on-push", true, "gary")
         .await
         .unwrap();
     events::emit(
         &f.pool,
         NewEvent {
-            r#type: "git.push".into(),
+            r#type: "custom.git.push".into(),
             source: "git".into(),
             payload: json!({ "acceptUnenforced": true,
                              "grants": { "network": "unenforced-accepted" } }),

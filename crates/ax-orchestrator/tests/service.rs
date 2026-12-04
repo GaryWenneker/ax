@@ -237,7 +237,7 @@ async fn l3_a_long_run_does_not_delay_the_scheduler() {
     .unwrap();
     let registry = f.registry();
     schedule::save(&registry, once, "gary").await.unwrap();
-    schedule::set_enabled(&f.pool, "soon", true, "gary")
+    schedule::set_enabled(&registry, "soon", true, "gary")
         .await
         .unwrap();
     let started = Instant::now();
@@ -311,7 +311,7 @@ async fn l5_two_processes_one_service_and_a_takeover() {
             "trigger": { "kind": "once", "at": runs::now_ms() + 200 + n * 150 } }))
             .unwrap();
         schedule::save(&registry, once, "gary").await.unwrap();
-        schedule::set_enabled(&f.pool, &format!("s{n}"), true, "gary")
+        schedule::set_enabled(&registry, &format!("s{n}"), true, "gary")
             .await
             .unwrap();
     }
@@ -472,7 +472,7 @@ async fn l10_a_broken_schedule_is_paused_and_the_rest_keeps_firing() {
             "trigger": { "kind": "once", "at": runs::now_ms() + 200 } }))
         .unwrap();
         schedule::save(&registry, s, "gary").await.unwrap();
-        schedule::set_enabled(&f.pool, id, true, "gary")
+        schedule::set_enabled(&registry, id, true, "gary")
             .await
             .unwrap();
     }

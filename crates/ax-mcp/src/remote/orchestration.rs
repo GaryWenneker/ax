@@ -63,12 +63,14 @@ const ACTIONS: &[&str] = &[
     "contextOptions",
     "agentClone",
     "agentRestore",
+    "scheduleDuplicate",
+    "scheduleShow",
 ];
 
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDelete, schedulePause, scheduleResume, scheduleTrigger, runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules (each with lastFire {at, outcome, reason, runId}: the last fire attempt, started, skipped, refused or missed), scheduleShow (id: one schedule with its lastFire), scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDuplicate (id, newId: a copy with every other field, stored paused; refused with exists when newId is taken), scheduleDelete, schedulePause, scheduleResume, scheduleTrigger, runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -84,7 +86,7 @@ pub fn definition() -> Value {
                 "create": { "type": "boolean", "description": "agentSave, scheduleSave, workflowSave: create only; a taken id is refused with exists" },
                 "basedOn": { "type": "integer", "minimum": 1, "description": "agentSave, scheduleSave, workflowSave: the stored version this change starts from; another stored version is refused with conflict" },
                 "afterSeq": { "type": "integer", "minimum": 0, "description": "run: return only the log lines after this sequence number" },
-                "newId": { "type": "string", "description": "agentClone, templateInstall: the id of the new agent" },
+                "newId": { "type": "string", "description": "agentClone, templateInstall: the id of the new agent; scheduleDuplicate: the id of the copy" },
                 "version": { "type": "integer", "minimum": 1, "description": "agentRestore: the version to write again" },
                 "acceptUnenforced": { "type": "boolean", "description": "runStart: run although the runtime does not enforce a restriction (operator only)" }
             },
@@ -206,6 +208,22 @@ fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
     ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root)).shared()
 }
 
+/// One schedule in words, with its last fire attempt (SPEC-09 C7).
+fn schedule_text(record: &schedule::ScheduleRecord) -> String {
+    let state = if record.enabled { "active" } else { "paused" };
+    match &record.last_fire {
+        None => format!("{} is {state}; it has not fired yet", record.schedule.id),
+        Some(fire) if fire.reason.is_empty() => format!(
+            "{} is {state}; last fire at {}: {}",
+            record.schedule.id, fire.at, fire.outcome
+        ),
+        Some(fire) => format!(
+            "{} is {state}; last fire at {}: {} ({})",
+            record.schedule.id, fire.at, fire.outcome, fire.reason
+        ),
+    }
+}
+
 /// What an action does, for the module gate.
 fn access(action: &str, args: &Value) -> Access {
     match action {
@@ -217,8 +235,10 @@ fn access(action: &str, args: &Value) -> Access {
             Access::Read
         }
         "agentSave" | "agentClone" | "agentRestore" | "agentEnable" | "agentMigrate"
-        | "scheduleSave" | "scheduleResume" | "scheduleDelete" | "limitsSet"
-        | "templateInstall" | "workflowSave" | "workflowDelete" | "killSwitch" => Access::Author,
+        | "scheduleSave" | "scheduleDuplicate" | "scheduleResume" | "scheduleDelete"
+        | "limitsSet" | "templateInstall" | "workflowSave" | "workflowDelete" | "killSwitch" => {
+            Access::Author
+        }
         _ => Access::Read,
     }
 }
@@ -238,9 +258,8 @@ fn operation(action: &str, args: &Value) -> Operation {
         }
         "agentEnable" => Operation::EnableAgent,
         "agentDisable" => Operation::DisableAgent,
-        "scheduleSave" | "schedulePause" | "scheduleResume" | "scheduleDelete" => {
-            Operation::ChangeSchedule
-        }
+        "scheduleSave" | "scheduleDuplicate" | "schedulePause" | "scheduleResume"
+        | "scheduleDelete" => Operation::ChangeSchedule,
         "scheduleTrigger" | "runStart" | "runRetry" | "workflowStart" => Operation::StartRun,
         "runCancel" | "workflowCancel" => Operation::Cancel,
         "runApprove" | "workflowApprove" => Operation::Approve,
@@ -270,7 +289,10 @@ pub const ARGUMENT_TAKERS: &[(&str, &[&str])] = &[
         &["agentSave", "scheduleSave", "workflowSave", "agentRestore"],
     ),
     ("afterSeq", &["run"]),
-    ("newId", &["agentClone", "templateInstall"]),
+    (
+        "newId",
+        &["agentClone", "templateInstall", "scheduleDuplicate"],
+    ),
     ("version", &["agentRestore"]),
     ("acceptUnenforced", &["runStart"]),
     ("item", &["agentPreview", "agentValidate"]),
@@ -757,9 +779,28 @@ async fn tool_as(
                 value(&saved)?,
             )
         }
+        "scheduleShow" => {
+            let record = schedule::get(&pool, text(args, "id")?)
+                .await
+                .map_err(err)?;
+            (schedule_text(&record), value(&record)?)
+        }
+        "scheduleDuplicate" => {
+            let id = text(args, "id")?;
+            let copy = schedule::duplicate(&registry, id, text(args, "newId")?, actor)
+                .await
+                .map_err(err)?;
+            (
+                format!(
+                    "{} is a paused copy of {id} at v{}",
+                    copy.schedule.id, copy.version
+                ),
+                value(&copy)?,
+            )
+        }
         "scheduleDelete" => {
             let id = text(args, "id")?;
-            schedule::delete(&pool, id, actor).await.map_err(err)?;
+            schedule::delete(&registry, id, actor).await.map_err(err)?;
             (
                 format!("Schedule {id} was deleted; its runs stay"),
                 json!({ "id": id, "deleted": true }),
@@ -782,7 +823,7 @@ async fn tool_as(
         }
         "schedulePause" | "scheduleResume" => {
             let id = text(args, "id")?;
-            let record = schedule::set_enabled(&pool, id, action == "scheduleResume", actor)
+            let record = schedule::set_enabled(&registry, id, action == "scheduleResume", actor)
                 .await
                 .map_err(err)?;
             (format!("{id}: {action}"), value(&record)?)

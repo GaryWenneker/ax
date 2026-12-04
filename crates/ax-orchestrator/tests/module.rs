@@ -273,7 +273,7 @@ async fn fixture() -> Fixture {
         "trigger": { "kind": "cron", "expression": "* * * * *" } }))
     .unwrap();
     schedule::save(&registry, every, "gary").await.unwrap();
-    schedule::set_enabled(&pool, "nightly", true, "gary")
+    schedule::set_enabled(&registry, "nightly", true, "gary")
         .await
         .unwrap();
     let flow: Workflow = serde_json::from_value(json!({ "id": "flow", "name": "Flow",

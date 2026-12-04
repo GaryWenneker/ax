@@ -46,7 +46,9 @@
     "agentValidate",
     "contextOptions",
     "agentClone",
-    "agentRestore"
+    "agentRestore",
+    "scheduleDuplicate",
+    "scheduleShow"
   ],
   "argumentTakers": {
     "acceptUnenforced": [
@@ -72,7 +74,8 @@
     ],
     "newId": [
       "agentClone",
-      "templateInstall"
+      "templateInstall",
+      "scheduleDuplicate"
     ],
     "version": [
       "agentRestore"

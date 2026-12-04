@@ -390,7 +390,7 @@ async fn a_schedule_fires_once_per_fire_time_and_skips_while_a_run_is_going() {
         .await
         .unwrap()
         .is_empty());
-    let resumed = schedule::set_enabled(&f.pool, "tick", true, "gary")
+    let resumed = schedule::set_enabled(&f.registry, "tick", true, "gary")
         .await
         .unwrap();
     let due = resumed.next_run_at.unwrap();
@@ -413,7 +413,7 @@ async fn a_schedule_fires_once_per_fire_time_and_skips_while_a_run_is_going() {
         .next_run_at
         .unwrap();
     assert_eq!(next, due + 120_000);
-    let paused = schedule::set_enabled(&f.pool, "tick", false, "gary")
+    let paused = schedule::set_enabled(&f.registry, "tick", false, "gary")
         .await
         .unwrap();
     assert!(paused.next_run_at.is_none());
@@ -436,7 +436,7 @@ async fn missed_fire_times_follow_the_policy_and_catch_up_is_bounded() {
         schedule.missed = missed;
         schedule.overlap = Overlap::Queue;
         schedule::save(&f.registry, schedule, "gary").await.unwrap();
-        let due = schedule::set_enabled(&f.pool, "tick", true, "gary")
+        let due = schedule::set_enabled(&f.registry, "tick", true, "gary")
             .await
             .unwrap()
             .next_run_at
@@ -506,7 +506,7 @@ async fn schedules_are_validated_and_versioned() {
         schedule::next_times(&interval, 0, 10).unwrap(),
         [1_800_000, 3_600_000]
     );
-    schedule::delete(&f.pool, "tick", "gary").await.unwrap();
+    schedule::delete(&f.registry, "tick", "gary").await.unwrap();
     assert!(schedule::list(&f.pool).await.unwrap().is_empty());
 }
 

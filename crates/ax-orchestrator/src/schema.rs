@@ -4,7 +4,7 @@
 use crate::error::Result;
 use sqlx::SqlitePool;
 
-const TABLES: [&str; 21] = [
+const TABLES: [&str; 22] = [
     "orch_agents",
     "orch_agent_revisions",
     "orch_agent_overrides",
@@ -26,6 +26,7 @@ const TABLES: [&str; 21] = [
     "orch_service_lease",
     "orch_run_tokens",
     "orch_context_manifests",
+    "orch_event_outcomes",
 ];
 
 const SCHEMA: &str = "
@@ -151,7 +152,11 @@ CREATE TABLE IF NOT EXISTS orch_schedules (
     next_run_at INTEGER,
     last_run_at INTEGER,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    last_fire_at INTEGER,
+    last_fire_outcome TEXT,
+    last_fire_reason TEXT,
+    last_fire_run TEXT
 );
 CREATE TABLE IF NOT EXISTS orch_schedule_revisions (
     schedule_id TEXT NOT NULL,
@@ -244,6 +249,15 @@ CREATE TABLE IF NOT EXISTS orch_events (
     dedupe_key TEXT UNIQUE,
     payload TEXT NOT NULL DEFAULT '{}',
     processed_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS orch_event_outcomes (
+    event_id TEXT NOT NULL,
+    schedule_id TEXT NOT NULL,
+    run_id TEXT,
+    outcome TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL,
+    PRIMARY KEY (event_id, schedule_id)
 )";
 
 /// The number of schema steps this build knows (SPEC-04 R14).
@@ -256,7 +270,10 @@ CREATE TABLE IF NOT EXISTS orch_events (
 /// - Step 5 adds the sealed context manifests (SPEC-05 X20).
 /// - Step 6 adds a run's `turns` and `vendor_session`, from its normalized
 ///   output (SPEC-06 V5). Old runs keep them unknown.
-pub const SCHEMA_VERSION: i64 = 6;
+/// - Step 7 adds a schedule's last fire attempt (`last_fire_*`) and the
+///   per-event outcomes `orch_event_outcomes` (SPEC-09 C7). Old schedules
+///   have no last fire until they fire again.
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -370,6 +387,16 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         repair(&mut tx, &reference).await?;
         record(&mut tx, 6, now).await?;
     }
+    if done < 7 {
+        // The last fire of a schedule and the event outcomes (SPEC-09 C7).
+        for statement in statements().filter(|s| s.starts_with("CREATE TABLE")) {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        repair(&mut tx, &reference).await?;
+        record(&mut tx, 7, now).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -448,6 +475,10 @@ async fn repair(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, reference: &[Colum
         )))
         .fetch_all(&mut **tx)
         .await?;
+        // A table a later step creates is not there yet; that step adds it whole.
+        if present.is_empty() {
+            continue;
+        }
         for column in reference.iter().filter(|c| c.table == table) {
             if present.contains(&column.name) {
                 continue;

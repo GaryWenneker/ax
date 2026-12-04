@@ -327,3 +327,58 @@ fn restore_checks_based_on_and_vendors_report_readiness() {
     let text = ok(root, &["vendor", "readiness"]);
     assert!(text.contains("not checked"), "{text}");
 }
+
+/// SPEC-09 U10, `cli-mcp-parity`: `ax schedule duplicate <id> <new-id>`
+/// (the twin of `scheduleDuplicate`) and `ax schedule show` with the last
+/// fire attempt (the twin of `scheduleShow`).
+#[test]
+fn schedules_are_duplicated_and_show_their_last_fire() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write(
+                "agent.json",
+                r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+            ),
+        ],
+    );
+    let body = write(
+        "s.json",
+        r#"{"id": "nightly", "agent": "helper", "trigger": {"kind": "manual"}, "prompt": "a", "priority": 3}"#,
+    );
+    ok(root, &["schedule", "create", &body]);
+    let copied = ok(root, &["schedule", "duplicate", "nightly", "nightly-2"]);
+    assert!(copied.contains("nightly-2"), "{copied}");
+    assert!(copied.contains("paused"), "{copied}");
+    let shown: serde_json::Value =
+        serde_json::from_str(&ok(root, &["schedule", "show", "nightly-2", "--json"])).unwrap();
+    assert_eq!(shown["enabled"], false, "{shown}");
+    assert_eq!(shown["schedule"]["priority"], 3, "{shown}");
+    assert_eq!(shown["schedule"]["prompt"], "a", "{shown}");
+    let taken = refused(root, &["schedule", "duplicate", "nightly", "nightly-2"]);
+    assert!(
+        taken.contains("exists:") && taken.contains("nightly-2"),
+        "{taken}"
+    );
+
+    // The agent is disabled, so a trigger is refused; show says why.
+    refused(root, &["schedule", "trigger", "nightly"]);
+    let text = ok(root, &["schedule", "show", "nightly"]);
+    assert!(text.contains("Last fire"), "{text}");
+    assert!(text.contains("refused"), "{text}");
+    assert!(text.contains("helper"), "{text}");
+    let shown: serde_json::Value =
+        serde_json::from_str(&ok(root, &["schedule", "show", "nightly", "--json"])).unwrap();
+    assert_eq!(shown["lastFire"]["outcome"], "refused", "{shown}");
+}
