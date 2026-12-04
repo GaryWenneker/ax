@@ -1461,3 +1461,48 @@ async fn a_stale_restore_of_equal_content_is_a_conflict() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Review 08-7: a display name in an override is refused by name too (a
+/// patch has no place for it), and metadata is named by the keys the file
+/// holds, not as `metadata`.
+#[tokio::test]
+async fn an_override_names_a_display_name_and_the_metadata_keys() {
+    isolate();
+    let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
+    std::fs::create_dir_all(&machine).unwrap();
+    std::fs::write(
+        machine.join("config.json"),
+        r#"{"orchestration":{"enabled":true}}"#,
+    )
+    .unwrap();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let registry = p.registry().await;
+    let id = format!("ovn-{}", uuid::Uuid::new_v4().simple());
+    registry
+        .create(
+            Scope::Global,
+            definition(json!({"id": id, "name": "Global", "vendor": "claude"})),
+            "gary",
+        )
+        .await
+        .unwrap();
+    let verdict = ax_mcp::remote::orchestration::tool(
+        root,
+        &json!({"action": "agentValidate", "item": {
+            "frontmatter": {"name": id, "description": "x", "overrides": "global",
+                            "displayName": "Mine", "tags": ["a"]},
+            "body": ""}}),
+        "gary",
+    )
+    .await
+    .unwrap();
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    let problem = verdict["problem"].as_str().unwrap_or_default();
+    assert!(
+        problem.contains("displayName")
+            && problem.contains("tags")
+            && !problem.contains("metadata"),
+        "{verdict}"
+    );
+}

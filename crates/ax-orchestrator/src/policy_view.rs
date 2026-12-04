@@ -390,8 +390,19 @@ pub fn override_dropped_keys(definition: &AgentDefinition) -> Vec<&'static str> 
     if !definition.vendor_overrides.is_empty() {
         dropped.push("vendorOverrides");
     }
-    if definition.metadata != crate::model::Metadata::default() {
-        dropped.push("metadata");
+    // Named by the keys a policy file holds (review 08-7).
+    if !definition.metadata.tags.is_empty() {
+        dropped.push("tags");
+    }
+    if definition.metadata.owner.is_some() {
+        dropped.push("owner");
+    }
+    if !definition.metadata.extra.is_empty() {
+        dropped.push("extra");
+    }
+    // A display name is read into `name`, which a patch does not hold.
+    if definition.name != definition.id {
+        dropped.push("displayName");
     }
     dropped
 }
