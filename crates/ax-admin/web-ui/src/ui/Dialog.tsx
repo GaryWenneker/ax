@@ -16,8 +16,24 @@ export interface DialogProps {
 }
 
 /**
+ * The open dialogs, the last opened last. Each listens on the document, so a
+ * dialog opened over another one would see the same key (review 08-2): only
+ * the topmost one takes Escape and Tab.
+ */
+const stack: object[] = [];
+
+/**
+ * Escape in a field marked `data-escape-clears` that holds text clears the text
+ * (the field does that itself); it does not close the dialog. Other fields close it.
+ */
+function clearsField(target: EventTarget | null): boolean {
+  return target instanceof HTMLInputElement && target.hasAttribute('data-escape-clears') && target.value !== '';
+}
+
+/**
  * A modal dialog: focus stays inside, Escape and the backdrop close it, and
- * the focus goes back to where it was when it closes.
+ * the focus goes back to where it was when it closes. With dialogs over each
+ * other, Escape closes the topmost one only.
  */
 export default function Dialog({ title, subtitle, onClose, children, footer, size = 'md', variant = 'modal' }: DialogProps) {
   const panel = useRef<HTMLDivElement>(null);
@@ -31,9 +47,13 @@ export default function Dialog({ title, subtitle, onClose, children, footer, siz
     if (el && !el.contains(document.activeElement)) {
       (el.querySelector<HTMLElement>('[autofocus]') ?? el.querySelector<HTMLElement>(FOCUSABLE) ?? el).focus();
     }
+    const self = {};
+    stack.push(self);
     const onKey = (event: KeyboardEvent) => {
+      if (stack[stack.length - 1] !== self) return;
       if (event.key === 'Escape') {
-        event.stopPropagation();
+        if (clearsField(event.target)) return;
+        event.stopImmediatePropagation();
         close.current();
         return;
       }
@@ -48,6 +68,7 @@ export default function Dialog({ title, subtitle, onClose, children, footer, siz
     document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('keydown', onKey, true);
+      stack.splice(stack.indexOf(self), 1);
       before?.focus?.();
     };
   }, []);

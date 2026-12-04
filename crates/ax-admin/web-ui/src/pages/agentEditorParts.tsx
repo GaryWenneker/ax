@@ -61,7 +61,8 @@ export function ContextPicker({ draft, path, field, kind, label, options, previe
             <>
               <div className="agent-picker-filters">
                 <label className="sr-only" htmlFor={`${id}-search`}>Search {label.toLowerCase()}</label>
-                <input id={`${id}-search`} className="settings-input" type="search" placeholder={`Search ${label.toLowerCase()}`} value={query} onChange={(e) => setQuery(e.target.value)} />
+                <input id={`${id}-search`} className="settings-input" type="search" data-escape-clears placeholder={`Search ${label.toLowerCase()}`} value={query} onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Escape' && query !== '') { e.preventDefault(); setQuery(''); } }} />
                 {kind !== 'specs' && kind !== 'plans' && kind !== 'memoryTags' && (
                   <>
                     <label className="sr-only" htmlFor={`${id}-scope`}>Scope of {label.toLowerCase()}</label>

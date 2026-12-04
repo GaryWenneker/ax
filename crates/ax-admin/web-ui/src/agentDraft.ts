@@ -2,7 +2,7 @@
 // U1, U6, U8): one object that the form and the source mode both edit. It is
 // the policy agent's frontmatter, unknown keys and their order included, and
 // its body. It is saved through `ax_policy_manage`, the one write path.
-import { parse, parseDocument, stringify } from 'yaml';
+import { isAlias, parse, parseDocument, stringify, visit } from 'yaml';
 
 /** The frontmatter of a policy agent: every key, in the order written. */
 export type Frontmatter = Record<string, unknown>;
@@ -184,6 +184,25 @@ export function jsonErrorOffset(text: string): number | null {
   }
 }
 
+/** The first alias in a document that did not resolve, said with its line. */
+function aliasError(document: ReturnType<typeof parseDocument>, text: string, error: unknown): SourceRead {
+  let alias: { source: string; at: number } | null = null;
+  visit(document, (_key, node) => {
+    if (isAlias(node)) {
+      alias = { source: node.source, at: node.range?.[0] ?? 0 };
+      return visit.BREAK;
+    }
+    return undefined;
+  });
+  const found = alias as { source: string; at: number } | null;
+  if (!found) return { ok: false, error: error instanceof Error ? error.message : String(error), line: null };
+  return {
+    ok: false,
+    error: `*${found.source} is a YAML alias, which is not read here: write the value itself, and quote text that starts with *`,
+    line: lineAt(text, found.at),
+  };
+}
+
 /** Source text read back. An error names the line; the caller keeps its draft. */
 export function fromSource(text: string, format: SourceFormat): SourceRead {
   let value: unknown;
@@ -202,7 +221,12 @@ export function fromSource(text: string, format: SourceFormat): SourceRead {
       const line = first.linePos?.[0]?.line ?? (typeof first.pos?.[0] === 'number' ? lineAt(text, first.pos[0]) : null);
       return { ok: false, error: first.message, line };
     }
-    value = document.toJS({ maxAliasCount: 0 });
+    try {
+      value = document.toJS({ maxAliasCount: 0 });
+    } catch (error) {
+      // An alias (`*name`) throws here; a thrown read would lose the draft (review 08-2).
+      return aliasError(document, text, error);
+    }
   }
   if (!isObject(value)) return { ok: false, error: 'The frontmatter must be a map of keys to values', line: 1 };
   return { ok: true, frontmatter: value };
@@ -223,6 +247,31 @@ export function draftSaveArgs(draft: Draft): Record<string, unknown> {
   return draft.version === null
     ? { kind: 'agent', action: 'save', create: true, item }
     : { kind: 'agent', action: 'save', basedOn: draft.version, item };
+}
+
+/**
+ * Review 08-2: the name of a stored agent does not change in this editor. A save
+ * is based on the opened agent's version; under another name it would replace
+ * that agent or never stop conflicting. Null when Save may go on.
+ */
+export function renameProblem(opened: string | null, frontmatter: Frontmatter): string | null {
+  if (opened === null) return null;
+  const name = typeof frontmatter.name === 'string' ? frontmatter.name.trim() : '';
+  if (name === opened) return null;
+  return `The name of a stored agent cannot change here. Set name back to ${opened}, or use Duplicate to store it under a new name.`;
+}
+
+/** Review 08-2: the draft holds changes that are not saved (frontmatter or body; the base version is not one). */
+export function draftChanged(draft: Draft | null, loaded: Draft | null): boolean {
+  if (!draft || !loaded) return false;
+  return draft.body !== loaded.body || JSON.stringify(draft.frontmatter) !== JSON.stringify(loaded.frontmatter);
+}
+
+/** Review 08-2 (U6): the machine's default cap, set on a new agent that has none yet. The input is not changed. */
+export function withMachineCap(draft: Draft, defaultMaxCostUsd: number | null | undefined): Draft {
+  if (typeof defaultMaxCostUsd !== 'number' || !Number.isFinite(defaultMaxCostUsd)) return draft;
+  if (getPath(draft.frontmatter, 'budget.maxCostUsd') !== undefined) return draft;
+  return { ...draft, frontmatter: setPath(draft.frontmatter, 'budget.maxCostUsd', defaultMaxCostUsd) };
 }
 
 /** A list as the form shows it: names separated by commas. Policy writes tools as a list or as text. */

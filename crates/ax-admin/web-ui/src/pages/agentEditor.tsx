@@ -9,7 +9,7 @@ import Markdown from '../components/Markdown';
 import { QueryView } from '../components/QueryView';
 import {
   LIST_MODE_FIELDS, SECTIONS, draftFrom, fallbacksText, fallbacksValue, draftSaveArgs, fromSource, getPath, listText, listValue, networkForm, networkValue, newAgentDraft, numberField,
-  setPath, toSource, unknownKeys, type Draft, type NetworkMode, type SectionId, type SourceFormat,
+  setPath, toSource, unknownKeys, renameProblem, draftChanged, withMachineCap, type Draft, type NetworkMode, type SectionId, type SourceFormat,
 } from '../agentDraft';
 import { previewArgs, readinessFrom } from '../agentEditorModel';
 import { restoreArgs, revisionsFrom } from '../agentTemplatesModel';
@@ -22,6 +22,7 @@ import { useOnce } from '../useOnce';
 import { Segmented, Switch } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import { Skeleton } from '../ui/Layout';
+import { failureOf } from '../viewState';
 
 type Answer = { structuredContent: unknown };
 type Refusal = ReturnType<typeof saveRefusal>;
@@ -164,10 +165,17 @@ function FlagField(props: FieldProps) {
 function NetworkField({ draft, onChange, disabled }: { draft: Draft; onChange: (path: string, value: unknown) => void; disabled?: boolean }) {
   const form = networkForm(getPath(draft.frontmatter, 'permissions.network'));
   const set = (next: { mode: NetworkMode; hosts: string }) => onChange('permissions.network', networkValue(next));
+  // The hosts are kept as typed ("a, "), as ListField keeps its text, and written as a list (review 08-2).
+  const [text, setText] = useState(form.hosts);
+  const [seen, setSeen] = useState(form.hosts);
+  if (form.hosts !== seen && listText(listValue(text)) !== form.hosts) {
+    setSeen(form.hosts);
+    setText(form.hosts);
+  }
   return (
     <>
       <Field id="agent-permissions-network" label="Network">
-        <select id="agent-permissions-network" className="settings-input" disabled={disabled} value={form.mode === 'inherit' ? '' : form.mode} onChange={(e) => set({ mode: (e.target.value || 'inherit') as NetworkMode, hosts: form.hosts })}>
+        <select id="agent-permissions-network" className="settings-input" disabled={disabled} value={form.mode === 'inherit' ? '' : form.mode} onChange={(e) => set({ mode: (e.target.value || 'inherit') as NetworkMode, hosts: text })}>
           <option value="">Inherited</option>
           <option value="none">None</option>
           <option value="allowlist">These hosts only</option>
@@ -176,7 +184,7 @@ function NetworkField({ draft, onChange, disabled }: { draft: Draft; onChange: (
       </Field>
       {form.mode === 'allowlist' && (
         <Field id="agent-permissions-hosts" label="Hosts" hint="comma-separated">
-          <input id="agent-permissions-hosts" className="settings-input settings-input--mono" disabled={disabled} value={form.hosts} onChange={(e) => set({ mode: 'allowlist', hosts: e.target.value })} />
+          <input id="agent-permissions-hosts" className="settings-input settings-input--mono" disabled={disabled} value={text} onChange={(e) => { setText(e.target.value); setSeen(listText(listValue(e.target.value))); set({ mode: 'allowlist', hosts: e.target.value }); }} />
         </Field>
       )}
     </>
@@ -305,12 +313,18 @@ function History({ name, live, opened, onRestored }: { name: string | null; live
 
 const NAME_RULE = /^[a-z0-9][a-z0-9-]*$/;
 
+/** `module.machine.defaultMaxCostUsd` of a `module` answer; null when the machine has none. */
+function machineCap(answer: unknown): number | null {
+  const cost = (answer as { module?: { machine?: { defaultMaxCostUsd?: unknown } } } | null)?.module?.machine?.defaultMaxCostUsd;
+  return typeof cost === 'number' && Number.isFinite(cost) ? cost : null;
+}
+
 export interface StructuredAgentEditorProps {
   /** The agent to edit; null for a new one. */
   name: string | null;
   /** Names in use, so a new agent never replaces one without saying so. */
   taken: readonly string[];
-  /** The machine's default cost cap, copied into a new agent (Q8-3). */
+  /** The machine's default cost cap, copied into a new agent (Q8-3); the editor's own module read can bring it later. */
   defaultMaxCostUsd?: number | null | undefined;
   /** The orchestration tool is offered to this key. */
   orchTool: boolean;
@@ -330,6 +344,11 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   const moduleQuery = useQuery('ax_orchestration', orchTool ? { action: 'module' } : null, { refreshMs: 10_000 });
   const read = moduleQuery.result && !moduleQuery.result.isError ? orchestrationOn(moduleQuery.result.structuredContent) : null;
   const orchOn = read ?? pageOn;
+  // The machine's default cost cap for a new agent (U6). The page's read may not have arrived, or failed,
+  // when the editor opened: the editor's own read fills it while the draft is untouched (review 08-2).
+  const moduleCap = moduleQuery.result && !moduleQuery.result.isError ? machineCap(moduleQuery.result.structuredContent) : undefined;
+  const cap = moduleCap ?? defaultMaxCostUsd;
+  const capFailure = !name && orchTool && typeof cap !== 'number' ? failureOf(moduleQuery) : null;
   const connection = useActiveConnection();
   // The pickers, readiness and preview read orchestration: only while it is on (SPEC-02 B21).
   const live = orchTool && orchOn;
@@ -340,6 +359,9 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   const [prompt, setPrompt] = useState('');
   const previewing = useOnce();
   const [draft, setDraft] = useState<Draft | null>(name ? null : newAgentDraft('', defaultMaxCostUsd));
+  // The draft as read or created: a draft that differs from it has changes that are not saved.
+  const [loaded, setLoaded] = useState<Draft | null>(draft);
+  const [discarding, setDiscarding] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [chosenSection, setSection] = useState<SectionId | 'preview'>('general');
   // The Preview section exists only while the module is on; switched off elsewhere, General is shown.
@@ -365,9 +387,16 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   useEffect(() => {
     if (!name) return;
     let live = true;
-    load().then((read) => { if (live) setDraft(read); }, (e: unknown) => { if (live) setLoadError(e instanceof Error ? e.message : 'It could not be read'); });
+    load().then((read) => { if (live) { setDraft(read); setLoaded(read); } }, (e: unknown) => { if (live) setLoadError(e instanceof Error ? e.message : 'It could not be read'); });
     return () => { live = false; };
   }, [name, load]);
+
+  // A cap that arrives after a new editor opened is set while nothing was changed yet.
+  useEffect(() => {
+    if (name || !draft || draftChanged(draft, loaded)) return;
+    const next = withMachineCap(draft, cap);
+    if (next !== draft) { setDraft(next); setLoaded(next); }
+  }, [name, cap, draft, loaded]);
 
   const sourceRead = useMemo(() => (mode === 'Source' ? fromSource(source, format) : null), [mode, source, format]);
 
@@ -405,9 +434,11 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   const current: Draft | null = draft && sourceRead?.ok ? { ...draft, frontmatter: sourceRead.frontmatter } : draft;
   const agentName = typeof current?.frontmatter.name === 'string' ? current.frontmatter.name.trim() : '';
   const description = typeof current?.frontmatter.description === 'string' ? current.frontmatter.description.trim() : '';
+  const renamed = current ? renameProblem(name, current.frontmatter) : null;
   const blocker = !current ? 'Loading'
     : sourceRead && !sourceRead.ok ? `The source does not read${sourceRead.line ? ` at line ${sourceRead.line}` : ''}: ${sourceRead.error}`
       : Object.keys(problems).length > 0 ? `Fix ${Object.keys(problems).join(', ')}`
+        : renamed ? renamed
         : !NAME_RULE.test(agentName) ? 'A name of a-z, 0-9 and - is needed'
           : description === '' ? 'A description is needed: it says when the agent is used'
             : !name && taken.includes(agentName) ? `An agent named ${agentName} exists already. Open it to change it.`
@@ -434,6 +465,10 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
     }
   });
 
+  // Closing with changes that are not saved asks first: Escape, the backdrop, Cancel and Close (review 08-2).
+  const changed = draftChanged(current, loaded) || (sourceRead !== null && !sourceRead.ok) || Object.keys(problems).length > 0;
+  const requestClose = () => (changed ? setDiscarding(true) : onClose());
+
   const unknown = current ? unknownKeys(current.frontmatter) : [];
   const sectionInfo = section === 'preview' ? { title: 'Preview' } : SECTIONS.find((s) => s.id === section) ?? SECTIONS[0]!;
   const shared = { onChange: change } as const;
@@ -456,6 +491,11 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
     }
   });
   const shownPreview = preview && 'value' in preview ? preview.value : null;
+  const vendorsFailure = failureOf(readiness);
+  const previewVendors = vendorsFailure ? null : readinessFrom(readiness.result?.structuredContent);
+  const vendorsProblem = vendorsFailure ? `The vendors could not be read: ${vendorsFailure}. The agent's own vendor can still be previewed.`
+    : readiness.result && !previewVendors ? "The answer holds no readiness per vendor. The agent's own vendor can still be previewed."
+      : null;
   const stale = preview !== null && preview.key !== previewKey;
   const previewNote = stale ? <p className="orch-degraded" role="status">The draft changed since this preview. Preview again to see it as it is now.</p> : null;
   const previewError = preview && 'error' in preview
@@ -613,10 +653,12 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
             <div className="drawer-meta">
               <div className="admin-field drawer-wide">
                 <label htmlFor="agent-preview-vendor">Vendor</label>
-                <select id="agent-preview-vendor" className="settings-input" value={previewVendor} onChange={(e) => setPreviewVendor(e.target.value)}>
+                <select id="agent-preview-vendor" className="settings-input" value={previewVendor} onChange={(e) => setPreviewVendor(e.target.value)} aria-describedby={vendorsProblem ? 'agent-preview-vendors-problem' : undefined}>
                   <option value="">The agent's vendor</option>
-                  {(readinessFrom(readiness.result?.structuredContent) ?? []).map((row) => <option key={row.vendor} value={row.vendor}>{row.name}{row.runnable ? '' : ' (not runnable here)'}</option>)}
+                  {(previewVendors ?? []).map((row) => <option key={row.vendor} value={row.vendor}>{row.name}{row.runnable ? '' : ' (not runnable here)'}</option>)}
                 </select>
+                {/* A failed read is said with its reason, never shown as no vendors (review 08-2). */}
+                {vendorsProblem && <span className="admin-field-hint agent-field-error" id="agent-preview-vendors-problem" role="alert">{vendorsProblem}</span>}
               </div>
               <div className="admin-field drawer-wide">
                 <label htmlFor="agent-preview-prompt">Task text <span className="admin-field-hint">(what a run would be asked)</span></label>
@@ -648,12 +690,12 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
     <Dialog
       variant="drawer"
       title={name ? `Edit ${name}` : 'New agent'}
-      subtitle="Project scope. Saved as .agents/agents/<name>.md; keys ax does not know are kept."
-      onClose={onClose}
+      subtitle="Project scope. Saved in the project's policy; keys ax does not know are kept."
+      onClose={requestClose}
       footer={
         <div className="admin-actions admin-actions--end">
           {blocker && current && <span className="drawer-error" role="status">{blocker}</span>}
-          <button type="button" className="btn btn-subtle" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn btn-subtle" onClick={requestClose}>Cancel</button>
           <button type="button" className="btn" disabled={blocker !== null || saving.busy} aria-busy={saving.busy} onClick={save}>{saving.busy ? 'Saving…' : 'Save'}</button>
         </div>
       }
@@ -665,6 +707,9 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
             {mode === 'Source' && <Segmented label="Source format" value={format} options={['yaml', 'json'] as const} render={(f) => f.toUpperCase()} onChange={switchFormat} />}
             {unknown.length > 0 && <span className="hint">Kept as written: <span className="mono">{unknown.join(', ')}</span></span>}
           </div>
+          {capFailure && getPath(draft.frontmatter, 'budget.maxCostUsd') === undefined && (
+            <p className="orch-degraded" role="note">The machine's default cost cap could not be read: {capFailure}. This agent has no cost cap until one is set under Budget.</p>
+          )}
           {!orchOn && <p className="orch-degraded" role="note">Agent orchestration is off: Vendor and model, Permissions, Execution, Budget and Scheduling are stored; nothing runs.</p>}
           {refusal && (
             <div className="orch-error" role="alert">
@@ -679,7 +724,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
               <h3>Stored now{stored.version !== null ? ` (v${stored.version})` : ''}</h3>
               <pre className="orch-log" tabIndex={0} aria-label="The stored version">{`${toSource(stored.frontmatter, 'yaml')}---\n${stored.body}`}</pre>
               <div className="orch-facts">
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(stored); setStored(null); setRefusal(null); setMode('Form'); }}>Take the stored version</button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(stored); setLoaded(stored); setStored(null); setRefusal(null); setMode('Form'); }}>Take the stored version</button>
                 <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft((d) => (d ? { ...d, version: stored.version } : d)); setStored(null); setRefusal(null); }}>Keep my changes</button>
               </div>
               <p className="hint">Keeping your changes saves them over v{stored.version ?? '?'}.</p>
@@ -714,6 +759,16 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
             </div>
           )}
         </div>
+      )}
+      {discarding && (
+        <ConfirmDialog
+          title="Discard unsaved changes?"
+          message={`The changes to ${name ?? 'this new agent'} are not saved. Discarding them closes the editor; what is stored stays as it is.`}
+          confirmLabel="Discard"
+          cancelLabel="Keep editing"
+          onCancel={() => setDiscarding(false)}
+          onConfirm={() => { setDiscarding(false); onClose(); }}
+        />
       )}
     </Dialog>
   );

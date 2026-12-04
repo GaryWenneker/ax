@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  SECTIONS, LIST_MODE_FIELDS, fallbacksText, fallbacksValue, getPath, jsonErrorOffset, listText, listValue, numberField, networkForm, networkValue, newAgentDraft, sectionKeys, setPath, fromSource, toSource, unknownKeys, draftSaveArgs, draftFrom,
+  SECTIONS, LIST_MODE_FIELDS, fallbacksText, fallbacksValue, getPath, jsonErrorOffset, listText, listValue, numberField, networkForm, networkValue, newAgentDraft, sectionKeys, setPath, fromSource, toSource, unknownKeys, draftSaveArgs, draftFrom, renameProblem, draftChanged, withMachineCap,
   type Frontmatter,
 } from './agentDraft.ts';
 
@@ -215,4 +215,61 @@ test('fallbacks read and write as vendor or vendor:model', () => {
   assert.equal(fallbacksText(undefined), '');
   // listMode names only the list fields the server accepts.
   assert.deepEqual([...LIST_MODE_FIELDS], ['fallbacks', 'skills', 'rules', 'specs', 'plans']);
+});
+
+// Review 08-2 finding 1: source mode can change `name:`; a save of a stored agent under
+// another name would overwrite that agent or loop on a conflict. It is blocked, with a way out.
+test('review 08-2: a stored agent cannot be renamed here; a new agent can take any name', () => {
+  assert.equal(renameProblem('e2e-writer', { name: 'e2e-writer' }), null);
+  assert.equal(renameProblem('e2e-writer', { name: ' e2e-writer ' }), null, 'surrounding spaces are not a rename');
+  const renamed = renameProblem('e2e-writer', { name: 'e2e-reviewer' });
+  assert.ok(renamed, 'a different name blocks Save');
+  assert.match(renamed!, /name of a stored agent cannot change here/);
+  assert.match(renamed!, /e2e-writer/, 'it names the name to set back');
+  assert.match(renamed!, /Duplicate/, 'it names the way to a new name');
+  assert.ok(renameProblem('e2e-writer', {}), 'a removed name is a rename too');
+  assert.equal(renameProblem(null, { name: 'anything' }), null, 'a new agent is not renamed');
+});
+
+// Review 08-2 finding 2: an alias made toJS throw, which replaced the editor with an error
+// boundary and lost the draft. It is a parse error with its line.
+test('review 08-2: a YAML alias is a parse error with its line, never a throw', () => {
+  const unresolved = fromSource('name: a\ndescription: *bold*\n', 'yaml');
+  assert.equal(unresolved.ok, false);
+  assert.equal(!unresolved.ok && unresolved.line, 2);
+  assert.match(!unresolved.ok ? unresolved.error : '', /\*bold\*/);
+  const anchored = fromSource('a: &x 1\nb: *x\n', 'yaml');
+  assert.equal(anchored.ok, false);
+  assert.equal(!anchored.ok && anchored.line, 2);
+  assert.match(!anchored.ok ? anchored.error : '', /alias/i);
+  // An anchor without an alias still reads.
+  assert.deepEqual(fromSource('a: &x 1\nb: 2\n', 'yaml'), { ok: true, frontmatter: { a: 1, b: 2 } });
+});
+
+// Review 08-2 finding 3: closing an editor with changes asks first.
+test('review 08-2: a draft is changed when its frontmatter or body differs from the loaded one', () => {
+  const loaded = { frontmatter: { name: 'a', description: 'b' }, body: 'text', version: 3 };
+  assert.equal(draftChanged(loaded, loaded), false);
+  assert.equal(draftChanged({ ...loaded, frontmatter: { ...loaded.frontmatter } }, loaded), false, 'a copy is not a change');
+  assert.equal(draftChanged({ ...loaded, version: 4 }, loaded), false, 'a new base version alone is not a change');
+  assert.equal(draftChanged({ ...loaded, body: 'other' }, loaded), true);
+  assert.equal(draftChanged({ ...loaded, frontmatter: { name: 'a', description: 'c' } }, loaded), true);
+  assert.equal(draftChanged({ ...loaded, frontmatter: { name: 'a', description: 'b', owner: 'x' } }, loaded), true);
+  assert.equal(draftChanged({ ...loaded, frontmatter: { name: 'a', description: 'b', permissions: { network: { allowlist: ['x'] } } } },
+    { ...loaded, frontmatter: { name: 'a', description: 'b', permissions: { network: { allowlist: ['y'] } } } }), true, 'nested values count');
+  assert.equal(draftChanged(null, null), false, 'nothing loaded yet: nothing to lose');
+});
+
+// Review 08-2 finding 7b: the cap arrives after the editor opened.
+test('review 08-2: the machine cap is set on a new agent that has none, and never over one', () => {
+  const fresh = newAgentDraft('');
+  assert.deepEqual(withMachineCap(fresh, 2.5).frontmatter.budget, { maxCostUsd: 2.5 });
+  assert.equal('budget' in fresh.frontmatter, false, 'the input is not changed');
+  const capped = newAgentDraft('', 1);
+  assert.deepEqual(withMachineCap(capped, 2.5).frontmatter.budget, { maxCostUsd: 1 });
+  assert.equal(withMachineCap(fresh, null), fresh);
+  assert.equal(withMachineCap(fresh, undefined), fresh);
+  assert.equal(withMachineCap(fresh, Number.NaN), fresh);
+  const tokens = { ...fresh, frontmatter: { ...fresh.frontmatter, budget: { maxInputTokens: 10 } } };
+  assert.deepEqual(withMachineCap(tokens, 2.5).frontmatter.budget, { maxInputTokens: 10, maxCostUsd: 2.5 });
 });

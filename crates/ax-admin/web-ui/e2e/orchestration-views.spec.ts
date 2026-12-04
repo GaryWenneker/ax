@@ -528,6 +528,163 @@ test('review 08-1: an editor on Preview goes back to General when the module goe
   }
 });
 
+// Review 08-2 finding 3: each dialog took Escape for itself, and the editor's listener ran first,
+// so Escape in a nested confirm or in a picker search closed the editor with its draft.
+test('review 08-2: Escape closes only the topmost dialog, clears a picker search, and an edited editor asks before it discards', async ({ page }) => {
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-escape.yaml'), 'id: e2e-escape\nname: e2e-escape\ndescription: First words\n');
+  ax('agent', 'create', 'e2e-escape.yaml');
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-escape.yaml'), 'id: e2e-escape\nname: e2e-escape\ndescription: Second words\n');
+  ax('agent', 'update', 'e2e-escape', path.join(ALPHA_DIR, 'e2e-escape.yaml'));
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-escape');
+  // A nested confirm: Escape closes it, not the editor under it.
+  await sectionOf(editor, 'Version history').click();
+  await editor.getByRole('button', { name: 'Restore v1' }).click();
+  const restore = page.getByRole('dialog', { name: 'Restore v1 of e2e-escape?' });
+  await expect(restore).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(restore).toHaveCount(0);
+  await expect(editor).toBeVisible();
+  // A picker search: Escape clears it, the editor stays.
+  await sectionOf(editor, 'Skills and rules').click();
+  const search = editor.getByRole('searchbox', { name: 'Search skills' });
+  await search.fill('zz');
+  await page.keyboard.press('Escape');
+  await expect(search).toHaveValue('');
+  await expect(editor).toBeVisible();
+  // A changed draft: Escape, the backdrop, Cancel and the close button each ask first.
+  await sectionOf(editor, 'General').click();
+  await editor.getByLabel(/^Description/).fill('Not saved words');
+  const discard = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+  await page.keyboard.press('Escape');
+  await expect(discard).toBeVisible();
+  // Escape on the question closes the question only.
+  await page.keyboard.press('Escape');
+  await expect(discard).toHaveCount(0);
+  await expect(editor.getByLabel(/^Description/)).toHaveValue('Not saved words');
+  await page.mouse.click(4, 400);
+  await expect(discard).toBeVisible();
+  await discard.getByRole('button', { name: 'Keep editing' }).click();
+  await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(discard).toBeVisible();
+  await discard.getByRole('button', { name: 'Keep editing' }).click();
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(discard).toBeVisible();
+  await discard.getByRole('button', { name: 'Discard' }).click();
+  await expect(editor).toHaveCount(0);
+  expect(agentFile('e2e-escape')).toContain('Second words');
+  // An editor without changes closes on Escape without a question.
+  const again = await openEditor(page, 'e2e-escape');
+  await page.keyboard.press('Escape');
+  await expect(again).toHaveCount(0);
+  await expect(discard).toHaveCount(0);
+});
+
+// Review 08-2 finding 4: the hosts were written back on each key, so a comma was dropped.
+test('review 08-2: the network Hosts field takes a second host after a comma', async ({ page }) => {
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-reviewer');
+  await sectionOf(editor, 'Permissions').click();
+  await editor.getByLabel('Network').selectOption('allowlist');
+  const hosts = editor.getByLabel(/^Hosts/);
+  await hosts.fill('');
+  await hosts.pressSequentially('example.org, example.com');
+  await expect(hosts).toHaveValue('example.org, example.com');
+  await editor.getByRole('radiogroup', { name: 'Edit as' }).getByRole('radio', { name: 'Source' }).click();
+  await expect(editor.getByRole('textbox', { name: /^Frontmatter/ })).toHaveValue(/allowlist:\n\s+- example\.org\n\s+- example\.com/);
+});
+
+// Review 08-2 finding 5: a failed vendors read showed as an empty vendor list in Preview.
+test('review 08-2: a failed vendors read in the Preview section says why, never an empty list', async ({ page }) => {
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) === 'vendors') await route.fulfill({ json: { text: 'orchestration: e2e refusal of vendors', structuredContent: null, isError: true } });
+    else await route.continue();
+  });
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-writer');
+  await sectionOf(editor, 'Preview').click();
+  const panel = editor.getByRole('region', { name: 'Preview' });
+  await expect(panel.getByRole('alert').filter({ hasText: 'e2e refusal of vendors' })).toContainText('The vendors could not be read');
+  // The agent's own vendor can still be previewed.
+  await expect(panel.getByLabel('Vendor').locator('option')).toHaveText(["The agent's vendor"]);
+});
+
+// Review 08-2 finding 6: a failed validate or preview read blocked Run with no way to read it again.
+test('review 08-2: the run dialog reads the check and the preview again from Try again', async ({ page }) => {
+  const failing = new Set(['agentValidate', 'agentPreview']);
+  await page.route(TOOL, async (route) => {
+    const action = actionOf(route);
+    if (failing.has(action)) await route.fulfill({ json: { text: `orchestration: e2e refusal of ${action}`, structuredContent: null, isError: true } });
+    else await route.continue();
+  });
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Run e2e-writer' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Run e2e-writer' });
+  const checkFailed = dialog.getByRole('alert').filter({ hasText: 'e2e refusal of agentValidate' });
+  const previewFailed = dialog.getByRole('alert').filter({ hasText: 'e2e refusal of agentPreview' });
+  await expect(checkFailed).toBeVisible();
+  await expect(previewFailed).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Run', exact: true })).toBeDisabled();
+  failing.clear();
+  await checkFailed.getByRole('button', { name: 'Try again' }).click();
+  await expect(checkFailed).toHaveCount(0);
+  await previewFailed.getByRole('button', { name: 'Try again' }).click();
+  const preview = dialog.getByRole('region', { name: 'Preview for this prompt' });
+  await expect(preview.getByRole('status').filter({ hasText: 'Ready to run with claude' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Run', exact: true })).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+});
+
+// Review 08-2 findings 1 and 7a: source mode could rename a stored agent, and the subtitle named a file.
+test('review 08-2: a stored agent renamed in source mode cannot be saved, and the subtitle does not promise a file', async ({ page }) => {
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-reviewer');
+  await expect(editor.getByText("Saved in the project's policy", { exact: false })).toBeVisible();
+  await expect(editor.getByText('.agents/agents/<name>.md')).toHaveCount(0);
+  await editor.getByRole('radiogroup', { name: 'Edit as' }).getByRole('radio', { name: 'Source' }).click();
+  const source = editor.getByRole('textbox', { name: /^Frontmatter/ });
+  await source.fill((await source.inputValue()).replace(/^name: e2e-reviewer$/m, 'name: e2e-writer'));
+  await expect(editor.getByRole('status').filter({ hasText: 'The name of a stored agent cannot change here' })).toContainText('Duplicate');
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await source.fill((await source.inputValue()).replace(/^name: e2e-writer$/m, 'name: e2e-reviewer'));
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+});
+
+// Review 08-2 finding 7b: the cap was copied once at mount; a module read that had not
+// arrived, or failed, left a new agent without a cap and without a word.
+test('review 08-2: a new agent gets the machine cost cap when it arrives late, and says when it could not be read', async ({ page }) => {
+  let release: () => void = () => {};
+  const arrived = new Promise<void>((resolve) => { release = resolve; });
+  let mode: 'late' | 'fail' = 'late';
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) !== 'module') return route.continue();
+    if (mode === 'fail') return route.fulfill({ json: { text: 'orchestration: e2e refusal of module', structuredContent: null, isError: true } });
+    await arrived;
+    const answer = await route.fetch();
+    const json = await answer.json() as { structuredContent?: { module?: { machine?: Record<string, unknown> } } };
+    const module = json.structuredContent?.module;
+    if (module) module.machine = { ...(module.machine ?? {}), defaultMaxCostUsd: 4.25 };
+    await route.fulfill({ response: answer, json });
+  });
+  await connect(page);
+  await page.goto('/#/shared/agents');
+  await page.getByRole('button', { name: 'New agent' }).click();
+  let editor = page.getByRole('dialog', { name: 'New agent' });
+  await sectionOf(editor, 'Budget').click();
+  await expect(editor.getByLabel(/^Max cost per run/)).toHaveValue('');
+  release();
+  await expect(editor.getByLabel(/^Max cost per run/)).toHaveValue('4.25');
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
+  mode = 'fail';
+  await page.reload();
+  await page.getByRole('button', { name: 'New agent' }).click();
+  editor = page.getByRole('dialog', { name: 'New agent' });
+  await expect(editor.getByRole('note').filter({ hasText: 'default cost cap could not be read' })).toContainText('e2e refusal of module');
+});
+
 // SPEC-08 U1: one write path; with the module off the orchestration sections are stored fields.
 test('08 U1: an open editor keeps its draft when the module goes off elsewhere, says nothing runs, and still saves', async ({ page }) => {
   await connect(page);

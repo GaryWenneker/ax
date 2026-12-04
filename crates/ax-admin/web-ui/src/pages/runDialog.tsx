@@ -53,12 +53,15 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
   const [runError, setRunError] = useState<string | null>(null);
   // Each read of the started run, so a failed read schedules the next one (review 08-1).
   const [reads, setReads] = useState(0);
+  // Try again on a failed check or preview reads it again (review 08-2).
+  const [checks, setChecks] = useState(0);
+  const [previewReads, setPreviewReads] = useState(0);
   const starting = useOnce();
   const key = `${vendor ?? ''}\n${prompt}`;
   const latestKey = useRef(key);
   latestKey.current = key;
 
-  // The vendors that can run here, and the agent's checks, once on open.
+  // The vendors that can run here, once on open.
   useEffect(() => {
     let live = true;
     read({ action: 'vendors' }).then((answer) => {
@@ -69,6 +72,13 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
       setVendors(choice);
       setVendor(choice.chosen);
     }, (e) => live && setVendors({ error: message(e) }));
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // The agent's checks, on open and on Try again.
+  useEffect(() => {
+    let live = true;
     read({ action: 'agentValidate', body: definition }).then((answer) => {
       if (!live) return;
       setValidation(isObject(answer) && typeof answer.valid === 'boolean'
@@ -77,7 +87,7 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
     }, (e) => live && setValidation({ error: message(e) }));
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [checks]);
 
   // The preview for the prompt and vendor, read again shortly after they change.
   useEffect(() => {
@@ -91,7 +101,7 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
     }, 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, run]);
+  }, [key, run, previewReads]);
 
   // The started run, read until it is over or the dialog closes.
   useEffect(() => {
@@ -168,6 +178,13 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
                 )}
               <span className="admin-field-hint">Only vendors that can run here are offered.</span>
             </div>
+            {validation && 'error' in validation && (
+              <div className="orch-error" role="alert">
+                <strong>The agent could not be checked</strong>
+                <p>{validation.error}</p>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setValidation(null); setChecks((n) => n + 1); }}>Try again</button>
+              </div>
+            )}
             {validation && 'valid' in validation && !validation.valid && (
               <div className="orch-error" role="alert"><strong>The agent is not valid</strong><p>{validation.problem}</p></div>
             )}
@@ -177,7 +194,12 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
               {preview === null || preview.key !== key
                 ? <p className="hint" role="status">Reading the preview for this prompt…</p>
                 : 'error' in preview
-                  ? <p className="orch-error" role="alert">The preview could not be read: {preview.error}</p>
+                  ? (
+                    <div className="orch-error" role="alert">
+                      <p>The preview could not be read: {preview.error}</p>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setPreview(null); setPreviewReads((n) => n + 1); }}>Try again</button>
+                    </div>
+                  )
                   : isObject(preview.value) ? <PreviewView preview={preview.value} /> : <p className="orch-error" role="alert">The answer holds no preview.</p>}
             </section>
             {unaccepted.length > 0 && (
