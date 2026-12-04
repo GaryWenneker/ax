@@ -922,8 +922,10 @@ async fn tool_as(
     };
     result["text"] = json!(summary);
     // SPEC-07 C1: a read of stored data while the module is off says so, so an
-    // open page shows the off panel. Policy agents exist whatever the state.
-    if !module.enabled && !reads_policy && result.get("module").is_none() {
+    // open page shows the off panel. Policy agents exist whatever the state;
+    // one agent's read is marked all the same, as it carries the agent's runs.
+    let marked = !reads_policy || action == "agent";
+    if !module.enabled && marked && result.get("module").is_none() {
         result["module"] = value(&module)?;
     }
     Ok(result)

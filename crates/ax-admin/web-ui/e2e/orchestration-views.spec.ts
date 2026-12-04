@@ -257,7 +257,27 @@ test('a page that is open when the module is switched off elsewhere shows the of
     await expect(page.getByRole('table', { name: 'Runs' })).toHaveCount(0);
     await expect(page.getByRole('main').getByRole('button', { name: /^(Cancel|Approve|Retry|Open)/ })).toHaveCount(0);
     await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
+    // Review 2: the panel says why, not the list's summary, and no "service does not run" line beside it.
+    await expect(off).not.toContainText(/\d+ runs/);
+    await expect(page.getByRole('main').getByText(/orchestration service does not run/)).toHaveCount(0, { timeout: 20_000 });
     await page.screenshot({ path: path.join(SHOTS, 'module-off-open-page-1280.jpg'), type: 'jpeg', quality: 70 });
+  } finally {
+    ax('settings', 'set', 'orchestration.enabled=true');
+  }
+});
+
+test('review 2: an agent Run tab that is open when the module is switched off elsewhere shows the off panel and no Run', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await expect(page.getByRole('button', { name: 'Run e2e-writer' })).toBeVisible();
+  ax('settings', 'set', 'orchestration.enabled=false');
+  try {
+    // The tab refreshes every 10 seconds.
+    await expect(page.getByRole('main').getByRole('status').filter({ hasText: 'Orchestration is off' })).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByRole('button', { name: 'Run e2e-writer' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Edit run settings' })).toHaveCount(0);
+    await expect(page.getByLabel('Output')).toHaveCount(0);
   } finally {
     ax('settings', 'set', 'orchestration.enabled=true');
   }

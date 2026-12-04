@@ -59,7 +59,12 @@ export function stateOf(query: QueryLike, options: StateOptions): ViewState {
   if (!query.result) return { state: 'loading', message: null };
   const data = query.result.structuredContent ?? null;
   const fields = record(data);
-  if (moduleOff(fields)) return { state: 'disabled', message: query.result.text.trim() || 'Agent orchestration is off.' };
+  if (moduleOff(fields)) {
+    // The off answer's text says why; a stored read's text is only its summary, so its module says why.
+    const reason = record(fields?.module)?.reason;
+    const message = fields?.empty === true ? query.result.text.trim() : typeof reason === 'string' ? reason.trim() : '';
+    return { state: 'disabled', message: message || 'Agent orchestration is off.' };
+  }
   if (options.isEmpty?.(data)) return { state: 'empty', message: null };
   const warning = typeof fields?.warning === 'string' && fields.warning.trim() ? fields.warning.trim() : null;
   const degraded = warning ?? options.degraded?.(data) ?? null;

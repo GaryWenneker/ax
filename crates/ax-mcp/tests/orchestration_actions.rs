@@ -449,4 +449,11 @@ async fn a_read_while_the_module_is_off_says_so() {
     // Policy agents exist whatever the module state; their reads are not marked.
     let agents = p.ok(json!({"action": "agents"})).await;
     assert!(agents.get("module").is_none(), "{agents}");
+    // One agent's read carries its stored runs (the Run tab), so it is marked too.
+    let agent = p.ok(json!({"action": "agent", "id": "helper"})).await;
+    assert_eq!(agent["module"]["enabled"], json!(false), "{agent}");
+    let history = p
+        .ok(json!({"action": "agentHistory", "id": "helper"}))
+        .await;
+    assert!(history.get("module").is_none(), "{history}");
 }

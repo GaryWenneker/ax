@@ -433,6 +433,8 @@ export function saveRefusal(message: string): { kind: 'exists' | 'conflict' | 'o
  * overview did not say.
  */
 export function hostDegraded(overview: unknown): string | null {
+  // With the module off nothing new is recorded; the off panel says that instead.
+  if (isRecord(overview) && isRecord(overview.module) && overview.module.enabled === false) return null;
   const readiness = isRecord(overview) && isRecord(overview.readiness) ? overview.readiness : null;
   return readiness?.service === 'absent'
     ? 'The orchestration service does not run here: runs are recorded but not executed until it runs.'

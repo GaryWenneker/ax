@@ -158,4 +158,6 @@ test('review 1 (U2): with no service holding the lease the lists are degraded an
   assert.equal(hostDegraded(null), null);
   assert.equal(hostDegraded({ readiness: {} }), null);
   assert.match(hostDegraded({ readiness: { service: 'absent' } }) ?? '', /orchestration service does not run/);
+  // Review 2: with the module off nothing new is recorded, and the off panel says so instead.
+  assert.equal(hostDegraded({ module: { enabled: false }, readiness: { service: 'absent' } }), null);
 });
