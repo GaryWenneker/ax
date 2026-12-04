@@ -12,6 +12,8 @@ import {
   setPath, toSource, unknownKeys, type Draft, type NetworkMode, type SectionId, type SourceFormat,
 } from '../agentDraft';
 import { previewArgs, readinessFrom } from '../agentEditorModel';
+import { restoreArgs, revisionsFrom } from '../agentTemplatesModel';
+import ConfirmDialog from '../components/ConfirmDialog';
 import { orchestrationOn } from '../modulesModel';
 import { ContextPicker, ControlsTable, PreviewView, VendorChoice, type PreviewState } from './agentEditorParts';
 import { saveRefusal } from '../orchestrationModel';
@@ -212,21 +214,80 @@ function Scheduling({ name, orchOn }: { name: string | null; orchOn: boolean }) 
   );
 }
 
-/** The stored revisions, newest first. Restoring one comes with 08-E. */
-function History({ name, orchTool }: { name: string | null; orchTool: boolean }) {
-  const query = useQuery('ax_orchestration', orchTool && name ? { action: 'agentHistory', id: name } : null);
+/**
+ * The stored versions, newest first (SPEC-08 U2, scenario 11): one is compared
+ * with the newest, and restored as a new version based on the one this editor
+ * opened, so a version stored meanwhile is a conflict, not overwritten.
+ */
+function History({ name, live, opened, onRestored }: { name: string | null; live: boolean; opened: number | null; onRestored: (from: number, answer: unknown) => void }) {
+  const query = useQuery('ax_orchestration', live && name ? { action: 'agentHistory', id: name } : null);
+  const connection = useActiveConnection();
+  const [compared, setCompared] = useState<number | null>(null);
+  const [confirming, setConfirming] = useState<number | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const restoring = useOnce();
   if (!name) return <p className="hint">A new agent has no history yet.</p>;
-  if (!orchTool) return <p className="hint">The version history needs a key with the admin grant.</p>;
+  if (!live) return <p className="hint">The version history is read through agent orchestration, which is off or not offered to this key.</p>;
+  const restore = (version: number) => void restoring.run(async () => {
+    if (opened === null) return;
+    const result = await callTool(connection.id, 'ax_orchestration', restoreArgs(name, version, opened));
+    setConfirming(null);
+    if (result.isError) setRefusal(result.text || 'The restore was refused');
+    else onRestored(version, result.structuredContent);
+  });
   return (
     <QueryView query={query} what={`the history of ${name}`} empty="No stored versions." lines={4}>
       {(value) => {
-        const revisions = ((value ?? {}) as { revisions?: { version?: number; actor?: string; createdAt?: number }[] }).revisions ?? [];
+        const revisions = revisionsFrom(value);
+        if (!revisions) return <p className="orch-error" role="alert">The answer holds no versions.</p>;
+        const newest = revisions[0];
+        const other = revisions.find((revision) => revision.version === compared);
         return (
-          <ul className="orch-caps">
-            {revisions.map((revision) => (
-              <li key={revision.version}><span className="num">v{revision.version}</span> <span className="hint">{revision.actor || 'unknown'}{revision.createdAt ? `, ${new Date(revision.createdAt).toLocaleString()}` : ''}</span></li>
-            ))}
-          </ul>
+          <div className="agent-history">
+            {refusal && (
+              <div className="orch-error" role="alert">
+                <strong>{/conflict/i.test(refusal) ? 'A newer version is stored' : 'The restore was refused'}</strong>
+                <p>{refusal}</p>
+                {/conflict/i.test(refusal) && <p>Close the editor and open the agent again to restore from the newest version.</p>}
+              </div>
+            )}
+            <table className="admin-table" aria-label={`Versions of ${name}`}>
+              <thead><tr><th scope="col">Version</th><th scope="col">By</th><th scope="col">When</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+              <tbody>
+                {revisions.map((revision) => (
+                  <tr key={revision.version}>
+                    <th scope="row" className="num">v{revision.version}{revision === newest ? ' (stored now)' : ''}</th>
+                    <td>{revision.actor}</td>
+                    <td>{revision.createdAt ? new Date(revision.createdAt).toLocaleString() : 'not recorded'}</td>
+                    <td className="orch-facts">
+                      {revision !== newest && (
+                        <>
+                          <button type="button" className="btn btn-subtle btn-sm" aria-pressed={compared === revision.version} onClick={() => setCompared(compared === revision.version ? null : revision.version)}>Compare v{revision.version}</button>
+                          <button type="button" className="btn btn-secondary btn-sm" disabled={opened === null || restoring.busy} onClick={() => { setRefusal(null); setConfirming(revision.version); }}>Restore v{revision.version}</button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {other && newest && (
+              <section className="agent-compare" aria-label="Compare versions">
+                <div><h4>v{other.version}</h4><pre className="orch-log">{toSource(other.definition as Record<string, unknown>, 'yaml')}</pre></div>
+                <div><h4>v{newest.version}, stored now</h4><pre className="orch-log">{toSource(newest.definition as Record<string, unknown>, 'yaml')}</pre></div>
+              </section>
+            )}
+            {confirming !== null && (
+              <ConfirmDialog
+                title={`Restore v${confirming} of ${name}?`}
+                message={`v${confirming} is stored as a new version after v${opened ?? '?'}; no version is removed. This editor closes, and changes in it that are not saved are lost.`}
+                confirmLabel="Restore"
+                busy={restoring.busy}
+                onCancel={() => setConfirming(null)}
+                onConfirm={() => restore(confirming)}
+              />
+            )}
+          </div>
         );
       }}
     </QueryView>
@@ -248,10 +309,12 @@ export interface StructuredAgentEditorProps {
   orchOn: boolean;
   onClose: () => void;
   onSaved: (name: string, answer: unknown) => void;
+  /** An earlier version was restored as a new one; the editor's draft is no longer the stored agent. */
+  onRestored?: (name: string, from: number, answer: unknown) => void;
 }
 
 /** One agent in sections, or as source; saved with `create` or `basedOn`. */
-export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool, orchOn: pageOn, onClose, onSaved }: StructuredAgentEditorProps) {
+export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool, orchOn: pageOn, onClose, onSaved, onRestored }: StructuredAgentEditorProps) {
   const manage = useManage();
   // While open, the editor follows the module itself: it can be switched off elsewhere (U1).
   // A failed read keeps the page's state; it never turns the module on or off by itself.
@@ -531,7 +594,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
       case 'scheduling':
         return <Scheduling name={name} orchOn={orchOn} />;
       case 'history':
-        return <History name={name} orchTool={orchTool} />;
+        return <History name={name} live={live} opened={draft?.version ?? null} onRestored={(from, answer) => (onRestored ? onRestored(name ?? '', from, answer) : onClose())} />;
       case 'preview':
         return (
           <div className="agent-preview-panel">

@@ -1,12 +1,11 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
-import Badge from '../components/Badge';
-import { ErrorState, QueryView } from '../components/QueryView';
+import { ErrorState } from '../components/QueryView';
 import {
-  calendar, CRON_PRESETS, describeCron, editedSchedule, EMPTY_SCHEDULE, parseSource, runRows, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems,
-  scheduleRows, show, stateTone, when, workflowGraph, type ScheduleForm,
-  agentRead, keptRead, readSaysOff,
+  calendar, CRON_PRESETS, describeCron, editedSchedule, EMPTY_SCHEDULE, parseSource, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems,
+  show, when, workflowGraph, type ScheduleForm,
+  keptRead, readSaysOff,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -129,95 +128,6 @@ export function StartDialog({ title, label, field, hint, onStart, onClose }: {
         </label>
       </form>
     </Dialog>
-  );
-}
-
-const NEW_AGENT = JSON.stringify({ id: 'my-agent', name: 'My agent', description: '', instructions: '', vendor: 'claude' }, null, 2);
-
-/** The structured source of one agent. Saving stores a new revision. */
-export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string | null; onClose: () => void; off?: boolean }) {
-  // While the module is off nothing is asked of the server; the draft stays.
-  // It refreshes on its own, so it sees the module go off whichever tab is open below it.
-  const existing = useQuery(TOOL, id && !shellOff ? { action: 'agent', id } : null, { refreshMs: 10_000 });
-  // A new agent reads nothing stored; the templates read, again every 10 s, carries the module state.
-  const templates = useQuery(TOOL, id || shellOff ? null : { action: 'templates' }, { refreshMs: 10_000 });
-  const goodTemplates = useRef<unknown>(null);
-  goodTemplates.current = keptRead(goodTemplates.current, templates.result);
-  // The last good read: a failed refresh keeps the version, the comparison and the module state.
-  const good = useRef<unknown>(null);
-  good.current = keptRead(good.current, existing.result);
-  const read = agentRead(good.current);
-  const stored = read.definition;
-  const storedVersion = read.version;
-  const [draft, setDraft] = useState<string | null>(null);
-  // The version this edit starts from; it moves only when the person chooses after a reload.
-  const [base, setBase] = useState<number | null>(null);
-  const [comparing, setComparing] = useState(false);
-  // The same query refreshes elsewhere (the Run tab); the edit keeps the version and text it opened with.
-  // Once: the pin runs while there is no draft yet, never over one.
-  if (id && draft === null && storedVersion !== null) {
-    setBase(storedVersion);
-    setDraft(JSON.stringify(stored ?? null, null, 2));
-  }
-  const basedOn = base;
-  const source = draft ?? (id ? (stored ? JSON.stringify(stored, null, 2) : '') : NEW_AGENT);
-  const parsed = parseSource(source);
-  const { save, busy, refusal, clearRefusal } = useSave(onClose);
-  const reloading = useOnce();
-  // The comparison opens only on a good answer: a failed reload would show the old version as stored.
-  const reload = () => void reloading.run(async () => {
-    if (goodAnswer(await existing.refetch())) setComparing(true);
-  });
-  const list = fields(goodTemplates.current).templates;
-  const failed = shellOff ? null : id ? failureOf(existing) : goodTemplates.current !== null ? failureOf(templates) : null;
-  // Off in this window (the shell) or elsewhere (a read marked with the module state).
-  const off = shellOff || (id ? read.moduleOff : readSaysOff(goodTemplates.current));
-  return (
-    <PageCard title={id ? `Edit ${id}` : 'New agent'} description="The definition as JSON. Saving stores a new revision; nothing runs. Permissions that are not written here are not granted.">
-      {/* Before the first read there is nothing to edit; after it, a failed refresh is a line and the draft stays. */}
-      {id && failed && draft === null ? <><ErrorState title={`${id} could not be read`} message={failed} onRetry={existing.refetch} /><button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button></>
-        : id && draft === null ? <><Skeleton lines={8} /><button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button></> : (
-        <>
-          <label className="admin-field">
-            <span className="admin-field-label">Definition</span>
-            {/* It opens where it was asked for and takes the focus (the Edit button goes away). */}
-            <textarea className="drawer-textarea orch-source" spellCheck={false} autoFocus={id !== null} value={source} onChange={(e) => { setDraft(e.target.value); clearRefusal(); }} aria-invalid={parsed.error !== null} />
-            <span className="admin-field-hint">{parsed.error ?? 'Valid JSON. The environment checks the fields, the references and that no layer widens a permission.'}</span>
-          </label>
-          <RefusalPanel refusal={refusal} onReload={id ? reload : undefined} reloading={reloading.busy} />
-          {comparing && !failed && (
-            <CompareStored version={storedVersion} stored={JSON.stringify(stored ?? null, null, 2)}
-              onTake={() => { setDraft(JSON.stringify(stored ?? null, null, 2)); setBase(storedVersion); setComparing(false); clearRefusal(); }}
-              onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
-          )}
-          {failed && <ReadFailed what={id ?? 'The templates'} failed={failed} />}
-          {off && <OffNote stale={failed !== null} />}
-          <div className="orch-facts">
-            <button type="button" className="btn btn-sm" disabled={off || !parsed.value || busy || (id !== null && basedOn === null)} aria-busy={busy}
-              onClick={() => void save(saveArgs('agentSave', parsed.value ?? {}, id ? basedOn : null), 'The agent was saved.')}>{busy ? 'Saving…' : 'Save'}</button>
-            <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
-          </div>
-          {!id && !shellOff && goodTemplates.current === null && failureOf(templates) && <ErrorState title="The templates could not be read" message={failureOf(templates)} onRetry={templates.refetch} />}
-          {!id && Array.isArray(list) && (
-            <section aria-label="Templates">
-              <h3>Or start from a template</h3>
-              <p className="hint">A template is installed disabled, with no vendor, no permissions and no budget.</p>
-              <ul className="orch-caps">
-                {list.map((item) => {
-                  const template = fields(item);
-                  return (
-                    <li key={String(template.id)}>
-                      <span><strong>{String(template.name)}</strong> <span className="hint">{String(template.description)}</span></span>
-                      <button type="button" className="btn btn-subtle btn-sm" disabled={off || busy} aria-label={`Install ${String(template.name)}`} onClick={() => void save({ action: 'templateInstall', id: template.id }, `${String(template.name)} was installed, disabled.`)}>Install</button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
-        </>
-      )}
-    </PageCard>
   );
 }
 

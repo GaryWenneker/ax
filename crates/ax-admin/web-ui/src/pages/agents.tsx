@@ -15,13 +15,12 @@ import { useNavigation, usePersistentState, useQuery, useStore, useToast } from 
 import { useFirstRow } from '../useFirstRow';
 import { useOnce } from '../useOnce';
 import { Segmented, Switch } from '../ui/Controls';
-import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import { QueryView } from '../components/QueryView';
 import { AgentRunTabs } from './agentTabs';
 import { StructuredAgentEditor } from './agentEditor';
-import { AgentEditor } from './orchestrationEditors';
+import { DuplicateDialog, TemplatesDialog } from './agentTemplates';
 
 const LIST_ARGS = {};
 const STATES: readonly AgentStateFilter[] = ['all', 'enabled', 'disabled'];
@@ -49,11 +48,14 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
   const [fromTemplate, setFromTemplate] = useState(false);
   // The machine's default cost cap is copied into a new agent (SPEC-08 U6). `module` opens no database.
   const moduleRead = useQuery('ax_orchestration', orchTool ? { action: 'module' } : null, { maxAgeMs: 60_000 });
-  const defaultMaxCostUsd = useMemo(() => {
-    const module = moduleRead.result && !moduleRead.result.isError ? (moduleRead.result.structuredContent as { module?: { machine?: { defaultMaxCostUsd?: unknown } } } | null)?.module : null;
+  const machine = useMemo(() => {
+    const module = moduleRead.result && !moduleRead.result.isError ? (moduleRead.result.structuredContent as { module?: { machine?: { defaultMaxCostUsd?: unknown; defaultRuntime?: unknown } } } | null)?.module : null;
     const cost = module?.machine?.defaultMaxCostUsd;
-    return typeof cost === 'number' ? cost : null;
+    const runtime = module?.machine?.defaultRuntime;
+    return { defaultMaxCostUsd: typeof cost === 'number' ? cost : null, defaultRuntime: typeof runtime === 'string' && runtime !== '' ? runtime : null };
   }, [moduleRead.result]);
+  const defaultMaxCostUsd = machine.defaultMaxCostUsd;
+  const [duplicating, setDuplicating] = useState<string | null>(null);
   const [switchingOff, setSwitchingOff] = useState<AgentItem | null>(null);
   const switchOnce = useOnce();
   const editBlocked = canList && !canManage ? 'Changing agents needs a key with the admin grant. This connection can read them.' : null;
@@ -282,6 +284,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                   agent={selected}
                   canManage={canManage}
                   onEdit={() => setEditing({ agent: selected })}
+                  onDuplicate={orchTool && orchOn ? () => setDuplicating(selected.name) : null}
                   onRemove={() => setRemoving(selected)}
                   onToggle={(v) => request(selected, v)}
                   onClose={() => nav.setItem(null)}
@@ -369,6 +372,12 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
             store.invalidate(['ax_agents', 'ax_orchestration', 'ax_policy_manage']);
             nav.setItem(name);
           }}
+          onRestored={(name, from, answer) => {
+            setEditing(null);
+            const version = answer && typeof answer === 'object' && 'version' in answer ? String((answer as { version: unknown }).version) : '?';
+            toast('ok', `${name}: v${from} is restored as v${version}.`);
+            store.invalidate(['ax_agents', 'ax_orchestration', 'ax_policy_manage']);
+          }}
         />
       )}
       {switchingOff && (
@@ -382,9 +391,32 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
         />
       )}
       {fromTemplate && (
-        <Dialog variant="drawer" title="New agent from a template or a definition" onClose={() => setFromTemplate(false)}>
-          <AgentEditor id={null} onClose={() => { setFromTemplate(false); store.invalidate(['ax_agents']); }} />
-        </Dialog>
+        <TemplatesDialog
+          taken={agents.map((agent) => agent.name)}
+          defaultRuntime={machine.defaultRuntime}
+          onClose={() => setFromTemplate(false)}
+          onInstalled={(id, customize) => {
+            setFromTemplate(false);
+            toast('ok', `${id} is installed, off.`);
+            store.invalidate(['ax_agents', 'ax_orchestration', 'ax_policy_manage']);
+            nav.setItem(id);
+            // Customize: install, then open the new agent in the editor (SPEC-08 U7).
+            if (customize) setEditing({ agent: { name: id } as AgentItem });
+          }}
+        />
+      )}
+      {duplicating && (
+        <DuplicateDialog
+          id={duplicating}
+          taken={agents.map((agent) => agent.name)}
+          onClose={() => setDuplicating(null)}
+          onDuplicated={(newId) => {
+            setDuplicating(null);
+            toast('ok', `${newId} is a copy of ${duplicating}, off.`);
+            store.invalidate(['ax_agents', 'ax_orchestration', 'ax_policy_manage']);
+            nav.setItem(newId);
+          }}
+        />
       )}
       {removing && (
         <ConfirmDialog
@@ -412,10 +444,12 @@ function AgentTabs({ value, onChange }: { value: AgentPageTab; onChange: (tab: A
   return <Segmented label="Agent" value={value} options={AGENT_PAGE_TABS} onChange={onChange} />;
 }
 
-function Detail({ agent, canManage, onEdit, onRemove, onToggle, onClose, orchTool, orchOn }: {
+function Detail({ agent, canManage, onEdit, onDuplicate, onRemove, onToggle, onClose, orchTool, orchOn }: {
   agent: AgentItem;
   canManage: boolean;
   onEdit: () => void;
+  /** Offered while the module is on: a copy is an orchestration action. */
+  onDuplicate: (() => void) | null;
   onRemove: () => void;
   onToggle: (enabled: boolean) => void;
   onClose: () => void;
@@ -461,6 +495,7 @@ function Detail({ agent, canManage, onEdit, onRemove, onToggle, onClose, orchToo
               <Icon name={agent.enabled ? 'circle-slash' : 'pass'} /> {agent.enabled ? 'Switch off' : 'Switch on'}
             </button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={onEdit}><Icon name="edit" /> Edit</button>
+            {onDuplicate && <button type="button" className="btn btn-secondary btn-sm" onClick={onDuplicate}><Icon name="copy" /> Duplicate</button>}
             <button type="button" className="btn btn-subtle--remove btn-sm" onClick={onRemove}><Icon name="trash" /> Delete</button>
           </div>
         )}

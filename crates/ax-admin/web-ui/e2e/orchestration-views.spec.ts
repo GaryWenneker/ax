@@ -583,19 +583,19 @@ test('review 10: a workflow editor open when the module is switched off elsewher
   }
 });
 
-test('review 11: a new agent from a template sees the module go off elsewhere and disables Save and Install', async ({ page }) => {
+test('review 11: a new agent from a template sees the module go off elsewhere and disables Install', async ({ page }) => {
   await connect(page);
   await page.goto('/#/shared/agents');
   await page.getByRole('button', { name: 'From a template' }).click();
-  const drawer = page.getByRole('dialog', { name: 'New agent from a template or a definition' });
-  const save = drawer.getByRole('button', { name: 'Save', exact: true });
-  await expect(save).toBeEnabled();
-  await expect(drawer.getByRole('button', { name: /^Install / }).first()).toBeEnabled();
+  const drawer = page.getByRole('dialog', { name: 'New agent from a template' });
+  await drawer.getByRole('list', { name: 'Templates' }).getByRole('button').first().click();
+  const install = drawer.getByRole('button', { name: 'Install', exact: true });
+  await expect(install).toBeEnabled();
   ax('settings', 'set', 'orchestration.enabled=false');
   try {
-    await expect(save).toBeDisabled({ timeout: 25_000 });
-    await expect(drawer.getByRole('button', { name: /^Install / }).first()).toBeDisabled();
-    await expect(drawer.getByText('Orchestration is off. The draft is kept here; it can be saved once the module is on again.')).toBeVisible();
+    await expect(install).toBeDisabled({ timeout: 25_000 });
+    await expect(drawer.getByRole('button', { name: 'Install and customize' })).toBeDisabled();
+    await expect(drawer.getByText('Agent orchestration is off: a template can be installed once it is on again.')).toBeVisible();
   } finally {
     ax('settings', 'set', 'orchestration.enabled=true');
   }
@@ -695,6 +695,98 @@ test('08 scenario 5: on claude a network allowlist cannot be enforced and the to
   const table = editor.getByRole('table', { name: 'Controls on claude' });
   await expect(table.getByRole('row', { name: /^Network/ })).toContainText('Cannot be enforced on this runtime: an instruction only');
   await expect(table.getByRole('row', { name: /^Tool lists/ })).toContainText('Claimed, not verified');
+});
+
+// SPEC-08 U7 and scenario 6: search, preview, install under a new id, customize, duplicate.
+test('08 scenario 6: templates are searched and previewed, installed under a new id or customized, and an agent is duplicated', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/agents');
+  await page.getByRole('button', { name: 'From a template' }).click();
+  const drawer = page.getByRole('dialog', { name: 'New agent from a template' });
+  // The seeded machine sets claude as its default runtime: an install gets it (the "no vendor" hint is gone).
+  await expect(drawer).toContainText('Its vendor is claude, the machine default.');
+  const templates = drawer.getByRole('list', { name: 'Templates' });
+  await expect(templates.getByRole('button').first()).toBeVisible();
+  const all = await templates.getByRole('button').count();
+  expect(all).toBeGreaterThan(1);
+  await drawer.getByRole('searchbox', { name: 'Search templates' }).fill('review');
+  await expect.poll(() => templates.getByRole('button').count()).toBeLessThan(all);
+  expect(await templates.getByRole('button').count()).toBeGreaterThan(0);
+  await drawer.getByRole('searchbox', { name: 'Search templates' }).fill('zz-no-such-template');
+  await expect(templates).toContainText('Nothing matches.');
+  await drawer.getByRole('searchbox', { name: 'Search templates' }).fill('');
+  // The preview is the definition, read-only.
+  const first = templates.getByRole('button').first();
+  const name = (await first.locator('strong').textContent())!;
+  await first.click();
+  await expect(first).toHaveAttribute('aria-pressed', 'true');
+  await expect(drawer.getByLabel(`Definition of ${name}`)).toContainText('instructions:');
+  // A taken name is said before anything is sent.
+  const newId = drawer.getByLabel(/^New agent's name/);
+  await newId.fill('e2e-writer');
+  await expect(drawer.getByRole('alert').filter({ hasText: 'e2e-writer is taken' })).toBeVisible();
+  await expect(drawer.getByRole('button', { name: 'Install', exact: true })).toBeDisabled();
+  await newId.fill('e2e-from-template');
+  await drawer.getByRole('button', { name: 'Install', exact: true }).click();
+  await expect(page.getByText('e2e-from-template is installed, off.')).toBeVisible();
+  await expect(page).toHaveURL(/#\/shared\/agents\/e2e-from-template$/);
+  const installed = agentFile('e2e-from-template');
+  expect(installed).toContain('vendor: claude');
+  expect(installed).toContain('enabled: false');
+  // Customize: install, then the editor opens on the new agent.
+  await page.getByRole('button', { name: 'From a template' }).click();
+  await drawer.getByRole('list', { name: 'Templates' }).getByRole('button').first().click();
+  await newId.fill('e2e-customized');
+  await drawer.getByRole('button', { name: 'Install and customize' }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit e2e-customized' });
+  await expect(editor.getByRole('navigation', { name: 'Sections' })).toBeVisible();
+  await expect(editor.getByLabel(/^Description/)).not.toHaveValue('');
+  await editor.getByRole('button', { name: 'Cancel' }).click();
+  // Duplicate: a new agent, off, with the same definition.
+  await page.goto('/#/shared/agents/e2e-reviewer');
+  await page.locator('.page-frame:not([hidden]) .detail-card').getByRole('button', { name: 'Duplicate' }).click();
+  const copy = page.getByRole('dialog', { name: 'Duplicate e2e-reviewer' });
+  await expect(copy.getByLabel(/^Name of the copy/)).toHaveValue('e2e-reviewer-copy');
+  await copy.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await expect(page.getByText('e2e-reviewer-copy is a copy of e2e-reviewer, off.')).toBeVisible();
+  await expect(page).toHaveURL(/#\/shared\/agents\/e2e-reviewer-copy$/);
+  const copied = agentFile('e2e-reviewer-copy');
+  expect(copied).toContain('Reviews the seeded project');
+  expect(copied).toContain('enabled: false');
+});
+
+// SPEC-08 U2 and scenario 11: compare a version, restore it as a new one; a stale restore is refused.
+test('08 scenario 11: an earlier version is compared and restored as a new version; a stale restore is a conflict', async ({ page }) => {
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-history.yaml'), 'id: e2e-history\nname: e2e-history\ndescription: First words\n');
+  ax('agent', 'create', 'e2e-history.yaml');
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-history.yaml'), 'id: e2e-history\nname: e2e-history\ndescription: Second words\nmodel: e2e-model\n');
+  ax('agent', 'update', 'e2e-history', path.join(ALPHA_DIR, 'e2e-history.yaml'));
+  await connect(page);
+  let editor = await openEditor(page, 'e2e-history');
+  await sectionOf(editor, 'Version history').click();
+  const versions = editor.getByRole('table', { name: 'Versions of e2e-history' });
+  await expect(versions.getByRole('row')).toHaveCount(3);
+  await editor.getByRole('button', { name: 'Compare v1' }).click();
+  const compare = editor.getByRole('region', { name: 'Compare versions' });
+  await expect(compare).toContainText('First words');
+  await expect(compare).toContainText('Second words');
+  await editor.getByRole('button', { name: 'Restore v1' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Restore v1 of e2e-history?' });
+  await expect(confirm).toContainText('no version is removed');
+  await confirm.getByRole('button', { name: 'Restore' }).click();
+  await expect(page.getByText('e2e-history: v1 is restored as v3.')).toBeVisible();
+  const restored = ax('agent', 'export', 'e2e-history');
+  expect(restored).toContain('First words');
+  expect(restored).not.toContain('e2e-model');
+  // A version stored after the editor opened: the restore is refused, nothing is written.
+  editor = await openEditor(page, 'e2e-history');
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-history.yaml'), 'id: e2e-history\nname: e2e-history\ndescription: Third words\n');
+  ax('agent', 'update', 'e2e-history', path.join(ALPHA_DIR, 'e2e-history.yaml'));
+  await sectionOf(editor, 'Version history').click();
+  await editor.getByRole('button', { name: 'Restore v2' }).click();
+  await page.getByRole('dialog', { name: 'Restore v2 of e2e-history?' }).getByRole('button', { name: 'Restore' }).click();
+  await expect(editor.getByRole('alert').filter({ hasText: 'A newer version is stored' })).toBeVisible();
+  expect(ax('agent', 'export', 'e2e-history')).toContain('Third words');
 });
 
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {
