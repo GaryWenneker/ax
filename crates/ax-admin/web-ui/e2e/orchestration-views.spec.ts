@@ -326,6 +326,42 @@ test('review 4: a draft open in Edit run settings is kept when the module is swi
   }
 });
 
+test('review 5: an editor kept above another tab sees the module go off elsewhere and disables Save', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  const tabs = page.getByRole('radiogroup', { name: 'Agent' });
+  await tabs.getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Edit run settings' }).click();
+  await expect(page.getByRole('textbox', { name: 'Definition' })).toBeVisible();
+  await tabs.getByRole('radio', { name: 'Schedules' }).click();
+  ax('settings', 'set', 'orchestration.enabled=false');
+  try {
+    // The editor refreshes its own read (every 10 seconds); the Run tab is not mounted.
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled({ timeout: 25_000 });
+    await expect(page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.')).toBeVisible();
+  } finally {
+    ax('settings', 'set', 'orchestration.enabled=true');
+  }
+});
+
+test('review 5: a refused refresh keeps the draft, Save and Close, and says what failed', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Edit run settings' }).click();
+  const source = page.getByRole('textbox', { name: 'Definition' });
+  await source.fill(`${await source.inputValue()} `);
+  const draft = await source.inputValue();
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) === 'agent') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the agent read', structuredContent: null, isError: true } });
+    else await route.continue();
+  });
+  await expect(page.getByRole('alert').filter({ hasText: 'e2e refusal of the agent read' }).first()).toBeVisible({ timeout: 25_000 });
+  await expect(source).toHaveValue(draft);
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+});
+
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {
   ax('settings', 'set', 'orchestration.enabled=false');
   try {

@@ -122,7 +122,8 @@ const NEW_AGENT = JSON.stringify({ id: 'my-agent', name: 'My agent', description
 /** The structured source of one agent. Saving stores a new revision. */
 export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string | null; onClose: () => void; off?: boolean }) {
   // While the module is off nothing is asked of the server; the draft stays.
-  const existing = useQuery(TOOL, id && !shellOff ? { action: 'agent', id } : null);
+  // It refreshes on its own, so it sees the module go off whichever tab is open below it.
+  const existing = useQuery(TOOL, id && !shellOff ? { action: 'agent', id } : null, { refreshMs: 10_000 });
   const templates = useQuery(TOOL, id ? null : { action: 'templates' });
   const record = fields(fields(existing.result?.structuredContent).agent);
   const stored = record.definition;
@@ -148,7 +149,9 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
   const off = shellOff || stateOf(existing, {}).state === 'disabled';
   return (
     <PageCard title={id ? `Edit ${id}` : 'New agent'} description="The definition as JSON. Saving stores a new revision; nothing runs. Permissions that are not written here are not granted.">
-      {failed ? <ErrorState title={`${id} could not be read`} message={failed} onRetry={existing.refetch} /> : id && draft === null ? <Skeleton lines={8} /> : (
+      {/* Before the first read there is nothing to edit; after it, a failed refresh is a line and the draft stays. */}
+      {failed && draft === null ? <><ErrorState title={`${id} could not be read`} message={failed} onRetry={existing.refetch} /><button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button></>
+        : id && draft === null ? <><Skeleton lines={8} /><button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button></> : (
         <>
           <label className="admin-field">
             <span className="admin-field-label">Definition</span>
@@ -162,6 +165,7 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
               onTake={() => { setDraft(JSON.stringify(stored ?? null, null, 2)); setBase(storedVersion); setComparing(false); clearRefusal(); }}
               onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
           )}
+          {failed && <p className="orch-degraded" role="alert">{id} could not be read again: {failed.replace(/[.\s]+$/, '')}. The draft is kept.</p>}
           {off && <p className="orch-degraded" role="status">Orchestration is off. The draft is kept here; it can be saved once the module is on again.</p>}
           <div className="orch-facts">
             <button type="button" className="btn btn-sm" disabled={off || !parsed.value || busy || (id !== null && basedOn === null)} aria-busy={busy}
