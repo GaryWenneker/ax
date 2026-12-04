@@ -17,7 +17,8 @@ import { PolicyPage } from './policy';
 import { SettingsPage } from './settings';
 import { SpecsPage } from './specs';
 import { ToolsPage } from './tools';
-import { AuditPage, BudgetsPage, EventsPage, OverviewPage as AgentOverviewPage, RunsPage, SchedulesPage, VendorsPage, WorkersPage, WorkflowsPage } from './orchestration';
+import { AuditPage, BudgetsPage, OverviewPage as AgentOverviewPage, RunsPage, VendorsPage, WorkersPage, WorkflowsPage } from './orchestration';
+import { EventsPage, SchedulesPage } from './orchestrationScheduling';
 
 export function PageView({ page, tools, pages }: { page: PageId; tools: readonly Tool[]; pages: readonly PageId[] }) {
   switch (page) {

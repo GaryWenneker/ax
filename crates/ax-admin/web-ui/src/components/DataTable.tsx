@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react';
+import { useContext, useEffect, useState, type ReactNode } from 'react';
+import { NavigationContext } from '../store/hooks';
 import { filterValues, pickAll, pickedState, pickOne, tableView, type TableQuery, type TableRow } from '../dataTableModel';
 import { Checkbox } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
@@ -46,6 +47,10 @@ export default function DataTable<T extends TableRow>({
   const [query, setQuery] = useState<TableQuery>({ sort: initialSort, descending: initialDescending, search: '', filters: {}, page: 0, pageSize });
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [open, setOpen] = useState<string | null>(null);
+  // A drawer is portaled over the whole app: leaving the page (a link in the drawer) closes it,
+  // so it neither covers the next page nor is still open on coming back (SPEC-09 09-D).
+  const active = useContext(NavigationContext)?.active ?? true;
+  useEffect(() => { if (!active) setOpen(null); }, [active]);
   const view = tableView(rows, query, columns.filter((column) => column.search).map((column) => column.key));
   const searchable = columns.some((column) => column.search);
   const filterable = columns.filter((column) => column.filter);

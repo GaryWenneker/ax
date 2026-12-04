@@ -197,6 +197,17 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .orch-tab { margin-top: 10px; }
 .orch-calendar { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; }
 .orch-calendar li { display: grid; grid-template-columns: minmax(150px, 200px) 1fr; gap: 12px; }
+/* SPEC-09 09-D: event filter rows, the upcoming list and the week calendar. */
+.orch-filter { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; min-width: 0; }
+.orch-filter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.orch-check { flex-direction: row; align-items: center; gap: 8px; }
+.orch-upcoming { list-style: none; margin: 4px 0 10px; padding: 0; display: grid; gap: 6px; }
+.orch-upcoming-item { display: flex; flex-direction: column; gap: 2px; padding: 4px 0 4px 10px; border-left: 2px solid var(--border); overflow-wrap: anywhere; }
+.orch-week { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.orch-week-day { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.orch-week-day h3 { margin: 0 0 4px; font-size: var(--fs-sm, 0.9em); }
+.orch-sources { margin: 0 0 10px; }
+.orch-sources summary { cursor: pointer; }
 .orch-edge { stroke: var(--border); stroke-width: 1; }
 /* SPEC-07 U7: the one table of the orchestration pages. */
 .data-table { display: grid; gap: 8px; min-width: 0; }

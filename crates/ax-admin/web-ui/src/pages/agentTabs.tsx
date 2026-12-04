@@ -5,7 +5,8 @@ import { runTabsState, type AgentPageTab } from '../agentPageModel';
 import { cost, runRows, scheduleRows, when, type Row } from '../orchestrationModel';
 import { useQuery } from '../store/hooks';
 import { PageEmpty } from '../ui/Layout';
-import { NextTimes, RunDetail, ScheduleActions, short, State, time, useTruthfulSchedules } from './orchestration';
+import { RunDetail, short, State, time, useTruthfulSchedules } from './orchestration';
+import { ScheduleActions, ScheduleDetail, ScheduleStatus } from './orchestrationScheduling';
 import { Facts, ScheduleEditor } from './orchestrationEditors';
 import { RunDialog } from './runDialog';
 
@@ -104,7 +105,7 @@ function RunTab({ id, global }: { id: string; global: boolean }) {
 const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'id', label: 'Schedule', search: true },
   { key: 'trigger', label: 'Fires', search: true },
-  { key: 'status', label: 'Status', filter: true, render: (row) => <State value={row.status} /> },
+  { key: 'status', label: 'Status', filter: true, render: (row) => <ScheduleStatus row={row} /> },
   { key: 'nextRun', label: 'Next run', render: time('nextRun') },
   { key: 'lastRun', label: 'Last run', render: time('lastRun') },
 ];
@@ -126,7 +127,7 @@ function SchedulesTab({ id }: { id: string }) {
         options={{ isEmpty: (data) => mine(data).length === 0 }}>
         {(data) => (
           <DataTable label={`Schedules of ${id}`} what="schedules" rows={mine(data)} columns={SCHEDULE_COLUMNS} initialSort="id" rowName={(row) => row.id}
-            detail={(row) => <NextTimes id={row.id} />}
+            detail={(row) => <ScheduleDetail row={row} />}
             actions={(row) => <ScheduleActions row={row} onEdit={() => { setEditing(row.id); setCreating(false); }} />} />
         )}
       </QueryView>

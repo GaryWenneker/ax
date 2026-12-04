@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { BulkAction } from '../components/BulkBar';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { callTool } from '../api';
@@ -8,15 +8,16 @@ import { Frame } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, keptRead, CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, percent, runRows, scheduleRows,
-  scheduleStatus, sourceLink, stateTone, vendorRows, when, workerHost, workflowRows, workflowRunRows, type Cell, type LogLine, type Row,
+  CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, lastFireOf, mergeLogs, nextRunCall, runRows,
+  scheduleStatusWithFire, sourceLink, stateTone, vendorRows, when, workerHost, workflowRows, workflowRunRows, type Cell, type LogLine, type Row,
 } from '../orchestrationModel';
-import { auditRows, eventRows, limitsBody, limitsForm, overviewFacts, type LimitsForm } from '../orchestrationPagesModel';
-import { useQuery, useStore, useToast } from '../store/hooks';
-import { PageCard, PageEmpty, Skeleton } from '../ui/Layout';
+import { auditRows, limitsBody, limitsForm, overviewFacts, runsFilterOf, type LimitsForm } from '../orchestrationPagesModel';
+import { useNavigation, useQuery, useStore, useToast } from '../store/hooks';
+import Dialog from '../ui/Dialog';
+import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
 import { failureOf, stateOf } from '../viewState';
-import { ScheduleEditor, StartDialog, WorkflowEditor } from './orchestrationEditors';
+import { StartDialog, WorkflowEditor } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
 
@@ -42,6 +43,8 @@ export function useAction() {
       return true;
     } catch (e) {
       toast('err', e instanceof Error ? e.message : 'The change was refused');
+      // A refusal can be stored too (a refused fire is the schedule's last fire, SPEC-09 C7): read the lists again.
+      store.invalidate([TOOL]);
       return false;
     }
   }, [connection.id, store, toast]);
@@ -78,7 +81,7 @@ export function Act({ label, of, run, confirm }: { label: string; of?: string | 
 }
 
 /** A list read: a refusal shows the server's text and Retry, never the empty text (SPEC-07 U1). */
-function Listing({ query, what, empty, rows, degraded = null, children }: {
+export function Listing({ query, what, empty, rows, degraded = null, children }: {
   query: ReturnType<typeof useQuery>;
   what: string;
   empty: string;
@@ -98,7 +101,7 @@ function Listing({ query, what, empty, rows, degraded = null, children }: {
 }
 
 /** SPEC-07 U2: with no service holding the lease, runs are recorded but not executed. */
-function useHostDegraded(): string | null {
+export function useHostDegraded(): string | null {
   const overview = useQuery(TOOL, { action: 'overview' }, { refreshMs: 15_000 });
   return hostDegraded(overview.result && !overview.result.isError ? overview.result.structuredContent : null);
 }
@@ -176,83 +179,11 @@ export function useTruthfulSchedules() {
     killSwitch: typeof data?.killSwitch === 'boolean' ? data.killSwitch : null,
     host: service === 'running' || service === 'absent' ? service : null,
   } as const;
-  return (rows: readonly Row[]): Row[] => rows.map((row) => ({ ...row, enabled: row.status ?? null, status: scheduleStatus(row.status === 'active', ctx) }));
-}
-
-const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
-  { key: 'id', label: 'Schedule', search: true },
-  { key: 'agent', label: 'Agent', filter: true, search: true },
-  { key: 'trigger', label: 'Fires', search: true },
-  { key: 'status', label: 'Status', filter: true, render: (row) => <State value={row.status} /> },
-  { key: 'nextRun', label: 'Next run', render: time('nextRun') },
-  { key: 'lastRun', label: 'Last run', render: time('lastRun') },
-  { key: 'overlap', label: 'Overlap' },
-  { key: 'missed', label: 'Missed' },
-];
-
-export function NextTimes({ id }: { id: string }) {
-  const query = useQuery(TOOL, { action: 'scheduleNext', id });
-  const timesOf = (data: unknown) => {
-    const times = ((data ?? null) as { times?: unknown } | null)?.times;
-    return Array.isArray(times) ? times : [];
-  };
-  return (
-    <section aria-label={`Next fire times of ${id}`}>
-      <h3>Next fire times</h3>
-      <QueryView query={query} what="the fire times" lines={3} options={{ isEmpty: (data) => timesOf(data).length === 0 }}
-        empty={<p className="hint">This schedule has no fire times of its own: it runs on an event, at startup or when triggered.</p>}>
-        {(data) => <ol className="orch-times">{timesOf(data).map((at) => <li key={String(at)}>{when(typeof at === 'number' ? at : null)}</li>)}</ol>}
-      </QueryView>
-    </section>
-  );
-}
-
-/** The row buttons of a schedule: pause or resume, run now, edit, and delete (which asks first). */
-export function ScheduleActions({ row, onEdit }: { row: Row; onEdit: () => void }) {
-  const act = useAction();
-  const enabled = row.enabled === 'active';
-  return (
-    <>
-      <Act label={enabled ? 'Pause' : 'Resume'} of={row.id} run={() => act({ action: enabled ? 'schedulePause' : 'scheduleResume', id: row.id })} />
-      <Act label="Run now" of={row.id} run={() => act({ action: 'scheduleTrigger', id: row.id })} />
-      <button type="button" className="btn btn-subtle btn-sm" aria-label={`Edit ${row.id}`} onClick={onEdit}>Edit</button>
-      <Act label="Delete" of={row.id} run={() => act({ action: 'scheduleDelete', id: row.id })}
-        confirm={{ title: `Delete ${row.id}?`, message: 'The schedule stops starting runs and is removed. Runs it started stay.', confirmLabel: 'Delete' }} />
-    </>
-  );
-}
-
-export function SchedulesPage() {
-  const query = useQuery(TOOL, { action: 'schedules' }, { refreshMs: 15_000 });
-  const degraded = useHostDegraded();
-  const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<string | null>(null);
-  const truthful = useTruthfulSchedules();
-  const agents = useQuery(TOOL, creating ? { action: 'agents' } : null);
-  // The last good agents read: a row action reads it again, and a refused or changed
-  // answer must not replace an open draft (the editor stays mounted; a failure is said in it).
-  const goodAgents = useRef<unknown>(null);
-  if (!creating) goodAgents.current = null;
-  else goodAgents.current = keptRead(goodAgents.current, agents.result);
-  const names = agentRows((goodAgents.current ?? null) as Parameters<typeof agentRows>[0]).filter((row) => row.status !== 'archived').map((row) => row.id);
-  return (
-    <Frame title="Schedules" about="When agents run. A schedule is its own record; an agent can have several. New schedules are paused.">
-      <PageCard title="Schedules" actions={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}>New schedule</button>}>
-        <Listing query={query} what="the schedules" degraded={degraded} rows={scheduleRows} empty="No schedules yet. Create one with `ax schedule create`.">
-          {(data) => (
-            <DataTable label="Schedules" what="schedules" rows={truthful(scheduleRows(data))} columns={SCHEDULE_COLUMNS} initialSort="id" rowName={(row) => row.id}
-              detail={(row) => <NextTimes id={row.id} />}
-              actions={(row) => <ScheduleActions row={row} onEdit={() => { setEditing(row.id); setCreating(false); }} />} />
-          )}
-        </Listing>
-      </PageCard>
-      {creating && (goodAgents.current !== null
-        ? <ScheduleEditor agents={names} agentsFailed={failureOf(agents)} onClose={() => setCreating(false)} />
-        : failureOf(agents) ? <ErrorState title="The agents could not be read, so no schedule can be made" message={failureOf(agents)} onRetry={agents.refetch} />
-        : <Skeleton lines={4} />)}
-      {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
-    </Frame>
-  );
+  // SPEC-09 U7: a schedule that would fire but whose last fire was refused says why.
+  return (rows: readonly Row[]): Row[] => rows.map((row) => ({
+    ...row, enabled: row.status ?? null,
+    status: scheduleStatusWithFire(row.status === 'active', ctx, lastFireOf(row.lastOutcome ? { at: row.lastFireAt, outcome: row.lastOutcome, reason: row.lastReason, runId: row.lastRunId } : null)),
+  }));
 }
 
 const RUN_COLUMNS: readonly DataColumn<Row>[] = [
@@ -328,7 +259,10 @@ export function RunDetail({ id }: { id: string }) {
 const RUN_LIMIT = 100;
 
 export function RunsPage() {
-  const query = useQuery(TOOL, { action: 'runs', limit: RUN_LIMIT }, { refreshMs: 5_000 });
+  // SPEC-09 U5: the address can name a run to open, or an event or correlation to filter by.
+  const nav = useNavigation();
+  const filter = runsFilterOf(nav.item);
+  const query = useQuery(TOOL, { action: 'runs', limit: RUN_LIMIT, ...filter.args }, { refreshMs: 5_000 });
   const degraded = useHostDegraded();
   const act = useAction();
   const [cancelling, setCancelling] = useState<{ rows: Row[]; clear: () => void } | null>(null);
@@ -348,8 +282,8 @@ export function RunsPage() {
   };
   return (
     <Frame title="Runs" about="Every run of every agent, newest first. A cost that the runtime did not report is shown as unknown.">
-      <PageCard title="Runs">
-        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} empty="No runs yet.">
+      <PageCard title={filter.label ?? 'Runs'} actions={filter.label ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => nav.setItem(null)}>Show all runs</button> : undefined}>
+        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} empty={filter.label ? 'No runs match.' : 'No runs yet.'}>
           {(data) => (
             <DataTable label="Runs" what="runs" rows={runRows(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending limit={RUN_LIMIT}
               rowName={(row) => `run ${short(row.id)} of ${String(row.agent)}`} bulk={bulk}
@@ -366,6 +300,12 @@ export function RunsPage() {
           )}
         </Listing>
       </PageCard>
+      {/* Only while this page shows: a dialog is portaled over the whole app. */}
+      {filter.run && nav.active && (
+        <Dialog title={`Run ${short(filter.run)}`} variant="drawer" onClose={() => nav.setItem(null)}>
+          <RunDetail id={filter.run} />
+        </Dialog>
+      )}
       {cancelling && (
         <ConfirmDialog title={`Cancel ${cancelling.rows.length} run${cancelling.rows.length === 1 ? '' : 's'}?`}
           message="Each active run is stopped; what it already did stays. A run the environment refuses to cancel is named."
@@ -453,36 +393,6 @@ export function WorkflowsPage() {
                 <Act label="Cancel" of={`${String(row.workflow)} run ${short(row.id)}`} run={() => act({ action: 'workflowCancel', id: row.id })}
                   confirm={{ title: `Cancel this run of ${String(row.workflow)}?`, message: 'Its running nodes are stopped and no further node starts.', confirmLabel: 'Cancel the run' }} />
               ) : null} />
-          )}
-        </Listing>
-      </PageCard>
-    </Frame>
-  );
-}
-
-const EVENT_LIMIT = 200;
-
-const EVENT_COLUMNS: readonly DataColumn<Row>[] = [
-  { key: 'at', label: 'At', render: time('at') },
-  { key: 'type', label: 'Type', filter: true, search: true },
-  { key: 'source', label: 'Source', filter: true, search: true },
-  { key: 'origin', label: 'From run', search: true },
-  { key: 'depth', label: 'Depth' },
-  { key: 'status', label: 'Status', filter: true, render: (row) => <Badge icon="circle-filled" label={String(row.status)} tone={row.status === 'processed' ? 'ok' : 'info'} /> },
-  { key: 'payload', label: 'Payload', search: true, render: (row) => <span className="mono orch-clip">{String(row.payload ?? '') || '-'}</span> },
-];
-
-/** The event log (SPEC-07 U11): what can start schedules, newest first. */
-export function EventsPage() {
-  const query = useQuery(TOOL, { action: 'events', limit: EVENT_LIMIT }, { refreshMs: 10_000 });
-  return (
-    <Frame title="Events" about="Events that can start schedules: recorded with `ax event emit`, by a webhook or by a run. Waiting means no schedule has processed it yet.">
-      <PageCard title="Events">
-        <Listing query={query} what="the events" rows={eventRows} empty="No events yet. Record one with `ax event emit`.">
-          {(data) => (
-            <DataTable label="Events" what="events" rows={eventRows(data)} columns={EVENT_COLUMNS} initialSort="at" initialDescending limit={EVENT_LIMIT}
-              rowName={(row) => `event ${String(row.type)} ${short(row.id)}`}
-              detail={(row) => <pre className="orch-log" aria-label="Payload">{row.payload ? JSON.stringify(JSON.parse(String(row.payload)), null, 2) : 'No payload.'}</pre>} />
           )}
         </Listing>
       </PageCard>

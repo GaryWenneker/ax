@@ -4,8 +4,8 @@ import { useActiveConnection } from '../activeConnection';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState } from '../components/QueryView';
 import {
-  calendar, CRON_PRESETS, describeCron, editedSchedule, EMPTY_SCHEDULE, parseSource, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems,
-  show, when, workflowGraph, type ScheduleForm,
+  calendar, CRON_PRESETS, CUSTOM_EVENT, describeCron, editedSchedule, EMPTY_SCHEDULE, eventTypeChoice, eventTypeFromChoice, eventTypesOf, KNOWN_EVENT_TYPES,
+  parseSource, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems, show, when, workflowGraph, type ScheduleForm,
   keptRead, readSaysOff,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
@@ -36,7 +36,7 @@ type Refusal = ReturnType<typeof saveRefusal>;
  * when it was not refused. A refusal is kept to show beside the form, with
  * what to do for `exists` and `conflict` (AOO-07-05).
  */
-function useSave(done: () => void) {
+function useSave(done: () => void, { inline = false }: { inline?: boolean } = {}) {
   const call = useCall();
   const store = useStore();
   const toast = useToast();
@@ -52,9 +52,10 @@ function useSave(done: () => void) {
     } catch (e) {
       const found = saveRefusal(e instanceof Error ? e.message : 'The change was refused');
       setRefusal(found);
-      if (found.kind === 'other') toast('err', found.message);
+      // A form that says every refusal beside itself does not say it twice.
+      if (found.kind === 'other' && !inline) toast('err', found.message);
     }
-  }), [call, store, toast, done, once.run]);
+  }), [call, store, toast, done, once.run, inline]);
   return { save, busy: once.busy, refusal, clearRefusal: () => setRefusal(null) };
 }
 
@@ -69,6 +70,18 @@ function RefusalPanel({ refusal, onReload, reloading }: { refusal: Refusal | nul
       {refusal.kind === 'conflict' && onReload && (
         <button type="button" className="btn btn-secondary btn-sm" disabled={reloading} aria-busy={reloading} onClick={onReload}>{reloading ? 'Reloading…' : 'Reload and compare'}</button>
       )}
+    </div>
+  );
+}
+
+/** A save the server refused for another reason (a field out of bounds): its words, beside the kept draft (SPEC-09 error cases). */
+function OtherRefusal({ refusal }: { refusal: Refusal | null }) {
+  if (!refusal || refusal.kind !== 'other') return null;
+  return (
+    <div className="orch-error" role="alert">
+      <strong>The schedule was not saved</strong>
+      <p>{refusal.message}</p>
+      <p>The draft is kept: change the field it names and check again.</p>
     </div>
   );
 }
@@ -186,7 +199,7 @@ export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = 
   const [comparing, setComparing] = useState(false);
   const [preview, setPreview] = useState<{ times: number[]; error: string | null } | null>(null);
   const call = useCall();
-  const { save, busy, refusal, clearRefusal } = useSave(onClose);
+  const { save, busy, refusal, clearRefusal } = useSave(onClose, { inline: true });
   const reloading = useOnce();
   const changed = form !== null && JSON.stringify(form) !== JSON.stringify(opened);
   // Said in the same commit, so an Escape right after a key or the Save click sees it (a passive effect lags).
@@ -210,6 +223,7 @@ export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = 
     </>}
     refusalPanel={<>
       <RefusalPanel refusal={refusal} onReload={editId ? () => void reloading.run(async () => { if (goodAnswer(await list.refetch())) setComparing(true); }) : undefined} reloading={reloading.busy} />
+      <OtherRefusal refusal={refusal} />
     </>}
     compare={comparing && stored && !failed ? (
       <CompareStored version={storedVersion} stored={JSON.stringify(stored, null, 2)}
@@ -217,6 +231,97 @@ export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = 
         onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
     ) : null}
     onChange={clearRefusal} />;
+}
+
+type SetField = <K extends keyof ScheduleForm>(key: K, value: ScheduleForm[K]) => void;
+
+/** A number typed as text: an invalid one keeps its text and is named under the form. */
+function NumberField({ label, hint, value, placeholder, onChange }: { label: string; hint?: string; value: string; placeholder: string; onChange: (value: string) => void }) {
+  return (
+    <label className="admin-field"><span className="admin-field-label">{label}</span>
+      <input className="settings-input" inputMode="numeric" value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+      {hint && <span className="admin-field-hint">{hint}</span>}
+    </label>
+  );
+}
+
+/**
+ * The fields of an event trigger (SPEC-09 U1, G2, G13): the type from what ax records or a
+ * labelled custom one, filter rows, and the safeguards with their defaults as placeholders.
+ */
+function EventFields({ form, set }: { form: ScheduleForm; set: SetField }) {
+  const read = useQuery(TOOL, { action: 'eventTypes' }, { maxAgeMs: 300_000 });
+  const failed = failureOf(read);
+  const known = eventTypesOf(read.result && !read.result.isError ? read.result.structuredContent : null);
+  // Until the list is read, or when it cannot be, the types this admin knows (the same eight).
+  const types = known.types.length > 0 ? known.types : KNOWN_EVENT_TYPES.map((type) => ({ type, description: '', reserved: true }));
+  const { choice, customName } = eventTypeChoice(form.eventType);
+  const chosen = types.find((t) => t.type === choice);
+  const rows = form.filter;
+  const setRow = (index: number, patch: Partial<{ key: string; value: string }>) => set('filter', rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  return (
+    <>
+      <label className="admin-field"><span className="admin-field-label">Event type</span>
+        <select className="settings-input" value={choice} onChange={(e) => set('eventType', eventTypeFromChoice(e.target.value, customName))}>
+          {types.map((t) => <option key={t.type} value={t.type}>{t.type}</option>)}
+          <option value={CUSTOM_EVENT}>Custom (ax event emit custom.…)</option>
+        </select>
+        <span className="admin-field-hint">{choice === CUSTOM_EVENT
+          ? (known.custom || 'A custom type is recorded from outside ax with `ax event emit custom.<name>`; its source is shown as external.')
+          : (chosen?.description || 'Recorded by ax itself.')}</span>
+      </label>
+      {failed && <ErrorState title="The event types could not be read" message={`${failed} The list holds the types this admin knows.`} onRetry={read.refetch} />}
+      {choice === CUSTOM_EVENT && (
+        <label className="admin-field"><span className="admin-field-label">Custom event name</span>
+          <input className="settings-input mono" value={customName} placeholder="deploy" onChange={(e) => set('eventType', eventTypeFromChoice(CUSTOM_EVENT, e.target.value))} />
+          <span className="admin-field-hint">The type is custom.{customName || '<name>'}: a-z, 0-9, dot, dash and underscore.</span>
+        </label>
+      )}
+      <fieldset className="admin-field orch-filter">
+        <legend className="admin-field-label">Payload filter</legend>
+        {rows.length === 0 && <p className="hint">No filter: every event of this type counts.</p>}
+        {rows.map((row, index) => (
+          <div key={index} className="orch-filter-row">
+            <input className="settings-input mono" aria-label={`Filter key ${index + 1}`} placeholder="repo.branch" value={row.key} onChange={(e) => setRow(index, { key: e.target.value })} />
+            <span aria-hidden="true">=</span>
+            <input className="settings-input" aria-label={`Filter value ${index + 1}`} placeholder="main" value={row.value} onChange={(e) => setRow(index, { value: e.target.value })} />
+            <button type="button" className="btn btn-subtle btn-sm" aria-label={`Remove filter row ${index + 1}`} onClick={() => set('filter', rows.filter((_, i) => i !== index))}>Remove</button>
+          </div>
+        ))}
+        <button type="button" className="btn btn-subtle btn-sm" disabled={rows.length >= 16} onClick={() => set('filter', [...rows, { key: '', value: '' }])}>Add filter row</button>
+        <span className="admin-field-hint">Every row must equal the payload field; a dot reaches a nested field. At most 16 rows.</span>
+      </fieldset>
+      <NumberField label="Debounce (seconds)" value={form.debounceSecs} placeholder="0" onChange={(v) => set('debounceSecs', v)}
+        hint="Wait until no such event came for this long, then run once with the last one. 0: run for each event." />
+      <NumberField label="Max wait (seconds)" value={form.maxWaitSecs} placeholder="10 × debounce" onChange={(v) => set('maxWaitSecs', v)}
+        hint="The longest a steady stream of events waits before it runs." />
+      <NumberField label="Cooldown (seconds)" value={form.cooldownSecs} placeholder="0" onChange={(v) => set('cooldownSecs', v)}
+        hint="After a started run, ignore events for this long." />
+      <NumberField label="Max depth" value={form.maxDepth} placeholder="3" onChange={(v) => set('maxDepth', v)}
+        hint="Ignore events this many hops or more from their first cause (1 to 10)." />
+      <NumberField label="Max age (seconds)" value={form.maxAgeSecs} placeholder="3600" onChange={(v) => set('maxAgeSecs', v)}
+        hint="An event older than this when ax handles it is not acted on." />
+      <label className="admin-field orch-check"><input type="checkbox" checked={form.allowSelf} onChange={(e) => set('allowSelf', e.target.checked)} />
+        <span>Let events caused by its own agent start it again</span>
+      </label>
+    </>
+  );
+}
+
+/** Fields every kind has: a run limit, the window, the priority; and those of a chosen policy. */
+function CommonFields({ form, set }: { form: ScheduleForm; set: SetField }) {
+  const event = form.kind === 'event';
+  return (
+    <>
+      <NumberField label="Runs per hour" value={form.maxRunsPerHour} placeholder={event ? '12 (the default for events)' : 'no limit'} onChange={(v) => set('maxRunsPerHour', v)}
+        hint={event ? 'At most this many runs in one hour. Empty: 12.' : 'At most this many runs in one hour. Empty: no limit.'} />
+      {form.overlap === 'parallel' && <NumberField label="At the same time" value={form.maxConcurrent} placeholder="1" onChange={(v) => set('maxConcurrent', v)} hint="The most runs of this schedule at once (1 to 100)." />}
+      {form.missed === 'catchUp' && <NumberField label="Catch-up limit" value={form.catchUpLimit} placeholder="3" onChange={(v) => set('catchUpLimit', v)} hint="The most missed times one catch-up runs (0 to 50)." />}
+      <label className="admin-field"><span className="admin-field-label">Starts at</span><input className="settings-input" type="datetime-local" value={form.startAt} onChange={(e) => set('startAt', e.target.value)} /><span className="admin-field-hint">It fires only from this time, on the clock of {form.timezone}. Empty: from now.</span></label>
+      <label className="admin-field"><span className="admin-field-label">Ends at</span><input className="settings-input" type="datetime-local" value={form.endAt} onChange={(e) => set('endAt', e.target.value)} /><span className="admin-field-hint">It fires only until this time. Empty: no end.</span></label>
+      <NumberField label="Priority" value={form.priority} placeholder="0" onChange={(v) => set('priority', v)} hint="A higher number is started first when runs wait." />
+    </>
+  );
 }
 
 function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, call, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
@@ -274,7 +379,7 @@ function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, ca
         )}
         {form.kind === 'interval' && <label className="admin-field"><span className="admin-field-label">Every (minutes)</span><input className="settings-input" type="number" min={1} value={form.everyMinutes} onChange={(e) => set('everyMinutes', Number(e.target.value))} /></label>}
         {form.kind === 'once' && <label className="admin-field"><span className="admin-field-label">At</span><input className="settings-input" type="datetime-local" value={form.at} onChange={(e) => set('at', e.target.value)} /><span className="admin-field-hint">On the clock of the timezone below ({form.timezone}).</span></label>}
-        {form.kind === 'event' && <label className="admin-field"><span className="admin-field-label">Event type</span><input className="settings-input mono" value={form.eventType} onChange={(e) => set('eventType', e.target.value)} /><span className="admin-field-hint">For example git.commit, spec.updated, plan.updated, memory.changed, run.completed. The agent's own events do not trigger it again.</span></label>}
+        {form.kind === 'event' && <EventFields form={form} set={set} />}
         <label className="admin-field"><span className="admin-field-label">Timezone</span>
           <select className="settings-input" value={form.timezone} onChange={(e) => set('timezone', e.target.value)}>{ZONES.map((zone) => <option key={zone}>{zone}</option>)}</select>
         </label>
@@ -284,6 +389,7 @@ function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, ca
         <label className="admin-field"><span className="admin-field-label">After the scheduler was down</span>
           <select className="settings-input" value={form.missed} onChange={(e) => set('missed', e.target.value)}><option value="skip">skip what was missed</option><option value="runOnce">run once</option><option value="catchUp">catch up (bounded)</option><option value="reschedule">start again from now</option></select>
         </label>
+        <CommonFields form={form} set={set} />
         <label className="admin-field"><span className="admin-field-label">Prompt</span><textarea className="drawer-textarea" value={form.prompt} onChange={(e) => set('prompt', e.target.value)} /></label>
       </div>
       {problems.length > 0 && <ul className="hint">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}

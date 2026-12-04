@@ -1780,6 +1780,327 @@ for (const size of WIDTHS) {
   });
 }
 
+// ---- SPEC-09 09-D: the schedule editor per kind, duplicate, upcoming times, blocking reasons, events ----
+
+const SHOTS_09 = path.resolve(process.cwd(), '../../../docs/specs/agent-orchestration-overhaul/evidence/09');
+/** A schedule stored through the headless ax, as a JSON file in alpha. */
+const storeSchedule = (body: Record<string, unknown>, enabled = false) => {
+  const file = path.join(ALPHA_DIR, `${String(body.id)}.json`);
+  fs.writeFileSync(file, JSON.stringify(body));
+  ax('schedule', 'create', file, '--create');
+  if (enabled) ax('schedule', 'resume', String(body.id));
+};
+const dropSchedule = (id: string) => { if (ax('schedule', 'list').includes(id)) ax('schedule', 'delete', id); };
+const shownSchedule = (id: string) => JSON.parse(ax('schedule', 'show', id, '--json')) as { schedule: Record<string, unknown> & { trigger: Record<string, unknown> }; enabled: boolean };
+const scheduleRow = (page: Page, id: string) => page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ has: page.getByRole('cell', { name: id, exact: true }) });
+
+test('09-1: an event schedule with a filter and a debounce is checked, stored paused, resumed, paused, duplicated paused and deleted', async ({ page }) => {
+  test.setTimeout(120_000);
+  for (const id of ['e2e-on-deploy', 'e2e-on-deploy-2']) dropSchedule(id);
+  fs.mkdirSync(SHOTS_09, { recursive: true });
+  await connect(page);
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'New schedule' }).click();
+  const editor = page.getByRole('region', { name: 'New schedule' });
+  await editor.getByRole('textbox', { name: 'Id' }).fill('e2e-on-deploy');
+  await editor.getByRole('combobox', { name: 'Agent' }).selectOption('e2e-writer');
+  // C2: a new schedule runs once after missed times.
+  await expect(editor.getByRole('combobox', { name: 'After the scheduler was down' })).toHaveValue('runOnce');
+  await editor.getByRole('radiogroup', { name: 'Trigger' }).getByRole('radio', { name: 'event' }).click();
+  // G13: the types ax records, each with its source, and a labelled custom type.
+  const type = editor.getByRole('combobox', { name: 'Event type' });
+  await expect(type.getByRole('option')).toHaveText(['run.completed', 'run.failed', 'spec.updated', 'spec.approved', 'plan.updated', 'plan.approved', 'memory.changed', 'git.commit', 'Custom (ax event emit custom.…)']);
+  await expect(editor.getByText(/ax records it for each new commit/)).toBeVisible();
+  await type.selectOption('custom');
+  await editor.getByRole('textbox', { name: 'Custom event name' }).fill('e2e-deploy');
+  await editor.getByRole('button', { name: 'Add filter row' }).click();
+  await editor.getByRole('textbox', { name: 'Filter key 1' }).fill('env');
+  await editor.getByRole('textbox', { name: 'Filter value 1' }).fill('prod');
+  await editor.getByRole('textbox', { name: /^Debounce/ }).fill('30');
+  // Client checks mirror the server's bounds and name the field; Check waits for them.
+  await editor.getByRole('textbox', { name: /^Max depth/ }).fill('0');
+  await expect(editor.getByText('Max depth (maxDepth) is a whole number from 1 to 10.')).toBeVisible();
+  await expect(editor.getByRole('button', { name: 'Check and preview' })).toBeDisabled();
+  await editor.getByRole('textbox', { name: /^Max depth/ }).fill('2');
+  await expect(editor.getByRole('textbox', { name: /^Runs per hour/ })).toHaveAttribute('placeholder', '12 (the default for events)');
+  await page.screenshot({ path: path.join(SHOTS_09, 'editor-event-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
+  await editor.getByRole('button', { name: 'Check and preview' }).click();
+  await expect(editor.getByRole('region', { name: 'Preview' })).toContainText('No fire times of its own');
+  // A refusal by the server names the field, and the draft stays: the save goes out once with maxDepth 11.
+  let tamper = true;
+  await page.route(TOOL, async (route) => {
+    const body = route.request().postDataJSON() as { arguments: { action?: string; body?: { trigger?: Record<string, unknown> } } };
+    if (tamper && body.arguments.action === 'scheduleSave' && body.arguments.body?.trigger) {
+      tamper = false;
+      body.arguments.body.trigger.maxDepth = 11;
+      await route.continue({ postData: JSON.stringify(body) });
+    } else await route.continue();
+  });
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  const refused = editor.getByRole('alert').filter({ hasText: 'The schedule was not saved' });
+  await expect(refused).toContainText('maxDepth is 1 to 10, not 11');
+  await expect(editor.getByRole('textbox', { name: 'Filter value 1' })).toHaveValue('prod');
+  await page.unrouteAll({ behavior: 'wait' });
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('The schedule was stored, paused.')).toBeVisible();
+  const stored = shownSchedule('e2e-on-deploy');
+  expect(stored.enabled).toBe(false);
+  expect(stored.schedule.missed).toBe('runOnce');
+  expect(stored.schedule.trigger).toEqual({ kind: 'event', eventType: 'custom.e2e-deploy', filter: { env: 'prod' }, debounceSecs: 30, cooldownSecs: 0, maxDepth: 2, allowSelf: false, maxAgeSecs: 3600 });
+  // Resume, then pause.
+  const row = scheduleRow(page, 'e2e-on-deploy');
+  await expect(row).toContainText('paused');
+  await row.getByRole('button', { name: 'Resume e2e-on-deploy' }).click();
+  await expect(row.getByRole('button', { name: 'Pause e2e-on-deploy' })).toBeVisible();
+  await expect(row).toContainText('active');
+  // U4: the table says what it does in words, not tokens.
+  await expect(row).toContainText('When a custom.e2e-deploy event is recorded whose payload has env = prod');
+  await row.getByRole('button', { name: 'Pause e2e-on-deploy' }).click();
+  await expect(row.getByRole('button', { name: 'Resume e2e-on-deploy' })).toBeVisible();
+  // Duplicate: a taken id is refused and said; a new id gives a paused copy with every field.
+  await row.getByRole('button', { name: 'Duplicate e2e-on-deploy' }).click();
+  const dup = page.getByRole('dialog', { name: 'Duplicate e2e-on-deploy' });
+  await dup.getByRole('textbox', { name: 'New id' }).fill('e2e-nightly');
+  await dup.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await expect(dup.getByRole('alert')).toContainText('That id is taken');
+  await dup.getByRole('textbox', { name: 'New id' }).fill('e2e-on-deploy-2');
+  await page.screenshot({ path: path.join(SHOTS_09, 'duplicate-1280.jpg'), type: 'jpeg', quality: 70 });
+  await dup.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await expect(dup).toHaveCount(0);
+  await expect(page.getByText('e2e-on-deploy-2 is a paused copy of e2e-on-deploy')).toBeVisible();
+  const copy = shownSchedule('e2e-on-deploy-2');
+  expect(copy.enabled).toBe(false);
+  expect(copy.schedule.trigger).toEqual(stored.schedule.trigger);
+  await expect(scheduleRow(page, 'e2e-on-deploy-2')).toContainText('paused');
+  // Delete asks first, for each.
+  for (const id of ['e2e-on-deploy-2', 'e2e-on-deploy']) {
+    await scheduleRow(page, id).getByRole('button', { name: `Delete ${id}` }).click();
+    await page.getByRole('dialog', { name: `Delete ${id}?` }).getByRole('button', { name: 'Delete' }).click();
+    await expect(scheduleRow(page, id)).toHaveCount(0);
+  }
+  expect(ax('schedule', 'list')).not.toContain('e2e-on-deploy');
+});
+
+test.describe('09-2 in Tokyo', () => {
+  test.use({ timezoneId: 'Asia/Tokyo' });
+
+  test('09-2: the Upcoming list and the week calendar show three schedules with your time and the schedule\'s own clock', async ({ page }) => {
+    test.setTimeout(120_000);
+    const ids = ['e2e-up-a', 'e2e-up-b', 'e2e-up-c'];
+    for (const id of ids) dropSchedule(id);
+    // Three zones; the viewer is in Tokyo (+09:00, no clock changes).
+    storeSchedule({ id: 'e2e-up-a', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'Asia/Kolkata', overlap: 'skip', missed: 'skip', prompt: 'a' }, true);
+    storeSchedule({ id: 'e2e-up-b', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '15 6 * * *' }, timezone: 'UTC', overlap: 'queue', missed: 'skip', prompt: 'b' }, true);
+    storeSchedule({ id: 'e2e-up-c', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 9 * * 1-5' }, timezone: 'Europe/Amsterdam', overlap: 'skip', missed: 'runOnce', prompt: 'c' }, true);
+    try {
+      fs.mkdirSync(SHOTS_09, { recursive: true });
+      await connect(page);
+      await page.goto('/#/agents/schedules');
+      const card = page.getByRole('region', { name: 'Upcoming', exact: true });
+      const list = card.getByRole('region', { name: 'Upcoming times' });
+      const item = (id: string) => list.locator(`[data-schedule="${id}"]`).first();
+      // Each time: the viewer's time and the schedule's own clock with offset and zone.
+      await expect(item('e2e-up-a')).toContainText('12:30 your time');
+      await expect(item('e2e-up-a')).toContainText(/\d{4}-\d\d-\d\d 09:00 \+05:30 Asia\/Kolkata/);
+      await expect(item('e2e-up-b')).toContainText('15:15 your time');
+      await expect(item('e2e-up-b')).toContainText(/06:15 \+00:00 UTC/);
+      await expect(item('e2e-up-c')).toContainText(/1[67]:00 your time/);
+      await expect(item('e2e-up-c')).toContainText(/09:00 \+0[12]:00 Europe\/Amsterdam/);
+      // Policies in words.
+      await expect(item('e2e-up-b')).toContainText('If a run is still going: queue this one');
+      // In order within a day that has all three.
+      const orders = await list.locator('section').evaluateAll((days) => days.map((day) => [...day.querySelectorAll('[data-schedule]')].map((li) => li.getAttribute('data-schedule'))));
+      expect(orders.some((order) => JSON.stringify(order.filter((id) => id?.startsWith('e2e-up-'))) === JSON.stringify(['e2e-up-a', 'e2e-up-b', 'e2e-up-c']))).toBe(true);
+      await card.screenshot({ path: path.join(SHOTS_09, 'upcoming-list-1280.jpg'), type: 'jpeg', quality: 70 });
+      // The week calendar: seven days, the same times.
+      await card.getByRole('radiogroup', { name: 'Upcoming view' }).getByRole('radio', { name: 'Week' }).click();
+      const week = card.getByRole('region', { name: 'Week calendar' });
+      await expect(week.locator('section')).toHaveCount(7);
+      await expect(week.locator('[data-schedule="e2e-up-a"]').first()).toContainText('12:30 your time');
+      await expect(week.locator('[data-schedule="e2e-up-a"]').first()).toContainText('+05:30 Asia/Kolkata');
+      await axeClean(page, 'upcoming week at 1280');
+      await card.screenshot({ path: path.join(SHOTS_09, 'upcoming-week-1280.jpg'), type: 'jpeg', quality: 70 });
+      // A failed read is said with Try again, never as an empty list; an empty window says so.
+      let answer: 'refuse' | 'empty' = 'refuse';
+      await page.route(TOOL, async (route) => {
+        if (actionOf(route) !== 'scheduleUpcoming') return route.continue();
+        if (answer === 'refuse') return route.fulfill({ json: { text: 'orchestration: e2e refusal of scheduleUpcoming', structuredContent: null, isError: true } });
+        return route.fulfill({ json: { text: '0 fire times', structuredContent: { from: 0, to: 1, entries: [], capped: false, cap: 500 }, isError: false } });
+      });
+      await page.reload();
+      const failed = page.getByRole('region', { name: 'Upcoming', exact: true }).getByRole('alert');
+      await expect(failed).toContainText('The upcoming times could not be read');
+      await expect(failed).toContainText('e2e refusal of scheduleUpcoming');
+      await expect(page.getByRole('region', { name: 'Upcoming', exact: true }).getByText('No schedule fires')).toHaveCount(0);
+      answer = 'empty';
+      await failed.getByRole('button', { name: 'Try again' }).click();
+      await expect(page.getByRole('region', { name: 'Upcoming', exact: true }).getByText('No schedule fires in the next seven days.')).toBeVisible();
+      await page.unrouteAll({ behavior: 'wait' });
+    } finally {
+      for (const id of ids) dropSchedule(id);
+    }
+  });
+});
+
+test('09-3: the Events page lists an event with its correlation, source and outcome per schedule; the detail links to the run; the filters narrow the list', async ({ page }) => {
+  test.setTimeout(180_000);
+  for (const id of ['e2e-on-x', 'e2e-on-x-paused']) dropSchedule(id);
+  storeSchedule({ id: 'e2e-on-x', agent: 'e2e-writer', trigger: { kind: 'event', eventType: 'custom.e2e-x' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'on x' }, true);
+  storeSchedule({ id: 'e2e-on-x-paused', agent: 'e2e-writer', trigger: { kind: 'event', eventType: 'custom.e2e-x' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'on x' });
+  try {
+    const event = JSON.parse(ax('event', 'emit', 'custom.e2e-x', '--source', 'e2e-ci', '--payload', '{"env":"prod"}', '--json')) as { id: string; correlationId: string };
+    // The harness's service handles it: one schedule started a run.
+    let runId = '';
+    await expect.poll(() => {
+      const found = (JSON.parse(ax('event', 'list', '--type', 'custom.e2e-x', '--json')) as { id: string; outcomeSummary: string }[]).find((e) => e.id === event.id);
+      return found?.outcomeSummary ?? '';
+    }, { timeout: 60_000 }).toBe('1 schedule: 1 started');
+    await connect(page);
+    await page.goto('/#/agents/events');
+    // G13: no webhook is promised; the sources that exist are listed.
+    await expect(page.getByText(/by a webhook/)).toHaveCount(0);
+    await expect(page.getByText(/Which events exist: 8 types ax records/)).toBeVisible();
+    const filters = page.getByRole('form', { name: 'Filter events' });
+    await filters.getByRole('textbox', { name: 'Type' }).fill('custom.e2e-x');
+    await filters.getByRole('button', { name: 'Apply filters' }).click();
+    const table = page.getByRole('table', { name: 'Events' });
+    const row = table.getByRole('row').filter({ hasText: 'custom.e2e-x' }).first();
+    await expect(row).toContainText('external: e2e-ci');
+    await expect(row).toContainText('1 schedule: 1 started');
+    await expect(row).toContainText(event.correlationId.slice(0, 8));
+    await expect(table.getByRole('row').filter({ hasText: 'e2e.seeded' })).toHaveCount(0);
+    await row.getByRole('button', { name: /^Open event custom\.e2e-x/ }).click();
+    const drawer = page.getByRole('dialog');
+    const listening = drawer.getByRole('region', { name: 'Listening schedules' });
+    await expect(listening.locator('[data-schedule="e2e-on-x"]')).toContainText('started');
+    await expect(listening.locator('[data-schedule="e2e-on-x-paused"]')).toContainText('the schedule is paused');
+    await expect(drawer.getByLabel('Payload')).toContainText('"env": "prod"');
+    await axeClean(page, 'event drawer at 1280');
+    await page.screenshot({ path: path.join(SHOTS_09, 'event-drawer-1280.jpg'), type: 'jpeg', quality: 70 });
+    const link = listening.locator('[data-schedule="e2e-on-x"]').getByRole('link', { name: /^run / });
+    runId = String(await link.getAttribute('href')).split('run%3A')[1] ?? '';
+    expect(runId).not.toBe('');
+    await link.click();
+    await expect(page).toHaveURL(/#\/agents\/runs\/run%3A/);
+    const runDialog = page.getByRole('dialog', { name: `Run ${runId.slice(0, 8)}` });
+    await expect(runDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(runDialog).toHaveCount(0);
+    await expect(page).toHaveURL(/#\/agents\/runs$/);
+    // Runs this event started: the Runs page filtered on the server.
+    await page.goto('/#/agents/events');
+    await filters.getByRole('textbox', { name: 'Type' }).fill('custom.e2e-x');
+    await filters.getByRole('button', { name: 'Apply filters' }).click();
+    await table.getByRole('row').filter({ hasText: 'custom.e2e-x' }).first().getByRole('button', { name: /^Open event/ }).click();
+    await page.getByRole('dialog').getByRole('link', { name: 'Runs this event started' }).click();
+    await expect(page.getByRole('heading', { name: `Runs started by event ${event.id}` })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Runs' }).getByRole('row')).toHaveCount(2);
+    // The filters narrow the list: an outcome no schedule had, then the correlation.
+    await page.goto('/#/agents/events');
+    await filters.getByRole('combobox', { name: 'Outcome' }).selectOption('refused');
+    await filters.getByRole('textbox', { name: 'Type' }).fill('custom.e2e-x');
+    await filters.getByRole('button', { name: 'Apply filters' }).click();
+    await expect(page.getByText('No events match these filters.')).toBeVisible();
+    await filters.getByRole('combobox', { name: 'Outcome' }).selectOption('');
+    await filters.getByRole('textbox', { name: 'Type' }).fill('');
+    await filters.getByRole('textbox', { name: 'Correlation' }).fill(event.correlationId);
+    await filters.getByRole('button', { name: 'Apply filters' }).click();
+    await expect(table.getByRole('row').filter({ hasText: 'custom.e2e-x' })).toHaveCount(1);
+    await expect(table.getByRole('row').filter({ hasText: 'e2e.seeded' })).toHaveCount(0);
+    // From run: the run.completed event that the started run caused, once it has ended.
+    await expect.poll(() => (JSON.parse(ax('event', 'list', '--from-run', runId, '--json')) as unknown[]).length, { timeout: 90_000 }).toBeGreaterThan(0);
+    await filters.getByRole('textbox', { name: 'Correlation' }).fill('');
+    await filters.getByRole('textbox', { name: 'From run' }).fill(runId);
+    await filters.getByRole('button', { name: 'Apply filters' }).click();
+    await expect(table.getByRole('row').filter({ hasText: /run\.(completed|failed)/ }).first()).toContainText(`run ${runId.slice(0, 8)}`);
+    await expect(table.getByRole('row').filter({ hasText: 'custom.e2e-x' })).toHaveCount(0);
+  } finally {
+    for (const id of ['e2e-on-x', 'e2e-on-x-paused']) dropSchedule(id);
+  }
+});
+
+test('09-4: a refused fire reads "Not firing" with the reason and what to do, not "active"', async ({ page }) => {
+  test.setTimeout(90_000);
+  dropSchedule('e2e-idle-manual');
+  if (!ax('agent', 'list').includes('e2e-idle')) {
+    fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-idle.yaml'), 'id: e2e-idle\nname: e2e-idle\ndescription: Disabled to refuse its fires\nvendor: claude\n');
+    ax('agent', 'create', 'e2e-idle.yaml');
+  }
+  storeSchedule({ id: 'e2e-idle-manual', agent: 'e2e-idle', trigger: { kind: 'manual' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'idle' }, true);
+  ax('agent', 'disable', 'e2e-idle');
+  try {
+    await connect(page);
+    await page.goto('/#/agents/schedules');
+    const row = scheduleRow(page, 'e2e-idle-manual');
+    await expect(row).toContainText('active');
+    await row.getByRole('button', { name: 'Run now e2e-idle-manual' }).click();
+    await expect(row).toContainText(/Not firing: .*e2e-idle.*disabled/);
+    await expect(row).not.toContainText('active');
+    await row.getByRole('button', { name: 'Open e2e-idle-manual' }).click();
+    const drawer = page.getByRole('dialog', { name: 'e2e-idle-manual' });
+    const last = drawer.getByRole('region', { name: 'Last fire of e2e-idle-manual' });
+    await expect(last).toContainText('Enable the agent, or pause this schedule.');
+    await expect(last).toContainText('refused');
+    await expect(last).toContainText('none was started');
+    await axeClean(page, 'not firing drawer at 1280');
+    await page.screenshot({ path: path.join(SHOTS_09, 'not-firing-1280.jpg'), type: 'jpeg', quality: 70 });
+    // The CLI says the same reason.
+    expect(ax('schedule', 'show', 'e2e-idle-manual')).toMatch(/e2e-idle.*disabled/);
+  } finally {
+    dropSchedule('e2e-idle-manual');
+  }
+});
+
+for (const size of WIDTHS) {
+  test(`09-5 at ${size.width} px: the event fields, the Upcoming calendar, Duplicate and the event drawer fit, scroll nowhere sideways and pass axe`, async ({ page }) => {
+    test.setTimeout(150_000);
+    dropSchedule('e2e-fit');
+    storeSchedule({ id: 'e2e-fit', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'Europe/Amsterdam', overlap: 'skip', missed: 'runOnce', prompt: 'fit' }, true);
+    ax('event', 'emit', 'custom.e2e-fit', '--source', 'e2e-ci', '--payload', '{"env":"prod"}');
+    try {
+      fs.mkdirSync(SHOTS_09, { recursive: true });
+      await page.setViewportSize({ width: size.width, height: size.height });
+      await connect(page);
+      await page.goto('/#/agents/schedules');
+      await expect(scheduleRow(page, 'e2e-fit')).toBeVisible();
+      await page.getByRole('button', { name: 'New schedule' }).click();
+      const editor = page.getByRole('region', { name: 'New schedule' });
+      await editor.getByRole('radiogroup', { name: 'Trigger' }).getByRole('radio', { name: 'event' }).click();
+      await editor.getByRole('button', { name: 'Add filter row' }).click();
+      await expect(editor.getByRole('textbox', { name: 'Filter key 1' })).toBeVisible();
+      await noSidewaysScroll(page, `editor at ${size.width}`);
+      await axeClean(page, `editor at ${size.width}`);
+      await editor.screenshot({ path: path.join(SHOTS_09, `editor-event-${size.width}.jpg`), type: 'jpeg', quality: 70 });
+      await editor.getByRole('button', { name: 'Close' }).click();
+      const card = page.getByRole('region', { name: 'Upcoming', exact: true });
+      await expect(card.locator('[data-schedule="e2e-fit"]').first()).toBeVisible();
+      await card.getByRole('radiogroup', { name: 'Upcoming view' }).getByRole('radio', { name: 'Week' }).click();
+      await expect(card.getByRole('region', { name: 'Week calendar' }).locator('section')).toHaveCount(7);
+      await noSidewaysScroll(page, `upcoming at ${size.width}`);
+      await axeClean(page, `upcoming at ${size.width}`);
+      await card.screenshot({ path: path.join(SHOTS_09, `upcoming-week-${size.width}.jpg`), type: 'jpeg', quality: 70 });
+      await scheduleRow(page, 'e2e-fit').getByRole('button', { name: 'Duplicate e2e-fit' }).click();
+      const dup = page.getByRole('dialog', { name: 'Duplicate e2e-fit' });
+      const box = await dup.boundingBox();
+      expect(box && box.x >= 0 && box.x + box.width <= size.width).toBe(true);
+      await axeClean(page, `duplicate at ${size.width}`);
+      await dup.getByRole('button', { name: 'Cancel' }).click();
+      await page.goto('/#/agents/events');
+      const row = page.getByRole('table', { name: 'Events' }).getByRole('row').filter({ hasText: 'custom.e2e-fit' }).first();
+      await row.getByRole('button', { name: /^Open event custom\.e2e-fit/ }).click();
+      const drawer = page.getByRole('dialog');
+      await expect(drawer.getByLabel('Payload')).toContainText('"env": "prod"');
+      const drawerBox = await drawer.boundingBox();
+      expect(drawerBox && drawerBox.x >= 0 && drawerBox.x + drawerBox.width <= size.width).toBe(true);
+      await noSidewaysScroll(page, `event drawer at ${size.width}`);
+      await axeClean(page, `event drawer at ${size.width}`);
+      await page.screenshot({ path: path.join(SHOTS_09, `events-${size.width}.jpg`), type: 'jpeg', quality: 70 });
+    } finally {
+      dropSchedule('e2e-fit');
+    }
+  });
+}
+
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {
   ax('settings', 'set', 'orchestration.enabled=false');
   try {

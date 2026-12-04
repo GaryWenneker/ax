@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, notFiring, policyWords, scheduleBody, scheduleForm,
+  scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT,
+} from './orchestrationModel.ts';
+import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
+
+// SPEC-09 09-D (admin): the schedule editor per kind (U1, G2), C2, plain language (U4, G9),
+// blocking reasons (U7, G20), upcoming times (U3, G7, G8) and the Events page (U5, G12, G13).
+
+const base = { ...EMPTY_SCHEDULE, id: 'on-deploy', agent: 'fixer' };
+
+test('C2: a new schedule runs once after a missed time; a stored one keeps its value', () => {
+  assert.equal(EMPTY_SCHEDULE.missed, 'runOnce');
+  assert.equal(scheduleForm({ id: 'a', agent: 'b', trigger: { kind: 'cron', expression: '0 6 * * *' } }).missed, 'runOnce');
+  assert.equal(scheduleForm({ id: 'a', agent: 'b', trigger: { kind: 'cron', expression: '0 6 * * *' }, missed: 'skip' }).missed, 'skip');
+});
+
+test('U1: an event form with every field becomes the stored trigger and comes back the same', () => {
+  const form = {
+    ...base, kind: 'event' as const, eventType: 'custom.deploy',
+    filter: [{ key: 'env', value: 'prod' }, { key: 'repo.branch', value: 'main' }],
+    debounceSecs: '30', maxWaitSecs: '300', cooldownSecs: '600', maxDepth: '2', allowSelf: true, maxAgeSecs: '7200',
+    maxRunsPerHour: '4', priority: '5', timezone: 'Europe/Amsterdam', startAt: '2027-01-15T09:00', endAt: '2027-02-15T09:00',
+  };
+  const body = scheduleBody(form);
+  assert.deepEqual(body.trigger, {
+    kind: 'event', eventType: 'custom.deploy', filter: { env: 'prod', 'repo.branch': 'main' },
+    debounceSecs: 30, maxWaitSecs: 300, cooldownSecs: 600, maxDepth: 2, allowSelf: true, maxAgeSecs: 7200,
+  });
+  assert.equal(body.maxRunsPerHour, 4);
+  assert.equal(body.priority, 5);
+  assert.equal(body.startAt, Date.UTC(2027, 0, 15, 8, 0));
+  assert.equal(body.endAt, Date.UTC(2027, 1, 15, 8, 0));
+  assert.equal(body.missed, 'runOnce');
+  assert.ok(!('maxConcurrent' in body) && !('catchUpLimit' in body), 'unset fields are left to the server');
+  const back = scheduleForm(body);
+  assert.deepEqual(back, form);
+});
+
+test('U1: empty optional fields are left out, so the server defaults apply', () => {
+  const body = scheduleBody({ ...base, kind: 'event', eventType: 'git.commit' });
+  assert.deepEqual(body.trigger, { kind: 'event', eventType: 'git.commit' });
+  for (const key of ['maxRunsPerHour', 'maxConcurrent', 'catchUpLimit', 'priority', 'startAt', 'endAt']) assert.ok(!(key in body), key);
+  // A time trigger carries no event field.
+  assert.deepEqual(scheduleBody({ ...base, debounceSecs: '30', filter: [{ key: 'a', value: 'b' }] }).trigger, { kind: 'cron', expression: '*/30 * * * *' });
+  const parallel = scheduleBody({ ...base, overlap: 'parallel', maxConcurrent: '3', missed: 'catchUp', catchUpLimit: '7' });
+  assert.equal(parallel.maxConcurrent, 3);
+  assert.equal(parallel.catchUpLimit, 7);
+});
+
+test('U1: an edit keeps the fields the form does not show, and a cleared field is cleared', () => {
+  process.env.TZ = 'UTC';
+  const stored = {
+    id: 'on-commit', agent: 'a', timezone: 'Europe/Amsterdam', overlap: 'skip', missed: 'skip', prompt: 'old', maxConcurrent: 2, catchUpLimit: 5,
+    maxRunsPerHour: 6, startAt: 1_800_000_000_123,
+    trigger: { kind: 'event', eventType: 'git.commit', filter: { branch: 'main' }, debounceSecs: 60, cooldownSecs: 30, maxDepth: 2 },
+  };
+  const form = scheduleForm(stored);
+  // Unchanged, the start keeps its milliseconds (the form shows minutes).
+  assert.deepEqual(editedSchedule(stored, form), stored);
+  const cleared = editedSchedule(stored, { ...form, maxRunsPerHour: '', debounceSecs: '', filter: [] }) as Record<string, unknown> & { trigger: Record<string, unknown> };
+  assert.ok(!('maxRunsPerHour' in cleared));
+  assert.deepEqual(cleared.trigger, { kind: 'event', eventType: 'git.commit', cooldownSecs: 30, maxDepth: 2 });
+  assert.equal(cleared.maxConcurrent, 2);
+});
+
+test('U2 mirrored: the form names each field outside its bounds', () => {
+  const event = { ...base, kind: 'event' as const, eventType: 'git.commit' };
+  assert.deepEqual(scheduleProblems(event), []);
+  assert.deepEqual(scheduleProblems({ ...event, eventType: 'git.push' }),
+    ['Event type (eventType) is one of the types ax records, or custom.<name> with a-z, 0-9, dot, dash and underscore.']);
+  assert.deepEqual(scheduleProblems({ ...event, eventType: 'custom.' }),
+    ['Event type (eventType) is one of the types ax records, or custom.<name> with a-z, 0-9, dot, dash and underscore.']);
+  assert.deepEqual(scheduleProblems({ ...event, eventType: 'custom.deploy-1' }), []);
+  assert.deepEqual(scheduleProblems({ ...event, filter: [{ key: 'a b', value: 'x' }] }), ['Filter key "a b" is 1 to 64 of A-Z, a-z, 0-9, underscore, dot and dash.']);
+  assert.deepEqual(scheduleProblems({ ...event, filter: [{ key: '', value: 'x' }] }), ['A filter row needs a key.']);
+  assert.deepEqual(scheduleProblems({ ...event, filter: [{ key: 'a', value: '1' }, { key: 'a', value: '2' }] }), ['Filter key "a" is used twice.']);
+  assert.deepEqual(scheduleProblems({ ...event, filter: [{ key: 'a', value: 'x'.repeat(257) }] }), ['Filter value of "a" is at most 256 characters.']);
+  assert.deepEqual(scheduleProblems({ ...event, filter: Array.from({ length: 17 }, (_, i) => ({ key: `k${i}`, value: 'v' })) }), ['Filter (filter) has at most 16 rows.']);
+  assert.deepEqual(scheduleProblems({ ...event, maxDepth: '0' }), ['Max depth (maxDepth) is a whole number from 1 to 10.']);
+  assert.deepEqual(scheduleProblems({ ...event, maxDepth: '2.5' }), ['Max depth (maxDepth) is a whole number from 1 to 10.']);
+  assert.deepEqual(scheduleProblems({ ...event, debounceSecs: '86401' }), ['Debounce (debounceSecs) is a whole number from 0 to 86400.']);
+  assert.deepEqual(scheduleProblems({ ...event, cooldownSecs: '-1' }), ['Cooldown (cooldownSecs) is a whole number from 0 to 86400.']);
+  assert.deepEqual(scheduleProblems({ ...event, debounceSecs: '60', maxWaitSecs: '30' }), ['Max wait (maxWaitSecs) is a whole number from 60 to 864000.']);
+  assert.deepEqual(scheduleProblems({ ...event, maxAgeSecs: '0' }), ['Max age (maxAgeSecs) is a whole number from 1 to 604800.']);
+  assert.deepEqual(scheduleProblems({ ...event, maxRunsPerHour: '3601' }), ['Runs per hour (maxRunsPerHour) is a whole number from 1 to 3600.']);
+  assert.deepEqual(scheduleProblems({ ...base, overlap: 'parallel', maxConcurrent: '0' }), ['At the same time (maxConcurrent) is a whole number from 1 to 100.']);
+  assert.deepEqual(scheduleProblems({ ...base, missed: 'catchUp', catchUpLimit: '51' }), ['Catch-up limit (catchUpLimit) is a whole number from 0 to 50.']);
+  assert.deepEqual(scheduleProblems({ ...base, priority: 'high' }), ['Priority (priority) is a whole number.']);
+  assert.deepEqual(scheduleProblems({ ...base, priority: '-3' }), []);
+  assert.deepEqual(scheduleProblems({ ...base, startAt: '2027-02-01T09:00', endAt: '2027-01-01T09:00' }), ['End (endAt) is after the start (startAt).']);
+  // Event fields of another kind are not checked: they are not sent.
+  assert.deepEqual(scheduleProblems({ ...base, maxDepth: '0' }), []);
+});
+
+test('G13: the event type is a known type or a labelled custom one', () => {
+  assert.deepEqual([...KNOWN_EVENT_TYPES], ['run.completed', 'run.failed', 'spec.updated', 'spec.approved', 'plan.updated', 'plan.approved', 'memory.changed', 'git.commit']);
+  assert.deepEqual(eventTypeChoice('git.commit'), { choice: 'git.commit', customName: '' });
+  assert.deepEqual(eventTypeChoice('custom.deploy'), { choice: CUSTOM_EVENT, customName: 'deploy' });
+  assert.deepEqual(eventTypeChoice('custom.'), { choice: CUSTOM_EVENT, customName: '' });
+  assert.equal(eventTypeFromChoice(CUSTOM_EVENT, 'deploy'), 'custom.deploy');
+  assert.equal(eventTypeFromChoice('spec.updated', 'ignored'), 'spec.updated');
+  const read = eventTypesOf({ types: [{ type: 'git.commit', description: 'ax records it for each new commit', reserved: true }], custom: 'custom.<name>, recorded with ax event emit' });
+  assert.deepEqual(read, { types: [{ type: 'git.commit', description: 'ax records it for each new commit', reserved: true }], custom: 'custom.<name>, recorded with ax event emit' });
+  assert.deepEqual(eventTypesOf(null), { types: [], custom: '' });
+});
+
+test('U4: the table shows the server description; tokens only as a fallback', () => {
+  const rows = scheduleRows({ schedules: [{
+    schedule: { id: 's', agent: 'a', trigger: { kind: 'cron', expression: '0 9 * * 1-5' }, timezone: 'Europe/Amsterdam', overlap: 'skip', missed: 'runOnce' },
+    enabled: true, version: 1,
+    description: { trigger: 'Weekdays at 09:00 (Europe/Amsterdam)', overlap: 'If a run is still going: skip this one.', missed: 'If ax was off at a fire time: run once when back.', clockChanges: null, window: null, text: 'Weekdays at 09:00 (Europe/Amsterdam). If a run is still going: skip this one. If ax was off at a fire time: run once when back.' },
+  }] });
+  assert.equal(rows[0]?.trigger, 'Weekdays at 09:00 (Europe/Amsterdam)');
+  assert.equal(rows[0]?.overlap, 'skip this one');
+  assert.equal(rows[0]?.missed, 'run once when back');
+  assert.match(String(rows[0]?.description), /^Weekdays at 09:00/);
+  assert.equal(policyWords('An event older than 1 hour when ax handles it is not acted on.'), 'An event older than 1 hour when ax handles it is not acted on.');
+});
+
+test('U7, G20: a refused last fire reads "Not firing" with what to do, never "active"', () => {
+  const ctx = { module: true, killSwitch: false, host: 'running' as const };
+  const refused = { at: 5, outcome: 'refused', reason: 'agent e2e-x is disabled', runId: null };
+  assert.deepEqual(notFiring(refused), { status: 'Not firing: agent e2e-x is disabled', advice: 'Enable the agent, or pause this schedule.' });
+  assert.equal(scheduleStatusWithFire(true, ctx, refused), 'Not firing: agent e2e-x is disabled');
+  assert.equal(scheduleStatusWithFire(false, ctx, refused), 'paused');
+  assert.equal(scheduleStatusWithFire(true, { ...ctx, killSwitch: true }, refused), 'not running: kill switch');
+  assert.equal(scheduleStatusWithFire(true, ctx, { ...refused, outcome: 'started', reason: 'run r is queued', runId: 'r' }), 'active');
+  assert.equal(scheduleStatusWithFire(true, ctx, null), 'active');
+  assert.match(notFiring({ ...refused, outcome: 'rate_limited', reason: 'rate limited: 12 runs' })?.advice ?? '', /maxRunsPerHour/);
+  assert.match(notFiring({ ...refused, outcome: 'cooldown', reason: 'inside the cooldown' })?.advice ?? '', /cooldown/);
+  assert.match(notFiring({ ...refused, outcome: 'expired', reason: 'old' })?.advice ?? '', /maxAgeSecs/);
+  assert.match(notFiring({ ...refused, outcome: 'outside_window', reason: 'window' })?.advice ?? '', /startAt/);
+  assert.match(notFiring({ ...refused, reason: 'orchestration is off: kill switch is on' })?.advice ?? '', /kill switch/);
+  assert.match(notFiring({ ...refused, reason: 'something else' })?.advice ?? '', /pause this schedule/);
+  for (const outcome of ['started', 'skipped', 'missed']) assert.equal(notFiring({ ...refused, outcome }), null, outcome);
+  const rows = scheduleRows({ schedules: [{ schedule: { id: 's', agent: 'a', trigger: { kind: 'manual' } }, enabled: true, version: 1, lastFire: { at: 9, outcome: 'refused', reason: 'agent a is disabled', runId: null } }] });
+  assert.equal(rows[0]?.lastOutcome, 'refused');
+  assert.equal(rows[0]?.lastReason, 'agent a is disabled');
+  assert.equal(rows[0]?.lastFireAt, 9);
+  assert.equal(rows[0]?.lastRunId, null);
+});
+
+const amsterdam = (at: number, local: string, offset: string, dstShift: boolean, id = 'nightly') => ({
+  scheduleId: id, agent: 'writer', at, atUtc: new Date(at).toISOString().replace('.000', ''), local, timezone: 'Europe/Amsterdam', offset, dstShift,
+  trigger: 'Every day at 02:30 (Europe/Amsterdam)', overlap: 'If a run is still going: skip this one.', missed: 'If ax was off at a fire time: run once when back.',
+});
+
+test('U3, G8: upcoming times group per viewer day with the authoritative time and a worded clock-change mark', () => {
+  // Amsterdam 2026-03-29: 02:30 does not exist; the fire is at 03:00 +02:00 (01:00 UTC).
+  const raw = { from: Date.UTC(2026, 2, 28), to: Date.UTC(2026, 2, 30), capped: false, cap: 500, entries: [
+    amsterdam(Date.UTC(2026, 2, 28, 1, 30), '2026-03-28 02:30 +01:00 Europe/Amsterdam', '+01:00', false),
+    amsterdam(Date.UTC(2026, 2, 29, 1, 0), '2026-03-29 03:00 +02:00 Europe/Amsterdam', '+02:00', true),
+    amsterdam(Date.UTC(2026, 2, 29, 9, 15), '2026-03-29 11:15 +02:00 Europe/Amsterdam', '+02:00', false, 'hourly'),
+  ] };
+  const read = upcomingOf(raw);
+  assert.equal(read.entries.length, 3);
+  assert.equal(read.capped, false);
+  const days = upcomingDays(read.entries, 'America/New_York');
+  // New York (-04:00 after its own change on 8 March): 21:30 on the 27th, 21:00 on the 28th, 05:15 on the 29th.
+  assert.deepEqual(days.map((day) => [day.key, day.label, day.times.map((t) => t.viewerTime)]), [
+    ['2026-03-27', 'Fri 27 Mar', ['21:30']],
+    ['2026-03-28', 'Sat 28 Mar', ['21:00']],
+    ['2026-03-29', 'Sun 29 Mar', ['05:15']],
+  ]);
+  const shifted = days[1]!.times[0]!;
+  assert.equal(shifted.authoritative, '2026-03-29 03:00 +02:00 Europe/Amsterdam');
+  assert.equal(shifted.utc, '2026-03-29T01:00:00Z');
+  assert.equal(shifted.dst, 'Clock change: Europe/Amsterdam is now at +02:00');
+  assert.equal(days[0]!.times[0]!.dst, null);
+  assert.equal(shifted.policies, 'If a run is still going: skip this one. If ax was off at a fire time: run once when back.');
+  assert.deepEqual(upcomingOf({ entries: 'nope' }), { entries: [], capped: false, cap: 0 });
+});
+
+test('U3: the week calendar has seven days from the first, empty days included', () => {
+  const read = upcomingOf({ entries: [amsterdam(Date.UTC(2026, 2, 29, 1, 0), '2026-03-29 03:00 +02:00 Europe/Amsterdam', '+02:00', true)] });
+  const week = weekDays(Date.UTC(2026, 2, 27, 12), read.entries, 'UTC');
+  assert.deepEqual(week.map((day) => day.key), ['2026-03-27', '2026-03-28', '2026-03-29', '2026-03-30', '2026-03-31', '2026-04-01', '2026-04-02']);
+  assert.deepEqual(week.map((day) => day.times.length), [0, 0, 1, 0, 0, 0, 0]);
+  assert.equal(week[2]!.times[0]!.viewerTime, '01:00');
+});
+
+test('U5, G12: an event row has the source label, correlation, cause and the outcome summary', () => {
+  const rows = eventRows({ events: [{
+    id: 'e1', type: 'custom.deploy', source: 'ci', external: true, sourceLabel: 'external: ci', at: 5, correlationId: 'corr-1', causationRun: 'run-1234567890', originAgent: 'fixer',
+    depth: 1, payload: { env: 'prod' }, processed: true, outcomeCounts: { started: 1, cooldown: 1 }, outcomeSummary: '2 schedules: 1 cooldown, 1 started',
+  }] });
+  assert.deepEqual(rows[0], {
+    id: 'e1', type: 'custom.deploy', source: 'external: ci', at: 5, correlation: 'corr-1', origin: 'fixer (run run-1234)', causeRun: 'run-1234567890',
+    depth: 1, outcome: '2 schedules: 1 cooldown, 1 started', payload: '{"env":"prod"}',
+  });
+  // An older answer without a label or summary still reads, and says what it does not know.
+  const old = eventRows({ events: [{ id: 'e2', type: 't', source: 's', at: 1, payload: null, processed: false, depth: 0, correlationId: 'c' }] })[0];
+  assert.equal(old?.source, 's');
+  assert.equal(old?.origin, null);
+  assert.equal(old?.outcome, 'waiting to be handled');
+  assert.deepEqual(eventRows(null), []);
+});
+
+test('U5: the event detail has one row per listening schedule with its run', () => {
+  const detail = eventDetailOf({
+    id: 'e1', type: 'custom.x', source: 'e2e', external: true, sourceLabel: 'external: e2e', at: 5, correlationId: 'c', causationRun: null, originAgent: null, depth: 0,
+    payload: { a: 1 }, processed: true,
+    rows: [
+      { scheduleId: 'on-x', agent: 'writer', outcome: 'started', reason: 'run r1 is queued', runId: 'r1', recorded: true, at: 6 },
+      { scheduleId: 'paused-x', agent: 'writer', outcome: 'paused', reason: 'the schedule is paused', runId: null, recorded: false, at: null },
+    ],
+  });
+  assert.equal(detail.source, 'external: e2e');
+  assert.equal(detail.correlation, 'c');
+  assert.equal(detail.payload, '{\n  "a": 1\n}');
+  assert.deepEqual(detail.rows.map((row) => [row.schedule, row.outcome, row.runId]), [['on-x', 'started', 'r1'], ['paused-x', 'paused', null]]);
+  assert.equal(eventDetailOf(null).rows.length, 0);
+});
+
+test('U5: the event filters go to the server, empty ones left out', () => {
+  assert.deepEqual(eventQuery({ type: ' custom.x ', outcome: '', correlation: '', fromRun: '' }, 200), { action: 'events', limit: 200, type: 'custom.x' });
+  assert.deepEqual(eventQuery({ type: '', outcome: 'refused', correlation: 'c', fromRun: 'r' }, 50), { action: 'events', limit: 50, outcome: 'refused', correlation: 'c', fromRun: 'r' });
+  for (const outcome of ['started', 'skipped', 'refused', 'rate_limited', 'cooldown', 'expired', 'outside_window', 'self_trigger', 'too_deep', 'pending']) assert.ok(EVENT_OUTCOMES.includes(outcome), outcome);
+});
+
+test('U5: the runs page reads a run, an event or a correlation from its address', () => {
+  assert.deepEqual(runsFilterOf('event:e1'), { args: { event: 'e1' }, label: 'Runs started by event e1', run: null });
+  assert.deepEqual(runsFilterOf('correlation:c 1'), { args: { correlation: 'c 1' }, label: 'Runs with correlation c 1', run: null });
+  assert.deepEqual(runsFilterOf('run:r1'), { args: {}, label: null, run: 'r1' });
+  assert.deepEqual(runsFilterOf(null), { args: {}, label: null, run: null });
+  assert.deepEqual(runsFilterOf('nonsense'), { args: {}, label: null, run: null });
+});

@@ -68,7 +68,8 @@ test('U8: cost is known, unknown, or both, never zero for unknown', () => {
 
 test('events and audit entries read as rows', () => {
   const events = eventRows({ events: [{ id: 'e1', type: 'git.push', source: 'git', at: 5, correlationId: 'c', causationRun: 'r1', originAgent: 'fixer', depth: 1, payload: { branch: 'main' }, processed: false }] });
-  assert.deepEqual(events[0], { id: 'e1', type: 'git.push', source: 'git', at: 5, origin: 'fixer (run r1)', depth: 1, status: 'waiting', payload: '{"branch":"main"}' });
+  // SPEC-09 G12: the one boolean `processed` became the outcome per schedule, said in words.
+  assert.deepEqual(events[0], { id: 'e1', type: 'git.push', source: 'git', at: 5, correlation: 'c', origin: 'fixer (run r1)', causeRun: 'r1', depth: 1, outcome: 'waiting to be handled', payload: '{"branch":"main"}' });
   assert.deepEqual(eventRows({ events: [{ id: 'e2', type: 't', source: 's', at: 1, payload: null, processed: true, depth: 0 }] })[0]?.origin, null);
   assert.deepEqual(eventRows(null), []);
   const audit = auditRows({ entries: [{ id: 7, at: 9, actor: 'key:3', action: 'workflow.delete', subject: 'review', detail: '' }] });

@@ -1,0 +1,425 @@
+// The Schedules and Events pages (SPEC-09 09-D): what a schedule does in words, why it does
+// not fire, its history, a duplicate, the upcoming times of every schedule in a list and a
+// week calendar, and the event log with what each listening schedule did with an event.
+
+import { useRef, useState, type ReactNode } from 'react';
+import { callTool } from '../api';
+import { useActiveConnection } from '../activeConnection';
+import Badge from '../components/Badge';
+import { Frame } from '../components/cards';
+import DataTable, { type DataColumn } from '../components/DataTable';
+import { ErrorState, QueryView } from '../components/QueryView';
+import {
+  agentRows, keptRead, notFiring, runRows, saveRefusal, scheduleRows, upcomingDays, upcomingOf, viewerZone, weekDays, when, eventTypesOf,
+  type LastFire, type Row, type UpcomingTime,
+} from '../orchestrationModel';
+import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, type EventFilters } from '../orchestrationPagesModel';
+import { hashFor } from '../pages';
+import { useQuery, useStore, useToast } from '../store/hooks';
+import { Segmented } from '../ui/Controls';
+import Dialog from '../ui/Dialog';
+import { PageCard, Skeleton } from '../ui/Layout';
+import { useOnce } from '../useOnce';
+import { failureOf } from '../viewState';
+import { Act, Listing, short, State, time, useAction, useHostDegraded, useTruthfulSchedules } from './orchestration';
+import { Facts, ScheduleEditor } from './orchestrationEditors';
+
+const TOOL = 'ax_orchestration';
+const DAY_MS = 86_400_000;
+
+/** A link to one run on the Runs page. */
+export function RunLink({ id }: { id: string }) {
+  return <a className="mono" href={hashFor('agent-runs', `run:${id}`)}>run {short(id)}</a>;
+}
+
+const lastFireOfRow = (row: Row): LastFire | null => (row.lastOutcome
+  ? { at: typeof row.lastFireAt === 'number' ? row.lastFireAt : null, outcome: String(row.lastOutcome), reason: String(row.lastReason ?? ''), runId: row.lastRunId ? String(row.lastRunId) : null }
+  : null);
+
+/** A schedule's status: "Not firing: …" is said in words with a warning mark, not by colour alone. */
+export function ScheduleStatus({ row }: { row: Row }) {
+  const status = String(row.status ?? '');
+  if (status.startsWith('Not firing')) return <Badge icon="warning" label={status} tone="danger" />;
+  return <State value={row.status} />;
+}
+
+/** The next fire times of one schedule: the viewer's time and the schedule's own clock (SPEC-09 G8). */
+export function NextTimes({ id }: { id: string }) {
+  const query = useQuery(TOOL, { action: 'scheduleNext', id });
+  const entriesOf = (data: unknown): { at: number; local: string }[] => {
+    const value = (data ?? null) as { times?: unknown; entries?: unknown } | null;
+    if (Array.isArray(value?.entries)) {
+      return (value.entries as { at?: unknown; local?: unknown }[]).filter((e) => typeof e.at === 'number').map((e) => ({ at: e.at as number, local: typeof e.local === 'string' ? e.local : '' }));
+    }
+    return Array.isArray(value?.times) ? (value.times as unknown[]).filter((t): t is number => typeof t === 'number').map((at) => ({ at, local: '' })) : [];
+  };
+  return (
+    <section aria-label={`Next fire times of ${id}`}>
+      <h3>Next fire times</h3>
+      <QueryView query={query} what="the fire times" lines={3} options={{ isEmpty: (data) => entriesOf(data).length === 0 }}
+        empty={<p className="hint">This schedule has no fire times of its own: it runs on an event, at startup or when triggered.</p>}>
+        {(data) => (
+          <ol className="orch-times">
+            {entriesOf(data).map((entry) => <li key={entry.at}>{when(entry.at)} <span className="hint">your time</span>{entry.local && <> · <span className="mono">{entry.local}</span></>}</li>)}
+          </ol>
+        )}
+      </QueryView>
+    </section>
+  );
+}
+
+/** Asks for the new id and stores a paused copy (SPEC-09 U1, scenario 2). The dialog stays while the copy is in flight. */
+export function DuplicateDialog({ id, onClose }: { id: string; onClose: () => void }) {
+  const connection = useActiveConnection();
+  const store = useStore();
+  const toast = useToast();
+  const once = useOnce();
+  const [newId, setNewId] = useState(`${id}-copy`);
+  const [refused, setRefused] = useState<ReturnType<typeof saveRefusal> | null>(null);
+  const valid = /^[a-z0-9][a-z0-9-]{0,63}$/.test(newId.trim());
+  const run = () => once.run(async () => {
+    setRefused(null);
+    try {
+      const result = await callTool(connection.id, TOOL, { action: 'scheduleDuplicate', id, newId: newId.trim() });
+      if (result.isError) throw new Error(result.text || 'The environment refused the copy');
+      toast('ok', result.text || `${newId.trim()} is a paused copy of ${id}`);
+      store.invalidate([TOOL]);
+      onClose();
+    } catch (e) {
+      setRefused(saveRefusal(e instanceof Error ? e.message : 'The copy was refused'));
+    }
+  });
+  return (
+    <Dialog title={`Duplicate ${id}`} subtitle="The copy has every field of this schedule and its own id. It is stored paused." onClose={() => { if (!once.busy) onClose(); }}
+      footer={
+        <div className="admin-actions admin-actions--end">
+          <button type="button" className="btn btn-subtle" onClick={onClose} disabled={once.busy}>Cancel</button>
+          <button type="submit" form="duplicate-schedule" className="btn" disabled={once.busy || !valid} aria-busy={once.busy}>{once.busy ? 'Duplicating…' : 'Duplicate'}</button>
+        </div>
+      }>
+      <form id="duplicate-schedule" onSubmit={(e) => { e.preventDefault(); if (valid) void run(); }}>
+        <label className="admin-field">
+          <span className="admin-field-label">New id</span>
+          <input className="settings-input mono" value={newId} onChange={(e) => { setNewId(e.target.value); setRefused(null); }} autoFocus />
+          <span className="admin-field-hint">{valid ? 'The copy starts paused: resume it when it is right.' : 'The id is 1 to 64 of a-z, 0-9 and -.'}</span>
+        </label>
+      </form>
+      {refused && (
+        <div className="orch-error" role="alert">
+          <strong>{refused.kind === 'exists' ? 'That id is taken' : 'The copy was not made'}</strong>
+          <p>{refused.message}</p>
+          {refused.advice && <p>{refused.advice}</p>}
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+/** The row buttons of a schedule: pause or resume, run now, edit, duplicate, and delete (which asks first). */
+export function ScheduleActions({ row, onEdit }: { row: Row; onEdit: () => void }) {
+  const act = useAction();
+  const enabled = row.enabled === 'active';
+  const [duplicating, setDuplicating] = useState(false);
+  return (
+    <>
+      <Act label={enabled ? 'Pause' : 'Resume'} of={row.id} run={() => act({ action: enabled ? 'schedulePause' : 'scheduleResume', id: row.id })} />
+      <Act label="Run now" of={row.id} run={() => act({ action: 'scheduleTrigger', id: row.id })} />
+      <button type="button" className="btn btn-subtle btn-sm" aria-label={`Edit ${row.id}`} onClick={onEdit}>Edit</button>
+      <button type="button" className="btn btn-subtle btn-sm" aria-label={`Duplicate ${row.id}`} onClick={() => setDuplicating(true)}>Duplicate</button>
+      <Act label="Delete" of={row.id} run={() => act({ action: 'scheduleDelete', id: row.id })}
+        confirm={{ title: `Delete ${row.id}?`, message: 'The schedule stops starting runs and is removed. Runs it started stay.', confirmLabel: 'Delete' }} />
+      {duplicating && <DuplicateDialog id={row.id} onClose={() => setDuplicating(false)} />}
+    </>
+  );
+}
+
+/** Why a schedule does not fire, and what to do (SPEC-09 U7, G20). */
+function LastFireFacts({ row }: { row: Row }) {
+  const fire = lastFireOfRow(row);
+  if (!fire) return <p className="hint">It has not fired yet.</p>;
+  const blocked = notFiring(fire);
+  return (
+    <>
+      {blocked && row.enabled === 'active' && (
+        <div className="orch-error" role="status">
+          <strong>{blocked.status}</strong>
+          <p>{blocked.advice}</p>
+        </div>
+      )}
+      <dl className="orch-dl">
+        <div><dt>When</dt><dd>{when(fire.at)}</dd></div>
+        <div><dt>Outcome</dt><dd>{fire.outcome.replace(/_/g, ' ')}</dd></div>
+        <div><dt>Reason</dt><dd>{fire.reason || '-'}</dd></div>
+        <div><dt>Run</dt><dd>{fire.runId ? <RunLink id={fire.runId} /> : 'none was started'}</dd></div>
+      </dl>
+    </>
+  );
+}
+
+/** The runs of one schedule, newest first (`scheduleHistory`). */
+function ScheduleHistory({ id }: { id: string }) {
+  const query = useQuery(TOOL, { action: 'scheduleHistory', id, limit: 20 });
+  return (
+    <section aria-label={`History of ${id}`}>
+      <h3>History</h3>
+      <QueryView query={query} what="the history" lines={3} options={{ isEmpty: (data) => runRows(data).length === 0 }}
+        empty={<p className="hint">This schedule has started no run yet.</p>}>
+        {(data) => (
+          <ol className="orch-times">
+            {runRows(data).map((run) => <li key={run.id}>{when(run.created ?? null)} <RunLink id={run.id} /> <State value={run.state} />{run.error ? <span className="hint"> {String(run.error)}</span> : null}</li>)}
+          </ol>
+        )}
+      </QueryView>
+    </section>
+  );
+}
+
+/** One schedule in its drawer: in words, its last fire, its next times and its history. */
+export function ScheduleDetail({ row }: { row: Row }) {
+  const [duplicating, setDuplicating] = useState(false);
+  return (
+    <div className="orch-tab">
+      <section aria-label={`What ${row.id} does`}>
+        <h3>What it does</h3>
+        <p data-field="description">{String(row.description ?? row.trigger ?? '')}</p>
+      </section>
+      <section aria-label={`Last fire of ${row.id}`}>
+        <h3>Last fire</h3>
+        <LastFireFacts row={row} />
+      </section>
+      <NextTimes id={row.id} />
+      <ScheduleHistory id={row.id} />
+      <div className="orch-facts">
+        <button type="button" className="btn btn-subtle btn-sm" onClick={() => setDuplicating(true)}>Duplicate</button>
+      </div>
+      {duplicating && <DuplicateDialog id={row.id} onClose={() => setDuplicating(false)} />}
+    </div>
+  );
+}
+
+export const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
+  { key: 'id', label: 'Schedule', search: true },
+  { key: 'agent', label: 'Agent', filter: true, search: true },
+  { key: 'trigger', label: 'Fires', search: true },
+  { key: 'status', label: 'Status', filter: true, render: (row) => <ScheduleStatus row={row} /> },
+  { key: 'nextRun', label: 'Next run', render: time('nextRun') },
+  { key: 'lastRun', label: 'Last run', render: time('lastRun') },
+  { key: 'overlap', label: 'If a run is still going' },
+  { key: 'missed', label: 'If ax was off' },
+];
+
+/** One upcoming time: the viewer's clock, the schedule's own clock, and a clock change in words. */
+function UpcomingItem({ time: at, compact = false }: { time: UpcomingTime; compact?: boolean }) {
+  return (
+    <li className="orch-upcoming-item" data-schedule={at.scheduleId}>
+      <span><strong>{at.viewerTime}</strong> <span className="hint">your time</span> <span className="mono">{at.scheduleId}</span></span>
+      <span className="mono hint" title={at.utc}>{at.authoritative}</span>
+      {at.dst && <span className="orch-dst"><Badge icon="warning" label={at.dst} tone="warn" /></span>}
+      {!compact && <span className="hint">{at.policies}</span>}
+    </li>
+  );
+}
+
+/** SPEC-09 U3: the fire times of every enabled schedule for a week, as a list and as a calendar. */
+export function UpcomingCard() {
+  // The window is fixed while the page is open: from now (to the minute), seven days.
+  const [from] = useState(() => Math.floor(Date.now() / 60_000) * 60_000);
+  const query = useQuery(TOOL, { action: 'scheduleUpcoming', from, to: from + 7 * DAY_MS }, { refreshMs: 60_000 });
+  const [view, setView] = useState<'List' | 'Week'>('List');
+  const zone = viewerZone();
+  return (
+    <PageCard title="Upcoming" description={`Every enabled schedule's fire times for the next seven days. Each time is shown in your zone (${zone}) and on the schedule's own clock.`}
+      actions={<Segmented label="Upcoming view" value={view} options={['List', 'Week'] as const} onChange={setView} />}>
+      <QueryView query={query} what="the upcoming times" lines={4} options={{ isEmpty: (data) => upcomingOf(data).entries.length === 0 }}
+        empty={<p className="hint">No schedule fires in the next seven days. Paused schedules and event, startup and manual triggers have no fire times.</p>}>
+        {(data) => {
+          const read = upcomingOf(data);
+          return (
+            <>
+              {read.capped && <p className="orch-degraded" role="status">More times fall in this week; the first {read.cap} are shown.</p>}
+              {view === 'List' ? (
+                <div aria-label="Upcoming times" role="region">
+                  {upcomingDays(read.entries, zone).map((day) => (
+                    <section key={day.key} aria-label={day.label}>
+                      <h3>{day.label}</h3>
+                      <ol className="orch-upcoming">{day.times.map((t) => <UpcomingItem key={t.key} time={t} />)}</ol>
+                    </section>
+                  ))}
+                </div>
+              ) : (
+                <div className="orch-week" role="region" aria-label="Week calendar">
+                  {weekDays(from, read.entries, zone).map((day) => (
+                    <section key={day.key} className="orch-week-day" aria-label={day.label}>
+                      <h3>{day.label}</h3>
+                      {day.times.length === 0 ? <p className="hint">Nothing</p> : <ol className="orch-upcoming">{day.times.map((t) => <UpcomingItem key={t.key} time={t} compact />)}</ol>}
+                    </section>
+                  ))}
+                </div>
+              )}
+            </>
+          );
+        }}
+      </QueryView>
+    </PageCard>
+  );
+}
+
+export function SchedulesPage() {
+  const query = useQuery(TOOL, { action: 'schedules' }, { refreshMs: 15_000 });
+  const degraded = useHostDegraded();
+  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const truthful = useTruthfulSchedules();
+  const agents = useQuery(TOOL, creating ? { action: 'agents' } : null);
+  // The last good agents read: a row action reads it again, and a refused or changed
+  // answer must not replace an open draft (the editor stays mounted; a failure is said in it).
+  const goodAgents = useRef<unknown>(null);
+  if (!creating) goodAgents.current = null;
+  else goodAgents.current = keptRead(goodAgents.current, agents.result);
+  const names = agentRows((goodAgents.current ?? null) as Parameters<typeof agentRows>[0]).filter((row) => row.status !== 'archived').map((row) => row.id);
+  return (
+    <Frame title="Schedules" about="When agents run. A schedule is its own record; an agent can have several. New and duplicated schedules are paused.">
+      <PageCard title="Schedules" actions={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}>New schedule</button>}>
+        <Listing query={query} what="the schedules" degraded={degraded} rows={scheduleRows} empty="No schedules yet. Create one with `ax schedule create`.">
+          {(data) => (
+            <DataTable label="Schedules" what="schedules" rows={truthful(scheduleRows(data))} columns={SCHEDULE_COLUMNS} initialSort="id" rowName={(row) => row.id}
+              detail={(row) => <ScheduleDetail row={row} />}
+              actions={(row) => <ScheduleActions row={row} onEdit={() => { setEditing(row.id); setCreating(false); }} />} />
+          )}
+        </Listing>
+      </PageCard>
+      {creating && (goodAgents.current !== null
+        ? <ScheduleEditor agents={names} agentsFailed={failureOf(agents)} onClose={() => setCreating(false)} />
+        : failureOf(agents) ? <ErrorState title="The agents could not be read, so no schedule can be made" message={failureOf(agents)} onRetry={agents.refetch} />
+        : <Skeleton lines={4} />)}
+      {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
+      <UpcomingCard />
+    </Frame>
+  );
+}
+
+// ---- Events (SPEC-09 U5, G12, G13) ----
+
+const EVENT_LIMIT = 200;
+
+const EVENT_COLUMNS: readonly DataColumn<Row>[] = [
+  { key: 'at', label: 'At', render: time('at') },
+  { key: 'type', label: 'Type', search: true },
+  { key: 'source', label: 'Source', search: true },
+  { key: 'correlation', label: 'Correlation', search: true, render: (row) => <span className="mono" title={String(row.correlation ?? '')}>{row.correlation ? short(String(row.correlation)) : '-'}</span> },
+  { key: 'origin', label: 'Cause', search: true },
+  { key: 'depth', label: 'Depth' },
+  { key: 'outcome', label: 'Outcome', search: true },
+  { key: 'payload', label: 'Payload', search: true, render: (row) => <span className="mono orch-clip">{String(row.payload ?? '') || '-'}</span> },
+];
+
+const NO_FILTERS: EventFilters = { type: '', outcome: '', correlation: '', fromRun: '' };
+
+/** One event with what every listening schedule did with it, each with its run. */
+export function EventDetail({ id }: { id: string }) {
+  const query = useQuery(TOOL, { action: 'event', id });
+  return (
+    <QueryView query={query} what="the event" empty="" lines={5}>
+      {(data) => {
+        const event = eventDetailOf(data);
+        return (
+          <div className="orch-tab">
+            <dl className="orch-dl">
+              <div><dt>Type</dt><dd className="mono">{event.type}</dd></div>
+              <div><dt>Source</dt><dd>{event.source}</dd></div>
+              <div><dt>At</dt><dd>{when(event.at)}</dd></div>
+              <div><dt>Correlation</dt><dd className="mono">{event.correlation ?? '-'}</dd></div>
+              <div><dt>Cause</dt><dd>{event.causeRun ? <><RunLink id={event.causeRun} />{event.originAgent ? ` of ${event.originAgent}` : ''}</> : 'none: the first event of its chain'}</dd></div>
+              <div><dt>Depth</dt><dd>{event.depth ?? '-'}</dd></div>
+              <div><dt>Handled</dt><dd>{event.processed ? 'yes' : 'not yet: the scheduler handles it on its next pass'}</dd></div>
+            </dl>
+            <p className="orch-facts">
+              <a href={hashFor('agent-runs', `event:${event.id}`)}>Runs this event started</a>
+              {event.correlation && <a href={hashFor('agent-runs', `correlation:${event.correlation}`)}>Runs with this correlation</a>}
+            </p>
+            <section aria-label="Listening schedules">
+              <h3>Listening schedules</h3>
+              {event.rows.length === 0 ? <p className="hint">No schedule listens for {event.type}.</p> : (
+                <ul className="orch-flows">
+                  {event.rows.map((row) => (
+                    <li key={row.schedule} data-schedule={row.schedule}>
+                      <span className="mono">{row.schedule}</span>{row.agent ? <span className="hint"> ({row.agent})</span> : null}{' '}
+                      <State value={row.outcome} /> <span>{row.reason}</span>{row.runId ? <> <RunLink id={row.runId} /></> : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+            <h3>Payload</h3>
+            <p className="hint">Redacted when it was stored.</p>
+            <pre className="orch-log" aria-label="Payload">{event.payload || 'No payload.'}</pre>
+          </div>
+        );
+      }}
+    </QueryView>
+  );
+}
+
+/** Which events exist (G13): the types ax records with what records each, and the custom rule. */
+function EventSources() {
+  const query = useQuery(TOOL, { action: 'eventTypes' }, { maxAgeMs: 300_000 });
+  return (
+    <QueryView query={query} what="the event types" empty="" lines={2}>
+      {(data) => {
+        const types = eventTypesOf(data);
+        return (
+          <details className="orch-sources">
+            <summary>Which events exist: {types.types.length} types ax records, and custom ones</summary>
+            <ul className="orch-flows">
+              {types.types.map((t) => <li key={t.type}><span className="mono">{t.type}</span>: {t.description}</li>)}
+              <li><span className="mono">custom.*</span>: {types.custom}</li>
+            </ul>
+          </details>
+        );
+      }}
+    </QueryView>
+  );
+}
+
+function FilterField({ label, children }: { label: string; children: ReactNode }) {
+  return <label className="admin-field"><span className="admin-field-label">{label}</span>{children}</label>;
+}
+
+/** The event log: newest first, filtered by the server, each with what its schedules did. */
+export function EventsPage() {
+  const [draft, setDraft] = useState<EventFilters>(NO_FILTERS);
+  const [applied, setApplied] = useState<EventFilters>(NO_FILTERS);
+  const query = useQuery(TOOL, eventQuery(applied, EVENT_LIMIT), { refreshMs: 10_000 });
+  const filtered = JSON.stringify(applied) !== JSON.stringify(NO_FILTERS);
+  const change = (key: keyof EventFilters) => (e: { target: { value: string } }) => setDraft((old) => ({ ...old, [key]: e.target.value }));
+  return (
+    <Frame title="Events" about="Events that can start schedules: recorded by ax itself (runs, specs, plans, memory and Git commits) or from outside with `ax event emit custom.<name>`, shown as external. Each says what every listening schedule did with it.">
+      <PageCard title="Events">
+        <EventSources />
+        <form className="orch-limits" aria-label="Filter events" onSubmit={(e) => { e.preventDefault(); setApplied(draft); }}>
+          <FilterField label="Type"><input className="settings-input mono" value={draft.type} onChange={change('type')} placeholder="custom.deploy" /></FilterField>
+          <FilterField label="Outcome">
+            <select className="settings-input" value={draft.outcome} onChange={change('outcome')}>
+              <option value="">any</option>
+              {EVENT_OUTCOMES.map((outcome) => <option key={outcome} value={outcome}>{outcome.replace(/_/g, ' ')}</option>)}
+            </select>
+          </FilterField>
+          <FilterField label="Correlation"><input className="settings-input mono" value={draft.correlation} onChange={change('correlation')} /></FilterField>
+          <FilterField label="From run"><input className="settings-input mono" value={draft.fromRun} onChange={change('fromRun')} /></FilterField>
+          <div className="admin-actions">
+            <button type="submit" className="btn btn-sm">Apply filters</button>
+            {filtered && <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft(NO_FILTERS); setApplied(NO_FILTERS); }}>Clear filters</button>}
+          </div>
+        </form>
+        <Listing query={query} what="the events" rows={eventRows}
+          empty={filtered ? 'No events match these filters.' : 'No events yet. ax records run, spec, plan, memory and Git commit events; record a custom one with `ax event emit custom.<name>`.'}>
+          {(data) => (
+            <DataTable label="Events" what="events" rows={eventRows(data)} columns={EVENT_COLUMNS} initialSort="at" initialDescending limit={EVENT_LIMIT}
+              rowName={(row) => `event ${String(row.type)} ${short(row.id)}`}
+              detail={(row) => <EventDetail id={row.id} />} />
+          )}
+        </Listing>
+      </PageCard>
+    </Frame>
+  );
+}

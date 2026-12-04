@@ -114,16 +114,21 @@ export function overviewFacts(raw: unknown): OverviewView {
 export interface EventRow {
   id: string;
   type: string;
+  /** As people see it: `external: <source>` for an event from outside ax (SPEC-09 U6). */
   source: string;
   at: number | null;
+  correlation: string | null;
   /** The agent and run whose work produced the event, when one did. */
   origin: string | null;
+  causeRun: string | null;
   depth: number | null;
-  /** `processed`, or `waiting` while schedules have not seen it. */
-  status: string;
+  /** What came of it per schedule, in words: "2 schedules: 1 cooldown, 1 started". */
+  outcome: string;
   payload: string;
   [key: string]: string | number | null;
 }
+
+const short = (id: string) => id.slice(0, 8);
 
 export function eventRows(raw: unknown): EventRow[] {
   if (!isRecord(raw)) return [];
@@ -131,12 +136,62 @@ export function eventRows(raw: unknown): EventRow[] {
     const agent = text(event.originAgent);
     const run = text(event.causationRun);
     return {
-      id: text(event.id), type: text(event.type), source: text(event.source), at: num(event.at),
-      origin: agent ? `${agent}${run ? ` (run ${run})` : ''}` : run ? `run ${run}` : null,
-      depth: num(event.depth), status: event.processed === true ? 'processed' : 'waiting',
+      id: text(event.id), type: text(event.type), source: text(event.sourceLabel) || text(event.source), at: num(event.at),
+      correlation: text(event.correlationId) || null,
+      origin: agent ? `${agent}${run ? ` (run ${short(run)})` : ''}` : run ? `run ${short(run)}` : null,
+      causeRun: run || null,
+      depth: num(event.depth),
+      outcome: text(event.outcomeSummary) || (event.processed === true ? 'no schedule acted on it' : 'waiting to be handled'),
       payload: event.payload === null || event.payload === undefined ? '' : JSON.stringify(event.payload),
     };
   });
+}
+
+/** The outcomes an event can have for a schedule, for the outcome filter (SPEC-09 U5, C7). */
+export const EVENT_OUTCOMES: readonly string[] = ['started', 'skipped', 'refused', 'rate_limited', 'cooldown', 'expired', 'outside_window', 'self_trigger', 'too_deep', 'pending'];
+
+export interface EventFilters { type: string; outcome: string; correlation: string; fromRun: string }
+
+/** The `events` call with the filters that are set; the server filters (SPEC-09 U5). */
+export function eventQuery(filters: EventFilters, limit: number): Record<string, unknown> {
+  const args: Record<string, unknown> = { action: 'events', limit };
+  for (const key of ['type', 'outcome', 'correlation', 'fromRun'] as const) {
+    const value = filters[key].trim();
+    if (value) args[key] = value;
+  }
+  return args;
+}
+
+export interface EventDetailRow { schedule: string; agent: string | null; outcome: string; reason: string; runId: string | null; recorded: boolean; at: number | null }
+
+/** One event as the `event` answer gives it, with a row per listening schedule. */
+export function eventDetailOf(raw: unknown): {
+  id: string; type: string; source: string; at: number | null; correlation: string | null; causeRun: string | null; originAgent: string | null;
+  depth: number | null; processed: boolean; payload: string; rows: EventDetailRow[];
+} {
+  const e = isRecord(raw) ? raw : {};
+  return {
+    id: text(e.id), type: text(e.type), source: text(e.sourceLabel) || text(e.source), at: num(e.at), correlation: text(e.correlationId) || null,
+    causeRun: text(e.causationRun) || null, originAgent: text(e.originAgent) || null, depth: num(e.depth), processed: e.processed === true,
+    payload: e.payload === null || e.payload === undefined ? '' : JSON.stringify(e.payload, null, 2),
+    rows: list(e.rows).map((row) => ({
+      schedule: text(row.scheduleId), agent: text(row.agent) || null, outcome: text(row.outcome), reason: text(row.reason),
+      runId: text(row.runId) || null, recorded: row.recorded === true, at: num(row.at),
+    })),
+  };
+}
+
+/**
+ * What the Runs page shows from its address: `run:<id>` opens that run, `event:<id>` and
+ * `correlation:<id>` filter the list on the server (SPEC-09 U5).
+ */
+export function runsFilterOf(item: string | null): { args: Record<string, string>; label: string | null; run: string | null } {
+  const m = item ? /^(run|event|correlation):(.+)$/.exec(item) : null;
+  if (!m) return { args: {}, label: null, run: null };
+  const [, kind, value] = m as unknown as [string, string, string];
+  if (kind === 'run') return { args: {}, label: null, run: value };
+  if (kind === 'event') return { args: { event: value }, label: `Runs started by event ${value}`, run: null };
+  return { args: { correlation: value }, label: `Runs with correlation ${value}`, run: null };
 }
 
 export interface AuditRow {
@@ -191,3 +246,4 @@ export function limitsBody(form: LimitsForm): { body: Record<string, number> | n
   }
   return problems.length > 0 ? { body: null, problems } : { body, problems };
 }
+

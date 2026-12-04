@@ -62,16 +62,81 @@ export function describeTrigger(trigger: unknown, timezone: string): string {
   }
 }
 
+/**
+ * A policy sentence of the server's description as the table shows it: "If a run is still
+ * going: skip this one." reads "skip this one". Other sentences stay whole.
+ */
+export function policyWords(sentence: string): string {
+  const m = /^If [^:]+:\s*(.+?)\.?$/.exec(sentence.trim());
+  return m ? m[1]! : sentence.trim();
+}
+
+export interface LastFire { at: number | null; outcome: string; reason: string; runId: string | null }
+
+/** The `lastFire` of a schedule record, or null before its first fire. */
+export function lastFireOf(raw: unknown): LastFire | null {
+  if (!isRecord(raw) || !text(raw.outcome)) return null;
+  return { at: num(raw.at), outcome: text(raw.outcome), reason: text(raw.reason), runId: text(raw.runId) || null };
+}
+
+const OVERLAP_TOKENS: Readonly<Record<string, string>> = { skip: 'skip this one', queue: 'queue this one', replace: 'replace the previous run', parallel: 'run in parallel' };
+const MISSED_TOKENS: Readonly<Record<string, string>> = { skip: 'skip the missed times', runOnce: 'run once when back', catchUp: 'catch up (bounded)', reschedule: 'start again from now' };
+
+/**
+ * The schedules answer as rows. The words come from the server's `description` (SPEC-09 U4);
+ * an answer without one (an older server) falls back to the model's words, never to tokens.
+ */
 export function scheduleRows(raw: unknown): Row[] {
   if (!isRecord(raw)) return [];
   return list(raw.schedules).map((record) => {
     const s = isRecord(record.schedule) ? record.schedule : {};
+    const d = isRecord(record.description) ? record.description : {};
+    const fire = lastFireOf(record.lastFire);
+    const overlap = text(s.overlap) || 'skip';
+    const missed = text(s.missed) || 'skip';
     return {
-      id: text(s.id), agent: text(s.agent), trigger: describeTrigger(s.trigger, text(s.timezone) || 'UTC'),
-      status: record.enabled === true ? 'active' : 'paused', overlap: text(s.overlap) || 'skip', missed: text(s.missed) || 'skip',
+      id: text(s.id), agent: text(s.agent), trigger: text(d.trigger) || describeTrigger(s.trigger, text(s.timezone) || 'UTC'),
+      status: record.enabled === true ? 'active' : 'paused',
+      overlap: text(d.overlap) ? policyWords(text(d.overlap)) : OVERLAP_TOKENS[overlap] ?? overlap,
+      missed: text(d.missed) ? policyWords(text(d.missed)) : MISSED_TOKENS[missed] ?? missed,
+      description: text(d.text) || null,
       nextRun: num(record.nextRunAt), lastRun: num(record.lastRunAt), version: num(record.version),
+      lastFireAt: fire?.at ?? null, lastOutcome: fire?.outcome ?? null, lastReason: fire?.reason ?? null, lastRunId: fire?.runId ?? null,
     };
   });
+}
+
+/** The last fire outcomes that mean a schedule does not start runs (SPEC-09 U7, G20). */
+export const BLOCKING_OUTCOMES: readonly string[] = ['refused', 'rate_limited', 'cooldown', 'expired', 'outside_window'];
+
+/** What to do about a blocking outcome, from its reason. */
+function advice(outcome: string, reason: string): string {
+  switch (outcome) {
+    case 'rate_limited': return 'It fires again when fewer runs fall in the last hour; raise maxRunsPerHour if this many are expected.';
+    case 'cooldown': return 'It fires again after its cooldown; lower cooldownSecs if the cooldown is too long.';
+    case 'expired': return 'Events waited longer than maxAgeSecs: check that the orchestration service runs, or raise maxAgeSecs.';
+    case 'outside_window': return 'Change startAt or endAt, or pause this schedule.';
+    default: break;
+  }
+  if (/\bagent\b.*\bdisabled\b/i.test(reason)) return 'Enable the agent, or pause this schedule.';
+  if (/kill switch/i.test(reason)) return 'Turn the kill switch off, or pause this schedule.';
+  if (/budget|limit/i.test(reason)) return 'Raise the period limit under Budgets, or wait for the next period.';
+  if (/runtime|vendor/i.test(reason)) return 'Install the agent\'s runtime on this machine, or pause this schedule.';
+  return 'Fix the cause named here, or pause this schedule.';
+}
+
+/** "Not firing: …" and what to do, when the last fire did not start a run; null otherwise. */
+export function notFiring(lastFire: LastFire | null | undefined): { status: string; advice: string } | null {
+  if (!lastFire || !BLOCKING_OUTCOMES.includes(lastFire.outcome)) return null;
+  const reason = lastFire.reason || lastFire.outcome.replace(/_/g, ' ');
+  return { status: `Not firing: ${reason}`, advice: advice(lastFire.outcome, reason) };
+}
+
+/** `scheduleStatus`, and "Not firing: …" when it would fire but its last fire was refused. */
+export function scheduleStatusWithFire(enabled: boolean, ctx: Parameters<typeof scheduleStatus>[1], lastFire: LastFire | null | undefined): string {
+  const status = scheduleStatus(enabled, ctx);
+  if (status !== 'active' && status !== 'enabled; host not reported') return status;
+  return notFiring(lastFire)?.status ?? status;
 }
 
 export function runRows(raw: unknown): Row[] {
@@ -194,29 +259,105 @@ export function describeCron(expression: string): string {
   return `minute ${minute}, hour ${hour}, day of month ${day}, month ${month}, day of week ${weekday}`;
 }
 
+export interface FilterRow { key: string; value: string }
+
+/**
+ * A schedule as the form holds it. Number fields are text, as typed: an empty
+ * one is not sent, so the server's default applies (SPEC-09 U1, U2).
+ */
 export interface ScheduleForm {
   id: string; agent: string; kind: 'cron' | 'interval' | 'once' | 'startup' | 'manual' | 'event';
   expression: string; everyMinutes: number; at: string; eventType: string;
   timezone: string; overlap: string; missed: string; prompt: string;
+  /** Event trigger fields. */
+  filter: FilterRow[]; debounceSecs: string; maxWaitSecs: string; cooldownSecs: string; maxDepth: string; allowSelf: boolean; maxAgeSecs: string;
+  /** Fields of every kind. `startAt` and `endAt` are wall times in `timezone`. */
+  maxRunsPerHour: string; maxConcurrent: string; catchUpLimit: string; startAt: string; endAt: string; priority: string;
 }
 
 export const EMPTY_SCHEDULE: ScheduleForm = {
   id: '', agent: '', kind: 'cron', expression: '*/30 * * * *', everyMinutes: 30, at: '', eventType: 'git.commit',
-  timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: '',
+  // SPEC-09 C2: a new schedule runs once after the times it missed.
+  timezone: 'UTC', overlap: 'skip', missed: 'runOnce', prompt: '',
+  filter: [], debounceSecs: '', maxWaitSecs: '', cooldownSecs: '', maxDepth: '', allowSelf: false, maxAgeSecs: '',
+  maxRunsPerHour: '', maxConcurrent: '', catchUpLimit: '', startAt: '', endAt: '', priority: '',
 };
 
-/** The definition the server stores, from the form. */
-export function scheduleBody(form: ScheduleForm): Record<string, unknown> {
-  const trigger: Record<string, unknown> =
-    form.kind === 'cron' ? { kind: 'cron', expression: form.expression.trim() }
-      : form.kind === 'interval' ? { kind: 'interval', everySecs: Math.round(form.everyMinutes * 60) }
-        : form.kind === 'once' ? { kind: 'once', at: zonedToUtc(form.at, form.timezone) ?? 0 }
-          : form.kind === 'event' ? { kind: 'event', eventType: form.eventType.trim() }
-            : { kind: form.kind };
-  return { id: form.id.trim(), agent: form.agent, trigger, timezone: form.timezone, overlap: form.overlap, missed: form.missed, prompt: form.prompt };
+/** The event types ax records itself (the server's `KNOWN_EVENT_TYPES`); others are `custom.<name>`. */
+export const KNOWN_EVENT_TYPES: readonly string[] = [
+  'run.completed', 'run.failed', 'spec.updated', 'spec.approved', 'plan.updated', 'plan.approved', 'memory.changed', 'git.commit',
+];
+
+/** The event type choice that stands for `custom.<name>`. */
+export const CUSTOM_EVENT = 'custom';
+const CUSTOM_PREFIX = 'custom.';
+
+/** A custom type as the server takes it: `custom.` and a-z, 0-9, dot, dash, underscore; 100 characters at most. */
+export function isCustomEventType(name: string): boolean {
+  return name.length <= 100 && /^custom\.[a-z0-9._-]+$/.test(name);
 }
 
-/** What the form cannot send yet, in words; empty when it can be previewed. */
+/** The choice and the custom name the form shows for an event type. */
+export function eventTypeChoice(eventType: string): { choice: string; customName: string } {
+  if (KNOWN_EVENT_TYPES.includes(eventType)) return { choice: eventType, customName: '' };
+  return { choice: CUSTOM_EVENT, customName: eventType.startsWith(CUSTOM_PREFIX) ? eventType.slice(CUSTOM_PREFIX.length) : eventType };
+}
+
+/** The event type from the choice and, for a custom one, its name. */
+export function eventTypeFromChoice(choice: string, customName: string): string {
+  return choice === CUSTOM_EVENT ? `${CUSTOM_PREFIX}${customName}` : choice;
+}
+
+export interface EventTypeInfo { type: string; description: string; reserved: boolean }
+
+/** The `eventTypes` answer: each known type with what records it, and the custom rule. */
+export function eventTypesOf(raw: unknown): { types: EventTypeInfo[]; custom: string } {
+  if (!isRecord(raw)) return { types: [], custom: '' };
+  return {
+    types: list(raw.types).map((t) => ({ type: text(t.type), description: text(t.description), reserved: t.reserved === true })),
+    custom: text(raw.custom),
+  };
+}
+
+const whole = (value: string): number | null => (/^-?\d+$/.test(value.trim()) ? Number(value.trim()) : null);
+const set = (value: string): boolean => value.trim() !== '';
+
+/** The definition the server stores, from the form. Empty optional fields are left out. */
+export function scheduleBody(form: ScheduleForm): Record<string, unknown> {
+  let trigger: Record<string, unknown>;
+  if (form.kind === 'cron') trigger = { kind: 'cron', expression: form.expression.trim() };
+  else if (form.kind === 'interval') trigger = { kind: 'interval', everySecs: Math.round(form.everyMinutes * 60) };
+  else if (form.kind === 'once') trigger = { kind: 'once', at: zonedToUtc(form.at, form.timezone) ?? 0 };
+  else if (form.kind === 'event') {
+    trigger = { kind: 'event', eventType: form.eventType.trim() };
+    if (form.filter.length > 0) trigger.filter = Object.fromEntries(form.filter.map((row) => [row.key.trim(), row.value]));
+    for (const key of ['debounceSecs', 'maxWaitSecs', 'cooldownSecs', 'maxDepth'] as const) if (set(form[key])) trigger[key] = whole(form[key]) ?? form[key];
+    if (form.allowSelf) trigger.allowSelf = true;
+    if (set(form.maxAgeSecs)) trigger.maxAgeSecs = whole(form.maxAgeSecs) ?? form.maxAgeSecs;
+  } else trigger = { kind: form.kind };
+  const body: Record<string, unknown> = { id: form.id.trim(), agent: form.agent, trigger, timezone: form.timezone, overlap: form.overlap, missed: form.missed, prompt: form.prompt };
+  for (const key of ['maxRunsPerHour', 'maxConcurrent', 'catchUpLimit', 'priority'] as const) if (set(form[key])) body[key] = whole(form[key]) ?? form[key];
+  for (const key of ['startAt', 'endAt'] as const) if (set(form[key])) body[key] = zonedToUtc(form[key], form.timezone) ?? form[key];
+  return body;
+}
+
+/** The form's fields that are numbers, with their label, server name and bounds (SPEC-09 U2). */
+const NUMBER_FIELDS: readonly { key: keyof ScheduleForm; label: string; min: number; max: number; event: boolean }[] = [
+  { key: 'debounceSecs', label: 'Debounce', min: 0, max: 86_400, event: true },
+  { key: 'cooldownSecs', label: 'Cooldown', min: 0, max: 86_400, event: true },
+  { key: 'maxDepth', label: 'Max depth', min: 1, max: 10, event: true },
+  { key: 'maxAgeSecs', label: 'Max age', min: 1, max: 604_800, event: true },
+  { key: 'maxRunsPerHour', label: 'Runs per hour', min: 1, max: 3600, event: false },
+  { key: 'maxConcurrent', label: 'At the same time', min: 1, max: 100, event: false },
+  { key: 'catchUpLimit', label: 'Catch-up limit', min: 0, max: 50, event: false },
+];
+
+const inBounds = (value: string, min: number, max: number): boolean => {
+  const n = /^\d+$/.test(value.trim()) ? Number(value.trim()) : null;
+  return n !== null && n >= min && n <= max;
+};
+
+/** What the form cannot send yet, in words that name the field; empty when it can be previewed. */
 export function scheduleProblems(form: ScheduleForm): string[] {
   const problems: string[] = [];
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(form.id.trim())) problems.push('The id is 1 to 64 of a-z, 0-9 and -.');
@@ -225,7 +366,39 @@ export function scheduleProblems(form: ScheduleForm): string[] {
   if (form.kind === 'interval' && !(form.everyMinutes * 60 >= 10)) problems.push('An interval is at least 10 seconds.');
   if (form.kind === 'once' && !form.at) problems.push('Choose a date and time.');
   else if (form.kind === 'once' && zonedToUtc(form.at, form.timezone) === null) problems.push(`The time cannot be read in ${form.timezone}.`);
-  if (form.kind === 'event' && !form.eventType.trim()) problems.push('Name the event type.');
+  const event = form.kind === 'event';
+  if (event) {
+    const type = form.eventType.trim();
+    if (!type) problems.push('Name the event type.');
+    else if (!KNOWN_EVENT_TYPES.includes(type) && !isCustomEventType(type)) {
+      problems.push('Event type (eventType) is one of the types ax records, or custom.<name> with a-z, 0-9, dot, dash and underscore.');
+    }
+    if (form.filter.length > 16) problems.push('Filter (filter) has at most 16 rows.');
+    const seen = new Set<string>();
+    for (const row of form.filter) {
+      const key = row.key.trim();
+      if (!key) problems.push('A filter row needs a key.');
+      else if (!/^[A-Za-z0-9_.-]{1,64}$/.test(key)) problems.push(`Filter key "${key}" is 1 to 64 of A-Z, a-z, 0-9, underscore, dot and dash.`);
+      else if (seen.has(key)) problems.push(`Filter key "${key}" is used twice.`);
+      if (key) seen.add(key);
+      if ([...row.value].length > 256) problems.push(`Filter value of "${key}" is at most 256 characters.`);
+    }
+  }
+  for (const field of NUMBER_FIELDS) {
+    if (field.event && !event) continue;
+    const value = String(form[field.key]);
+    if (set(value) && !inBounds(value, field.min, field.max)) problems.push(`${field.label} (${field.key}) is a whole number from ${field.min} to ${field.max}.`);
+  }
+  if (event && set(form.maxWaitSecs)) {
+    const least = inBounds(form.debounceSecs, 0, 86_400) ? Number(form.debounceSecs.trim()) : 0;
+    if (!inBounds(form.maxWaitSecs, least, 864_000)) problems.push(`Max wait (maxWaitSecs) is a whole number from ${least} to 864000.`);
+  }
+  if (set(form.priority) && whole(form.priority) === null) problems.push('Priority (priority) is a whole number.');
+  const start = set(form.startAt) ? zonedToUtc(form.startAt, form.timezone) : null;
+  const end = set(form.endAt) ? zonedToUtc(form.endAt, form.timezone) : null;
+  if (set(form.startAt) && start === null) problems.push(`Start (startAt) cannot be read in ${form.timezone}.`);
+  if (set(form.endAt) && end === null) problems.push(`End (endAt) cannot be read in ${form.timezone}.`);
+  if (start !== null && end !== null && end <= start) problems.push('End (endAt) is after the start (startAt).');
   return problems;
 }
 
@@ -410,35 +583,51 @@ export function sourceLink(source: string | null | undefined): { href: string | 
 
 // AOO-07-05: editors that never replace a definition without saying so.
 
-/** A stored schedule as the form shows it; a once time on the schedule's own clock. */
+/** A stored schedule as the form shows it; times on the schedule's own clock. */
 export function scheduleForm(stored: unknown): ScheduleForm {
   const s = isRecord(stored) ? stored : {};
   const trigger = isRecord(s.trigger) ? s.trigger : {};
   const kind = text(trigger.kind);
   const timezone = text(s.timezone) || 'UTC';
   const known = ['cron', 'interval', 'once', 'startup', 'manual', 'event'] as const;
+  const field = (record: Record<string, unknown>, key: string): string => (num(record[key]) !== null ? String(num(record[key])) : '');
+  const wall = (value: unknown): string => (num(value) !== null ? wallTimeIn(num(value)!, timezone) : '');
+  const event = kind === 'event';
+  const filter = event && isRecord(trigger.filter) ? Object.entries(trigger.filter).map(([key, value]) => ({ key, value: typeof value === 'string' ? value : String(value) })) : [];
   return {
     ...EMPTY_SCHEDULE,
     id: text(s.id), agent: text(s.agent), timezone,
     kind: (known as readonly string[]).includes(kind) ? (kind as ScheduleForm['kind']) : 'cron',
     expression: kind === 'cron' ? text(trigger.expression) : EMPTY_SCHEDULE.expression,
     everyMinutes: kind === 'interval' ? (num(trigger.everySecs) ?? 0) / 60 : EMPTY_SCHEDULE.everyMinutes,
-    at: kind === 'once' && num(trigger.at) !== null ? wallTimeIn(num(trigger.at)!, timezone) : '',
-    eventType: kind === 'event' ? text(trigger.eventType) : EMPTY_SCHEDULE.eventType,
-    overlap: text(s.overlap) || 'skip', missed: text(s.missed) || 'skip', prompt: text(s.prompt),
+    at: kind === 'once' ? wall(trigger.at) : '',
+    eventType: event ? text(trigger.eventType) : EMPTY_SCHEDULE.eventType,
+    overlap: text(s.overlap) || 'skip', missed: text(s.missed) || EMPTY_SCHEDULE.missed, prompt: text(s.prompt),
+    filter,
+    debounceSecs: event ? field(trigger, 'debounceSecs') : '', maxWaitSecs: event ? field(trigger, 'maxWaitSecs') : '',
+    cooldownSecs: event ? field(trigger, 'cooldownSecs') : '', maxDepth: event ? field(trigger, 'maxDepth') : '',
+    allowSelf: event && trigger.allowSelf === true, maxAgeSecs: event ? field(trigger, 'maxAgeSecs') : '',
+    maxRunsPerHour: field(s, 'maxRunsPerHour'), maxConcurrent: field(s, 'maxConcurrent'), catchUpLimit: field(s, 'catchUpLimit'),
+    startAt: wall(s.startAt), endAt: wall(s.endAt), priority: field(s, 'priority'),
   };
 }
 
-/** The stored schedule with the form's fields changed; the fields the form does not show stay. */
+/**
+ * The stored schedule with the form's fields changed; the fields the form does not show stay.
+ * The form shows every trigger field, so the trigger is the form's. A time the form shows in
+ * minutes keeps its stored milliseconds while it is unchanged; a cleared field is removed.
+ */
 export function editedSchedule(stored: unknown, form: ScheduleForm): Record<string, unknown> {
   const before = isRecord(stored) ? stored : {};
   const body = scheduleBody(form);
-  // The same kind of trigger keeps what the form does not show (an event's filter,
-  // debounce, cooldown, depth, allowSelf); another kind starts from the form alone.
+  const result: Record<string, unknown> = { ...before, ...body };
+  for (const key of ['maxRunsPerHour', 'maxConcurrent', 'catchUpLimit', 'priority', 'startAt', 'endAt']) if (!(key in body)) delete result[key];
+  const sameTime = (value: unknown, wall: string) => num(value) !== null && wall !== '' && wallTimeIn(num(value)!, form.timezone) === wall;
+  for (const key of ['startAt', 'endAt'] as const) if (sameTime(before[key], form[key])) result[key] = before[key];
   const storedTrigger = isRecord(before.trigger) ? before.trigger : null;
   const trigger = body.trigger as Record<string, unknown>;
-  const merged = storedTrigger && storedTrigger.kind === trigger.kind ? { ...storedTrigger, ...trigger } : trigger;
-  return { ...before, ...body, trigger: merged };
+  if (trigger.kind === 'once' && storedTrigger?.kind === 'once' && sameTime(storedTrigger.at, form.at)) result.trigger = { ...trigger, at: storedTrigger.at };
+  return result;
 }
 
 /** A save: `create` for a new id, `basedOn` the version a change starts from. */
@@ -490,4 +679,90 @@ export function agentRead(data: unknown): { version: number | null; definition: 
 /** True when a read of stored data says the module is off (it carries `module.enabled: false`). */
 export function readSaysOff(data: unknown): boolean {
   return isRecord(data) && isRecord(data.module) && data.module.enabled === false;
+}
+
+
+// SPEC-09 U3: upcoming fire times of every schedule, in the viewer's zone beside the schedule's own.
+
+export interface UpcomingEntry {
+  scheduleId: string; agent: string; at: number; atUtc: string; local: string; timezone: string; offset: string; dstShift: boolean;
+  trigger: string; overlap: string; missed: string;
+}
+
+/** The `scheduleUpcoming` answer. */
+export function upcomingOf(raw: unknown): { entries: UpcomingEntry[]; capped: boolean; cap: number } {
+  if (!isRecord(raw)) return { entries: [], capped: false, cap: 0 };
+  const entries = list(raw.entries).filter((e) => num(e.at) !== null).map((e) => ({
+    scheduleId: text(e.scheduleId), agent: text(e.agent), at: num(e.at)!, atUtc: text(e.atUtc), local: text(e.local), timezone: text(e.timezone),
+    offset: text(e.offset), dstShift: e.dstShift === true, trigger: text(e.trigger), overlap: text(e.overlap), missed: text(e.missed),
+  }));
+  return { entries, capped: raw.capped === true, cap: num(raw.cap) ?? 0 };
+}
+
+export interface UpcomingTime {
+  key: string; scheduleId: string; agent: string; at: number;
+  /** HH:MM in the viewer's zone. */
+  viewerTime: string;
+  /** The schedule's own clock, with offset and zone, as the server gives it. */
+  authoritative: string;
+  utc: string;
+  /** The clock change mark in words, or null. */
+  dst: string | null;
+  policies: string;
+  trigger: string;
+}
+
+export interface UpcomingDay { key: string; label: string; times: UpcomingTime[] }
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** The browser's own zone. */
+export function viewerZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+}
+
+function dayOf(ms: number, zone: string): { key: string; label: string } {
+  const p = partsIn(ms, zone) ?? partsIn(ms, 'UTC')!;
+  const weekday = new Date(Date.UTC(p.y, p.mo - 1, p.d)).getUTCDay();
+  return { key: `${p.y}-${pad(p.mo)}-${pad(p.d)}`, label: `${WEEKDAYS[weekday]} ${p.d} ${MONTHS[p.mo - 1]}` };
+}
+
+function timeOf(entry: UpcomingEntry, zone: string): UpcomingTime {
+  const p = partsIn(entry.at, zone) ?? partsIn(entry.at, 'UTC')!;
+  return {
+    key: `${entry.scheduleId}-${entry.at}`, scheduleId: entry.scheduleId, agent: entry.agent, at: entry.at,
+    viewerTime: `${pad(p.h)}:${pad(p.mi)}`, authoritative: entry.local, utc: entry.atUtc,
+    dst: entry.dstShift ? `Clock change: ${entry.timezone} is now at ${entry.offset}` : null,
+    policies: [entry.overlap, entry.missed].filter(Boolean).join(' '), trigger: entry.trigger,
+  };
+}
+
+/** Upcoming times per day of the viewer's zone, in order; only days with a time. */
+export function upcomingDays(entries: readonly UpcomingEntry[], zone: string = viewerZone()): UpcomingDay[] {
+  const days = new Map<string, UpcomingDay>();
+  for (const entry of [...entries].sort((a, b) => a.at - b.at || a.scheduleId.localeCompare(b.scheduleId))) {
+    const day = dayOf(entry.at, zone);
+    const found = days.get(day.key) ?? { ...day, times: [] };
+    found.times.push(timeOf(entry, zone));
+    days.set(day.key, found);
+  }
+  return [...days.values()];
+}
+
+/** Seven days of the viewer's zone from the day of `fromMs`, each with its times, empty days too. */
+export function weekDays(fromMs: number, entries: readonly UpcomingEntry[], zone: string = viewerZone()): UpcomingDay[] {
+  const byDay = new Map(upcomingDays(entries, zone).map((day) => [day.key, day]));
+  const week: UpcomingDay[] = [];
+  const seen = new Set<string>();
+  // Noon steps of a day, so a clock change never skips or repeats a day.
+  const first = partsIn(fromMs, zone) ?? partsIn(fromMs, 'UTC')!;
+  for (let i = 0; week.length < 7 && i < 10; i++) {
+    const day = dayOf(Date.UTC(first.y, first.mo - 1, first.d + i, 12), 'UTC');
+    if (seen.has(day.key)) continue;
+    seen.add(day.key);
+    week.push(byDay.get(day.key) ?? { ...day, times: [] });
+  }
+  return week;
 }
