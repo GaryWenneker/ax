@@ -139,7 +139,6 @@ def render(formula: Formula, tag: str, version: str, sums: dict[str, str], repo:
         f"class {formula.class_name} < Formula",
         f'  desc "{formula.desc}"',
         f'  homepage "{HOMEPAGE}"',
-        f'  version "{version}"',
         f'  license "{LICENSE}"',
         "",
         *block("darwin"),

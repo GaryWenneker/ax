@@ -42,7 +42,8 @@ class Render(unittest.TestCase):
         for formula in hf.FORMULAS.values():
             ruby = hf.render(formula, "v2026.3.0", "2026.3.0", sums, hf.DEFAULT_REPO)
             self.assertIn(f"class {formula.class_name} < Formula", ruby)
-            self.assertIn('version "2026.3.0"', ruby)
+            # Homebrew reads the version from the URL; `brew audit --strict` rejects a redundant one.
+            self.assertNotIn("  version ", ruby)
             self.assertIn(f'bin.install "{formula.exe}"', ruby)
             for os_name, arch in hf.PLATFORMS:
                 asset = formula.asset(os_name, arch)
