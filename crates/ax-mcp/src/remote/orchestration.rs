@@ -976,7 +976,8 @@ mod contract {
         }
         let have = std::fs::read_to_string(&path).unwrap_or_default();
         assert_eq!(
-            have, want,
+            have,
+            want,
             "{} is out of date; run this test with AX_UPDATE_FIXTURES=1",
             path.display()
         );
