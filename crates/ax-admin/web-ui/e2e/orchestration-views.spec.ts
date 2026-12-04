@@ -1041,9 +1041,9 @@ test('review 08-4: the Scheduling section edits a schedule and adds one for this
   await sectionOf(editor, 'Scheduling').click();
   const list = editor.getByRole('list', { name: 'Schedules of e2e-writer' });
   await expect(list).toContainText('e2e-nightly');
-  // Edit opens the existing schedule editor in the section.
+  // Edit opens the existing schedule editor, in a dialog over the agent editor (review 08-5).
   await list.getByRole('button', { name: 'Edit e2e-nightly' }).click();
-  const edit = editor.getByRole('region', { name: 'Edit e2e-nightly' });
+  const edit = page.getByRole('dialog', { name: 'Edit e2e-nightly' });
   await expect(edit.getByRole('textbox', { name: 'Id' })).toHaveValue('e2e-nightly');
   await edit.getByRole('textbox', { name: 'Prompt' }).fill('nightly notes from the agent editor');
   await edit.getByRole('button', { name: 'Check and preview' }).click();
@@ -1053,12 +1053,12 @@ test('review 08-4: the Scheduling section edits a schedule and adds one for this
   expect(ax('schedule', 'show', 'e2e-nightly', '--json')).toContain('nightly notes from the agent editor');
   // Add schedule: a new one with this agent chosen; the list shows it after the save.
   await editor.getByRole('button', { name: 'Add schedule' }).click();
-  const added = editor.getByRole('region', { name: 'New schedule' });
+  const added = page.getByRole('dialog', { name: 'New schedule' });
   await expect(added.getByRole('combobox', { name: 'Agent' })).toHaveValue('e2e-writer');
-  // An open schedule form is a draft: Escape asks before the editor closes, and only the question closes.
+  // An open schedule form is a draft of its own: Escape asks before it closes, and only the question closes.
   await added.getByRole('textbox', { name: 'Id' }).fill('e2e-from-editor');
   await page.keyboard.press('Escape');
-  const discard = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+  const discard = page.getByRole('dialog', { name: 'Discard the schedule changes?' });
   await expect(discard).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(discard).toHaveCount(0);
@@ -1066,13 +1066,230 @@ test('review 08-4: the Scheduling section edits a schedule and adds one for this
   await added.getByRole('button', { name: 'Check and preview' }).click();
   await added.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('The schedule was stored, paused.')).toBeVisible();
+  await expect(added).toHaveCount(0);
   await expect(list).toContainText('e2e-from-editor');
   await expect(list.getByRole('button', { name: 'Edit e2e-from-editor' })).toBeVisible();
+  // The focus is back on Add schedule, in the agent editor.
+  await expect(editor.getByRole('button', { name: 'Add schedule' })).toBeFocused();
   // With no form open and nothing changed, Escape closes the editor without asking.
   await page.keyboard.press('Escape');
-  await expect(discard).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: /^Discard/ })).toHaveCount(0);
   await expect(editor).toHaveCount(0);
   ax('schedule', 'delete', 'e2e-from-editor');
+});
+
+/** The schedule form opened from the agent editor, whatever holds it. */
+const scheduleForm = (page: Page, name: string) => page.locator(`:is([role="dialog"], section)[aria-label="${name}"]`);
+/** Whether a control takes a pointer click now: something laid over it does not. */
+const takesClick = (target: ReturnType<Page['locator']>) => target.click({ trial: true, timeout: 1_500 }).then(() => true, () => false);
+/** The dialog that holds the keyboard focus, and the focused control's name. */
+const focusNow = (page: Page) => page.evaluate(() => {
+  const el = document.activeElement as HTMLElement | null;
+  return { dialog: el?.closest('[role="dialog"]')?.getAttribute('aria-label') ?? null, name: el?.getAttribute('aria-label') || el?.textContent?.trim() || el?.tagName || null };
+});
+
+// Review 08-5 finding 1: a schedule form open in the Scheduling section was dropped without asking by a section
+// switch, Edit as Source, Take the stored version, or another Edit or Add schedule replacing it.
+test('review 08-5: an open schedule form is not dropped by a section switch, source mode or another Edit, and closing it asks first', async ({ page }) => {
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-writer');
+  await sectionOf(editor, 'Scheduling').click();
+  await editor.getByRole('button', { name: 'Add schedule' }).click();
+  const form = scheduleForm(page, 'New schedule');
+  const id = form.getByRole('textbox', { name: 'Id', exact: true });
+  await id.fill('e2e-held-form');
+  // Nothing of the agent editor under the form takes a click: each would drop the typed form without asking.
+  const under: [string, ReturnType<Page['locator']>][] = [
+    ['the section General', sectionOf(editor, 'General')],
+    ['Edit as Source', editor.getByRole('radiogroup', { name: 'Edit as' }).getByRole('radio', { name: 'Source' })],
+    ['Edit e2e-nightly', editor.getByRole('list', { name: 'Schedules of e2e-writer' }).getByRole('button', { name: 'Edit e2e-nightly' })],
+  ];
+  for (const [what, target] of under) {
+    await expect(target).toBeVisible();
+    expect(await takesClick(target), `${what} takes a click while the schedule form is open`).toBe(false);
+  }
+  // Nor does the keyboard reach them: Tab stays in the form.
+  for (let i = 0; i < 40; i += 1) {
+    await page.keyboard.press('Tab');
+    expect((await focusNow(page)).dialog, `Tab ${i + 1} leaves the schedule form`).toBe('New schedule');
+  }
+  // Closing the form with typed text asks first; Escape on the question closes the question only.
+  const question = page.getByRole('dialog', { name: 'Discard the schedule changes?' });
+  await id.focus();
+  await page.keyboard.press('Escape');
+  await expect(question).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(question).toHaveCount(0);
+  await expect(id).toHaveValue('e2e-held-form');
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await question.getByRole('button', { name: 'Discard' }).click();
+  await expect(form).toHaveCount(0);
+  // The agent editor stays on Scheduling, unchanged: Escape closes it without a question.
+  await expect(sectionOf(editor, 'Scheduling')).toHaveAttribute('aria-current', 'true');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Discard unsaved changes?' })).toHaveCount(0);
+  await expect(editor).toHaveCount(0);
+  expect(ax('schedule', 'list', '--json')).not.toContain('e2e-held-form');
+});
+
+// Review 08-5 finding 2: the agent's Save with a schedule form open saved, closed the editor and lost the form.
+test('review 08-5: the agent Save cannot close the editor over an open schedule form, whose text stays', async ({ page }) => {
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-writer');
+  await editor.getByLabel(/^Description/).fill('Changed beside a schedule form');
+  await sectionOf(editor, 'Scheduling').click();
+  await editor.getByRole('button', { name: 'Add schedule' }).click();
+  const form = scheduleForm(page, 'New schedule');
+  await form.getByRole('textbox', { name: 'Id', exact: true }).fill('e2e-held-save');
+  const agentSave = editor.locator('.dialog-foot').getByRole('button', { name: 'Save', exact: true });
+  await expect(agentSave).toBeEnabled();
+  expect(await takesClick(agentSave), 'the agent Save takes a click while the schedule form is open').toBe(false);
+  await expect(form.getByRole('textbox', { name: 'Id', exact: true })).toHaveValue('e2e-held-save');
+  await expect(editor).toBeVisible();
+  // Once the form is closed, the agent saves as before.
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Discard the schedule changes?' }).getByRole('button', { name: 'Discard' }).click();
+  await agentSave.click();
+  await expect(page.getByText('e2e-writer is saved.')).toBeVisible();
+  expect(agentFile('e2e-writer')).toContain('Changed beside a schedule form');
+});
+
+// Review 08-5 finding 3 (WCAG 2.4.3): the focus fell to <body>, outside the modal drawer, when the focused control
+// went away: Add schedule replaced by the form, the form's Save or Close, Take the stored version, Keep my changes.
+test('review 08-5: keyboard focus stays in the dialog when a schedule form opens and closes', async ({ page }) => {
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-writer');
+  await sectionOf(editor, 'Scheduling').click();
+  // Add schedule by keyboard: the focus goes into the form, and back to Add schedule when it closes.
+  await editor.getByRole('button', { name: 'Add schedule' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(scheduleForm(page, 'New schedule').getByRole('textbox', { name: 'Id', exact: true })).toBeVisible();
+  expect((await focusNow(page)).dialog, 'the focus after Add schedule').toBe('New schedule');
+  await scheduleForm(page, 'New schedule').getByRole('button', { name: 'Cancel', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(scheduleForm(page, 'New schedule')).toHaveCount(0);
+  expect(await focusNow(page), 'the focus after the form closed').toEqual({ dialog: 'Edit e2e-writer', name: 'Add schedule' });
+  // Edit: the same, back to the Edit button of that schedule.
+  await editor.getByRole('button', { name: 'Edit e2e-nightly' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(scheduleForm(page, 'Edit e2e-nightly').getByRole('textbox', { name: 'Id', exact: true })).toHaveValue('e2e-nightly');
+  expect((await focusNow(page)).dialog, 'the focus after Edit').toBe('Edit e2e-nightly');
+  await page.keyboard.press('Escape');
+  await expect(scheduleForm(page, 'Edit e2e-nightly')).toHaveCount(0);
+  expect(await focusNow(page), 'the focus after the edit closed').toEqual({ dialog: 'Edit e2e-writer', name: 'Edit e2e-nightly' });
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
+});
+
+test('review 08-5: keyboard focus stays in the editor after Take the stored version, Keep my changes, and a Tab from outside', async ({ page }) => {
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-focus.yaml'), 'id: e2e-focus\nname: e2e-focus\ndescription: First words\n');
+  ax('agent', 'create', 'e2e-focus.yaml');
+  await connect(page);
+  // Take the stored version and Keep my changes go away when chosen: the focus stays in the editor.
+  const editor = await openEditor(page, 'e2e-focus');
+  const conflict = async (draft: string, stored: string) => {
+    await editor.getByLabel(/^Description/).fill(draft);
+    fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-focus.yaml'), `id: e2e-focus\nname: e2e-focus\ndescription: ${stored}\n`);
+    ax('agent', 'update', 'e2e-focus', path.join(ALPHA_DIR, 'e2e-focus.yaml'));
+    await editor.locator('.dialog-foot').getByRole('button', { name: 'Save', exact: true }).click();
+    await editor.getByRole('alert').filter({ hasText: 'A newer version is stored' }).getByRole('button', { name: 'Reload and compare' }).click();
+    const region = editor.getByRole('region', { name: 'Stored version' });
+    await expect(region).toContainText(stored);
+    return region;
+  };
+  let stored = await conflict('Draft words', 'Second words');
+  await stored.getByRole('button', { name: 'Take the stored version' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(stored).toHaveCount(0);
+  expect.soft((await focusNow(page)).dialog, 'the focus after Take the stored version').toBe('Edit e2e-focus');
+  stored = await conflict('Kept words', 'Third words');
+  await stored.getByRole('button', { name: 'Keep my changes' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(stored).toHaveCount(0);
+  expect.soft((await focusNow(page)).dialog, 'the focus after Keep my changes').toBe('Edit e2e-focus');
+  // A Tab or Shift+Tab from a control outside the dialog, in the middle of the page under it, comes back into it.
+  const outside = () => page.evaluate(() => {
+    const controls = Array.from(document.querySelectorAll<HTMLElement>('main button, main a[href]')).filter((el) => !el.closest('[role="dialog"]'));
+    controls[Math.floor(controls.length / 2)]?.focus();
+    return document.activeElement?.closest('[role="dialog"]') === null && document.activeElement !== document.body;
+  });
+  expect(await outside(), 'a control outside the dialog has the focus').toBe(true);
+  await page.keyboard.press('Tab');
+  expect.soft((await focusNow(page)).dialog, 'the focus after a Tab from outside').toBe('Edit e2e-focus');
+  expect(await outside(), 'a control outside the dialog has the focus').toBe(true);
+  await page.keyboard.press('Shift+Tab');
+  expect.soft((await focusNow(page)).dialog, 'the focus after a Shift+Tab from outside').toBe('Edit e2e-focus');
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Discard unsaved changes?' }).getByRole('button', { name: 'Discard' }).click();
+  await expect(editor).toHaveCount(0);
+});
+
+// Review 08-5 finding 5: a schedule save in flight was not covered by the editor's busy guard: Escape and Discard
+// closed the editor while the save still landed, and the question said that what is stored stays as it is.
+test('review 08-5: while a schedule save is in flight, Escape neither closes the form nor offers to discard', async ({ page }) => {
+  const release = await holdAction(page, TOOL, 'scheduleSave', 'orchestration: e2e refusal of the schedule save');
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-writer');
+  await sectionOf(editor, 'Scheduling').click();
+  await editor.getByRole('button', { name: 'Add schedule' }).click();
+  const form = scheduleForm(page, 'New schedule');
+  await form.getByRole('textbox', { name: 'Id', exact: true }).fill('e2e-in-flight');
+  await form.getByRole('button', { name: 'Check and preview' }).click();
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(form.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  // Give a question the time to appear: none may.
+  await page.waitForTimeout(500);
+  await expect(page.getByRole('dialog', { name: /^Discard/ })).toHaveCount(0);
+  await expect(form).toBeVisible();
+  await expect(editor).toBeVisible();
+  release();
+  await expect(page.getByText('e2e refusal of the schedule save')).toBeVisible();
+  await expect(form.getByRole('textbox', { name: 'Id', exact: true })).toHaveValue('e2e-in-flight');
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Discard the schedule changes?' }).getByRole('button', { name: 'Discard' }).click();
+  await expect(form).toHaveCount(0);
+  await expect(editor).toBeVisible();
+});
+
+// Review 08-5 finding 6: Escape in the template search closed the whole dialog.
+test('review 08-5: Escape in the template search clears it and keeps the templates open', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/agents');
+  await page.getByRole('button', { name: 'From a template' }).click();
+  const drawer = page.getByRole('dialog', { name: 'New agent from a template' });
+  const search = drawer.getByRole('searchbox', { name: 'Search templates' });
+  await search.fill('review');
+  await page.keyboard.press('Escape');
+  await expect(search).toHaveValue('');
+  await expect(drawer).toBeVisible();
+  // An empty search: Escape closes the dialog, as in any other field.
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+});
+
+// Review 08-5 finding 7: the schedule form's card put an <h2> under the section's <h3> inside the drawer.
+test('review 08-5: the schedule form opened from the agent editor keeps the heading order', async ({ page }) => {
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-writer');
+  await sectionOf(editor, 'Scheduling').click();
+  await editor.getByRole('button', { name: 'Add schedule' }).click();
+  const form = scheduleForm(page, 'New schedule');
+  await form.getByRole('textbox', { name: 'Id', exact: true }).fill('e2e-headings');
+  await form.getByRole('button', { name: 'Check and preview' }).click();
+  await expect(form.getByRole('heading', { name: 'Next ten' })).toBeVisible();
+  const dialogs = await page.evaluate(() => Array.from(document.querySelectorAll('[role="dialog"]')).map((dialog) => ({
+    name: dialog.getAttribute('aria-label'),
+    levels: Array.from(dialog.querySelectorAll('h1, h2, h3, h4, h5, h6')).filter((h) => (h as HTMLElement).offsetParent !== null).map((h) => Number(h.tagName[1])),
+  })));
+  for (const { name, levels } of dialogs) {
+    // The title is the one top heading; below it a level goes one deeper at most.
+    levels.slice(1).forEach((level, i) => {
+      expect(level, `${name}: heading ${i + 2} of ${levels.join(', ')}`).toBeGreaterThan(levels[0]!);
+      expect(level, `${name}: heading ${i + 2} of ${levels.join(', ')}`).toBeLessThanOrEqual(levels[i]! + 1);
+    });
+  }
+  await axeClean(page, 'schedule form over the agent editor');
 });
 
 test('08 U1: an open editor keeps its draft when the module goes off elsewhere, says nothing runs, and still saves', async ({ page }) => {

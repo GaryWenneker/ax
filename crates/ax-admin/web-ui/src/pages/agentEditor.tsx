@@ -2,7 +2,7 @@
 // one editor for a project agent, in sections, with a source mode over the same
 // draft. It saves through `ax_policy_manage`, the one write path, which works
 // with the module off and keeps unknown frontmatter keys.
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Markdown from '../components/Markdown';
@@ -11,12 +11,12 @@ import {
   LIST_MODE_FIELDS, SECTIONS, draftFrom, fallbacksText, fallbacksValue, draftSaveArgs, fromSource, getPath, listText, listValue, networkForm, networkValue, newAgentDraft, numberField,
   setPath, toSource, unknownKeys, renameProblem, draftChanged, withMachineCap, holdNumber, heldStill, numberText, type Draft, type HeldNumber, type NetworkMode, type SectionId, type SourceFormat,
 } from '../agentDraft';
-import { agentSchedules, previewArgs, readinessFrom } from '../agentEditorModel';
+import { agentSchedules, previewArgs, readinessFrom, schedulingState } from '../agentEditorModel';
 import { restoreArgs, revisionsFrom } from '../agentTemplatesModel';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { orchestrationOn } from '../modulesModel';
 import { ContextPicker, ControlsTable, PreviewView, VendorChoice, type PreviewState } from './agentEditorParts';
-import { ScheduleEditor } from './orchestrationEditors';
+import { ScheduleDialog } from './orchestrationEditors';
 import { saveRefusal } from '../orchestrationModel';
 import { useQuery } from '../store/hooks';
 import { useOnce } from '../useOnce';
@@ -219,19 +219,17 @@ function MemoryScopes({ draft, onChange, disabled }: { draft: Draft; onChange: (
 
 /**
  * What one agent's schedules are; they are their own records (SPEC-08 C2). Edit and
- * Add schedule open the schedule editor of the Schedules pages here; a save refreshes
- * the list. An open schedule form is a draft of its own: `onForm` says so, so closing
- * the agent editor asks first.
+ * Add schedule open the schedule editor of the Schedules pages in a dialog over this
+ * editor (review 08-5): while it is open nothing here can drop its form, and it asks
+ * before it discards its own changes. A save refreshes the list.
  */
-function Scheduling({ name, orchOn, onForm }: { name: string | null; orchOn: boolean; onForm: (open: boolean) => void }) {
-  const query = useQuery('ax_orchestration', orchOn && name ? { action: 'schedules' } : null, { maxAgeMs: 20_000 });
-  const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<string | null>(null);
-  const open = creating || editing !== null;
-  useEffect(() => { onForm(open); }, [onForm, open]);
-  useEffect(() => () => onForm(false), [onForm]);
-  if (!name) return <p className="hint">Save the agent first; then add a schedule here or on its Schedules tab.</p>;
-  if (!orchOn) return <p className="hint">Schedules belong to agent orchestration, which is off. Nothing runs.</p>;
+function Scheduling({ name, tool, module }: { name: string | null; tool: boolean; module: boolean }) {
+  const state = schedulingState({ name, tool, module });
+  const query = useQuery('ax_orchestration', state === 'list' ? { action: 'schedules' } : null, { maxAgeMs: 20_000 });
+  const [open, setOpen] = useState<{ editId: string | null } | null>(null);
+  if (!name || state === 'unsaved') return <p className="hint">Save the agent first; then add a schedule here or on its Schedules tab.</p>;
+  if (state === 'off') return <p className="hint">Schedules belong to agent orchestration, which is off. Nothing runs.</p>;
+  if (state === 'unavailable') return <p className="hint">The schedules are read through agent orchestration, which is not offered to this key.</p>;
   return (
     <div className="agent-scheduling">
       <QueryView query={query} what="the schedules" empty="" lines={3}>
@@ -246,16 +244,15 @@ function Scheduling({ name, orchOn, onForm }: { name: string | null; orchOn: boo
                 {mine.map((schedule) => (
                   <li key={schedule.id}>
                     <span className="mono">{schedule.id}</span> <span className="hint">{schedule.enabled ? 'active' : 'paused'}</span>{' '}
-                    <button type="button" className="btn btn-subtle btn-sm" aria-label={`Edit ${schedule.id}`} onClick={() => { setEditing(schedule.id); setCreating(false); }}>Edit</button>
+                    <button type="button" className="btn btn-subtle btn-sm" aria-label={`Edit ${schedule.id}`} onClick={() => setOpen({ editId: schedule.id })}>Edit</button>
                   </li>
                 ))}
               </ul>
             );
         }}
       </QueryView>
-      {!creating && <div className="orch-facts"><button type="button" className="btn btn-subtle btn-sm" onClick={() => { setCreating(true); setEditing(null); }}>Add schedule</button></div>}
-      {creating && <ScheduleEditor agents={[name]} onClose={() => setCreating(false)} />}
-      {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
+      <div className="orch-facts"><button type="button" className="btn btn-subtle btn-sm" onClick={() => setOpen({ editId: null })}>Add schedule</button></div>
+      {open && <ScheduleDialog key={open.editId ?? 'new'} agents={open.editId ? [] : [name]} editId={open.editId} onClose={() => setOpen(null)} />}
     </div>
   );
 }
@@ -409,8 +406,12 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   // Bumped when the stored version is taken: the fields shown are made again from it, so a
   // number field does not keep text it held over the replaced value (review 08-4).
   const [generation, setGeneration] = useState(0);
-  // A schedule form open in the Scheduling section: a draft of its own (review 08-4).
-  const [scheduleForm, setScheduleForm] = useState(false);
+  // After Take the stored version or Keep my changes their buttons are gone: the focus moves
+  // to the section heading or Save, never to the page under the drawer (review 08-5).
+  const [refocus, setRefocus] = useState<'heading' | 'save' | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const saveRef = useRef<HTMLButtonElement>(null);
+  const sourceRef = useRef<HTMLTextAreaElement>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [stored, setStored] = useState<Draft | null>(null);
   const saving = useOnce();
@@ -514,13 +515,21 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   });
 
   // Closing with changes that are not saved asks first: Escape, the backdrop, Cancel and Close (review 08-2).
-  const changed = draftChanged(current, loaded) || (sourceRead !== null && !sourceRead.ok) || problems.length > 0 || scheduleForm;
+  // A schedule form is a dialog of its own over this editor, with its own question (review 08-5).
+  const changed = draftChanged(current, loaded) || (sourceRead !== null && !sourceRead.ok) || problems.length > 0;
   // While Save is in flight the editor does not close, as the run dialog does: its late answer would
   // otherwise close an editor opened after it, with that editor's draft (review 08-4).
   const requestClose = () => {
     if (saving.busy) return;
     if (changed) setDiscarding(true); else onClose();
   };
+  useEffect(() => {
+    if (!refocus) return;
+    setRefocus(null);
+    const save = saveRef.current && !saveRef.current.disabled ? saveRef.current : null;
+    const target = refocus === 'save' ? save ?? headingRef.current ?? sourceRef.current : headingRef.current ?? sourceRef.current ?? save;
+    target?.focus();
+  }, [refocus]);
   // Closing the tab or reloading with changes that are not saved warns, as Settings does (review 08-3).
   useEffect(() => {
     if (!changed) return;
@@ -704,7 +713,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
           </div>
         );
       case 'scheduling':
-        return <Scheduling name={name} orchOn={orchOn} onForm={setScheduleForm} />;
+        return <Scheduling name={name} tool={orchTool} module={orchOn} />;
       case 'history':
         return <History name={name} live={live} opened={draft?.version ?? null} onRestored={(from, answer) => (onRestored ? onRestored(name ?? '', from, answer) : onClose())} />;
       case 'preview':
@@ -756,7 +765,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
         <div className="admin-actions admin-actions--end">
           {blocker && current && <span className="drawer-error" role="status">{blocker}</span>}
           <button type="button" className="btn btn-subtle" onClick={requestClose} disabled={saving.busy}>Cancel</button>
-          <button type="button" className="btn" disabled={blocker !== null || saving.busy} aria-busy={saving.busy} onClick={save}>{saving.busy ? 'Saving…' : 'Save'}</button>
+          <button ref={saveRef} type="button" className="btn" disabled={blocker !== null || saving.busy} aria-busy={saving.busy} onClick={save}>{saving.busy ? 'Saving…' : 'Save'}</button>
         </div>
       }
     >
@@ -786,8 +795,8 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
               <h3>Stored now{stored.version !== null ? ` (v${stored.version})` : ''}</h3>
               <pre className="orch-log" tabIndex={0} aria-label="The stored version">{`${toSource(stored.frontmatter, 'yaml')}---\n${stored.body}`}</pre>
               <div className="orch-facts">
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(stored); setLoaded(stored); setHeld({}); setGeneration((g) => g + 1); setStored(null); setRefusal(null); setMode('Form'); }}>Take the stored version</button>
-                <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft((d) => (d ? { ...d, version: stored.version } : d)); setStored(null); setRefusal(null); }}>Keep my changes</button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(stored); setLoaded(stored); setHeld({}); setGeneration((g) => g + 1); setStored(null); setRefusal(null); setMode('Form'); setRefocus('heading'); }}>Take the stored version</button>
+                <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft((d) => (d ? { ...d, version: stored.version } : d)); setStored(null); setRefusal(null); setRefocus('save'); }}>Keep my changes</button>
               </div>
               <p className="hint">Keeping your changes saves them over v{stored.version ?? '?'}.</p>
             </section>
@@ -796,7 +805,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
             <div className="drawer-body">
               <div className="drawer-pane">
                 <label htmlFor="agent-source" className="drawer-pane-label">Frontmatter <span className="admin-field-hint">{format.toUpperCase()}</span></label>
-                <textarea id="agent-source" className="drawer-textarea orch-source" spellCheck={false} value={source} aria-invalid={sourceRead !== null && !sourceRead.ok} onChange={(e) => { setSource(e.target.value); setRefusal(null); }} />
+                <textarea ref={sourceRef} id="agent-source" className="drawer-textarea orch-source" spellCheck={false} value={source} aria-invalid={sourceRead !== null && !sourceRead.ok} onChange={(e) => { setSource(e.target.value); setRefusal(null); }} />
                 <span className="admin-field-hint" role={sourceRead && !sourceRead.ok ? 'alert' : undefined}>
                   {sourceRead && !sourceRead.ok ? `Line ${sourceRead.line ?? '?'}: ${sourceRead.error}. The form stays as it was until this reads.` : 'Every key is kept, also keys ax does not know.'}
                 </span>
@@ -815,7 +824,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
                 {live && <button type="button" className="agent-editor-tab agent-editor-tab--preview" aria-current={section === 'preview' ? 'true' : undefined} onClick={() => setSection('preview')}>Preview</button>}
               </nav>
               <section key={generation} className="agent-editor-section" aria-label={sectionInfo.title}>
-                <h3 className="agent-editor-heading">{sectionInfo.title}</h3>
+                <h3 ref={headingRef} className="agent-editor-heading" tabIndex={-1}>{sectionInfo.title}</h3>
                 {body(draft)}
               </section>
             </div>

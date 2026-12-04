@@ -71,11 +71,22 @@ export default function Dialog({ title, subtitle, onClose, children, footer, siz
       const first = items[0];
       const last = items[items.length - 1];
       if (!first || !last) return;
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      // Focus that is outside the dialog (the control that had it went away, say) comes back in (review 08-5).
+      if (!el.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+      else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     };
     document.addEventListener('keydown', onKey, true);
+    // A focused control that goes away leaves the focus on <body>, outside this modal dialog
+    // (WCAG 2.4.3, review 08-5): the dialog itself takes it, so the next Tab starts inside.
+    const lost = new MutationObserver(() => {
+      if (stack[stack.length - 1] !== self || !el) return;
+      const active = document.activeElement;
+      if (active === null || active === document.body) el.focus();
+    });
+    if (el) lost.observe(el, { childList: true, subtree: true });
     return () => {
+      lost.disconnect();
       document.removeEventListener('keydown', onKey, true);
       stack.splice(stack.indexOf(self), 1);
       before?.focus?.();

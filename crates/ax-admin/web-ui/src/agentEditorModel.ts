@@ -172,3 +172,17 @@ export function agentSchedules(answer: unknown, agent: string): AgentSchedule[] 
     return typeof id === 'string' && id !== '' && owner === agent ? [{ id, enabled: record.enabled === true }] : [];
   });
 }
+
+/** What the Scheduling section shows: a hint, or the agent's schedules. */
+export type SchedulingState = 'unsaved' | 'off' | 'unavailable' | 'list';
+
+/**
+ * The schedules are read only for a saved agent, with the module on and `ax_orchestration`
+ * offered to this key, as History reads its versions (review 08-5); otherwise a hint says why.
+ */
+export function schedulingState({ name, tool, module }: { name: string | null; tool: boolean; module: boolean }): SchedulingState {
+  if (!name) return 'unsaved';
+  if (!module) return 'off';
+  if (!tool) return 'unavailable';
+  return 'list';
+}

@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
+import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState } from '../components/QueryView';
 import {
   calendar, CRON_PRESETS, describeCron, editedSchedule, EMPTY_SCHEDULE, parseSource, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems,
@@ -147,8 +148,23 @@ const ZONES: readonly string[] = (() => {
   return zones.includes('UTC') ? zones : ['UTC', ...zones];
 })();
 
-/** A schedule as a form, with what it means in words and when it would fire. */
-export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = null }: { agents: readonly string[]; onClose: () => void; editId?: string | null; agentsFailed?: string | null }) {
+/** What an open schedule form holds that is not saved, and whether its save is in flight. */
+export interface ScheduleFormState { changed: boolean; busy: boolean }
+
+/**
+ * A schedule as a form, with what it means in words and when it would fire. `bare` leaves
+ * out the card, for a dialog that holds it: `onCancel` is its Cancel, `onState` says what it holds.
+ */
+export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = null, bare = false, onCancel, onState }: {
+  agents: readonly string[];
+  /** Called after a save, and by Close unless `onCancel` is given. */
+  onClose: () => void;
+  editId?: string | null;
+  agentsFailed?: string | null;
+  bare?: boolean;
+  onCancel?: () => void;
+  onState?: (state: ScheduleFormState) => void;
+}) {
   // An existing schedule is read from the list; its stored fields that the form does not show are kept.
   // It refreshes on its own, so it sees the module go off elsewhere; a new schedule reads it for that too.
   const list = useQuery(TOOL, { action: 'schedules' }, { refreshMs: 10_000 });
@@ -164,23 +180,29 @@ export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = 
   const storedVersion = entry && typeof entry.version === 'number' ? entry.version : null;
   const off = readSaysOff(good.current);
   const [form, setForm] = useState<ScheduleForm | null>(editId ? null : { ...EMPTY_SCHEDULE, agent: agents[0] ?? '' });
+  // The form as opened or last taken from the stored schedule: a form that differs from it has changes.
+  const [opened, setOpened] = useState<ScheduleForm | null>(form);
   const [base, setBase] = useState<number | null>(null);
   const [comparing, setComparing] = useState(false);
   const [preview, setPreview] = useState<{ times: number[]; error: string | null } | null>(null);
   const call = useCall();
   const { save, busy, refusal, clearRefusal } = useSave(onClose);
   const reloading = useOnce();
+  const changed = form !== null && JSON.stringify(form) !== JSON.stringify(opened);
+  // Said in the same commit, so an Escape right after a key or the Save click sees it (a passive effect lags).
+  useLayoutEffect(() => { onState?.({ changed, busy }); }, [onState, changed, busy]);
   if (editId && form === null) {
     if (failed && good.current === null) return <ErrorState title={`${editId} could not be read`} message={failed} onRetry={list.refetch} />;
     if (good.current === null) return <Skeleton lines={6} />;
     if (!stored) return <ErrorState title={`${editId} is not stored any more`} message="Another change removed it." />;
     setForm(scheduleForm(stored));
+    setOpened(scheduleForm(stored));
     setBase(storedVersion);
     return <Skeleton lines={6} />;
   }
   return <ScheduleFields form={form!} setForm={setForm} agents={editId ? [form!.agent] : agents} editId={editId} preview={preview} setPreview={setPreview}
     call={call} save={() => void save(editId ? saveArgs('scheduleSave', editedSchedule(stored, form!), base) : saveArgs('scheduleSave', scheduleBody(form!), null), editId ? 'The schedule was saved.' : 'The schedule was stored, paused.')}
-    busy={busy} onClose={onClose} off={off}
+    busy={busy} onClose={onCancel ?? onClose} bare={bare} off={off}
     notice={<>
       {failed && <ReadFailed what={editId ?? 'The schedules'} failed={failed} />}
       {agentsFailed && <ReadFailed what="The agents" failed={agentsFailed} />}
@@ -191,13 +213,13 @@ export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = 
     </>}
     compare={comparing && stored && !failed ? (
       <CompareStored version={storedVersion} stored={JSON.stringify(stored, null, 2)}
-        onTake={() => { setForm(scheduleForm(stored)); setBase(storedVersion); setComparing(false); clearRefusal(); setPreview(null); }}
+        onTake={() => { setForm(scheduleForm(stored)); setOpened(scheduleForm(stored)); setBase(storedVersion); setComparing(false); clearRefusal(); setPreview(null); }}
         onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
     ) : null}
     onChange={clearRefusal} />;
 }
 
-function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, call, save, busy, onClose, off, notice, refusalPanel, compare, onChange }: {
+function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, call, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
   form: ScheduleForm;
   setForm: (update: (old: ScheduleForm | null) => ScheduleForm | null) => void;
   agents: readonly string[];
@@ -208,6 +230,8 @@ function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, ca
   save: () => void;
   busy: boolean;
   onClose: () => void;
+  /** Without the card: a dialog around it holds the title and the description. */
+  bare: boolean;
   off: boolean;
   notice: ReactNode;
   refusalPanel: ReactNode;
@@ -225,8 +249,8 @@ function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, ca
       setPreview({ times: [], error: e instanceof Error ? e.message : 'The schedule was refused' });
     }
   });
-  return (
-    <PageCard title={editId ? `Edit ${editId}` : 'New schedule'} description={editId ? 'Saving stores a new version. Fields this form does not show stay as they are.' : 'A schedule is stored paused. Resume it when it is right.'}>
+  const body = (
+    <>
       <div className="admin-form orch-form">
         <label className="admin-field"><span className="admin-field-label">Id</span><input className="settings-input" value={form.id} disabled={editId !== null} onChange={(e) => set('id', e.target.value)} placeholder="nightly-review" /></label>
         <label className="admin-field"><span className="admin-field-label">Agent</span>
@@ -267,7 +291,8 @@ function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, ca
       <div className="orch-facts">
         <button type="button" className="btn btn-secondary btn-sm" disabled={problems.length > 0 || checking.busy} aria-busy={checking.busy} onClick={() => void check()}>{checking.busy ? 'Checking…' : 'Check and preview'}</button>
         <button type="button" className="btn btn-sm" disabled={off || problems.length > 0 || preview === null || preview.error !== null || busy} aria-busy={busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
-        <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
+        {/* In a dialog its head has Close: this one backs out of the form, and waits while Save is in flight. */}
+        <button type="button" className="btn btn-subtle btn-sm" onClick={onClose} disabled={bare && busy}>{bare ? 'Cancel' : 'Close'}</button>
       </div>
       {refusalPanel}
       {compare}
@@ -284,7 +309,45 @@ function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, ca
           )}
         </section>
       )}
+    </>
+  );
+  if (bare) return body;
+  return (
+    <PageCard title={scheduleTitle(editId)} description={scheduleDescription(editId)}>
+      {body}
     </PageCard>
+  );
+}
+
+const scheduleTitle = (editId: string | null) => (editId ? `Edit ${editId}` : 'New schedule');
+const scheduleDescription = (editId: string | null) => (editId ? 'Saving stores a new version. Fields this form does not show stay as they are.' : 'A schedule is stored paused. Resume it when it is right.');
+
+/**
+ * The schedule editor in a dialog of its own, over another editor (review 08-5): while it is
+ * open nothing under it can drop its form. Closing it with changes asks first; while its save
+ * is in flight it does not close. On close the focus goes back to what opened it.
+ */
+export function ScheduleDialog({ agents, editId = null, onClose }: { agents: readonly string[]; editId?: string | null; onClose: () => void }) {
+  const [state, setState] = useState<ScheduleFormState>({ changed: false, busy: false });
+  const [asking, setAsking] = useState(false);
+  const requestClose = () => {
+    if (state.busy) return;
+    if (state.changed) setAsking(true); else onClose();
+  };
+  return (
+    <Dialog title={scheduleTitle(editId)} subtitle={scheduleDescription(editId)} size="lg" onClose={requestClose}>
+      <ScheduleEditor agents={agents} editId={editId} bare onClose={onClose} onCancel={requestClose} onState={setState} />
+      {asking && (
+        <ConfirmDialog
+          title="Discard the schedule changes?"
+          message={`The changes to ${editId ?? 'the new schedule'} are not saved. Discarding them closes the schedule form; the stored schedules stay as they are.`}
+          confirmLabel="Discard"
+          cancelLabel="Keep editing"
+          onCancel={() => setAsking(false)}
+          onConfirm={() => { setAsking(false); onClose(); }}
+        />
+      )}
+    </Dialog>
   );
 }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  agentSchedules, contextItems, controlText, filterItems, itemOrigins, previewArgs, readinessFrom, readinessText, runnableVendors,
+  agentSchedules, contextItems, controlText, filterItems, itemOrigins, previewArgs, readinessFrom, readinessText, runnableVendors, schedulingState,
 } from './agentEditorModel.ts';
 
 // SPEC-08 scenario 5: what each control says for the chosen vendor.
@@ -104,4 +104,14 @@ test("an agent's schedules are read from the answer, and an answer without a lis
   assert.equal(agentSchedules({}, 'writer'), null);
   assert.equal(agentSchedules({ schedules: 'none' }, 'writer'), null);
   assert.equal(agentSchedules(null, 'writer'), null);
+});
+
+// Review 08-5 finding 4: the Scheduling section read the schedules on the module state alone, while History
+// also needs the tool offered to this key; a key without it got a tool error instead of a hint.
+test('the Scheduling section reads the schedules only with the module on and the tool offered to this key', () => {
+  assert.equal(schedulingState({ name: null, tool: true, module: true }), 'unsaved');
+  assert.equal(schedulingState({ name: 'writer', tool: true, module: false }), 'off');
+  assert.equal(schedulingState({ name: 'writer', tool: false, module: true }), 'unavailable');
+  assert.equal(schedulingState({ name: 'writer', tool: false, module: false }), 'off');
+  assert.equal(schedulingState({ name: 'writer', tool: true, module: true }), 'list');
 });

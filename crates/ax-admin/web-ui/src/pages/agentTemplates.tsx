@@ -86,7 +86,9 @@ export function TemplatesDialog({ taken, defaultRuntime, onClose, onInstalled }:
             <div className="agent-templates-layout">
               <div className="agent-templates-list">
                 <label className="sr-only" htmlFor="template-search">Search templates</label>
-                <input id="template-search" className="settings-input" type="search" placeholder="Search name, description and tags" value={search} onChange={(e) => setSearch(e.target.value)} />
+                {/* Escape with text clears the search, as a picker search does; it does not close the dialog (review 08-5). */}
+                <input id="template-search" className="settings-input" type="search" data-escape-clears placeholder="Search name, description and tags" value={search} onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Escape' && search !== '') { e.preventDefault(); setSearch(''); } }} />
                 <ul aria-label="Templates">
                   {shown.length === 0 && <li className="hint">Nothing matches.</li>}
                   {shown.map((item) => (
