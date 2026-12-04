@@ -201,3 +201,55 @@ fn agents_are_previewed_validated_and_their_context_options_listed() {
     assert!(options["rules"].as_array().is_some(), "{options}");
     assert!(options["memoryTags"].as_array().is_some(), "{options}");
 }
+
+/// SPEC-08 U5, U10, `cli-mcp-parity`: `ax agent restore --based-on` and
+/// `ax vendor readiness` (authentication not checked).
+#[test]
+fn restore_checks_based_on_and_vendors_report_readiness() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write("a1.yaml", "id: base\nname: base\nmodel: one\n"),
+        ],
+    );
+    ok(
+        root,
+        &[
+            "agent",
+            "update",
+            "base",
+            &write("a2.yaml", "id: base\nname: base\nmodel: two\n"),
+        ],
+    );
+    let stale = refused(root, &["agent", "restore", "base", "1", "--based-on", "1"]);
+    assert!(
+        stale.contains("conflict") || stale.contains("version 2"),
+        "{stale}"
+    );
+    let restored = ok(root, &["agent", "restore", "base", "1", "--based-on", "2"]);
+    assert!(restored.contains("v3"), "{restored}");
+
+    let rows: serde_json::Value =
+        serde_json::from_str(&ok(root, &["vendor", "readiness", "--json"])).unwrap();
+    let rows = rows.as_array().unwrap();
+    assert!(
+        rows.iter()
+            .all(|row| row["authentication"] == "not checked"),
+        "{rows:?}"
+    );
+    let cursor = rows.iter().find(|row| row["vendor"] == "cursor").unwrap();
+    assert_eq!(cursor["runnable"], false, "{cursor}");
+    let text = ok(root, &["vendor", "readiness"]);
+    assert!(text.contains("not checked"), "{text}");
+}

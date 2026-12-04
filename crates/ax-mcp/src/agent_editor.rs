@@ -252,3 +252,39 @@ pub async fn context_options(pool: &sqlx::SqlitePool, root: &Path) -> Result<Val
         "memoryTags": tags.into_iter().map(|(tag, count)| json!({ "tag": tag, "count": count })).collect::<Vec<_>>(),
     }))
 }
+
+/// Readiness per vendor (SPEC-08 U5, Q8-4): whether its CLI is installed
+/// (detection), whether ax has a runtime for it here, the matrix state of
+/// its runtime (`not_verified` until a run is recorded), and authentication,
+/// which is not checked: ax runs no sign-in probe. A vendor is runnable when
+/// it is installed and ax has a runtime for it. No model catalog is given.
+pub fn vendor_readiness(
+    registry: &Registry,
+    detected: &[ax_orchestrator::vendor::Detection],
+) -> Result<Value, String> {
+    let matrix = ax_orchestrator::vendor::matrix().map_err(err)?;
+    let rows: Vec<Value> = matrix["vendors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry["id"].as_str()?;
+            let detection = detected.iter().find(|found| found.vendor == id);
+            let installed = detection.is_some_and(|found| found.executable.is_some());
+            let runtime = registry.has_runtime(id);
+            let state = entry["runtime"].as_str().unwrap_or("not_verified");
+            Some(json!({
+                "vendor": id,
+                "name": entry["name"],
+                "installed": installed,
+                "version": detection.and_then(|found| found.version.clone()),
+                "runtime": runtime,
+                "runnable": installed && runtime,
+                "matrixRuntime": state,
+                "verified": state != "not_verified",
+                "authentication": "not checked",
+            }))
+        })
+        .collect();
+    Ok(Value::Array(rows))
+}

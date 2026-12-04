@@ -255,3 +255,132 @@ async fn context_options_list_what_an_agent_can_select() {
         "{options}"
     );
 }
+
+/// SPEC-08 U7: `agentClone {id, newId}` copies an agent to a new, disabled
+/// one; a taken id is refused.
+#[tokio::test]
+async fn clone_copies_an_agent_to_a_new_disabled_one() {
+    let p = Project::new().await;
+    p.ok(json!({"action": "agentSave", "body": {"id": "base", "name": "base", "vendor": "claude", "model": "sonnet"}}))
+        .await;
+    let copy = p
+        .ok(json!({"action": "agentClone", "id": "base", "newId": "base-copy"}))
+        .await;
+    assert_eq!(copy["definition"]["id"], json!("base-copy"), "{copy}");
+    assert_eq!(copy["definition"]["model"], json!("sonnet"), "{copy}");
+    assert_eq!(copy["enabled"], json!(false), "{copy}");
+    let taken = p
+        .refused(json!({"action": "agentClone", "id": "base", "newId": "base-copy"}))
+        .await;
+    assert!(taken.contains("exists:"), "{taken}");
+    let missing = p
+        .refused(json!({"action": "agentClone", "id": "base"}))
+        .await;
+    assert!(missing.contains("newId"), "{missing}");
+}
+
+/// SPEC-08 U10: `agentRestore {id, version, basedOn}` writes an earlier
+/// version as a new revision, and is refused when the agent moved on.
+#[tokio::test]
+async fn restore_writes_an_earlier_version_and_checks_based_on() {
+    let p = Project::new().await;
+    let agent = |model: &str| json!({"action": "agentSave", "body": {"id": "base", "name": "base", "model": model}});
+    p.ok(agent("one")).await;
+    p.ok(agent("two")).await;
+    let stale = p
+        .refused(json!({"action": "agentRestore", "id": "base", "version": 1, "basedOn": 1}))
+        .await;
+    assert!(
+        stale.contains("conflict:") && stale.contains("version 2"),
+        "{stale}"
+    );
+    let restored = p
+        .ok(json!({"action": "agentRestore", "id": "base", "version": 1, "basedOn": 2}))
+        .await;
+    assert_eq!(restored["version"], json!(3), "{restored}");
+    assert_eq!(restored["definition"]["model"], json!("one"), "{restored}");
+    let gone = p
+        .refused(json!({"action": "agentRestore", "id": "base", "version": 9, "basedOn": 3}))
+        .await;
+    assert!(gone.contains("base@9"), "{gone}");
+}
+
+/// SPEC-08 U7: `templateInstall {id, newId}` installs under the chosen id.
+#[tokio::test]
+async fn a_template_is_installed_under_a_new_id() {
+    let p = Project::new().await;
+    let listed = p.ok(json!({"action": "templates"})).await;
+    let template = listed["templates"][0]["id"].as_str().unwrap().to_string();
+    let installed = p
+        .ok(json!({"action": "templateInstall", "id": template, "newId": "mine"}))
+        .await;
+    assert_eq!(installed["definition"]["id"], json!("mine"), "{installed}");
+    let again = p
+        .refused(json!({"action": "templateInstall", "id": template, "newId": "mine"}))
+        .await;
+    assert!(again.contains("mine"), "{again}");
+}
+
+/// SPEC-08 U9: `runStart` takes `vendor` and `acceptUnenforced`; a vendor
+/// without a runtime is refused before anything is stored, and an accepted
+/// run records it.
+#[tokio::test]
+async fn run_start_takes_a_vendor_and_accept_unenforced() {
+    let p = Project::new().await;
+    p.ok(json!({"action": "agentSave", "body": {"id": "worker", "name": "worker", "vendor": "claude"}}))
+        .await;
+    p.ok(json!({"action": "agentEnable", "id": "worker"})).await;
+    let refused = p
+        .refused(json!({"action": "runStart", "id": "worker", "vendor": "cursor", "prompt": "x"}))
+        .await;
+    assert!(
+        refused.contains("no runtime for vendor 'cursor'"),
+        "{refused}"
+    );
+    let run = p
+        .ok(json!({"action": "runStart", "id": "worker", "vendor": "claude", "prompt": "x", "acceptUnenforced": true}))
+        .await;
+    assert_eq!(run["vendor"], json!("claude"), "{run}");
+    assert_eq!(run["acceptUnenforced"], json!(true), "{run}");
+    let audit = p.ok(json!({"action": "audit"})).await;
+    assert!(
+        audit.to_string().contains("run.accept_unenforced"),
+        "{audit}"
+    );
+    let wrong = p
+        .refused(json!({"action": "agentSave", "acceptUnenforced": true, "body": {"id": "x", "name": "x"}}))
+        .await;
+    assert!(
+        wrong.contains("acceptUnenforced is not an argument of agentSave"),
+        "{wrong}"
+    );
+}
+
+/// SPEC-08 U5 (Q8-4): readiness per vendor: installed, runnable here, the
+/// matrix state, and authentication not checked. Only claude can run.
+#[tokio::test]
+async fn vendors_report_readiness_without_an_authentication_probe() {
+    let p = Project::new().await;
+    let vendors = p.ok(json!({"action": "vendors"})).await;
+    let readiness = vendors["readiness"].as_array().expect("readiness");
+    let row = |id: &str| {
+        readiness
+            .iter()
+            .find(|row| row["vendor"] == json!(id))
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(row("claude")["runtime"], json!(true), "{vendors}");
+    assert_eq!(row("cursor")["runtime"], json!(false), "{vendors}");
+    assert_eq!(row("cursor")["runnable"], json!(false), "{vendors}");
+    for entry in readiness {
+        assert_eq!(entry["authentication"], json!("not checked"), "{entry}");
+        assert_eq!(entry["verified"], json!(false), "{entry}");
+        assert!(entry["installed"].is_boolean(), "{entry}");
+        assert_eq!(
+            entry["runnable"],
+            json!(entry["installed"] == json!(true) && entry["runtime"] == json!(true)),
+            "{entry}"
+        );
+    }
+}

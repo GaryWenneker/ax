@@ -1158,7 +1158,20 @@ impl Registry {
 
     /// Write the body of an earlier version as a new revision.
     pub async fn restore(&self, id: &str, version: i64, actor: &str) -> Result<AgentRecord> {
+        self.restore_based_on(id, version, None, actor).await
+    }
+
+    /// [`Registry::restore`], refused with a conflict when `based_on` is
+    /// given and the agent is at another version (SPEC-08 U10).
+    pub async fn restore_based_on(
+        &self,
+        id: &str,
+        version: i64,
+        based_on: Option<i64>,
+        actor: &str,
+    ) -> Result<AgentRecord> {
         let current = self.get(id).await?;
+        let based_on = based_on.unwrap_or(current.version);
         if current.source == "policy" {
             let old = self
                 .policy_history(&current)
@@ -1167,7 +1180,7 @@ impl Registry {
                 .find(|record| record.version == version)
                 .ok_or_else(|| Error::NotFound(format!("{id}@{version}")))?;
             return self
-                .revise(id, old.definition, current.version, actor, "restore")
+                .revise(id, old.definition, based_on, actor, "restore")
                 .await;
         }
         let body: Option<String> = sqlx::query_scalar(
@@ -1178,14 +1191,8 @@ impl Registry {
         .fetch_optional(self.pool(current.scope)?)
         .await?;
         let body = body.ok_or_else(|| Error::NotFound(format!("{id}@{version}")))?;
-        self.revise(
-            id,
-            parse_definition(&body)?,
-            current.version,
-            actor,
-            "restore",
-        )
-        .await
+        self.revise(id, parse_definition(&body)?, based_on, actor, "restore")
+            .await
     }
 
     /// Copy the current revision of `source` to a new, disabled agent.

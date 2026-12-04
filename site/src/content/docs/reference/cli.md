@@ -2232,6 +2232,7 @@ ax agent import reviewer.yaml
 ax agent import .claude/agents/old.md --vendor claude
 ax agent history reviewer
 ax agent restore reviewer 1
+ax agent restore reviewer 1 --based-on 4           # refused with conflict when another version is stored
 ax agent enable reviewer
 ax agent disable reviewer
 ax agent archive reviewer
@@ -2244,6 +2245,7 @@ ax agent migrate
 ax agent migrate --rollback
 ax agent templates
 ax agent install website-maintainer --with-schedule
+ax agent install website-maintainer --id site-bot  # under a chosen id
 ax agent run reviewer --prompt "Review the last commit"
 ```
 
@@ -2325,6 +2327,7 @@ ax event list
 ```bash
 ax vendor list
 ax vendor detect          # every catalog CLI and matrix vendor; --json for versionError, note
+ax vendor readiness       # installed, runtime here, runnable, matrix state; authentication is not checked
 ax vendor capabilities claude
 ax vendor validate claude .claude/agents/reviewer.md
 ax worker status

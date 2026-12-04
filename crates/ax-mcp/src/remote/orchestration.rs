@@ -61,12 +61,14 @@ const ACTIONS: &[&str] = &[
     "agentPreview",
     "agentValidate",
     "contextOptions",
+    "agentClone",
+    "agentRestore",
 ];
 
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id or body, vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), audit (the audit trail, newest first), agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall, limitsSet, agentSave, agentEnable, agentDisable, scheduleSave, scheduleDelete, schedulePause, scheduleResume, scheduleTrigger, runStart, runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id or body, vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDelete, schedulePause, scheduleResume, scheduleTrigger, runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -81,7 +83,10 @@ pub fn definition() -> Value {
                 "vendor": { "type": "string" },
                 "create": { "type": "boolean", "description": "agentSave, scheduleSave, workflowSave: create only; a taken id is refused with exists" },
                 "basedOn": { "type": "integer", "minimum": 1, "description": "agentSave, scheduleSave, workflowSave: the stored version this change starts from; another stored version is refused with conflict" },
-                "afterSeq": { "type": "integer", "minimum": 0, "description": "run: return only the log lines after this sequence number" }
+                "afterSeq": { "type": "integer", "minimum": 0, "description": "run: return only the log lines after this sequence number" },
+                "newId": { "type": "string", "description": "agentClone, templateInstall: the id of the new agent" },
+                "version": { "type": "integer", "minimum": 1, "description": "agentRestore: the version to write again" },
+                "acceptUnenforced": { "type": "boolean", "description": "runStart: run although the runtime does not enforce a restriction (operator only)" }
             },
             "required": ["action"],
             "additionalProperties": false
@@ -211,9 +216,9 @@ fn access(action: &str, args: &Value) -> Access {
         "agentMigrate" if args.get("state").and_then(Value::as_str) == Some("dryRun") => {
             Access::Read
         }
-        "agentSave" | "agentEnable" | "agentMigrate" | "scheduleSave" | "scheduleResume"
-        | "scheduleDelete" | "limitsSet" | "templateInstall" | "workflowSave"
-        | "workflowDelete" | "killSwitch" => Access::Author,
+        "agentSave" | "agentClone" | "agentRestore" | "agentEnable" | "agentMigrate"
+        | "scheduleSave" | "scheduleResume" | "scheduleDelete" | "limitsSet"
+        | "templateInstall" | "workflowSave" | "workflowDelete" | "killSwitch" => Access::Author,
         _ => Access::Read,
     }
 }
@@ -228,7 +233,9 @@ fn module_text(status: &ModuleStatus) -> String {
 /// The gate operation of one action (SPEC-05 X13).
 fn operation(action: &str, args: &Value) -> Operation {
     match action {
-        "agentSave" | "agentMigrate" | "templateInstall" => Operation::ChangeAgent,
+        "agentSave" | "agentClone" | "agentRestore" | "agentMigrate" | "templateInstall" => {
+            Operation::ChangeAgent
+        }
         "agentEnable" => Operation::EnableAgent,
         "agentDisable" => Operation::DisableAgent,
         "scheduleSave" | "schedulePause" | "scheduleResume" | "scheduleDelete" => {
@@ -269,8 +276,22 @@ async fn tool_as(
 ) -> Result<Value, String> {
     let arguments = args.as_object().ok_or("Tool arguments must be an object")?;
     const KNOWN: &[&str] = &[
-        "action", "id", "node", "body", "prompt", "state", "limit", "resolved", "vendor",
-        "session", "create", "basedOn", "afterSeq",
+        "action",
+        "id",
+        "node",
+        "body",
+        "prompt",
+        "state",
+        "limit",
+        "resolved",
+        "vendor",
+        "session",
+        "create",
+        "basedOn",
+        "afterSeq",
+        "newId",
+        "version",
+        "acceptUnenforced",
     ];
     if let Some(unknown) = arguments.keys().find(|key| !KNOWN.contains(&key.as_str())) {
         return Err(format!("unknown argument {unknown}"));
@@ -285,9 +306,12 @@ async fn tool_as(
         ("create", &["agentSave", "scheduleSave", "workflowSave"][..]),
         (
             "basedOn",
-            &["agentSave", "scheduleSave", "workflowSave"][..],
+            &["agentSave", "scheduleSave", "workflowSave", "agentRestore"][..],
         ),
         ("afterSeq", &["run"][..]),
+        ("newId", &["agentClone", "templateInstall"][..]),
+        ("version", &["agentRestore"][..]),
+        ("acceptUnenforced", &["runStart"][..]),
     ] {
         if arguments.contains_key(argument) && !takers.contains(&action) {
             return Err(format!(
@@ -308,11 +332,27 @@ async fn tool_as(
     ax_orchestrator::gate::check(Some(&pool), identity, operation(action, args))
         .await
         .map_err(err)?;
+    let accept_unenforced = match args.get("acceptUnenforced") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(accept)) => *accept,
+        Some(_) => return Err("acceptUnenforced is true or false".into()),
+    };
+    if accept_unenforced {
+        // Accepting a restriction nobody enforces is an operator's decision.
+        ax_orchestrator::gate::check(Some(&pool), identity, Operation::AcceptUnenforced)
+            .await
+            .map_err(err)?;
+    }
     let remote = matches!(
         identity,
         Identity::ProjectAdmin { .. } | Identity::Client { .. }
     );
-    if remote && matches!(action, "agentSave" | "agentEnable" | "agentDisable") {
+    if remote
+        && matches!(
+            action,
+            "agentSave" | "agentEnable" | "agentDisable" | "agentRestore"
+        )
+    {
         // Global agents belong to the machine: no remote credential writes
         // them. A new id is created in the project.
         let id = match action {
@@ -564,6 +604,38 @@ async fn tool_as(
             let options = crate::agent_editor::context_options(&pool, root).await?;
             ("context options".to_string(), options)
         }
+        "agentClone" => {
+            let id = text(args, "id")?;
+            let new_id = text(args, "newId")?;
+            let copy = registry
+                .clone_agent(id, new_id, ax_orchestrator::Scope::Project, actor)
+                .await
+                .map_err(|error| agent_save_error(new_id, error))?;
+            (
+                format!("{new_id} is a disabled copy of {id}"),
+                value(&copy)?,
+            )
+        }
+        "agentRestore" => {
+            let id = text(args, "id")?;
+            let version = args
+                .get("version")
+                .and_then(Value::as_i64)
+                .filter(|version| *version >= 1)
+                .ok_or("version is required: a stored version of 1 or more")?;
+            let based_on = match expect(args)? {
+                Expect::Version(based_on) => Some(based_on),
+                _ => None,
+            };
+            let restored = registry
+                .restore_based_on(id, version, based_on, actor)
+                .await
+                .map_err(|error| agent_save_error(id, error))?;
+            (
+                format!("{id} is at v{} with the body of v{version}", restored.version),
+                value(&restored)?,
+            )
+        }
         "agentMigrate" => {
             // `state`: `dryRun` (report only), `run`, or `rollback`.
             let state = args
@@ -729,11 +801,22 @@ async fn tool_as(
                         .to_string(),
                     trigger_kind: "manual".into(),
                     trigger_ref: Some(actor.to_string()),
+                    vendor: args
+                        .get("vendor")
+                        .and_then(Value::as_str)
+                        .filter(|vendor| !vendor.is_empty())
+                        .map(str::to_string),
+                    accept_unenforced,
                     ..NewRun::default()
                 },
             )
             .await
             .map_err(err)?;
+            if accept_unenforced {
+                runs::audit(&pool, actor, "run.accept_unenforced", &run.id, "")
+                    .await
+                    .map_err(err)?;
+            }
             (
                 format!("run {} is {}", run.id, run.state.as_str()),
                 value(&run)?,
@@ -814,7 +897,9 @@ async fn tool_as(
             let installed = ax_orchestrator::templates::install(
                 &registry,
                 text(args, "id")?,
-                None,
+                args.get("newId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty()),
                 ax_orchestrator::Scope::Project,
                 actor,
             )
@@ -924,9 +1009,10 @@ async fn tool_as(
                 .await
                 .map_err(|error| error.to_string())?
                 .map_err(err)?;
+            let readiness = crate::agent_editor::vendor_readiness(&registry, &detected)?;
             (
                 "Vendor capability matrix".to_string(),
-                json!({ "matrix": matrix, "detected": value(&detected)? }),
+                json!({ "matrix": matrix, "detected": value(&detected)?, "readiness": readiness }),
             )
         }
         "workers" => {

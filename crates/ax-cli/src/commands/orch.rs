@@ -104,6 +104,11 @@ pub enum AgentCommand {
     Restore {
         id: String,
         version: i64,
+        #[arg(
+            long,
+            help = "The version the restore starts from; refused when another is stored"
+        )]
+        based_on: Option<i64>,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -473,6 +478,12 @@ pub enum VendorCommand {
     },
     /// Vendors found on this machine and in this project
     Detect {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Per vendor: installed, whether ax has a runtime for it here, runnable,
+    /// the matrix state; authentication is not checked
+    Readiness {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -1287,8 +1298,16 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             }
             Ok(())
         }
-        AgentCommand::Restore { id, version, json } => {
-            let restored = registry.restore(&id, version, &who).await.map_err(err)?;
+        AgentCommand::Restore {
+            id,
+            version,
+            based_on,
+            json,
+        } => {
+            let restored = registry
+                .restore_based_on(&id, version, based_on, &who)
+                .await
+                .map_err(err)?;
             if json {
                 return print_json(&restored);
             }
@@ -1976,6 +1995,32 @@ pub async fn run_vendor(command: VendorCommand) -> Result<(), String> {
             println!(
                 "CLIs are found through the ax-installer catalog. The project folder is checked only for vendors with an adapter."
             );
+            Ok(())
+        }
+        VendorCommand::Readiness { json } => {
+            let folder = root.clone();
+            let found = interruptible(move || vendor::detect_all(&folder)).await?;
+            let registry = Registry::new(
+                ax_global_db::open_and_init(&ax_global_db::global_db_path().map_err(err)?)
+                    .await
+                    .map_err(err)?,
+                None,
+            );
+            let rows = ax_mcp::agent_editor::vendor_readiness(&registry, &found)?;
+            if json {
+                return print_json(&rows);
+            }
+            for row in rows.as_array().into_iter().flatten() {
+                let yes = |key: &str| if row[key] == true { "yes" } else { "no" };
+                println!(
+                    "{:<12} installed {:<3} runtime {:<3} runnable {:<3} matrix {:<13} authentication not checked",
+                    row["vendor"].as_str().unwrap_or_default(),
+                    yes("installed"),
+                    yes("runtime"),
+                    yes("runnable"),
+                    row["matrixRuntime"].as_str().unwrap_or_default(),
+                );
+            }
             Ok(())
         }
         VendorCommand::Capabilities { vendor: None } => print_json(&vendor::matrix().map_err(err)?),
