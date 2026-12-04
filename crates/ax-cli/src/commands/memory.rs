@@ -111,8 +111,14 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         files,
         source: Some("manual".into()),
     };
-    let stored = match operation_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(op) => ax_memory::offline::remember_operation(ax.db_pool(), op, input, &triggers).await,
+    let stored = match operation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(op) => {
+            ax_memory::offline::remember_operation(ax.db_pool(), op, input, &triggers).await
+        }
         None => ax_memory::remember_with_triggers(ax.db_pool(), input, &triggers)
             .await
             .map(|row| (row, false)),
@@ -127,7 +133,10 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
                     serde_json::json!({ "ok": true, "id": row.id, "title": row.title, "kind": row.kind, "replayed": true })
                 );
             } else {
-                println!("Already stored [{}] {} (id {})", row.kind, row.title, row.id);
+                println!(
+                    "Already stored [{}] {} (id {})",
+                    row.kind, row.title, row.id
+                );
             }
             return Ok(());
         }

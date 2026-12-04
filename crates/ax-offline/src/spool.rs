@@ -73,17 +73,29 @@ impl SpoolDir {
 
 #[derive(Debug)]
 pub enum SpoolError {
-    Io { path: PathBuf, source: io::Error },
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
     /// A spool folder or event is a symbolic link or not a regular file.
     UnsafePath(PathBuf),
     /// An event with this id already exists with different content.
-    Collision { event_id: String },
+    Collision {
+        event_id: String,
+    },
     /// Publishing would exceed `max_storage_bytes`; nothing was deleted.
-    StoragePressure { used: u64, needed: u64, limit: u64 },
+    StoragePressure {
+        used: u64,
+        needed: u64,
+        limit: u64,
+    },
     /// The manifest names another project.
     ProjectMismatch,
     InvalidEventId,
-    TooLarge { size: u64, limit: u64 },
+    TooLarge {
+        size: u64,
+        limit: u64,
+    },
     /// Offline persistence is switched off for this project.
     Disabled,
     Json(serde_json::Error),
@@ -93,11 +105,17 @@ impl std::fmt::Display for SpoolError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
-            Self::UnsafePath(p) => write!(f, "{}: symbolic link or not a regular file", p.display()),
+            Self::UnsafePath(p) => {
+                write!(f, "{}: symbolic link or not a regular file", p.display())
+            }
             Self::Collision { event_id } => {
                 write!(f, "event {event_id} already exists with different content")
             }
-            Self::StoragePressure { used, needed, limit } => write!(
+            Self::StoragePressure {
+                used,
+                needed,
+                limit,
+            } => write!(
                 f,
                 "offline spool is full: {used} bytes used, {needed} more needed, limit {limit}"
             ),
@@ -315,9 +333,11 @@ impl Spool {
     /// already names a different project is never changed.
     pub fn set_project_id(&self, project_id: &str) -> Result<()> {
         let Some(mut manifest) = self.manifest()? else {
-            let manifest =
-                Manifest::new(Some(project_id.into()), self.limits.max_event_size_bytes);
-            return self.write_atomic(&self.root.join("manifest.json"), &serde_json::to_vec_pretty(&manifest)?);
+            let manifest = Manifest::new(Some(project_id.into()), self.limits.max_event_size_bytes);
+            return self.write_atomic(
+                &self.root.join("manifest.json"),
+                &serde_json::to_vec_pretty(&manifest)?,
+            );
         };
         match manifest.project_id.as_deref() {
             Some(existing) if existing == project_id => Ok(()),
@@ -399,9 +419,10 @@ impl Spool {
                 Ok(PublishOutcome::Published)
             }
             Err(SpoolError::Io { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => {
-                let outcome = existing_publication(&target, bytes)?.ok_or(SpoolError::Collision {
-                    event_id: event_id.into(),
-                })?;
+                let outcome =
+                    existing_publication(&target, bytes)?.ok_or(SpoolError::Collision {
+                        event_id: event_id.into(),
+                    })?;
                 self.mark_ready_if_marker(event_id, bytes)?;
                 Ok(outcome)
             }
@@ -417,13 +438,19 @@ impl Spool {
     fn mark_ready_if_marker(&self, event_id: &str, bytes: &[u8]) -> Result<()> {
         let declares_marker = serde_json::from_slice::<Value>(bytes)
             .ok()
-            .and_then(|v| v.get("publication").and_then(Value::as_str).map(|p| p == "marker"))
+            .and_then(|v| {
+                v.get("publication")
+                    .and_then(Value::as_str)
+                    .map(|p| p == "marker")
+            })
             .unwrap_or(false);
         if !declares_marker {
             return Ok(());
         }
         let marker = serde_json::to_vec(&crate::ReadyMarker::new(event_id))?;
-        let path = self.dir(SpoolDir::Pending).join(format!("{event_id}.ready.json"));
+        let path = self
+            .dir(SpoolDir::Pending)
+            .join(format!("{event_id}.ready.json"));
         write_new(&path, &marker)?;
         Ok(())
     }
@@ -463,7 +490,12 @@ impl Spool {
         Ok(found)
     }
 
-    fn is_complete_without_marker(&self, path: &Path, meta: &fs::Metadata, now: SystemTime) -> bool {
+    fn is_complete_without_marker(
+        &self,
+        path: &Path,
+        meta: &fs::Metadata,
+        now: SystemTime,
+    ) -> bool {
         if meta.len() > self.limits.max_event_size_bytes {
             return true; // rejected as too large by the worker
         }
@@ -816,7 +848,11 @@ impl Spool {
         if !is_valid_event_id(event_id) {
             return None;
         }
-        let bytes = read_regular(&self.dir(dir).join(format!("{event_id}.reason.json")), 64 * 1024).ok()?;
+        let bytes = read_regular(
+            &self.dir(dir).join(format!("{event_id}.reason.json")),
+            64 * 1024,
+        )
+        .ok()?;
         let file: ReasonFile = serde_json::from_slice(&bytes).ok()?;
         Some((file.code, file.detail))
     }
@@ -886,8 +922,11 @@ impl Spool {
                 status.pending_incomplete += 1;
             }
             let secs = age(&meta, now).as_secs();
-            status.oldest_pending_age_seconds =
-                Some(status.oldest_pending_age_seconds.map_or(secs, |o| o.max(secs)));
+            status.oldest_pending_age_seconds = Some(
+                status
+                    .oldest_pending_age_seconds
+                    .map_or(secs, |o| o.max(secs)),
+            );
         }
         status.processing = self.count_events(SpoolDir::Processing)?;
         status.synced = self.count_events(SpoolDir::Synced)?;

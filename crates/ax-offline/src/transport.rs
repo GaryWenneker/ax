@@ -86,9 +86,10 @@ impl Failure {
             | Self::IncompatibleVersion(_) => Disposition::FallBack,
             Self::Busy => Disposition::RetrySame,
             Self::Ambiguous(_) => Disposition::Reconcile,
-            Self::PolicyDenied(_) | Self::Unauthorized(_) | Self::Invalid(_) | Self::WrongProject => {
-                Disposition::Stop
-            }
+            Self::PolicyDenied(_)
+            | Self::Unauthorized(_)
+            | Self::Invalid(_)
+            | Self::WrongProject => Disposition::Stop,
         }
     }
 
@@ -107,21 +108,26 @@ impl Failure {
         if let Some(kind) = spawn_error {
             return match kind {
                 std::io::ErrorKind::NotFound => Self::MissingExecutable,
-                std::io::ErrorKind::PermissionDenied => Self::PolicyDenied("cli not executable".into()),
+                std::io::ErrorKind::PermissionDenied => {
+                    Self::PolicyDenied("cli not executable".into())
+                }
                 _ => Self::Unavailable("cli could not start".into()),
             };
         }
         let lower = stderr.to_ascii_lowercase();
         if lower.contains("database is locked") || lower.contains("index is busy") {
             Self::Busy
-        } else if lower.contains("unrecognized subcommand") || lower.contains("unexpected argument") {
+        } else if lower.contains("unrecognized subcommand") || lower.contains("unexpected argument")
+        {
             Self::UnsupportedOperation("cli has no such command".into())
         } else if lower.contains("not authorized")
             || lower.contains("unauthorized")
             || lower.contains("forbidden")
         {
             Self::Unauthorized("cli refused".into())
-        } else if lower.contains("policy") && (lower.contains("denied") || lower.contains("blocked")) {
+        } else if lower.contains("policy")
+            && (lower.contains("denied") || lower.contains("blocked"))
+        {
             Self::PolicyDenied("cli policy".into())
         } else if lower.contains("not initialized") || lower.contains("no .ax") {
             Self::Unavailable("project not initialized".into())
@@ -381,7 +387,9 @@ where
                         failure: Some(failure.code()),
                     });
                     match failure.disposition() {
-                        Disposition::RetrySame if busy + 1 < availability.policy().busy_attempts => {
+                        Disposition::RetrySame
+                            if busy + 1 < availability.policy().busy_attempts =>
+                        {
                             busy += 1;
                             sleep(availability.policy().backoff(busy));
                         }
@@ -413,7 +421,12 @@ where
             }
         }
     }
-    let mode = if permissions == (Permissions { mcp: false, cli: false, spool: false }) {
+    let mode = if permissions
+        == (Permissions {
+            mcp: false,
+            cli: false,
+            spool: false,
+        }) {
         Mode::Blocked
     } else {
         Mode::Unpersisted
@@ -496,7 +509,10 @@ mod tests {
             &[
                 (Transport::Mcp, Err(Failure::Unavailable("down".into()))),
                 (Transport::Cli, Err(Failure::MissingExecutable)),
-                (Transport::Spool, Err(Failure::Unavailable("read-only".into()))),
+                (
+                    Transport::Spool,
+                    Err(Failure::Unavailable("read-only".into())),
+                ),
             ],
         );
         assert_eq!(o.mode, Mode::Unpersisted);
@@ -521,7 +537,10 @@ mod tests {
     fn an_ambiguous_write_is_reconciled_not_repeated() {
         let (o, calls, _) = run(
             Permissions::default(),
-            &[(Transport::Mcp, Err(Failure::Ambiguous("timeout after send".into())))],
+            &[(
+                Transport::Mcp,
+                Err(Failure::Ambiguous("timeout after send".into())),
+            )],
         );
         assert!(o.reconcile);
         assert_eq!(calls, vec![Transport::Mcp]);
@@ -601,7 +620,10 @@ mod tests {
         let mut availability = Availability::default();
         assert_eq!(
             availability.report(Mode::Offline),
-            Some(["AX: OFFLINE", "Memory persistence: local event published. Synchronization: pending."])
+            Some([
+                "AX: OFFLINE",
+                "Memory persistence: local event published. Synchronization: pending."
+            ])
         );
         assert_eq!(availability.report(Mode::Offline), None);
         assert!(availability.report(Mode::Recovering).is_some());
@@ -620,13 +642,22 @@ mod tests {
     #[test]
     fn cli_failures_are_classified() {
         use std::io::ErrorKind;
-        assert_eq!(Failure::from_cli(Some(ErrorKind::NotFound), ""), Failure::MissingExecutable);
-        assert_eq!(Failure::from_cli(None, "Error: database is locked"), Failure::Busy);
+        assert_eq!(
+            Failure::from_cli(Some(ErrorKind::NotFound), ""),
+            Failure::MissingExecutable
+        );
+        assert_eq!(
+            Failure::from_cli(None, "Error: database is locked"),
+            Failure::Busy
+        );
         assert!(matches!(
             Failure::from_cli(None, "error: unrecognized subcommand 'offline'"),
             Failure::UnsupportedOperation(_)
         ));
-        assert!(matches!(Failure::from_cli(None, "403 Forbidden"), Failure::Unauthorized(_)));
+        assert!(matches!(
+            Failure::from_cli(None, "403 Forbidden"),
+            Failure::Unauthorized(_)
+        ));
         assert!(matches!(
             Failure::from_cli(None, "write denied by policy"),
             Failure::PolicyDenied(_)

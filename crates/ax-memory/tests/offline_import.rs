@@ -20,7 +20,14 @@ async fn open() -> (tempfile::TempDir, ax_db::Database, Spool, String) {
 }
 
 fn event(project: &str, kind: EventType, sequence: u64, payload: serde_json::Value) -> Event {
-    Event::new(kind, project, "offline:agent-1", sequence, "test-agent", payload)
+    Event::new(
+        kind,
+        project,
+        "offline:agent-1",
+        sequence,
+        "test-agent",
+        payload,
+    )
 }
 
 async fn sync(root: &Path, db: &ax_db::Database) -> RunReport {
@@ -69,7 +76,10 @@ async fn a_decision_becomes_a_memory_with_its_receipt() {
 
     let report = sync(tmp.path(), &db).await;
     assert_eq!(report.accepted, 1);
-    let memory = ax_memory::get(db.pool(), &e.event_id).await.unwrap().unwrap();
+    let memory = ax_memory::get(db.pool(), &e.event_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(memory.kind, "decision");
     assert_eq!(memory.source, "offline");
     assert!(memory.tags.contains(&"offline".to_string()));
@@ -90,17 +100,30 @@ async fn a_decision_becomes_a_memory_with_its_receipt() {
 #[tokio::test]
 async fn duplicate_delivery_and_a_lost_receipt_apply_once() {
     let (tmp, db, spool, project) = open().await;
-    let e = event(&project, EventType::LessonLearned, 0, json!({"body": "Sync after edits."}));
+    let e = event(
+        &project,
+        EventType::LessonLearned,
+        0,
+        json!({"body": "Sync after edits."}),
+    );
     spool.publish(&e).unwrap();
     sync(tmp.path(), &db).await;
     // The acknowledgement is lost: event back in pending, no receipt.
     std::fs::rename(
-        spool.dir(SpoolDir::Synced).join(format!("{}.json", e.event_id)),
-        spool.dir(SpoolDir::Pending).join(format!("{}.json", e.event_id)),
+        spool
+            .dir(SpoolDir::Synced)
+            .join(format!("{}.json", e.event_id)),
+        spool
+            .dir(SpoolDir::Pending)
+            .join(format!("{}.json", e.event_id)),
     )
     .unwrap();
-    std::fs::remove_file(spool.dir(SpoolDir::Receipts).join(format!("{}.json", e.event_id)))
-        .unwrap();
+    std::fs::remove_file(
+        spool
+            .dir(SpoolDir::Receipts)
+            .join(format!("{}.json", e.event_id)),
+    )
+    .unwrap();
     let report = sync(tmp.path(), &db).await;
     assert_eq!(report.already_imported, 1);
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memories WHERE source = 'offline'")
@@ -114,11 +137,20 @@ async fn duplicate_delivery_and_a_lost_receipt_apply_once() {
 #[tokio::test]
 async fn a_crash_after_commit_before_the_receipt_is_recognised() {
     let (tmp, db, spool, project) = open().await;
-    let e = event(&project, EventType::MemoryCreated, 0, json!({"body": "Applied, then crashed."}));
+    let e = event(
+        &project,
+        EventType::MemoryCreated,
+        0,
+        json!({"body": "Applied, then crashed."}),
+    );
     spool.publish(&e).unwrap();
     // The importer commits, then the process dies before any file moves.
-    let bytes = std::fs::read(spool.dir(SpoolDir::Pending).join(format!("{}.json", e.event_id)))
-        .unwrap();
+    let bytes = std::fs::read(
+        spool
+            .dir(SpoolDir::Pending)
+            .join(format!("{}.json", e.event_id)),
+    )
+    .unwrap();
     let valid = validate_event(&bytes, &e.event_id, Some(&project), &Limits::default()).unwrap();
     let mut importer = DbImporter::new(db.pool());
     importer.apply(&valid).await.unwrap();
@@ -132,7 +164,12 @@ async fn a_crash_after_commit_before_the_receipt_is_recognised() {
 #[tokio::test]
 async fn a_reused_event_id_is_a_conflict_and_changes_nothing() {
     let (tmp, db, spool, project) = open().await;
-    let e = event(&project, EventType::DecisionRecorded, 0, json!({"body": "First text."}));
+    let e = event(
+        &project,
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "First text."}),
+    );
     spool.publish(&e).unwrap();
     sync(tmp.path(), &db).await;
     // A second writer reuses the id with other content.
@@ -141,10 +178,18 @@ async fn a_reused_event_id_is_a_conflict_and_changes_nothing() {
     spool.publish(&other).unwrap();
     let report = sync(tmp.path(), &db).await;
     assert_eq!(report.conflicts, 1);
-    let memory = ax_memory::get(db.pool(), &e.event_id).await.unwrap().unwrap();
+    let memory = ax_memory::get(db.pool(), &e.event_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(memory.body, "First text.");
     assert_eq!(
-        spool.receipt(&e.event_id).unwrap().unwrap().reason.as_deref(),
+        spool
+            .receipt(&e.event_id)
+            .unwrap()
+            .unwrap()
+            .reason
+            .as_deref(),
         Some("event_id_reused")
     );
     assert_eq!(files_in(&spool, SpoolDir::Conflicts), 1);
@@ -153,10 +198,18 @@ async fn a_reused_event_id_is_a_conflict_and_changes_nothing() {
 #[tokio::test]
 async fn an_update_checks_the_revision_and_a_delete_waits_for_review() {
     let (tmp, db, spool, project) = open().await;
-    let created = event(&project, EventType::MemoryCreated, 0, json!({"body": "v1", "kind": "convention"}));
+    let created = event(
+        &project,
+        EventType::MemoryCreated,
+        0,
+        json!({"body": "v1", "kind": "convention"}),
+    );
     spool.publish(&created).unwrap();
     sync(tmp.path(), &db).await;
-    let memory = ax_memory::get(db.pool(), &created.event_id).await.unwrap().unwrap();
+    let memory = ax_memory::get(db.pool(), &created.event_id)
+        .await
+        .unwrap()
+        .unwrap();
 
     let stale = event(
         &project,
@@ -170,22 +223,40 @@ async fn an_update_checks_the_revision_and_a_delete_waits_for_review() {
         2,
         json!({"memory_id": created.event_id, "body": "v2", "expected_updated_at": memory.updated_at.to_string()}),
     );
-    let delete = event(&project, EventType::MemoryDeleted, 3, json!({"memory_id": created.event_id}));
+    let delete = event(
+        &project,
+        EventType::MemoryDeleted,
+        3,
+        json!({"memory_id": created.event_id}),
+    );
     for e in [&stale, &fresh, &delete] {
         spool.publish(e).unwrap();
     }
     let report = sync(tmp.path(), &db).await;
     assert_eq!(report.accepted, 1, "{report:?}");
     assert_eq!(report.conflicts, 2, "{report:?}");
-    let memory = ax_memory::get(db.pool(), &created.event_id).await.unwrap().unwrap();
+    let memory = ax_memory::get(db.pool(), &created.event_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(memory.body, "v2");
     assert_eq!(memory.kind, "convention");
     assert_eq!(
-        spool.receipt(&stale.event_id).unwrap().unwrap().reason.as_deref(),
+        spool
+            .receipt(&stale.event_id)
+            .unwrap()
+            .unwrap()
+            .reason
+            .as_deref(),
         Some("stale_revision")
     );
     assert_eq!(
-        spool.receipt(&delete.event_id).unwrap().unwrap().reason.as_deref(),
+        spool
+            .receipt(&delete.event_id)
+            .unwrap()
+            .unwrap()
+            .reason
+            .as_deref(),
         Some("destructive_change_needs_review")
     );
 }
@@ -199,14 +270,25 @@ async fn test_results_and_errors_become_tagged_notes() {
         0,
         json!({"command": "cargo test -p ax-offline", "status": "passed", "summary": "57 passed"}),
     );
-    let error = event(&project, EventType::ErrorRecorded, 1, json!({"message": "ax MCP unreachable"}));
+    let error = event(
+        &project,
+        EventType::ErrorRecorded,
+        1,
+        json!({"message": "ax MCP unreachable"}),
+    );
     spool.publish(&test).unwrap();
     spool.publish(&error).unwrap();
     assert_eq!(sync(tmp.path(), &db).await.accepted, 2);
-    let t = ax_memory::get(db.pool(), &test.event_id).await.unwrap().unwrap();
+    let t = ax_memory::get(db.pool(), &test.event_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(t.tags.contains(&"test-result".to_string()));
     assert!(t.body.contains("passed"));
-    let e = ax_memory::get(db.pool(), &error.event_id).await.unwrap().unwrap();
+    let e = ax_memory::get(db.pool(), &error.event_id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(e.tags.contains(&"error".to_string()));
 }
 
@@ -214,13 +296,23 @@ async fn test_results_and_errors_become_tagged_notes() {
 async fn spec_events_wait_for_the_registry_importer() {
     // The memory importer alone does not apply specs; ax_usage::offline does.
     let (tmp, db, spool, project) = open().await;
-    let e = event(&project, EventType::SpecCreated, 0, json!({"title": "T", "body": "B"}));
+    let e = event(
+        &project,
+        EventType::SpecCreated,
+        0,
+        json!({"title": "T", "body": "B"}),
+    );
     spool.publish(&e).unwrap();
     let report = sync(tmp.path(), &db).await;
     assert_eq!(report.deferred, 1);
     assert_eq!(files_in(&spool, SpoolDir::Pending), 1);
     assert_eq!(
-        spool.receipt(&e.event_id).unwrap().unwrap().reason.as_deref(),
+        spool
+            .receipt(&e.event_id)
+            .unwrap()
+            .unwrap()
+            .reason
+            .as_deref(),
         Some("importer_unavailable")
     );
 }
@@ -231,12 +323,20 @@ async fn a_spool_of_another_project_is_not_imported() {
     // The manifest was written by another database.
     std::fs::remove_file(spool.root().join("manifest.json")).unwrap();
     let (spool, _) = Spool::init(tmp.path(), Some("another-project"), Limits::default()).unwrap();
-    let e = event("another-project", EventType::DecisionRecorded, 0, json!({"body": "x"}));
+    let e = event(
+        "another-project",
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "x"}),
+    );
     spool.publish(&e).unwrap();
     let outcome = sync_offline(tmp.path(), db.pool(), "test", SyncBudget::FULL)
         .await
         .unwrap();
-    assert!(matches!(outcome, SyncOutcome::ProjectMismatch { .. }), "{outcome:?}");
+    assert!(
+        matches!(outcome, SyncOutcome::ProjectMismatch { .. }),
+        "{outcome:?}"
+    );
     assert_eq!(files_in(&spool, SpoolDir::Pending), 1);
 }
 
@@ -249,12 +349,20 @@ async fn a_spool_without_a_project_id_receives_the_database_id() {
         .unwrap();
     let (spool, _) = Spool::init(tmp.path(), None, Limits::default()).unwrap();
     // A file-only agent saw no project id.
-    let e = event(ax_offline::UNRESOLVED_PROJECT, EventType::DecisionRecorded, 0, json!({"body": "x"}));
+    let e = event(
+        ax_offline::UNRESOLVED_PROJECT,
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "x"}),
+    );
     spool.publish(&e).unwrap();
     let report = sync(tmp.path(), &db).await;
     assert_eq!(report.deferred, 1, "an unresolved project waits");
     let project = project_identity(db.pool()).await.unwrap();
-    assert_eq!(spool.manifest().unwrap().unwrap().project_id.as_deref(), Some(project.as_str()));
+    assert_eq!(
+        spool.manifest().unwrap().unwrap().project_id.as_deref(),
+        Some(project.as_str())
+    );
 }
 
 #[tokio::test]
@@ -280,7 +388,12 @@ async fn nothing_to_do_is_cheap_and_creates_nothing() {
 async fn concurrent_workers_apply_each_event_once() {
     let (tmp, db, spool, project) = open().await;
     for n in 0..40 {
-        let e = event(&project, EventType::DecisionRecorded, n, json!({"body": format!("decision {n}")}));
+        let e = event(
+            &project,
+            EventType::DecisionRecorded,
+            n,
+            json!({"body": format!("decision {n}")}),
+        );
         spool.publish(&e).unwrap();
     }
     let root = tmp.path().to_path_buf();
@@ -330,19 +443,27 @@ async fn an_operation_id_makes_remember_idempotent_across_transports() {
     assert!(replayed);
     assert_eq!(again.id, op);
     // The agent also wrote the operation to the spool under the same id.
-    let mut e = event(&project, EventType::DecisionRecorded, 0, json!({"body": "Written online, then spooled after an ambiguous answer."}));
+    let mut e = event(
+        &project,
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "Written online, then spooled after an ambiguous answer."}),
+    );
     e.event_id = op.into();
     spool.publish(&e).unwrap();
     let report = sync(tmp.path(), &db).await;
     assert_eq!(report.already_imported, 1, "{report:?}");
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memories WHERE body LIKE 'Written online%'")
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM memories WHERE body LIKE 'Written online%'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
     assert_eq!(count, 1);
-    assert!(ax_memory::offline::remember_operation(db.pool(), "../bad", input(), &[])
-        .await
-        .is_err());
+    assert!(
+        ax_memory::offline::remember_operation(db.pool(), "../bad", input(), &[])
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -354,17 +475,33 @@ async fn a_spool_an_agent_started_with_only_pending_is_completed_and_imported() 
         .unwrap();
     let project = project_identity(db.pool()).await.unwrap();
     // A file-only agent that knew the project id wrote an event and its marker.
-    let e = event(&project, EventType::DecisionRecorded, 0, json!({"body": "only pending/ existed"}));
+    let e = event(
+        &project,
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "only pending/ existed"}),
+    );
     let pending = tmp.path().join(".ax/offline/pending");
-    std::fs::write(pending.join(format!("{}.json", e.event_id)), serde_json::to_vec(&e).unwrap()).unwrap();
+    std::fs::write(
+        pending.join(format!("{}.json", e.event_id)),
+        serde_json::to_vec(&e).unwrap(),
+    )
+    .unwrap();
     std::fs::write(
         pending.join(format!("{}.ready.json", e.event_id)),
-        json!({"protocol": "ax.offline.ready", "schema_version": 1, "event_id": e.event_id}).to_string(),
+        json!({"protocol": "ax.offline.ready", "schema_version": 1, "event_id": e.event_id})
+            .to_string(),
     )
     .unwrap();
     let report = sync(tmp.path(), &db).await;
     assert_eq!(report.accepted, 1, "{report:?}");
     let spool = Spool::open(tmp.path(), Limits::default()).unwrap();
-    assert!(spool.dir(SpoolDir::Receipts).join(format!("{}.json", e.event_id)).exists());
-    assert_eq!(spool.manifest().unwrap().unwrap().project_id.as_deref(), Some(project.as_str()));
+    assert!(spool
+        .dir(SpoolDir::Receipts)
+        .join(format!("{}.json", e.event_id))
+        .exists());
+    assert_eq!(
+        spool.manifest().unwrap().unwrap().project_id.as_deref(),
+        Some(project.as_str())
+    );
 }

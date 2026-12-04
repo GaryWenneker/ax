@@ -62,8 +62,7 @@ fn list_filter(params: &Value) -> Result<ListFilter, String> {
 
 fn spool(ax: &Ax) -> Result<Spool, String> {
     let config = ax_offline::config::load(ax.project_root()).config;
-    Spool::open(ax.project_root(), config.limits())
-        .map_err(|e| format!("no offline spool: {e}"))
+    Spool::open(ax.project_root(), config.limits()).map_err(|e| format!("no offline spool: {e}"))
 }
 
 fn to_value<T: serde::Serialize>(v: &T) -> Value {
@@ -222,8 +221,21 @@ mod tests {
         assert!(tool_permitted("ax_offline", &call("import"), true));
         assert!(tool_permitted("ax_offline", &call("status"), true));
         assert!(!tool_permitted("ax_offline", &call("import"), false));
-        for admin_only in ["resolve", "retry", "prune", "sync", "list", "inspect", "clients", "settings", "configure"] {
-            assert!(!tool_permitted("ax_offline", &call(admin_only), true), "{admin_only}");
+        for admin_only in [
+            "resolve",
+            "retry",
+            "prune",
+            "sync",
+            "list",
+            "inspect",
+            "clients",
+            "settings",
+            "configure",
+        ] {
+            assert!(
+                !tool_permitted("ax_offline", &call(admin_only), true),
+                "{admin_only}"
+            );
         }
         assert!(read_only_call("ax_offline", &call("status")));
         assert!(read_only_call("ax_offline", &json!({})));
@@ -236,7 +248,10 @@ mod tests {
 
     #[test]
     fn a_list_filter_refuses_unknown_keys_and_skips_empty_ones() {
-        let f = super::list_filter(&json!({"filter": {"sessionId": " s1 ", "planId": "", "agent": null}})).unwrap();
+        let f = super::list_filter(
+            &json!({"filter": {"sessionId": " s1 ", "planId": "", "agent": null}}),
+        )
+        .unwrap();
         assert_eq!(f.session_id.as_deref(), Some("s1"));
         assert!(f.plan_id.is_none() && f.agent.is_none());
         assert!(super::list_filter(&json!({"filter": {"sesion": "x"}})).is_err());
