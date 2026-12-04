@@ -483,8 +483,19 @@ fn worth_checking_again(findings: &[Finding]) -> bool {
         .iter()
         .any(|item| matches!(item.code.as_str(), "integrity" | "not_a_database"));
     findings.iter().any(|item| item.code == "writers_active")
-        || findings.iter().all(|item| is_transient(&item.code))
+        || findings
+            .iter()
+            .all(|item| is_transient(&item.code) || pruned_by_sync(&item.code))
         || (!damaged && findings.iter().any(|item| item.code == "io"))
+}
+
+/// Leftovers that a running sync makes and removes itself: it clears a changed
+/// file's row before indexing it again, and prunes the contents without a file row
+/// at the end. A check that lands mid-sync sees them; recording an incident for
+/// that switched the watcher off until `ax db repair`. `ax db check` still reports
+/// them.
+fn pruned_by_sync(code: &str) -> bool {
+    code == "orphan_file_contents"
 }
 
 /// Findings that describe a busy or not yet checkpointed database, not damage.
@@ -1464,6 +1475,23 @@ mod tests {
             "integrity"
         ])));
         assert!(worth_checking_again(&findings(&["wal_uncheckpointed"])));
+    }
+
+    #[test]
+    fn file_contents_left_by_a_running_sync_are_checked_again() {
+        assert!(worth_checking_again(&findings(&[
+            "orphan_file_contents",
+            "wal_uncheckpointed"
+        ])));
+        assert!(worth_checking_again(&findings(&["orphan_file_contents"])));
+        assert!(!worth_checking_again(&findings(&[
+            "orphan_file_contents",
+            "orphan_edges"
+        ])));
+        assert!(!worth_checking_again(&findings(&[
+            "orphan_file_contents",
+            "integrity"
+        ])));
     }
 
     #[test]

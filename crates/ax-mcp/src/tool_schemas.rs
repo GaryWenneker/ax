@@ -434,7 +434,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_session",
-            "description": "Read or update this conversation's working context: the small snapshot of objective, facts, files, symbols, decisions, and open questions. Facts for this chat stay here; they do not go into the vault. CLI: ax session. Preflight shows it every turn, or one unchanged line when you pass its hash as known_context. Raw tool results stay in the conversation cache. Actions: get (default), add, update, compact, clear, fork, handoff, end, resume. fork copies the notes to a new session. handoff stores the note you send as a new session. The old session stays readable and the graph cache is not copied. end marks the session completed and keeps its notes, turns and memories; resume makes it active again; clear only drops the notes.",
+            "description": "Read or update this conversation's working context: the small snapshot of objective, facts, files, symbols, decisions, and open questions. Facts for this chat stay here; they do not go into the vault. CLI: ax session. Preflight shows it every turn, or one unchanged line when you pass its hash as known_context. Actions: get (default), add, update, compact, clear, fork, handoff, end, resume. fork copies the notes to a new session. handoff stores the note you send as a new session. end marks the session completed and keeps its notes, turns and memories; resume makes it active again; clear only drops the notes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

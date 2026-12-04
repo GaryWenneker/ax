@@ -393,3 +393,57 @@ from an earlier test turn that was not committed.)
 - `cargo test -p ax-cli -p ax-policy` passes, except the two root-permission tests
   named above.
 - `cargo clippy -p ax-usage -p ax-cli -p ax-mcp -p ax-installer --all-targets -- -D warnings` — clean.
+
+## Follow-up: the open points closed
+
+### Hook turns are registered turns
+
+Before this change, a turn opened by the agent hooks (`turn-hook start`, closed by
+`stop-hook` / `turn-hook end`) wrote its turn memory but not an `ax_session_turn`
+row. That was true next to an MCP server as well as in CLI-only. Now the start hook
+registers the agent's chat as a session (source `hook`) with the turn open. The
+end hook marks the turn finished with its memory id. Two Claude turns through the
+CLI-only hooks:
+
+```text
+session: [('claude-chat', 'hook', 'claude', 'Prompt 1: add a state to Home')]
+turns: [('1', 1, 'finished', 'hook', 'Prompt 1: add a state to Home', 'turn-9b14544038931334'),
+        ('2', 2, 'finished', 'hook', 'Prompt 2: add a state to Home', 'turn-9d88155670b2318c')]
+call log: [('ax_preflight', 'cli', 'claude-chat'), ('ax_explore', 'cli', 'claude-chat'),
+           ('ax_preflight', 'cli', 'claude-chat'), ('ax_explore', 'cli', 'claude-chat')]
+memories: [('filechange-…', 'file_change', '1', 'changed Home.tsx'), ('turn-9b14544038931334', 'turn', '1', …),
+           ('filechange-…', 'file_change', '2', 'changed Home.tsx'), ('turn-9d88155670b2318c', 'turn', '2', …)]
+```
+
+Test: `turn_hook::tests::a_hook_turn_is_a_registered_turn_of_the_agents_chat`.
+
+### No "database incident" for a sync in progress
+
+A sync clears a changed file's row before indexing it again. It removes file
+contents without a file row only at the end. The unattended quick check (run by the
+MCP server) sometimes landed in between. It then saw `orphan_file_contents` and
+recorded an incident, and that switched the watcher off until `ax db repair`. This is the
+"database incident recorded" seen in 2 of 9 parity runs above. The unattended check
+now treats that finding as something to check again later, as it already did for
+an unflushed WAL. `ax db check` and `ax db repair` still report and remove it.
+After the fix: 5 of 5 parity runs without an incident (8/9 replies identical, 38/38 tools).
+Test: `integrity::tests::file_contents_left_by_a_running_sync_are_checked_again`.
+
+The one remaining preflight difference also comes from the MCP server's watcher. It
+re-indexes the seeded files during the run (67 against 73 edges), which marks the
+working notes stale and leaves out the "already answered" list, because the cited
+files count as changed.
+
+### `tools/list` under its ceiling again
+
+The `ax_session` description lost two sentences that the rules already carry
+("Raw tool results stay in the conversation cache.", "The old session stays
+readable and the graph cache is not copied."). The default catalog is 23,987
+chars, under the 24,000 ceiling, and `catalog_payload_size` passes.
+
+### Tests
+
+`cargo test --no-fail-fast -p ax-cli -p ax-usage -p ax-mcp -p ax-db`: 1,770+ tests pass. The one
+failure is `uninit_confirm::a_hook_that_cannot_be_cleaned_keeps_the_ax_directory`,
+which relies on read-only permissions that root ignores. `cargo clippy -p ax-db
+-p ax-cli -p ax-mcp --all-targets -- -D warnings` is clean.
