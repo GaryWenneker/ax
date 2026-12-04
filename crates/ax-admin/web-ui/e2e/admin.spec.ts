@@ -662,18 +662,18 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   expect(existsSync(join(policy, 'e2e-found.md'))).toBe(false);
   await found.getByRole('listitem').filter({ hasText: 'e2e-found' }).getByRole('button', { name: 'Import' }).click();
   await expect(page.getByText(/e2e-found is imported/)).toBeVisible();
-  await expect(agents.getByRole('option').filter({ hasText: 'e2e-found' })).toBeVisible();
+  await expect(agents.getByRole('listitem').filter({ hasText: 'e2e-found' })).toBeVisible();
   await expect(found).toHaveCount(0);
   expect(readFileSync(join(policy, 'e2e-found.md'), 'utf8')).toContain('You were found.');
 
   // Delete asks first. The imported agent's IDE file goes with it; the hand-edited one stays.
   for (const name of ['e2e-found', 'e2e-agent']) {
-    await agents.getByRole('option').filter({ hasText: name }).click();
+    await agents.getByRole('listitem').filter({ hasText: name }).click();
     await page.locator('.page-frame:not([hidden]) .detail-card').getByRole('button', { name: 'Delete' }).click();
     await page.getByRole('dialog', { name: `Delete ${name}?` }).getByRole('button', { name: 'Delete' }).click();
     // The hand-edited IDE file of e2e-agent stays, and the message says so.
     await expect(page.getByText(new RegExp(`^${name} is deleted`))).toBeVisible();
-    await expect(agents.getByRole('option').filter({ hasText: name })).toHaveCount(0);
+    await expect(agents.getByRole('listitem').filter({ hasText: name })).toHaveCount(0);
     expect(existsSync(join(policy, `${name}.md`))).toBe(false);
   }
   expect(existsSync(join(ide, 'e2e-found.md'))).toBe(false);

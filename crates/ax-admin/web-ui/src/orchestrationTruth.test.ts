@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   CANCELLABLE_RUN_STATES, FINISHED_RUN_STATES, nextRunCall, mergeLogs, scheduleBody, scheduleStatus, sourceLink,
-  editedSchedule, saveArgs, saveRefusal, scheduleForm, vendorRows, wallTimeIn, workerHost, zonedToUtc, EMPTY_SCHEDULE,
+  editedSchedule, saveArgs, saveRefusal, scheduleForm, vendorRows, wallTimeIn, workerHost, zonedToUtc, EMPTY_SCHEDULE, hostDegraded,
 } from './orchestrationModel.ts';
 
 const contract = JSON.parse(readFileSync(new URL('./orchestrationContract.json', import.meta.url), 'utf8')) as {
@@ -133,4 +133,29 @@ test('AOO-07-05: exists and conflict refusals say what to do', () => {
   assert.deepEqual(saveRefusal('conflict: schedule nightly is at version 4; the save was based on version 3. Reload it and compare'),
     { kind: 'conflict', message: 'conflict: schedule nightly is at version 4; the save was based on version 3. Reload it and compare', advice: 'Someone saved a newer version. Reload it, compare, and make the change again.' });
   assert.equal(saveRefusal('orchestration: not allowed').kind, 'other');
+});
+
+test('review 1: editing an event schedule keeps the trigger fields the form does not show', () => {
+  const stored = {
+    id: 'on-commit', agent: 'a', timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'old',
+    trigger: { kind: 'event', eventType: 'git.commit', filter: { branch: 'main' }, debounceSecs: 60, cooldownSecs: 30, maxDepth: 2, allowSelf: true },
+  };
+  const form = { ...scheduleForm(stored), prompt: 'new' };
+  const edited = editedSchedule(stored, form);
+  assert.deepEqual(edited.trigger, stored.trigger);
+  assert.equal(edited.prompt, 'new');
+  // A changed event type keeps the other event fields.
+  const retyped = editedSchedule(stored, { ...form, eventType: 'git.push' }) as { trigger: Record<string, unknown> };
+  assert.equal(retyped.trigger.eventType, 'git.push');
+  assert.deepEqual(retyped.trigger.filter, { branch: 'main' });
+  // Another kind of trigger starts clean: no event fields on a cron trigger.
+  const cron = editedSchedule(stored, { ...form, kind: 'cron', expression: '0 6 * * *' }) as { trigger: Record<string, unknown> };
+  assert.deepEqual(cron.trigger, { kind: 'cron', expression: '0 6 * * *' });
+});
+
+test('review 1 (U2): with no service holding the lease the lists are degraded and say why', () => {
+  assert.equal(hostDegraded({ readiness: { service: 'running' } }), null);
+  assert.equal(hostDegraded(null), null);
+  assert.equal(hostDegraded({ readiness: {} }), null);
+  assert.match(hostDegraded({ readiness: { service: 'absent' } }) ?? '', /orchestration service does not run/);
 });

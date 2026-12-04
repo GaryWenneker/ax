@@ -303,14 +303,20 @@ async fn the_overview_names_its_window_blocked_runs_approvals_and_readiness() {
     p.run("r-ok", "helper", "completed", Some(1.5), 1).await;
     p.run("r-bad", "helper", "failed", None, 2).await;
     p.run("r-blocked", "helper", "cancelled", None, 3).await;
+    // Blocked by the execution gate: it ends failed, but it is blocked, not a failure.
+    p.run("r-gated", "helper", "failed", None, 6).await;
     p.run("r-wait", "helper", "waiting_for_approval", None, 4)
         .await;
     p.run("r-live", "helper", "running", None, 5).await;
+    // Only these started; a blocked run never did, so it has no cost to be unknown.
+    p.sql("UPDATE orch_runs SET started_at = created_at WHERE id IN ('r-ok', 'r-bad', 'r-live')")
+        .await;
     p.sql(
         "INSERT INTO orch_run_events (run_id, seq, at, from_state, to_state, message) VALUES
          ('r-blocked', 1, 3, NULL, 'pending', 'created'),
          ('r-blocked', 2, 3, 'pending', 'cancelled', 'blocked: the kill switch is on'),
-         ('r-bad', 1, 2, 'running', 'failed', 'exit 1')",
+         ('r-bad', 1, 2, 'running', 'failed', 'exit 1'),
+         ('r-gated', 1, 6, 'preparing', 'failed', 'blocked: this runtime cannot enforce the network restriction')",
     )
     .await;
     p.sql(
@@ -324,10 +330,15 @@ async fn the_overview_names_its_window_blocked_runs_approvals_and_readiness() {
     .await;
 
     let overview = p.ok(json!({"action": "overview"})).await;
-    assert_eq!(overview["window"]["counted"], json!(5), "{overview}");
+    assert_eq!(overview["window"]["counted"], json!(6), "{overview}");
     assert_eq!(overview["window"]["limit"], json!(200), "{overview}");
     assert_eq!(overview["window"]["latest"], json!(true), "{overview}");
-    assert_eq!(overview["blocked"], json!(1), "{overview}");
+    // Blocked runs are counted once: as blocked, whether they ended cancelled or failed.
+    assert_eq!(overview["blocked"], json!(2), "{overview}");
+    assert_eq!(overview["recentFailures"], json!(1), "{overview}");
+    // A blocked run is no attempt: the success rate is over r-ok and r-bad.
+    assert_eq!(overview["successRate"], json!(0.5), "{overview}");
+    assert_eq!(overview["runsWithUnknownCost"], json!(1), "{overview}");
     assert_eq!(overview["workflowApprovals"], json!(1), "{overview}");
     assert_eq!(overview["waitingForApproval"], json!(2), "{overview}");
     let readiness = &overview["readiness"];
@@ -344,8 +355,9 @@ async fn the_overview_names_its_window_blocked_runs_approvals_and_readiness() {
         .unwrap()
         .clone();
     assert_eq!(helper["knownCostUsd"], json!(1.5), "{helper}");
-    // r-bad and r-blocked ended without a cost; running and waiting runs have not ended.
-    assert_eq!(helper["runsWithUnknownCost"], json!(2), "{helper}");
+    // r-bad ran and ended without a cost; the blocked runs never ran; running and
+    // waiting runs have not ended.
+    assert_eq!(helper["runsWithUnknownCost"], json!(1), "{helper}");
 }
 
 /// Workers report the isolation this project gets: a worktree per writing

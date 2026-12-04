@@ -8,13 +8,14 @@ import { Frame } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, CANCELLABLE_RUN_STATES, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, percent, runRows, scheduleRows,
+  agentRows, CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, percent, runRows, scheduleRows,
   scheduleStatus, sourceLink, stateTone, vendorRows, when, workerHost, workflowRows, workflowRunRows, type Cell, type LogLine, type Row,
 } from '../orchestrationModel';
 import { auditRows, eventRows, limitsBody, limitsForm, overviewFacts, type LimitsForm } from '../orchestrationPagesModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { PageCard, PageEmpty, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
+import { failureOf } from '../viewState';
 import { ScheduleEditor, StartDialog, WorkflowEditor } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
@@ -77,14 +78,28 @@ export function Act({ label, of, run, confirm }: { label: string; of?: string | 
 }
 
 /** A list read: a refusal shows the server's text and Retry, never the empty text (SPEC-07 U1). */
-function Listing({ query, what, empty, rows, children }: {
+function Listing({ query, what, empty, rows, degraded = null, children }: {
   query: ReturnType<typeof useQuery>;
   what: string;
   empty: string;
   rows: (data: unknown) => readonly unknown[];
+  /** Why the rows are shown but not acted on (SPEC-07 U2), or null. */
+  degraded?: string | null;
   children: (data: unknown) => ReactNode;
 }) {
-  return <QueryView query={query} what={what} empty={empty} options={{ isEmpty: (data) => rows(data).length === 0 }}>{children}</QueryView>;
+  // Shown with rows, with none and with a failed read alike: what is started here would not run.
+  return (
+    <>
+      {degraded && <p className="orch-degraded" role="status">{degraded}</p>}
+      <QueryView query={query} what={what} empty={empty} options={{ isEmpty: (data) => rows(data).length === 0 }}>{children}</QueryView>
+    </>
+  );
+}
+
+/** SPEC-07 U2: with no service holding the lease, runs are recorded but not executed. */
+function useHostDegraded(): string | null {
+  const overview = useQuery(TOOL, { action: 'overview' }, { refreshMs: 15_000 });
+  return hostDegraded(overview.result && !overview.result.isError ? overview.result.structuredContent : null);
 }
 
 
@@ -208,6 +223,7 @@ export function ScheduleActions({ row, onEdit }: { row: Row; onEdit: () => void 
 
 export function SchedulesPage() {
   const query = useQuery(TOOL, { action: 'schedules' }, { refreshMs: 15_000 });
+  const degraded = useHostDegraded();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const truthful = useTruthfulSchedules();
@@ -216,7 +232,7 @@ export function SchedulesPage() {
   return (
     <Frame title="Schedules" about="When agents run. A schedule is its own record; an agent can have several. New schedules are paused.">
       <PageCard title="Schedules" actions={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}>New schedule</button>}>
-        <Listing query={query} what="the schedules" rows={scheduleRows} empty="No schedules yet. Create one with `ax schedule create`.">
+        <Listing query={query} what="the schedules" degraded={degraded} rows={scheduleRows} empty="No schedules yet. Create one with `ax schedule create`.">
           {(data) => (
             <DataTable label="Schedules" what="schedules" rows={truthful(scheduleRows(data))} columns={SCHEDULE_COLUMNS} initialSort="id" rowName={(row) => row.id}
               detail={(row) => <NextTimes id={row.id} />}
@@ -224,7 +240,10 @@ export function SchedulesPage() {
           )}
         </Listing>
       </PageCard>
-      {creating && (agents.loading ? <Skeleton lines={4} /> : <ScheduleEditor key={names.join(',')} agents={names} onClose={() => setCreating(false)} />)}
+      {creating && (failureOf(agents)
+        ? <ErrorState title="The agents could not be read, so no schedule can be made" message={failureOf(agents)} onRetry={agents.refetch} />
+        : !agents.result ? <Skeleton lines={4} />
+        : <ScheduleEditor key={names.join(',')} agents={names} onClose={() => setCreating(false)} />)}
       {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
     </Frame>
   );
@@ -244,9 +263,12 @@ const RUN_COLUMNS: readonly DataColumn<Row>[] = [
 
 export function RunDetail({ id }: { id: string }) {
   const connection = useActiveConnection();
-  type View = { state: string; events: Record<string, unknown>[]; lines: LogLine[]; lastSeq: number; error: string | null; loaded: boolean };
-  const [view, setView] = useState<View>({ state: '', events: [], lines: [], lastSeq: 0, error: null, loaded: false });
+  type View = { id: string; state: string; events: Record<string, unknown>[]; lines: LogLine[]; lastSeq: number; error: string | null; loaded: boolean };
+  const fresh = (run: string): View => ({ id: run, state: '', events: [], lines: [], lastSeq: 0, error: null, loaded: false });
+  const [view, setView] = useState<View>(() => fresh(id));
   const [attempt, setAttempt] = useState(0);
+  // Another run in the same place starts from nothing: no lines, state or seq of the run before it.
+  if (view.id !== id) setView(fresh(id));
   // SPEC-07 U10: one call at a time, only the lines after the last seq, and none once the run has finished.
   useEffect(() => {
     if (view.error !== null) return undefined;
@@ -257,21 +279,23 @@ export function RunDetail({ id }: { id: string }) {
       void callTool(connection.id, TOOL, call).then((result) => {
         if (!live) return;
         if (result.isError) {
-          setView((old) => ({ ...old, error: result.text || 'The environment refused the call', loaded: true }));
+          setView((old) => (old.id !== id ? old : { ...old, error: result.text || 'The environment refused the call', loaded: true }));
           return;
         }
         const data = (result.structuredContent ?? {}) as { run?: { state?: unknown }; events?: unknown; logs?: unknown };
         const incoming = Array.isArray(data.logs) ? (data.logs as Record<string, unknown>[]).map((line) => ({ seq: Number(line.seq), text: String(line.text ?? '') })) : [];
         setView((old) => {
+          if (old.id !== id) return old;
           const merged = mergeLogs(old.lines, incoming);
           return {
+            id: old.id,
             state: typeof data.run?.state === 'string' ? data.run.state : old.state,
             events: Array.isArray(data.events) ? (data.events as Record<string, unknown>[]) : old.events,
             lines: merged.lines, lastSeq: merged.lastSeq, error: null, loaded: true,
           };
         });
       }, (e: unknown) => {
-        if (live) setView((old) => ({ ...old, error: e instanceof Error ? e.message : 'The environment could not be reached', loaded: true }));
+        if (live) setView((old) => (old.id !== id ? old : { ...old, error: e instanceof Error ? e.message : 'The environment could not be reached', loaded: true }));
       });
     }, view.loaded ? 3_000 : 0);
     return () => { live = false; clearTimeout(timer); };
@@ -299,6 +323,7 @@ const RUN_LIMIT = 100;
 
 export function RunsPage() {
   const query = useQuery(TOOL, { action: 'runs', limit: RUN_LIMIT }, { refreshMs: 5_000 });
+  const degraded = useHostDegraded();
   const act = useAction();
   const [cancelling, setCancelling] = useState<{ rows: Row[]; clear: () => void } | null>(null);
   const once = useOnce();
@@ -318,7 +343,7 @@ export function RunsPage() {
   return (
     <Frame title="Runs" about="Every run of every agent, newest first. A cost that the runtime did not report is shown as unknown.">
       <PageCard title="Runs">
-        <Listing query={query} what="the runs" rows={runRows} empty="No runs yet.">
+        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} empty="No runs yet.">
           {(data) => (
             <DataTable label="Runs" what="runs" rows={runRows(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending limit={RUN_LIMIT}
               rowName={(row) => `run ${short(row.id)} of ${String(row.agent)}`} bulk={bulk}
@@ -363,6 +388,7 @@ const WORKFLOW_RUN_COLUMNS: readonly DataColumn<Row>[] = [
 export function WorkflowsPage() {
   const flows = useQuery(TOOL, { action: 'workflows' });
   const runs = useQuery(TOOL, { action: 'workflowRuns', limit: 30 }, { refreshMs: 5_000 });
+  const degraded = useHostDegraded();
   const act = useAction();
   const [editing, setEditing] = useState<{ source: string | null; version: number | null } | null>(null);
   const [starting, setStarting] = useState<string | null>(null);
@@ -379,7 +405,7 @@ export function WorkflowsPage() {
   return (
     <Frame title="Workflows" about="Several agents in a graph that ax has checked for cycles. Edit the source and see the graph beside it.">
       <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" onClick={() => setEditing({ source: null, version: null })}>New workflow</button>}>
-        <Listing query={flows} what="the workflows" rows={workflowRows} empty="No workflows yet. Create one with `ax workflow create`.">
+        <Listing query={flows} what="the workflows" degraded={degraded} rows={workflowRows} empty="No workflows yet. Create one with `ax workflow create`.">
           {(data) => (
             <DataTable label="Workflows" what="workflows" rows={workflowRows(data)} columns={WORKFLOW_COLUMNS} initialSort="id" rowName={(row) => row.id}
               actions={(row) => (
@@ -399,7 +425,7 @@ export function WorkflowsPage() {
           onStart={(input) => act({ action: 'workflowStart', id: starting, prompt: input })} onClose={() => setStarting(null)} />
       )}
       <PageCard title="Workflow runs" description="Open a run to see each node with its recorded state. An approval node waits for a person.">
-        <Listing query={runs} what="the workflow runs" rows={workflowRunRows} empty="No workflow runs yet.">
+        <Listing query={runs} what="the workflow runs" degraded={degraded} rows={workflowRunRows} empty="No workflow runs yet.">
           {(data) => (
             <DataTable label="Workflow runs" what="workflow runs" rows={runTable(data)} columns={WORKFLOW_RUN_COLUMNS} initialSort="created" initialDescending limit={30}
               rowName={(row) => `${String(row.workflow)} run ${short(row.id)}`}

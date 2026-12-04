@@ -565,3 +565,86 @@ test('07-06: a vendor capability names its source, as a link or as the recorded 
   await expect(caps.getByRole('link', { name: 'source: example.com/e2e-docs' })).toHaveAttribute('href', 'https://example.com/e2e-docs');
   await expect(caps.getByText('source: recorded run e2e-run.json#resume')).toBeVisible();
 });
+
+// ---- Review round 1 of phase 07 ----
+
+test('review 1: Edit run settings keeps the version it opened, so a save elsewhere is a conflict, not lost', async ({ page }) => {
+  await connectAdmin(page);
+  await page.goto('/#/shared/agents/e2e-runner');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Edit run settings' }).click();
+  const source = page.getByRole('textbox', { name: 'Definition' });
+  await expect(source).toHaveValue(/"id": "e2e-runner"/);
+  // Someone else saves a new version while the editor is open.
+  const yaml = ax('agent', 'export', 'e2e-runner').replace(/^description:.*$/m, 'description: from elsewhere');
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-runner-elsewhere.yaml'), yaml);
+  ax('agent', 'update', 'e2e-runner', path.join(ALPHA_DIR, 'e2e-runner-elsewhere.yaml'));
+  // The Run tab refreshes every 10 s; the editor must not follow it.
+  await page.waitForTimeout(12_000);
+  const draft = JSON.parse(await source.inputValue()) as Record<string, unknown>;
+  await source.fill(JSON.stringify({ ...draft, description: 'from the browser' }, null, 2));
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'A newer version is stored' })).toBeVisible();
+  expect(ax('agent', 'export', 'e2e-runner')).toContain('description: from elsewhere');
+});
+
+test('review 1: when a new run becomes the latest, the Run tab follows it, not the old one', async ({ page }) => {
+  await connectAdmin(page);
+  let second = false;
+  const runRow = (id: string, state: string) => ({ id, agentId: 'e2e-runner', state, triggerKind: 'manual', attempt: 1, createdAt: 1_700_000_000_000, startedAt: 1_700_000_000_000, endedAt: null, costUsd: null, costKind: 'unknown', error: null });
+  await page.route(TOOL, async (route) => {
+    const args = (route.request().postDataJSON() as { arguments?: Record<string, unknown> }).arguments ?? {};
+    if (args.action === 'agent') {
+      const real = await route.fetch();
+      const body = (await real.json()) as { structuredContent: Record<string, unknown> };
+      body.structuredContent.runs = second ? [runRow('e2e-new-0001', 'running'), runRow('e2e-old-0001', 'completed')] : [runRow('e2e-old-0001', 'completed')];
+      await route.fulfill({ json: body });
+    } else if (args.action === 'run') {
+      const old = args.id === 'e2e-old-0001';
+      await route.fulfill({ json: { text: 'run', structuredContent: {
+        run: runRow(String(args.id), old ? 'completed' : 'running'),
+        events: [{ seq: 1, at: 1_700_000_000_000, to: old ? 'completed' : 'running', message: null }],
+        logs: Number(args.afterSeq ?? 0) > 0 ? [] : [{ seq: 1, text: old ? 'old run line' : 'new run line' }],
+        afterSeq: args.afterSeq ?? 0,
+      }, isError: false } });
+    } else await route.continue();
+  });
+  await page.goto('/#/shared/agents/e2e-runner');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  const output = page.getByLabel('Output');
+  await expect(output).toHaveText('old run line');
+  second = true;
+  await expect(output).toHaveText('new run line', { timeout: 20_000 });
+});
+
+test('review 1: a refused agents read shows its error on New schedule, not an empty form', async ({ page }) => {
+  await connectAdmin(page);
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) === 'agents') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the agents', structuredContent: null, isError: true } });
+    else await route.continue();
+  });
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'New schedule' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'e2e refusal of the agents' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'New schedule' })).toHaveCount(0);
+});
+
+test('review 1 (U2): with no service the lists say they are degraded, and still show their rows', async ({ page }) => {
+  await connectAdmin(page);
+  ensureSchedule();
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) !== 'overview') return route.continue();
+    const real = await route.fetch();
+    const body = (await real.json()) as { structuredContent: { readiness: Record<string, unknown> } };
+    body.structuredContent.readiness.service = 'absent';
+    await route.fulfill({ json: body });
+  });
+  await page.goto('/#/agents/runs');
+  await expect(page.getByRole('main').getByRole('status').filter({ hasText: 'The orchestration service does not run here' })).toBeVisible();
+  await page.goto('/#/agents/schedules');
+  await expect(page.getByRole('main').getByRole('status').filter({ hasText: 'The orchestration service does not run here' })).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Schedules' }).getByRole('row', { name: /e2e-sched/ })).toBeVisible();
+  await page.goto('/#/agents/workflows');
+  await expect(page.getByRole('main').getByRole('status').filter({ hasText: 'The orchestration service does not run here' }).first()).toBeVisible();
+});

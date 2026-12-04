@@ -364,9 +364,13 @@ async fn tool_as(
             let workflow_approvals = workflow::waiting_approvals(&pool).await.map_err(err)?;
             let service = ax_orchestrator::service::lease_holder(&pool).await.map_err(err)?;
             let (runtimes, runtimes_checked_at) = runtimes_recently(root).await?;
+            // A blocked run never ran: it is counted as blocked, not as a failure or
+            // an attempt, and it has no cost to be unknown.
+            let ran = |run: &&runs::Run| !blocked.contains(&run.id);
             let count = |state: &str| {
                 recent
                     .iter()
+                    .filter(ran)
                     .filter(|run| run.state.as_str() == state)
                     .count()
             };
@@ -386,11 +390,11 @@ async fn tool_as(
                 "queued": count("queued"),
                 "waitingForApproval": count("waiting_for_approval") as i64 + workflow_approvals,
                 "workflowApprovals": workflow_approvals,
-                "blocked": blocked,
+                "blocked": blocked.len(),
                 "recentFailures": count("failed") + count("timed_out"),
                 "successRate": (finished > 0).then(|| count("completed") as f64 / finished as f64),
                 "knownCostUsd": recent.iter().filter_map(|run| run.cost_usd).sum::<f64>(),
-                "runsWithUnknownCost": recent.iter().filter(|run| run.cost_usd.is_none() && run.state.is_finished()).count(),
+                "runsWithUnknownCost": recent.iter().filter(|run| run.cost_usd.is_none() && run.state.is_finished() && run.started_at.is_some()).count(),
                 "readiness": {
                     "module": value(&module)?,
                     "service": if service.as_ref().is_some_and(|holder| holder.live) { "running" } else { "absent" },
@@ -432,7 +436,7 @@ async fn tool_as(
                         "nextRun": schedules.iter().filter(|record| &record.schedule.agent == id).filter_map(|record| record.next_run_at).min(),
                         "successRate": (ended > 0).then(|| done as f64 / ended as f64),
                         "knownCostUsd": mine.iter().filter_map(|run| run.cost_usd).sum::<f64>(),
-                        "runsWithUnknownCost": mine.iter().filter(|run| run.cost_usd.is_none() && run.state.is_finished()).count(),
+                        "runsWithUnknownCost": mine.iter().filter(|run| run.cost_usd.is_none() && run.state.is_finished() && run.started_at.is_some()).count(),
                         "version": agent.version,
                     })
                 })

@@ -405,7 +405,14 @@ export function scheduleForm(stored: unknown): ScheduleForm {
 
 /** The stored schedule with the form's fields changed; the fields the form does not show stay. */
 export function editedSchedule(stored: unknown, form: ScheduleForm): Record<string, unknown> {
-  return { ...(isRecord(stored) ? stored : {}), ...scheduleBody(form) };
+  const before = isRecord(stored) ? stored : {};
+  const body = scheduleBody(form);
+  // The same kind of trigger keeps what the form does not show (an event's filter,
+  // debounce, cooldown, depth, allowSelf); another kind starts from the form alone.
+  const storedTrigger = isRecord(before.trigger) ? before.trigger : null;
+  const trigger = body.trigger as Record<string, unknown>;
+  const merged = storedTrigger && storedTrigger.kind === trigger.kind ? { ...storedTrigger, ...trigger } : trigger;
+  return { ...before, ...body, trigger: merged };
 }
 
 /** A save: `create` for a new id, `basedOn` the version a change starts from. */
@@ -418,4 +425,16 @@ export function saveRefusal(message: string): { kind: 'exists' | 'conflict' | 'o
   if (/\bexists:/.test(message)) return { kind: 'exists', message, advice: 'Choose another id.' };
   if (/\bconflict:/.test(message)) return { kind: 'conflict', message, advice: 'Someone saved a newer version. Reload it, compare, and make the change again.' };
   return { kind: 'other', message, advice: '' };
+}
+
+/**
+ * Why the lists are degraded (SPEC-07 U2): no orchestration service holds the
+ * lease here, so runs are recorded but not executed. Null when it runs or the
+ * overview did not say.
+ */
+export function hostDegraded(overview: unknown): string | null {
+  const readiness = isRecord(overview) && isRecord(overview.readiness) ? overview.readiness : null;
+  return readiness?.service === 'absent'
+    ? 'The orchestration service does not run here: runs are recorded but not executed until it runs.'
+    : null;
 }

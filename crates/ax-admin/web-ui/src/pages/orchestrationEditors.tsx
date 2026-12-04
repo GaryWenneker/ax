@@ -130,7 +130,12 @@ export function AgentEditor({ id, onClose }: { id: string | null; onClose: () =>
   // The version this edit starts from; it moves only when the person chooses after a reload.
   const [base, setBase] = useState<number | null>(null);
   const [comparing, setComparing] = useState(false);
-  const basedOn = base ?? storedVersion;
+  // The same query refreshes elsewhere (the Run tab); the edit keeps the version and text it opened with.
+  if (id && base === null && storedVersion !== null) {
+    setBase(storedVersion);
+    setDraft(JSON.stringify(stored ?? null, null, 2));
+  }
+  const basedOn = base;
   const source = draft ?? (id ? (stored ? JSON.stringify(stored, null, 2) : '') : NEW_AGENT);
   const parsed = parseSource(source);
   const { save, busy, refusal, clearRefusal } = useSave(onClose);
@@ -150,7 +155,7 @@ export function AgentEditor({ id, onClose }: { id: string | null; onClose: () =>
           <RefusalPanel refusal={refusal} onReload={id ? reload : undefined} reloading={reloading.busy} />
           {comparing && (
             <CompareStored version={storedVersion} stored={JSON.stringify(stored ?? null, null, 2)}
-              onTake={() => { setDraft(null); setBase(storedVersion); setComparing(false); clearRefusal(); }}
+              onTake={() => { setDraft(JSON.stringify(stored ?? null, null, 2)); setBase(storedVersion); setComparing(false); clearRefusal(); }}
               onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
           )}
           <div className="orch-facts">

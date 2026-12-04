@@ -89,7 +89,7 @@ function RunTab({ id, global }: { id: string; global: boolean }) {
             ]} />
             <h3>Latest run</h3>
             {latest
-              ? <><p className="hint">{when(latest.created ?? null)}, {String(latest.trigger)}: <State value={latest.state} /> {cost(latest.costUsd ?? null, latest.costKind ?? null)}</p><RunDetail id={latest.id} /></>
+              ? <><p className="hint">{when(latest.created ?? null)}, {String(latest.trigger)}: <State value={latest.state} /> {cost(latest.costUsd ?? null, latest.costKind ?? null)}</p><RunDetail key={latest.id} id={latest.id} /></>
               : <p className="hint">No runs yet.</p>}
           </div>
         );

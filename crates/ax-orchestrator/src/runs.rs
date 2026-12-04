@@ -1626,13 +1626,15 @@ pub async fn list_runs(
     .collect()
 }
 
-/// How many of the latest `limit` runs (as [`list_runs`] orders them) were
+/// The ids of the latest `limit` runs (as [`list_runs`] orders them) that were
 /// blocked: their last recorded change says `blocked: …` (a gate, the
-/// module, the kill switch or a runtime that cannot enforce the agent).
-pub async fn blocked_among_latest(pool: &SqlitePool, limit: i64) -> Result<i64> {
+/// module, the kill switch or a runtime that cannot enforce the agent). A
+/// blocked run ends `cancelled` or, when the execution gate stops it,
+/// `failed`; either way it never ran.
+pub async fn blocked_among_latest(pool: &SqlitePool, limit: i64) -> Result<Vec<String>> {
     ensure_schema(pool).await?;
     Ok(sqlx::query_scalar(
-        "SELECT COUNT(*) FROM (
+        "SELECT id FROM (
              SELECT id FROM orch_runs ORDER BY created_at DESC, id LIMIT ?1
          ) AS latest
          WHERE (
@@ -1641,7 +1643,7 @@ pub async fn blocked_among_latest(pool: &SqlitePool, limit: i64) -> Result<i64> 
          ) LIKE 'blocked:%'",
     )
     .bind(limit)
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await?)
 }
 
