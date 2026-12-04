@@ -43,6 +43,15 @@ choco upgrade ax-agent -y
 
 Chocolatey installs `ax.exe` in its own package folder and puts an `ax` shim on `PATH`; `choco uninstall ax-agent` removes both. Each release is packaged automatically and is listed on Chocolatey once its moderators have approved that version. Use one way to install per machine: Chocolatey or `install-slim.ps1`.
 
+With [Homebrew](https://brew.sh) on macOS and Linux, from the tap `garywenneker/ax`:
+
+```bash
+brew install garywenneker/ax/ax
+brew upgrade garywenneker/ax/ax
+```
+
+The formula installs the same release archive as `install-slim.sh`, checked against its checksum, in Homebrew's own prefix (`/opt/homebrew/bin` on Apple silicon, `/usr/local/bin` on Intel Macs, `/home/linuxbrew/.linuxbrew/bin` on Linux); `brew uninstall ax` removes it. Each release updates the tap automatically. Use one way to install per machine: Homebrew or `install-slim.sh`. An `ax` the installer put in `~/.local/bin` comes first on `PATH` when that folder is listed first; `which -a ax` shows every `ax` on `PATH`.
+
 - **Windows**: `install-slim.ps1` in PowerShell installs the Windows program. See [Windows](/guides/headless-ax/#windows).
 - **WSL2**: to run ax inside WSL, run the shell installer in your WSL2 Linux terminal. See [WSL2](/guides/headless-ax/#wsl2-on-windows).
 - **macOS**: `~/.local/bin` is not on `PATH` by default. See [macOS](/guides/headless-ax/#macos).
@@ -85,6 +94,12 @@ With Chocolatey on Windows:
 
 ```powershell
 choco install ax-admin -y
+```
+
+With Homebrew on macOS and Linux:
+
+```bash
+brew install garywenneker/ax/ax-admin
 ```
 
 `ax-admin` connects to an Ax through its remote MCP address, so that Ax must run `ax mcp remote serve`. See [ax-admin](/guides/remote-admin/) for installer options, the connect screen and the pages, and [Remote MCP](/guides/remote-mcp/) for the server side.
@@ -256,6 +271,12 @@ Installed with Chocolatey, remove them with Chocolatey:
 
 ```powershell
 choco uninstall ax-agent ax-admin -y
+```
+
+Installed with Homebrew, remove them with Homebrew:
+
+```bash
+brew uninstall ax ax-admin
 ```
 
 ## Published versions

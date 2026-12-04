@@ -39,6 +39,14 @@ Windows (PowerShell):
 irm https://getax.wenneker.io/install-admin.ps1 | iex
 ```
 
+Homebrew (macOS and Linux):
+
+```bash
+brew install garywenneker/ax/ax-admin
+```
+
+Homebrew installs the same release archive in its own prefix and upgrades it with `brew upgrade`; `brew uninstall ax-admin` removes it.
+
 The installer puts one binary, `ax-admin`, in `/usr/local/bin` (as root) or `~/.local/bin`, and on Windows in `%LOCALAPPDATA%\ax-admin\bin`. It verifies the download against the release's `SHA256SUMS`. It never installs, replaces or removes `ax`.
 
 Options for `install-admin.sh`: `--version vX.Y.Z`, `--bin-dir DIR` and `--uninstall`. For `install-admin.ps1`: `-Version vX.Y.Z` and `-Uninstall`. Run the installer again to upgrade. Uninstalling removes the binary and leaves saved connections and keys in place.

@@ -129,7 +129,15 @@ To install to `/usr/local/bin` instead, which is on `PATH` already:
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sudo sh
 ```
 
-An older full ax in the install directory, in `~/.cargo/bin` or under `~/.ax/current` is replaced. One from Homebrew stays where it is. When it comes before the headless one on `PATH`, the installer names the `ax` your shell will run. Put the headless directory first, or remove the full ax (`brew uninstall ax` for Homebrew; otherwise delete its binary).
+With Homebrew instead of the installer:
+
+```bash
+brew install garywenneker/ax/ax
+```
+
+Homebrew puts `ax` on its own `PATH` (`/opt/homebrew/bin` on Apple silicon, `/usr/local/bin` on Intel) and upgrades it with `brew upgrade`. Use Homebrew or the installer on one Mac, not both.
+
+An older full ax in the install directory, in `~/.cargo/bin` or under `~/.ax/current` is replaced. An older full ax installed with Homebrew stays where it is. When it comes before the headless one on `PATH`, the installer names the `ax` your shell will run. Put the headless directory first, or remove the full ax (`brew uninstall ax` for Homebrew; otherwise delete its binary).
 
 The binary is not notarized. The installer downloads it with curl, which macOS does not quarantine. If you download the archive with a browser instead, remove the quarantine mark before the first run: `xattr -d com.apple.quarantine ax`.
 
