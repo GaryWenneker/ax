@@ -11,7 +11,9 @@ import {
   LIST_MODE_FIELDS, SECTIONS, draftFrom, fallbacksText, fallbacksValue, draftSaveArgs, fromSource, getPath, listText, listValue, networkForm, networkValue, newAgentDraft, numberField,
   setPath, toSource, unknownKeys, type Draft, type NetworkMode, type SectionId, type SourceFormat,
 } from '../agentDraft';
+import { previewArgs, readinessFrom } from '../agentEditorModel';
 import { orchestrationOn } from '../modulesModel';
+import { ContextPicker, ControlsTable, PreviewView, VendorChoice, type PreviewState } from './agentEditorParts';
 import { saveRefusal } from '../orchestrationModel';
 import { useQuery } from '../store/hooks';
 import { useOnce } from '../useOnce';
@@ -256,9 +258,18 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   const moduleQuery = useQuery('ax_orchestration', orchTool ? { action: 'module' } : null, { refreshMs: 10_000 });
   const read = moduleQuery.result && !moduleQuery.result.isError ? orchestrationOn(moduleQuery.result.structuredContent) : null;
   const orchOn = read ?? pageOn;
+  const connection = useActiveConnection();
+  // The pickers, readiness and preview read orchestration: only while it is on (SPEC-02 B21).
+  const live = orchTool && orchOn;
+  const contextOptions = useQuery('ax_orchestration', live ? { action: 'contextOptions' } : null, { maxAgeMs: 60_000 });
+  const readiness = useQuery('ax_orchestration', live ? { action: 'vendors' } : null, { maxAgeMs: 60_000 });
+  const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [previewVendor, setPreviewVendor] = useState('');
+  const [prompt, setPrompt] = useState('');
+  const previewing = useOnce();
   const [draft, setDraft] = useState<Draft | null>(name ? null : newAgentDraft('', defaultMaxCostUsd));
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [section, setSection] = useState<SectionId>('general');
+  const [section, setSection] = useState<SectionId | 'preview'>('general');
   const [mode, setMode] = useState<'Form' | 'Source'>('Form');
   const [format, setFormat] = useState<SourceFormat>('yaml');
   const [source, setSource] = useState('');
@@ -350,8 +361,31 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   });
 
   const unknown = current ? unknownKeys(current.frontmatter) : [];
-  const sectionInfo = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0]!;
+  const sectionInfo = section === 'preview' ? { title: 'Preview' } : SECTIONS.find((s) => s.id === section) ?? SECTIONS[0]!;
   const shared = { onChange: change } as const;
+
+  // The preview of the draft as it would be saved (U4). Asked for, not sent on each key.
+  const previewKey = current ? JSON.stringify(previewArgs(current, previewVendor, prompt)) : '';
+  const runPreview = () => void previewing.run(async () => {
+    if (!current) return;
+    const args = previewArgs(current, previewVendor, prompt);
+    const key = JSON.stringify(args);
+    try {
+      const result = await callTool(connection.id, 'ax_orchestration', args);
+      const value = result.structuredContent;
+      if (result.isError) setPreview({ key, error: result.text || 'The preview was refused' });
+      else if (value && typeof value === 'object' && !Array.isArray(value)) setPreview({ key, value: value as Record<string, unknown> });
+      else setPreview({ key, error: 'The answer holds no preview' });
+    } catch (e) {
+      setPreview({ key, error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+  const shownPreview = preview && 'value' in preview ? preview.value : null;
+  const stale = preview !== null && preview.key !== previewKey;
+  const previewNote = stale ? <p className="orch-degraded" role="status">The draft changed since this preview. Preview again to see it as it is now.</p> : null;
+  const previewError = preview && 'error' in preview
+    ? <div className="orch-error" role="alert"><strong>The preview could not be made</strong><p>{preview.error}</p><p>Saving is not blocked by it.</p></div>
+    : null;
 
   const body = (d: Draft) => {
     const p = { draft: d, ...shared };
@@ -387,8 +421,8 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
       case 'vendor':
         return (
           <div className="drawer-meta">
-            <TextField {...p} path="vendor" label="Vendor" hint="for example claude" mono />
-            <TextField {...p} path="model" label="Model" hint="empty: the vendor's default" mono />
+            {live ? <VendorChoice draft={d} readiness={readiness} onChange={change} /> : <TextField {...p} path="vendor" label="Vendor" hint="for example claude" mono />}
+            <TextField {...p} path="model" label="Model" hint="the vendor's own model name; ax has no model catalog; empty: the vendor's default" mono />
             <FallbacksField draft={d} onChange={change} />
             <div className="admin-field drawer-wide">
               <span className="admin-field-label">Vendor overrides</span>
@@ -399,7 +433,9 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
       case 'context':
         return (
           <div className="drawer-meta">
-            <ListField {...p} path="memory.tags" label="Memories with these tags" />
+            {live
+              ? <ContextPicker draft={d} path="memory.tags" field={null} kind="memoryTags" label="Memory tags" options={contextOptions} preview={shownPreview} onChange={change} />
+              : <ListField {...p} path="memory.tags" label="Memories with these tags" />}
             <NumberInput {...p} path="memory.maxItems" label="At most this many memories" rule={{ integer: true, min: 1 }} onProblem={problem} />
             <MemoryScopes draft={d} onChange={change} />
             <NumberInput {...p} path="context.maxTokens" label="Context tokens" hint="empty: 8,000" rule={{ integer: true, min: 1 }} onProblem={problem} />
@@ -413,15 +449,34 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
       case 'skills':
         return (
           <div className="drawer-meta">
-            <ListField {...p} path="skills" label="Skills" hint="comma-separated names" />
-            <ListField {...p} path="rules" label="Rules" hint="comma-separated ids" />
+            {live ? (
+              <>
+                <ContextPicker draft={d} path="skills" field="skills" kind="skills" label="Skills" options={contextOptions} preview={shownPreview} onChange={change} />
+                <ContextPicker draft={d} path="rules" field="rules" kind="rules" label="Rules" options={contextOptions} preview={shownPreview} onChange={change} />
+                <p className="hint drawer-wide">Inherited items are shown after a preview. Team rules that always apply are added to every run.</p>
+              </>
+            ) : (
+              <>
+                <ListField {...p} path="skills" label="Skills" hint="comma-separated names" />
+                <ListField {...p} path="rules" label="Rules" hint="comma-separated ids" />
+              </>
+            )}
           </div>
         );
       case 'specs':
         return (
           <div className="drawer-meta">
-            <ListField {...p} path="specs" label="Specs" hint="comma-separated ids" />
-            <ListField {...p} path="plans" label="Plans" hint="comma-separated ids" />
+            {live ? (
+              <>
+                <ContextPicker draft={d} path="specs" field="specs" kind="specs" label="Specs" options={contextOptions} preview={shownPreview} onChange={change} />
+                <ContextPicker draft={d} path="plans" field="plans" kind="plans" label="Plans" options={contextOptions} preview={shownPreview} onChange={change} />
+              </>
+            ) : (
+              <>
+                <ListField {...p} path="specs" label="Specs" hint="comma-separated ids" />
+                <ListField {...p} path="plans" label="Plans" hint="comma-separated ids" />
+              </>
+            )}
           </div>
         );
       case 'permissions':
@@ -435,6 +490,18 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
             <FlagField {...p} path="permissions.deploy" label="Deploy" />
             <ListField {...p} path="tools" label="Allowed tools" hint="comma-separated; empty: all tools of the runtime" />
             <ListField {...p} path="disallowedTools" label="Denied tools" />
+            {live && (
+              <div className="admin-field drawer-wide agent-enforcement">
+                <span className="admin-field-label">What the runtime enforces</span>
+                <div className="orch-facts">
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={previewing.busy} aria-busy={previewing.busy} onClick={runPreview}>{previewing.busy ? 'Checking…' : shownPreview ? 'Check again' : 'Check enforcement'}</button>
+                  <span className="hint">For the agent's vendor, or the one chosen under Preview.</span>
+                </div>
+                {previewNote}
+                {previewError}
+                {shownPreview && <ControlsTable preview={shownPreview} />}
+              </div>
+            )}
             <div className="admin-field drawer-wide">
               <span className="admin-field-label">Grants</span>
               <p className="hint">{Object.keys((getPath(d.frontmatter, 'grants') as Record<string, unknown> | undefined) ?? {}).join(', ') || 'None.'} Grants are an operator's decision: change them in source mode; the environment checks the role.</p>
@@ -465,6 +532,31 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
         return <Scheduling name={name} orchOn={orchOn} />;
       case 'history':
         return <History name={name} orchTool={orchTool} />;
+      case 'preview':
+        return (
+          <div className="agent-preview-panel">
+            <div className="drawer-meta">
+              <div className="admin-field">
+                <label htmlFor="agent-preview-vendor">Vendor</label>
+                <select id="agent-preview-vendor" className="settings-input" value={previewVendor} onChange={(e) => setPreviewVendor(e.target.value)}>
+                  <option value="">The agent's vendor</option>
+                  {(readinessFrom(readiness.result?.structuredContent) ?? []).map((row) => <option key={row.vendor} value={row.vendor}>{row.name}{row.runnable ? '' : ' (not runnable here)'}</option>)}
+                </select>
+              </div>
+              <div className="admin-field drawer-wide">
+                <label htmlFor="agent-preview-prompt">Task text <span className="admin-field-hint">(what a run would be asked)</span></label>
+                <input id="agent-preview-prompt" className="settings-input" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+              </div>
+            </div>
+            <div className="orch-facts">
+              <button type="button" className="btn btn-secondary" disabled={previewing.busy} aria-busy={previewing.busy} onClick={runPreview}>{previewing.busy ? 'Previewing…' : preview ? 'Preview again' : 'Preview the draft'}</button>
+              <span className="hint">The draft as it would be saved, made by the functions a run uses. Nothing is stored or run.</span>
+            </div>
+            {previewNote}
+            {previewError}
+            {shownPreview && <PreviewView preview={shownPreview} />}
+          </div>
+        );
       case 'advanced':
         return (
           <div className="drawer-meta">
@@ -538,6 +630,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
                 {SECTIONS.map((s) => (
                   <button key={s.id} type="button" className="agent-editor-tab" aria-current={s.id === section ? 'true' : undefined} onClick={() => setSection(s.id)}>{s.title}</button>
                 ))}
+                {live && <button type="button" className="agent-editor-tab agent-editor-tab--preview" aria-current={section === 'preview' ? 'true' : undefined} onClick={() => setSection('preview')}>Preview</button>}
               </nav>
               <section className="agent-editor-section" aria-label={sectionInfo.title}>
                 <h3 className="agent-editor-heading">{sectionInfo.title}</h3>

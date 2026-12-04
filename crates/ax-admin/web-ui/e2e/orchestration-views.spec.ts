@@ -300,6 +300,10 @@ async function openEditor(page: Page, id: string) {
   return editor;
 }
 
+/** The checkbox of one item in a context picker (SPEC-08 U3). */
+const pick = (editor: ReturnType<Page['getByRole']>, picker: string, id: string) =>
+  editor.getByRole('group', { name: picker, exact: true }).getByRole('checkbox', { name: new RegExp(`^${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`) });
+
 const sectionOf = (editor: ReturnType<Page['getByRole']>, title: string) => editor.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: title, exact: true });
 
 // SPEC-08 scenario 1: each section edits its fields and saves; reopening shows the saved values.
@@ -338,25 +342,25 @@ test('08 scenario 1: each section of the agent editor edits its fields, saves, a
       await expect(editor.getByRole('checkbox', { name: 'This project' })).toBeChecked();
     }],
     ['Skills and rules', async () => {
-      await editor.getByLabel(/^Skills \(/).fill(skill!);
-      await editor.getByLabel(/^Rules/).fill(rule!);
+      await pick(editor, 'Skills', skill!).check();
+      await pick(editor, 'Rules', rule!).check();
     }, async () => {
-      await expect(editor.getByLabel(/^Skills \(/)).toHaveValue(skill!);
-      await expect(editor.getByLabel(/^Rules/)).toHaveValue(rule!);
+      await expect(pick(editor, 'Skills', skill!)).toBeChecked();
+      await expect(pick(editor, 'Rules', rule!)).toBeChecked();
     }],
     ['Specifications and plans', async () => {
-      await editor.getByLabel(/^Specs/).fill(spec!);
-      await editor.getByLabel(/^Plans/).fill(plan!);
+      await pick(editor, 'Specs', spec!).check();
+      await pick(editor, 'Plans', plan!).check();
     }, async () => {
-      await expect(editor.getByLabel(/^Specs/)).toHaveValue(spec!);
-      await expect(editor.getByLabel(/^Plans/)).toHaveValue(plan!);
+      await expect(pick(editor, 'Specs', spec!)).toBeChecked();
+      await expect(pick(editor, 'Plans', plan!)).toBeChecked();
     }],
     ['Vendor and model', async () => {
-      await editor.getByLabel(/^Vendor \(/).fill('claude');
+      await editor.getByLabel('Vendor', { exact: true }).selectOption('claude');
       await editor.getByLabel(/^Model/).fill('e2e-model');
       await editor.getByLabel(/^Fallbacks/).fill('codex:e2e-fallback');
     }, async () => {
-      await expect(editor.getByLabel(/^Vendor \(/)).toHaveValue('claude');
+      await expect(editor.getByLabel('Vendor', { exact: true })).toHaveValue('claude');
       await expect(editor.getByLabel(/^Model/)).toHaveValue('e2e-model');
       await expect(editor.getByLabel(/^Fallbacks/)).toHaveValue('codex:e2e-fallback');
     }],
@@ -615,6 +619,82 @@ test('review 11: a new schedule whose refresh fails after the module went off sa
   // The read fails from now on: that is said, and the off state is said as the last one read.
   await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the schedules', { timeout: 25_000 });
   await expect(note).toContainText('Orchestration was off at the last good read.');
+});
+
+// SPEC-08 U3 and scenario 2: pickers with search and scope; exactly the chosen items are saved,
+// and the preview of the draft holds the chosen rule, with where each item comes from.
+test('08 scenario 2: the pickers search and filter, save exactly the chosen items, and the preview shows them', async ({ page }) => {
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-picks.yaml'), 'id: e2e-picks\nname: e2e-picks\ndescription: Picks its context\nvendor: claude\n');
+  ax('agent', 'create', 'e2e-picks.yaml');
+  const options = JSON.parse(ax('agent', 'context-options', '--json')) as { skills: { name: string; scope: string }[]; rules: { id: string; alwaysApply: boolean }[] };
+  const skill = options.skills[0]!.name;
+  const rule = (options.rules.find((r) => !r.alwaysApply) ?? options.rules[0]!).id;
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-picks');
+  await sectionOf(editor, 'Skills and rules').click();
+  const skills = editor.getByRole('group', { name: 'Skills', exact: true });
+  // Search narrows the list; a search that matches nothing says so.
+  await editor.getByRole('searchbox', { name: 'Search skills' }).fill('zz-no-such-skill');
+  await expect(skills).toContainText('Nothing matches.');
+  await editor.getByRole('searchbox', { name: 'Search skills' }).fill(skill);
+  await expect(pick(editor, 'Skills', skill)).toBeVisible();
+  // The scope filter keeps only that scope's items.
+  const scope = options.skills[0]!.scope === 'global' ? 'project' : 'global';
+  await editor.getByLabel('Scope of skills').selectOption(scope);
+  await expect(pick(editor, 'Skills', skill)).toHaveCount(0);
+  await editor.getByLabel('Scope of skills').selectOption('all');
+  await pick(editor, 'Skills', skill).check();
+  await pick(editor, 'Rules', rule).check();
+  const chosen = editor.getByRole('list', { name: 'Skills the agent gets' });
+  await expect(chosen).toContainText(`${skill} set here`);
+  // The preview of the draft, before it is saved.
+  await sectionOf(editor, 'Preview').click();
+  await editor.getByLabel(/^Task text/).fill('check the notes');
+  await editor.getByRole('button', { name: 'Preview the draft' }).click();
+  await expect(editor.getByRole('status').filter({ hasText: 'Not ready to run' })).toContainText('the draft has changes that are not saved');
+  await expect(editor.locator('.agent-preview')).toContainText(rule);
+  await expect(editor.getByRole('table', { name: 'Controls on claude' })).toBeVisible();
+  // A change after the preview says the preview is old.
+  await editor.getByLabel(/^Task text/).fill('check the notes again');
+  await expect(editor.getByRole('status').filter({ hasText: 'The draft changed since this preview' })).toBeVisible();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('e2e-picks is saved.')).toBeVisible();
+  const file = agentFile('e2e-picks');
+  expect(file).toMatch(new RegExp(`skills:\\s*\\n\\s*- ${skill}\\s*\\n`));
+  expect(file).toMatch(new RegExp(`rules:\\s*\\n\\s*- ${rule}\\s*\\n`));
+});
+
+// SPEC-08 U5 and scenario 4: readiness per vendor; a vendor that cannot run here can be stored.
+test('08 scenario 4: the vendor choice shows readiness, and a vendor not runnable here is said so', async ({ page }) => {
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-reviewer');
+  await sectionOf(editor, 'Vendor and model').click();
+  const vendor = editor.getByLabel('Vendor', { exact: true });
+  await expect(vendor).toHaveValue('claude');
+  // The stand-in claude runs here; authentication is never checked.
+  await expect(editor.getByTestId('vendor-readiness')).toHaveText(/^Runnable here; runtime (not )?verified; authentication not checked$/);
+  const notRunnable = vendor.locator('option', { hasText: '(not runnable here)' });
+  expect(await notRunnable.count()).toBeGreaterThan(0);
+  await vendor.selectOption(await notRunnable.first().getAttribute('value') ?? '');
+  await expect(editor.getByTestId('vendor-readiness')).toHaveText(/^Not runnable: /);
+  await expect(editor.getByLabel(/^Model/)).toBeVisible();
+  await expect(editor.getByText("ax has no model catalog")).toBeVisible();
+});
+
+// SPEC-08 scenario 5: on claude a network allowlist is an instruction only; the tool lists are a claim.
+test('08 scenario 5: on claude a network allowlist cannot be enforced and the tool lists are claimed, not verified', async ({ page }) => {
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-enforced.yaml'), 'id: e2e-enforced\nname: e2e-enforced\ndescription: Restricted\nvendor: claude\n');
+  ax('agent', 'create', 'e2e-enforced.yaml');
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-enforced');
+  await sectionOf(editor, 'Permissions').click();
+  await editor.getByLabel('Network').selectOption('allowlist');
+  await editor.getByLabel(/^Hosts/).fill('example.org');
+  await editor.getByLabel(/^Allowed tools/).fill('Read, Grep');
+  await editor.getByRole('button', { name: 'Check enforcement' }).click();
+  const table = editor.getByRole('table', { name: 'Controls on claude' });
+  await expect(table.getByRole('row', { name: /^Network/ })).toContainText('Cannot be enforced on this runtime: an instruction only');
+  await expect(table.getByRole('row', { name: /^Tool lists/ })).toContainText('Claimed, not verified');
 });
 
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {

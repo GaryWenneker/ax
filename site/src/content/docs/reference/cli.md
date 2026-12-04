@@ -2226,6 +2226,8 @@ ax agent clone reviewer reviewer-strict
 ax agent validate reviewer.yaml                     # the checks of a save; nothing is stored
 ax agent preview reviewer --prompt "Review the last commit"
 ax agent preview --file draft.yaml --vendor claude --json
+ax agent validate draft.md                          # a policy agent file (--- frontmatter, then the body): the checks its save makes
+ax agent preview --file draft.md --prompt "Review it" # a policy agent file, as the admin editor sends its draft
 ax agent context-options --json                     # rules, skills, specs, plans and memory tags to select
 ax agent export reviewer --out reviewer.yaml
 ax agent import reviewer.yaml

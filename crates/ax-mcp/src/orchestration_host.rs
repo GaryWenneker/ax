@@ -314,19 +314,30 @@ pub async fn check_policy_agent(
     frontmatter: &ax_policy::AgentFrontmatter,
     body: &str,
 ) -> Result<(), String> {
-    let definition = definition_of(frontmatter, body).map_err(|e| e.to_string())?;
     let registry = registry_over(pool, root).await?;
+    check_policy_item(&registry, frontmatter, body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The check of [`check_policy_agent`] on an open registry, with the error
+/// kept typed: a store that cannot be read is told apart from a refusal
+/// (SPEC-08 U9, `agentValidate`).
+pub async fn check_policy_item(
+    registry: &Registry,
+    frontmatter: &ax_policy::AgentFrontmatter,
+    body: &str,
+) -> ax_orchestrator::Result<()> {
+    let definition = definition_of(frontmatter, body)?;
     if frontmatter.properties.get("overrides") == Some(&serde_json::json!("global")) {
         // This project's override of a global agent: a patch over it (R4).
         return registry
             .check_override(&definition.id, &definition.patch())
-            .await
-            .map_err(|e| e.to_string());
+            .await;
     }
     registry
         .check_definition(ax_orchestrator::Scope::Project, &definition)
         .await
-        .map_err(|e| e.to_string())
 }
 
 /// The grants an agent holds now; none when it does not exist or cannot be

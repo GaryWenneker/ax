@@ -202,6 +202,48 @@ fn agents_are_previewed_validated_and_their_context_options_listed() {
     assert!(options["memoryTags"].as_array().is_some(), "{options}");
 }
 
+/// SPEC-08 U4, U9, `cli-mcp-parity`: preview and validate take a policy agent
+/// file (frontmatter and body), the `item` the remote actions take.
+#[test]
+fn a_policy_agent_file_is_previewed_and_validated_as_a_save_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let drafted = write(
+        "drafted.md",
+        "---\nname: drafted\ndescription: Reviews drafts\nvendor: claude\nmaxTurns: 7\nx-team: kept\n---\n\nYou review drafts.\n",
+    );
+    let shown: serde_json::Value = serde_json::from_str(&ok(
+        root,
+        &["agent", "preview", "--file", &drafted, "--json"],
+    ))
+    .unwrap();
+    assert_eq!(shown["resolved"]["id"], "drafted", "{shown}");
+    assert_eq!(
+        shown["resolved"]["instructions"], "You review drafts.",
+        "{shown}"
+    );
+    assert_eq!(shown["limits"]["maxTurns"], 7, "{shown}");
+    assert!(ok(root, &["agent", "validate", &drafted]).contains("valid"));
+    let missing = write(
+        "missing.md",
+        "---\nname: missing\ndescription: Names a missing skill\nskills: [no-such-skill]\n---\n\nBody.\n",
+    );
+    let refused_missing = refused(root, &["agent", "validate", &missing]);
+    assert!(
+        refused_missing.contains("no-such-skill"),
+        "{refused_missing}"
+    );
+    let listed = ok(root, &["agent", "list", "--json"]);
+    assert!(!listed.contains("drafted"), "{listed}");
+}
+
 /// SPEC-08 U5, U10, `cli-mcp-parity`: `ax agent restore --based-on` and
 /// `ax vendor readiness` (authentication not checked).
 #[test]

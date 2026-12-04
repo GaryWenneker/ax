@@ -68,7 +68,7 @@ const ACTIONS: &[&str] = &[
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id or body, vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDelete, schedulePause, scheduleResume, scheduleTrigger, runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules, scheduleNext, schedulePreview, runs, run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events, vendors, workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDelete, schedulePause, scheduleResume, scheduleTrigger, runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel. agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -292,6 +292,7 @@ async fn tool_as(
         "newId",
         "version",
         "acceptUnenforced",
+        "item",
     ];
     if let Some(unknown) = arguments.keys().find(|key| !KNOWN.contains(&key.as_str())) {
         return Err(format!("unknown argument {unknown}"));
@@ -312,6 +313,7 @@ async fn tool_as(
         ("newId", &["agentClone", "templateInstall"][..]),
         ("version", &["agentRestore"][..]),
         ("acceptUnenforced", &["runStart"][..]),
+        ("item", &["agentPreview", "agentValidate"][..]),
     ] {
         if arguments.contains_key(argument) && !takers.contains(&action) {
             return Err(format!(
@@ -399,6 +401,24 @@ async fn tool_as(
         args.get("body")
             .cloned()
             .ok_or("body is required".to_string())
+    };
+    // The editor's draft (SPEC-08 U4, U9): policy frontmatter and body, read
+    // as a policy save reads them. Its error is the save's error.
+    let item = || -> Option<Result<(ax_policy::AgentFrontmatter, String), String>> {
+        let item = args.get("item")?;
+        Some((|| {
+            let frontmatter = item
+                .get("frontmatter")
+                .ok_or("item.frontmatter is required")?;
+            let body = item
+                .get("body")
+                .and_then(Value::as_str)
+                .ok_or("item.body is required")?;
+            Ok((
+                ax_policy::AgentFrontmatter::from_json(frontmatter)?,
+                body.to_string(),
+            ))
+        })())
     };
     let (summary, data) = match action {
         "overview" => {
@@ -546,15 +566,28 @@ async fn tool_as(
             )
         }
         "agentPreview" => {
-            let draft = match (args.get("id").and_then(Value::as_str), args.get("body")) {
-                (Some(_), Some(_)) => {
-                    return Err("agentPreview takes id or body, not both".to_string())
-                }
-                (None, Some(body)) => Some(
+            let subjects = ["id", "body", "item"]
+                .iter()
+                .filter(|key| args.get(**key).is_some())
+                .count();
+            if subjects > 1 {
+                return Err("agentPreview takes one of id, body or item, not both".to_string());
+            }
+            let draft = match (args.get("body"), item()) {
+                (Some(body), _) => Some(
                     ax_orchestrator::parse_definition(&body.to_string()).map_err(err)?,
                 ),
-                (Some(_), None) => None,
-                (None, None) => return Err("agentPreview takes id or body".to_string()),
+                (None, Some(read)) => {
+                    let (frontmatter, body) = read?;
+                    Some(
+                        crate::orchestration_host::definition_of(&frontmatter, &body)
+                            .map_err(err)?,
+                    )
+                }
+                (None, None) if args.get("id").is_some() => None,
+                (None, None) => {
+                    return Err("agentPreview takes id, body or item".to_string())
+                }
             };
             let subject = match &draft {
                 Some(definition) => crate::agent_editor::Subject::Draft(definition),
@@ -579,7 +612,14 @@ async fn tool_as(
             )
         }
         "agentValidate" => {
-            let checked = match ax_orchestrator::parse_definition(&body()?.to_string()) {
+            let checked = match item() {
+                // The editor's item: exactly the check its save makes.
+                Some(Err(problem)) => Err(ax_orchestrator::Error::Invalid(problem)),
+                Some(Ok((frontmatter, body))) => {
+                    crate::orchestration_host::check_policy_item(&registry, &frontmatter, &body)
+                        .await
+                }
+                None => match ax_orchestrator::parse_definition(&body()?.to_string()) {
                 Err(error) => Err(error),
                 Ok(definition) => {
                     let scope = registry
@@ -589,6 +629,7 @@ async fn tool_as(
                         .unwrap_or(ax_orchestrator::Scope::Project);
                     registry.check_definition(scope, &definition).await
                 }
+                },
             };
             match checked {
                 Ok(()) => ("valid".to_string(), json!({ "valid": true })),

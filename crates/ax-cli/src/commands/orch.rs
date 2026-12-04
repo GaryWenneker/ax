@@ -607,6 +607,36 @@ fn parse_agent(file: &str) -> Result<AgentDefinition, String> {
     ax_orchestrator::parse_definition(&json).map_err(|error| format!("{file}: {error}"))
 }
 
+/// A file `ax agent preview` and `ax agent validate` read: a definition
+/// (JSON or YAML), or a policy agent file (`---` frontmatter, then the body),
+/// the `item` the remote actions take (SPEC-08 U4, U9).
+enum AgentFile {
+    Definition(AgentDefinition),
+    Policy(ax_policy::AgentFrontmatter, String),
+}
+
+impl AgentFile {
+    fn read(file: &str) -> Result<Self, String> {
+        let text = read_input(file)?;
+        if text.trim_start().starts_with("---") {
+            let (frontmatter, body) =
+                ax_policy::parse_agent(&text).map_err(|error| format!("{file}: {error}"))?;
+            return Ok(AgentFile::Policy(frontmatter, body));
+        }
+        parse_agent(file).map(AgentFile::Definition)
+    }
+
+    /// The definition a save of this file would store.
+    fn definition(&self) -> Result<AgentDefinition, String> {
+        match self {
+            AgentFile::Definition(definition) => Ok(definition.clone()),
+            AgentFile::Policy(frontmatter, body) => {
+                ax_mcp::orchestration_host::definition_of(frontmatter, body).map_err(err)
+            }
+        }
+    }
+}
+
 fn scope(global: bool) -> Scope {
     if global {
         Scope::Global
@@ -1148,7 +1178,8 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             Ok(())
         }
         AgentCommand::Validate { file, global } => {
-            let definition = parse_agent(&file)?;
+            let read = AgentFile::read(&file)?;
+            let definition = read.definition()?;
             if registry.project().is_none() && !global {
                 ax_orchestrator::validate_definition(&definition, scope(global)).map_err(err)?;
                 println!(
@@ -1158,10 +1189,17 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
                 return Ok(());
             }
             // The checks of a save: references, the parent chain and narrowing.
-            registry
-                .check_definition(scope(global), &definition)
-                .await
-                .map_err(err)?;
+            match &read {
+                AgentFile::Policy(frontmatter, body) if !global => {
+                    ax_mcp::orchestration_host::check_policy_item(registry, frontmatter, body)
+                        .await
+                        .map_err(err)?
+                }
+                _ => registry
+                    .check_definition(scope(global), &definition)
+                    .await
+                    .map_err(err)?,
+            }
             println!("{} is valid; nothing was stored.", definition.id);
             Ok(())
         }
@@ -1172,7 +1210,10 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             prompt,
             json,
         } => {
-            let draft = file.as_deref().map(parse_agent).transpose()?;
+            let draft = file
+                .as_deref()
+                .map(|file| AgentFile::read(file)?.definition())
+                .transpose()?;
             let subject = match (&draft, &id) {
                 (Some(definition), _) => ax_mcp::agent_editor::Subject::Draft(definition),
                 (None, Some(id)) => ax_mcp::agent_editor::Subject::Stored(id),

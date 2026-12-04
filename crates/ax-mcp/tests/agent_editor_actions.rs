@@ -384,3 +384,114 @@ async fn vendors_report_readiness_without_an_authentication_probe() {
         );
     }
 }
+
+// SPEC-08 U4, U9: the editor's draft is the policy frontmatter and body it
+// saves. Preview and validate take that same item, mapped as a save maps it.
+#[tokio::test]
+async fn preview_and_validate_take_the_policy_item_the_editor_saves() {
+    let project = Project::new().await;
+    let item = json!({
+        "frontmatter": {
+            "name": "drafted",
+            "description": "Reviews drafts",
+            "vendor": "claude",
+            "maxTurns": 7,
+            "permissions": { "network": "none", "filesystem": "read" },
+            "budget": { "maxCostUsd": 0.25 },
+            "x-team": "kept, not read",
+        },
+        "body": "You review drafts.",
+    });
+    let shown = project
+        .ok(json!({"action": "agentPreview", "item": item, "prompt": "review it"}))
+        .await;
+    assert_eq!(shown["resolved"]["id"], "drafted");
+    assert_eq!(shown["resolved"]["instructions"], "You review drafts.");
+    assert_eq!(shown["limits"]["maxTurns"], 7);
+    assert_eq!(shown["cost"]["boundUsd"], 0.25);
+    assert!(shown["readiness"]["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b == "this definition is not saved"));
+    // The checks of a save: a valid item, and one that names a missing skill.
+    let valid = project
+        .ok(json!({"action": "agentValidate", "item": item}))
+        .await;
+    assert_eq!(valid["valid"], true, "{valid}");
+    let mut missing = item.clone();
+    missing["frontmatter"]["skills"] = json!(["no-such-skill"]);
+    let invalid = project
+        .ok(json!({"action": "agentValidate", "item": missing}))
+        .await;
+    assert_eq!(invalid["valid"], false);
+    assert!(
+        invalid["problem"]
+            .as_str()
+            .unwrap()
+            .contains("no-such-skill"),
+        "{invalid}"
+    );
+    // A key inside a section that ax does not know is named.
+    let mut nested = item.clone();
+    nested["frontmatter"]["permissions"]["colour"] = json!("red");
+    let refused = project
+        .ok(json!({"action": "agentValidate", "item": nested}))
+        .await;
+    assert!(
+        refused["problem"].as_str().unwrap().contains("colour"),
+        "{refused}"
+    );
+    // One subject at a time; item belongs to these two reads only.
+    assert!(project
+        .refused(json!({"action": "agentPreview", "item": item, "id": "drafted"}))
+        .await
+        .contains("not both"));
+    assert!(project
+        .refused(json!({"action": "agents", "item": item}))
+        .await
+        .contains("item is not an argument of agents"));
+    // Nothing was stored.
+    assert!(project
+        .refused(json!({"action": "agent", "id": "drafted"}))
+        .await
+        .contains("drafted"));
+}
+
+// SPEC-08 U4: a draft of a stored agent says whether it differs from the
+// stored version, since a run uses the stored one.
+#[tokio::test]
+async fn a_draft_of_a_stored_agent_says_whether_it_has_unsaved_changes() {
+    let project = Project::new().await;
+    project.agent("stored").await;
+    let record = project.ok(json!({"action": "agent", "id": "stored"})).await;
+    let definition = record["agent"]["definition"].clone();
+    assert!(definition.is_object(), "{record}");
+    let blockers = |shown: &Value| -> Vec<String> {
+        shown["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b.as_str().unwrap().to_string())
+            .collect()
+    };
+    let same = project
+        .ok(json!({"action": "agentPreview", "body": definition}))
+        .await;
+    assert!(
+        !blockers(&same).iter().any(|b| b.contains("not saved")),
+        "{same}"
+    );
+    assert_eq!(same["version"], record["agent"]["version"], "{same}");
+    let mut changed = definition.clone();
+    changed["model"] = json!("another-model");
+    let shown = project
+        .ok(json!({"action": "agentPreview", "body": changed}))
+        .await;
+    assert!(
+        blockers(&shown)
+            .iter()
+            .any(|b| b.contains("changes that are not saved")),
+        "{shown}"
+    );
+}

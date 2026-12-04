@@ -610,6 +610,23 @@ button.tool-bar:hover { background: var(--bg-hover); }
   .agent-editor-tab { border-left: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
   .agent-editor-tab[aria-current="true"] { border-bottom-color: var(--accent-text); }
 }
+/* Agent editor: context pickers, enforcement and preview (SPEC-08 U3, U4). */
+.agent-picker { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.agent-picker legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
+.agent-picker-filters { display: flex; gap: 8px; flex-wrap: wrap; }
+.agent-picker-filters input { flex: 1 1 200px; min-width: 0; }
+.agent-picker-filters select { flex: 0 0 auto; }
+.agent-picker-list { list-style: none; margin: 0; padding: 6px 8px; max-height: 200px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); display: flex; flex-direction: column; gap: 4px; }
+.agent-picker-list .toggle-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.agent-picker-selected { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--fs-sm); }
+.agent-controls { width: 100%; }
+.agent-control--ok { color: var(--ok); }
+.agent-control--warn { color: var(--warn); }
+.agent-control--muted { color: var(--text-dim); }
+.agent-preview, .agent-preview-panel, .agent-enforcement { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.agent-preview h4 { margin: 4px 0 0; font-size: var(--fs-sm); }
+.agent-preview .orch-degraded ul { margin: 6px 0 0; padding-left: 18px; }
+.agent-editor-tab--preview { margin-top: 8px; border-top: 1px solid var(--border); }
 .log-list--stale { opacity: 0.55; transition: opacity var(--t-med); }
 
 /* ---------- Specs & plans ---------- */

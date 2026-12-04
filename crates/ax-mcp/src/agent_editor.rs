@@ -76,23 +76,42 @@ pub async fn preview(
     prompt: &str,
 ) -> Result<Value, String> {
     let module = registry.module();
-    let (preview, stored) = match subject {
+    // `unsaved`: a draft that differs from the stored agent of its id; a run
+    // uses the stored version, not the draft.
+    let (preview, stored, unsaved) = match subject {
         Subject::Stored(id) => (
             registry.preview(id, vendor).await.map_err(err)?,
             Some(registry.get(id).await.map_err(err)?),
+            false,
         ),
         Subject::Draft(definition) => {
-            let scope = registry
-                .get(&definition.id)
-                .await
-                .map(|record| record.scope)
-                .unwrap_or(Scope::Project);
+            // A store that cannot be read is an error, not a new agent.
+            let record = match registry.get(&definition.id).await {
+                Ok(record) => Some(record),
+                Err(ax_orchestrator::Error::NotFound(_)) => None,
+                Err(error) => return Err(err(error)),
+            };
+            let unsaved = match &record {
+                Some(record) => {
+                    ax_orchestrator::policy_view::as_stored(definition).map_err(err)?
+                        != ax_orchestrator::policy_view::as_stored(&record.definition)
+                            .map_err(err)?
+                }
+                None => true,
+            };
             (
                 registry
-                    .preview_draft(scope, definition, vendor)
+                    .preview_draft(
+                        record
+                            .as_ref()
+                            .map_or(Scope::Project, |record| record.scope),
+                        definition,
+                        vendor,
+                    )
                     .await
                     .map_err(err)?,
-                None,
+                record,
+                unsaved,
             )
         }
     };
@@ -129,6 +148,12 @@ pub async fn preview(
         }
         Some(_) => {}
         None => blockers.push("this definition is not saved".to_string()),
+    }
+    if let (Some(record), true) = (&stored, unsaved) {
+        blockers.push(format!(
+            "the draft has changes that are not saved; a run uses the stored v{}",
+            record.version
+        ));
     }
     match runtime.as_deref() {
         Some(name) if registry.has_runtime(name) => {}
