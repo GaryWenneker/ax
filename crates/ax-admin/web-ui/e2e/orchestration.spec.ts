@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 // The orchestration pages (docs/specs/agent-orchestration-overhaul/SPEC-07.md).
@@ -52,10 +54,11 @@ async function connectAdmin(page: Page) {
   } else {
     await page.getByRole('button', { name: 'Save and connect' }).click();
     // The list closes with Escape once the save has landed; wait for it, so no story starts behind it.
-    const list = page.getByRole('dialog', { name: 'Connections' });
+    // The overlay is checked, not the dialog's name: the dialog's title changes between its views.
+    const overlay = page.locator('.dialog-overlay');
     await expect(async () => {
-      if (await list.isVisible()) await page.keyboard.press('Escape');
-      await expect(list).toHaveCount(0, { timeout: 1_000 });
+      if (await overlay.count()) await page.keyboard.press('Escape');
+      await expect(overlay).toHaveCount(0, { timeout: 1_000 });
     }).toPass({ timeout: 10_000 });
   }
   await expect(page.getByTestId('active-name')).toHaveText('Alpha orchestration');
@@ -100,10 +103,12 @@ test('07-04: a double-click on Run starts one run; switching off asks first and 
   await connectAdmin(page);
   let starts = 0;
   let offs = 0;
+  const prompts: unknown[] = [];
   await page.route(TOOL, async (route) => {
     if (actionOf(route) === 'runStart') {
       starts += 1;
       // Keep the call in flight long enough for the second click to land.
+      prompts.push((route.request().postDataJSON() as { arguments?: { prompt?: unknown } }).arguments?.prompt);
       await new Promise((resolve) => setTimeout(resolve, 800));
     }
     await route.continue();
@@ -120,12 +125,20 @@ test('07-04: a double-click on Run starts one run; switching off asks first and 
   });
   await page.goto('/#/shared/agents/e2e-runner');
   await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
-  const run = page.getByRole('button', { name: 'Run e2e-runner' });
-  await expect(run).toBeVisible();
+  // Run asks first, for the prompt (AOO-07-05); nothing starts until the form is sent.
+  await page.getByRole('button', { name: 'Run e2e-runner' }).click();
+  const form = page.getByRole('dialog', { name: 'Run e2e-runner' });
+  await form.getByRole('textbox', { name: 'Prompt' }).fill('e2e prompt');
+  expect(starts).toBe(0);
+  const run = form.getByRole('button', { name: 'Run', exact: true });
   await run.dblclick();
-  await expect(run).toBeDisabled();
-  await expect(run).toBeEnabled({ timeout: 10_000 });
+  await expect(form.getByRole('button', { name: 'Run…' })).toBeDisabled();
+  // With no vendor the service refuses; the form stays, with the text said.
+  await expect(form.getByRole('button', { name: 'Run', exact: true })).toBeEnabled({ timeout: 10_000 });
   expect(starts).toBe(1);
+  expect(prompts).toEqual(['e2e prompt']);
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  await expect(form).toHaveCount(0);
 
   await page.getByRole('switch', { name: 'e2e-runner on' }).click();
   const ask = page.getByRole('dialog', { name: 'Switch e2e-runner off?' });
@@ -348,4 +361,207 @@ test('07-03: with the module off the run tabs show the off panel and call nothin
   } finally {
     ax('settings', 'set', 'orchestration.enabled=true');
   }
+});
+
+// ---- 07-E: editors, start forms, run logs, truthful statuses (SPEC-07 AOO-07-05, -06, -10) ----
+
+/** Store a JSON file in alpha and hand it to the headless ax. */
+const axFile = (name: string, body: unknown, ...args: string[]) => {
+  const file = path.join(ALPHA_DIR, `${name}.json`);
+  fs.writeFileSync(file, JSON.stringify(body));
+  return ax(...args, file);
+};
+const SCHEDULE = { id: 'e2e-sched', agent: 'e2e-runner', trigger: { kind: 'cron', expression: '0 6 * * *' }, timezone: 'Europe/Amsterdam', overlap: 'skip', missed: 'skip', prompt: 'first', maxConcurrent: 2 };
+/** Each schedule story stands alone: the schedule is stored when it is not yet. */
+const ensureSchedule = () => { if (!ax('schedule', 'list').includes('e2e-sched')) axFile('e2e-sched', SCHEDULE, 'schedule', 'create', '--create'); };
+const storedSchedule = () => JSON.parse(ax('schedule', 'show', 'e2e-sched', '--json')) as { schedule: Record<string, unknown>; version: number; enabled: boolean };
+
+test('07-05: an existing schedule opens in the editor, saves a new version, and keeps what the form does not show', async ({ page }) => {
+  ensureSchedule();
+  const before = storedSchedule().version;
+  await connectAdmin(page);
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'Edit e2e-sched' }).click();
+  const editor = page.getByRole('region', { name: 'Edit e2e-sched' });
+  await expect(editor.getByRole('combobox', { name: 'Timezone' })).toHaveValue('Europe/Amsterdam');
+  await expect(editor.getByRole('textbox', { name: 'Id' })).toHaveValue('e2e-sched');
+  await expect(editor.getByRole('textbox', { name: 'Id' })).toBeDisabled();
+  await editor.getByRole('textbox', { name: 'Prompt' }).fill('second');
+  await editor.getByRole('button', { name: 'Check and preview' }).click();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('The schedule was saved.')).toBeVisible();
+  const after = storedSchedule();
+  expect(after.version).toBe(before + 1);
+  expect(after.schedule.prompt).toBe('second');
+  expect(after.schedule.maxConcurrent).toBe(2);
+  expect(after.schedule.timezone).toBe('Europe/Amsterdam');
+});
+
+test('07-05: a new schedule with a taken id says so and keeps the form', async ({ page }) => {
+  ensureSchedule();
+  const { version } = storedSchedule();
+  await connectAdmin(page);
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'New schedule' }).click();
+  await page.getByRole('textbox', { name: 'Id' }).fill('e2e-sched');
+  await page.getByRole('button', { name: 'Check and preview' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const refusal = page.getByRole('alert').filter({ hasText: 'That id is taken' });
+  await expect(refusal).toBeVisible();
+  await expect(refusal).toContainText('Choose another id.');
+  await expect(page.getByRole('textbox', { name: 'Id' })).toHaveValue('e2e-sched');
+  expect(storedSchedule().version).toBe(version);
+});
+
+test('07-05: a save over a newer version is refused; Reload and compare shows it and the draft survives', async ({ page }) => {
+  ensureSchedule();
+  await connectAdmin(page);
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'Edit e2e-sched' }).click();
+  const prompt = page.getByRole('textbox', { name: 'Prompt' });
+  const now = storedSchedule();
+  await expect(prompt).toHaveValue(String(now.schedule.prompt));
+  // Someone else stores a newer version while the editor is open.
+  axFile('e2e-sched', { ...now.schedule, prompt: 'from elsewhere' }, 'schedule', 'update', '--based-on', String(now.version));
+  await prompt.fill('mine');
+  await page.getByRole('button', { name: 'Check and preview' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const refusal = page.getByRole('alert').filter({ hasText: 'A newer version is stored' });
+  await expect(refusal).toBeVisible();
+  await refusal.getByRole('button', { name: 'Reload and compare' }).click();
+  const stored = page.getByRole('region', { name: 'Stored version' });
+  await expect(stored.getByRole('heading', { name: `Stored now (v${now.version + 1})` })).toBeVisible();
+  await expect(stored).toContainText('from elsewhere');
+  await expect(prompt).toHaveValue('mine');
+  await stored.getByRole('button', { name: 'Keep my changes' }).click();
+  await page.getByRole('button', { name: 'Check and preview' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('The schedule was saved.')).toBeVisible();
+  expect(storedSchedule().schedule.prompt).toBe('mine');
+});
+
+test('07-06: a schedule says why it does not fire, and the workers say whether a host runs', async ({ page }) => {
+  ensureSchedule();
+  ax('schedule', 'resume', 'e2e-sched');
+  await connectAdmin(page);
+  const row = () => page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'e2e-sched' });
+  // The harness's ax serve hosts the orchestration service: active means it fires, and the workers agree.
+  await page.goto('/#/agents/workers');
+  await expect(page.locator('[data-field="host"]')).toHaveText('Host: running');
+  await page.goto('/#/agents/schedules');
+  await expect(row()).toContainText('active');
+  await expect(row().getByRole('button', { name: 'Pause e2e-sched' })).toBeVisible();
+  // The same schedule, with the service gone or the kill switch on, says it is not running and why.
+  let change: (overview: { readiness: Record<string, unknown>; killSwitch: unknown }) => void = () => undefined;
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) !== 'overview') return route.continue();
+    const real = await route.fetch();
+    const body = (await real.json()) as { structuredContent: { readiness: Record<string, unknown>; killSwitch: unknown } };
+    change(body.structuredContent);
+    await route.fulfill({ json: body });
+  });
+  change = (overview) => { overview.readiness.service = 'absent'; };
+  await page.reload();
+  await expect(row()).toContainText('not running: no host');
+  change = (overview) => { overview.killSwitch = true; };
+  await page.reload();
+  await expect(row()).toContainText('not running: kill switch');
+  await page.unrouteAll({ behavior: 'wait' });
+  ax('schedule', 'pause', 'e2e-sched');
+  await page.reload();
+  await expect(row()).toContainText('paused');
+});
+
+test('07-05: Delete asks first, for a schedule and for a workflow', async ({ page }) => {
+  ensureSchedule();
+  axFile('e2e-flow', { id: 'e2e-flow', name: 'E2E flow', nodes: [{ id: 'ask', kind: 'approval' }] }, 'workflow', 'create');
+  await connectAdmin(page);
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'Delete e2e-sched' }).click();
+  const ask = page.getByRole('dialog', { name: 'Delete e2e-sched?' });
+  await expect(ask).toBeVisible();
+  expect(ax('schedule', 'list')).toContain('e2e-sched');
+  await ask.getByRole('button', { name: 'Delete' }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Edit e2e-sched' })).toHaveCount(0);
+  expect(ax('schedule', 'list')).not.toContain('e2e-sched');
+
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Delete e2e-flow' }).click();
+  const flow = page.getByRole('dialog', { name: 'Delete e2e-flow?' });
+  await expect(flow).toBeVisible();
+  await flow.getByRole('button', { name: 'Delete' }).click();
+  await expect(flow).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Delete e2e-flow' })).toHaveCount(0);
+});
+
+test('07-05: Start asks for the input and sends it once', async ({ page }) => {
+  axFile('e2e-flow', { id: 'e2e-start', name: 'E2E start', nodes: [{ id: 'ask', kind: 'approval' }] }, 'workflow', 'create');
+  await connectAdmin(page);
+  const starts: unknown[] = [];
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) === 'workflowStart') {
+      starts.push((route.request().postDataJSON() as { arguments?: { prompt?: unknown } }).arguments?.prompt);
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      await route.fulfill({ json: { text: 'Started', structuredContent: { run: 'e2e-wf-run' }, isError: false } });
+    } else await route.continue();
+  });
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Start e2e-start' }).click();
+  const form = page.getByRole('dialog', { name: 'Start e2e-start' });
+  await form.getByRole('textbox', { name: 'Input' }).fill('e2e input');
+  expect(starts).toEqual([]);
+  await form.getByRole('button', { name: 'Start', exact: true }).dblclick();
+  await expect(form).toHaveCount(0);
+  expect(starts).toEqual(['e2e input']);
+});
+
+test('07-10: an open run asks for new log lines only, and stops asking once it finished', async ({ page }) => {
+  await connectAdmin(page);
+  const asked: unknown[] = [];
+  const runAt = (state: string) => ({ id: 'e2e-live-0001', agentId: 'e2e-runner', state, triggerKind: 'manual', attempt: 1, createdAt: 1_700_000_000_000, startedAt: 1_700_000_000_000, endedAt: null, costUsd: null, costKind: 'unknown', error: null });
+  await page.route(TOOL, async (route) => {
+    const args = (route.request().postDataJSON() as { arguments?: Record<string, unknown> }).arguments ?? {};
+    if (args.action === 'runs') {
+      await route.fulfill({ json: { text: '1 run', structuredContent: { runs: [runAt('running')] }, isError: false } });
+    } else if (args.action === 'run') {
+      asked.push(args.afterSeq ?? null);
+      const first = asked.length === 1;
+      await route.fulfill({ json: { text: 'run', structuredContent: {
+        run: runAt(first ? 'running' : 'completed'),
+        events: [{ seq: 1, at: 1_700_000_000_000, to: first ? 'running' : 'completed', message: null }],
+        logs: first ? [{ seq: 1, text: 'line one' }] : [{ seq: 2, text: 'line two' }],
+        afterSeq: first ? 0 : 1,
+      }, isError: false } });
+    } else await route.continue();
+  });
+  await page.goto('/#/agents/runs');
+  await page.getByRole('button', { name: /^Open run e2e-live/ }).click();
+  const output = page.getByRole('dialog').getByLabel('Output');
+  await expect(output).toHaveText('line one\nline two', { timeout: 10_000 });
+  await expect(page.getByRole('dialog').locator('[data-field="run.state"]')).toContainText('completed');
+  // Wait past two more poll periods: no further call once completed.
+  await page.waitForTimeout(7_000);
+  expect(asked).toEqual([0, 1]);
+});
+
+test('07-06: a vendor capability names its source, as a link or as the recorded run', async ({ page }) => {
+  await connectAdmin(page);
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) !== 'vendors') return route.continue();
+    await route.fulfill({ json: { text: 'matrix', structuredContent: { detected: [], matrix: {
+      states: ['supported', 'partial', 'export_only', 'runtime_unavailable', 'unsupported', 'not_verified'],
+      capabilities: ['headless', 'resume'],
+      vendors: [{ id: 'e2e-vendor', name: 'E2E vendor', configuration: 'supported', runtime: 'supported', adapter: true, installed: 'not found',
+        capabilities: {
+          headless: { state: 'supported', source: 'https://example.com/e2e-docs' },
+          resume: { state: 'partial', source: 'run:e2e-run.json#resume' },
+        } }],
+    } }, isError: false } });
+  });
+  await page.goto('/#/agents/vendors');
+  await page.getByRole('button', { name: /^Open E2E vendor/ }).click();
+  const caps = page.getByRole('region', { name: 'Capabilities of E2E vendor' });
+  await expect(caps.getByRole('link', { name: 'source: example.com/e2e-docs' })).toHaveAttribute('href', 'https://example.com/e2e-docs');
+  await expect(caps.getByText('source: recorded run e2e-run.json#resume')).toBeVisible();
 });

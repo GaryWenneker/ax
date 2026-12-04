@@ -5,8 +5,8 @@ import { runTabsState, type AgentPageTab } from '../agentPageModel';
 import { cost, runRows, scheduleRows, when, type Row } from '../orchestrationModel';
 import { useQuery } from '../store/hooks';
 import { PageEmpty } from '../ui/Layout';
-import { Act, NextTimes, RunDetail, short, State, time, useAction } from './orchestration';
-import { AgentEditor, Facts, ScheduleEditor } from './orchestrationEditors';
+import { NextTimes, RunDetail, ScheduleActions, short, State, time, useAction, useTruthfulSchedules } from './orchestration';
+import { AgentEditor, Facts, ScheduleEditor, StartDialog } from './orchestrationEditors';
 
 // The run tabs of the one Agents page (SPEC-07 U6). They read and change
 // through `ax_orchestration`; with the module off they show the off panel and
@@ -44,7 +44,13 @@ function RunTab({ id, global }: { id: string; global: boolean }) {
   const query = useQuery(TOOL, { action: 'agent', id }, { refreshMs: 10_000 });
   const act = useAction();
   const [editing, setEditing] = useState(false);
+  const [starting, setStarting] = useState(false);
   return (
+    <>
+    {starting && (
+      <StartDialog title={`Run ${id}`} label="Run" field="Prompt" hint="What this run is asked to do, after the agent's instructions. Empty is allowed."
+        onStart={(prompt) => act({ action: 'runStart', id, prompt })} onClose={() => setStarting(false)} />
+    )}
     <QueryView query={query} what={`the run settings of ${id}`} empty="" lines={6}>
       {(value) => {
         const data = fields(value);
@@ -65,7 +71,7 @@ function RunTab({ id, global }: { id: string; global: boolean }) {
             <div className="orch-facts">
               <State value={enabled ? 'enabled' : 'disabled'} />
               {enabled
-                ? <Act label="Run" of={id} run={() => act({ action: 'runStart', id })} />
+                ? <button type="button" className="btn btn-subtle btn-sm" aria-label={`Run ${id}`} onClick={() => setStarting(true)}>Run</button>
                 : <span className="hint">Switch the agent on to run it.</span>}
               {!global && !editing && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setEditing(true)}>Edit run settings</button>}
             </div>
@@ -89,6 +95,7 @@ function RunTab({ id, global }: { id: string; global: boolean }) {
         );
       }}
     </QueryView>
+    </>
   );
 }
 
@@ -102,26 +109,23 @@ const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
 
 function SchedulesTab({ id }: { id: string }) {
   const query = useQuery(TOOL, { action: 'schedules' }, { refreshMs: 15_000 });
-  const act = useAction();
   const [creating, setCreating] = useState(false);
-  const mine = (data: unknown) => scheduleRows(data).filter((row) => row.agent === id);
+  const [editing, setEditing] = useState<string | null>(null);
+  const truthful = useTruthfulSchedules();
+  const mine = (data: unknown) => truthful(scheduleRows(data).filter((row) => row.agent === id));
   return (
     <div className="orch-tab">
       <div className="orch-facts">
         {!creating && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setCreating(true)}>New schedule</button>}
       </div>
       {creating && <ScheduleEditor agents={[id]} onClose={() => setCreating(false)} />}
+      {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
       <QueryView query={query} what="the schedules" lines={3} empty={`No schedules for ${id}. New schedules are paused.`}
         options={{ isEmpty: (data) => mine(data).length === 0 }}>
         {(data) => (
           <DataTable label={`Schedules of ${id}`} what="schedules" rows={mine(data)} columns={SCHEDULE_COLUMNS} initialSort="id" rowName={(row) => row.id}
             detail={(row) => <NextTimes id={row.id} />}
-            actions={(row) => (
-              <>
-                <Act label={row.status === 'active' ? 'Pause' : 'Resume'} of={row.id} run={() => act({ action: row.status === 'active' ? 'schedulePause' : 'scheduleResume', id: row.id })} />
-                <Act label="Run now" of={row.id} run={() => act({ action: 'scheduleTrigger', id: row.id })} />
-              </>
-            )} />
+            actions={(row) => <ScheduleActions row={row} onEdit={() => { setEditing(row.id); setCreating(false); }} />} />
         )}
       </QueryView>
     </div>

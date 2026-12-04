@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { BulkAction } from '../components/BulkBar';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { callTool } from '../api';
@@ -6,16 +6,16 @@ import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import { Frame } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
-import { QueryView } from '../components/QueryView';
+import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, CAPABILITY_STATES, capabilityLabel, cost, percent, runRows, scheduleRows, stateTone,
-  vendorRows, when, workflowRows, workflowRunRows, type Cell, type Row,
+  agentRows, CANCELLABLE_RUN_STATES, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, percent, runRows, scheduleRows,
+  scheduleStatus, sourceLink, stateTone, vendorRows, when, workerHost, workflowRows, workflowRunRows, type Cell, type LogLine, type Row,
 } from '../orchestrationModel';
 import { auditRows, eventRows, limitsBody, limitsForm, overviewFacts, type LimitsForm } from '../orchestrationPagesModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { PageCard, PageEmpty, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
-import { ScheduleEditor, WorkflowEditor } from './orchestrationEditors';
+import { ScheduleEditor, StartDialog, WorkflowEditor } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
 
@@ -88,7 +88,6 @@ function Listing({ query, what, empty, rows, children }: {
 }
 
 
-const ACTIVE_RUN = ['queued', 'running', 'pending', 'preparing', 'waiting_for_approval'];
 export const short = (id: string) => id.slice(0, 8);
 export const time = (key: string) => (row: Row) => when(row[key] ?? null);
 
@@ -148,6 +147,22 @@ export function OverviewPage() {
   );
 }
 
+/**
+ * SPEC-07 U8: what a schedule's status is, from the overview: active only
+ * with the kill switch off and a host. The module is on, or the page would not show.
+ */
+export function useTruthfulSchedules() {
+  const overview = useQuery(TOOL, { action: 'overview' }, { refreshMs: 15_000 });
+  const data = (overview.result && !overview.result.isError ? overview.result.structuredContent : null) as { killSwitch?: unknown; readiness?: { service?: unknown } } | null;
+  const service = data?.readiness?.service;
+  const ctx = {
+    module: true,
+    killSwitch: typeof data?.killSwitch === 'boolean' ? data.killSwitch : null,
+    host: service === 'running' || service === 'absent' ? service : null,
+  } as const;
+  return (rows: readonly Row[]): Row[] => rows.map((row) => ({ ...row, enabled: row.status ?? null, status: scheduleStatus(row.status === 'active', ctx) }));
+}
+
 const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'id', label: 'Schedule', search: true },
   { key: 'agent', label: 'Agent', filter: true, search: true },
@@ -176,10 +191,26 @@ export function NextTimes({ id }: { id: string }) {
   );
 }
 
+/** The row buttons of a schedule: pause or resume, run now, edit, and delete (which asks first). */
+export function ScheduleActions({ row, onEdit }: { row: Row; onEdit: () => void }) {
+  const act = useAction();
+  const enabled = row.enabled === 'active';
+  return (
+    <>
+      <Act label={enabled ? 'Pause' : 'Resume'} of={row.id} run={() => act({ action: enabled ? 'schedulePause' : 'scheduleResume', id: row.id })} />
+      <Act label="Run now" of={row.id} run={() => act({ action: 'scheduleTrigger', id: row.id })} />
+      <button type="button" className="btn btn-subtle btn-sm" aria-label={`Edit ${row.id}`} onClick={onEdit}>Edit</button>
+      <Act label="Delete" of={row.id} run={() => act({ action: 'scheduleDelete', id: row.id })}
+        confirm={{ title: `Delete ${row.id}?`, message: 'The schedule stops starting runs and is removed. Runs it started stay.', confirmLabel: 'Delete' }} />
+    </>
+  );
+}
+
 export function SchedulesPage() {
   const query = useQuery(TOOL, { action: 'schedules' }, { refreshMs: 15_000 });
-  const act = useAction();
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const truthful = useTruthfulSchedules();
   const agents = useQuery(TOOL, creating ? { action: 'agents' } : null);
   const names = agentRows(agents.result?.structuredContent ?? null).filter((row) => row.status !== 'archived').map((row) => row.id);
   return (
@@ -187,18 +218,14 @@ export function SchedulesPage() {
       <PageCard title="Schedules" actions={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}>New schedule</button>}>
         <Listing query={query} what="the schedules" rows={scheduleRows} empty="No schedules yet. Create one with `ax schedule create`.">
           {(data) => (
-            <DataTable label="Schedules" what="schedules" rows={scheduleRows(data)} columns={SCHEDULE_COLUMNS} initialSort="id" rowName={(row) => row.id}
+            <DataTable label="Schedules" what="schedules" rows={truthful(scheduleRows(data))} columns={SCHEDULE_COLUMNS} initialSort="id" rowName={(row) => row.id}
               detail={(row) => <NextTimes id={row.id} />}
-              actions={(row) => (
-                <>
-                  <Act label={row.status === 'active' ? 'Pause' : 'Resume'} of={row.id} run={() => act({ action: row.status === 'active' ? 'schedulePause' : 'scheduleResume', id: row.id })} />
-                  <Act label="Run now" of={row.id} run={() => act({ action: 'scheduleTrigger', id: row.id })} />
-                </>
-              )} />
+              actions={(row) => <ScheduleActions row={row} onEdit={() => { setEditing(row.id); setCreating(false); }} />} />
           )}
         </Listing>
       </PageCard>
       {creating && (agents.loading ? <Skeleton lines={4} /> : <ScheduleEditor key={names.join(',')} agents={names} onClose={() => setCreating(false)} />)}
+      {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
     </Frame>
   );
 }
@@ -216,25 +243,54 @@ const RUN_COLUMNS: readonly DataColumn<Row>[] = [
 ];
 
 export function RunDetail({ id }: { id: string }) {
-  const query = useQuery(TOOL, { action: 'run', id }, { refreshMs: 3_000 });
+  const connection = useActiveConnection();
+  type View = { state: string; events: Record<string, unknown>[]; lines: LogLine[]; lastSeq: number; error: string | null; loaded: boolean };
+  const [view, setView] = useState<View>({ state: '', events: [], lines: [], lastSeq: 0, error: null, loaded: false });
+  const [attempt, setAttempt] = useState(0);
+  // SPEC-07 U10: one call at a time, only the lines after the last seq, and none once the run has finished.
+  useEffect(() => {
+    if (view.error !== null) return undefined;
+    const call = nextRunCall(id, view.state, view.lastSeq);
+    if (call === null) return undefined;
+    let live = true;
+    const timer = setTimeout(() => {
+      void callTool(connection.id, TOOL, call).then((result) => {
+        if (!live) return;
+        if (result.isError) {
+          setView((old) => ({ ...old, error: result.text || 'The environment refused the call', loaded: true }));
+          return;
+        }
+        const data = (result.structuredContent ?? {}) as { run?: { state?: unknown }; events?: unknown; logs?: unknown };
+        const incoming = Array.isArray(data.logs) ? (data.logs as Record<string, unknown>[]).map((line) => ({ seq: Number(line.seq), text: String(line.text ?? '') })) : [];
+        setView((old) => {
+          const merged = mergeLogs(old.lines, incoming);
+          return {
+            state: typeof data.run?.state === 'string' ? data.run.state : old.state,
+            events: Array.isArray(data.events) ? (data.events as Record<string, unknown>[]) : old.events,
+            lines: merged.lines, lastSeq: merged.lastSeq, error: null, loaded: true,
+          };
+        });
+      }, (e: unknown) => {
+        if (live) setView((old) => ({ ...old, error: e instanceof Error ? e.message : 'The environment could not be reached', loaded: true }));
+      });
+    }, view.loaded ? 3_000 : 0);
+    return () => { live = false; clearTimeout(timer); };
+  }, [id, view, attempt, connection.id]);
   return (
     <section aria-label={`Run ${short(id)}`}>
-      <p className="hint">State changes and output. The output follows the run while it is going.</p>
-      <QueryView query={query} what="this run" empty="" lines={4}>
-        {(value) => {
-          const data = (value ?? null) as { events?: unknown; logs?: unknown } | null;
-          const events = Array.isArray(data?.events) ? (data.events as Record<string, unknown>[]) : [];
-          const logs = Array.isArray(data?.logs) ? (data.logs as Record<string, unknown>[]) : [];
-          return (
-            <>
-              <ol className="orch-times">
-                {events.map((event) => <li key={String(event.seq)}>{when(typeof event.at === 'number' ? event.at : null)}: {String(event.to).replace(/_/g, ' ')}{event.message ? ` (${String(event.message)})` : ''}</li>)}
-              </ol>
-              <pre className="orch-log" aria-label="Output">{logs.length === 0 ? 'No output.' : logs.map((line) => String(line.text)).join('\n')}</pre>
-            </>
-          );
-        }}
-      </QueryView>
+      <p className="hint">State changes and output. The output follows the run until it has finished.</p>
+      {view.error !== null ? (
+        <ErrorState title="This run could not be read" message={view.error}
+          onRetry={async () => { setView((old) => ({ ...old, error: null })); setAttempt((n) => n + 1); }} />
+      ) : !view.loaded ? <Skeleton lines={4} /> : (
+        <>
+          <p className="hint" data-field="run.state">State: <State value={view.state} /></p>
+          <ol className="orch-times">
+            {view.events.map((event) => <li key={String(event.seq)}>{when(typeof event.at === 'number' ? event.at : null)}: {String(event.to).replace(/_/g, ' ')}{event.message ? ` (${String(event.message)})` : ''}</li>)}
+          </ol>
+          <pre className="orch-log" aria-label="Output">{view.lines.length === 0 ? 'No output.' : view.lines.map((line) => line.text).join('\n')}</pre>
+        </>
+      )}
     </section>
   );
 }
@@ -252,7 +308,7 @@ export function RunsPage() {
     setCancelling(null);
   });
   const bulk = (picked: Row[], clear: () => void): BulkAction[] => {
-    const active = picked.filter((row) => ACTIVE_RUN.includes(String(row.state)));
+    const active = picked.filter((row) => CANCELLABLE_RUN_STATES.includes(String(row.state)));
     return [{
       id: 'cancel', label: 'Cancel', icon: 'circle-slash', danger: true,
       blocked: active.length === 0 ? 'None of the selected runs is active' : undefined,
@@ -271,7 +327,7 @@ export function RunsPage() {
                 <>
                   {row.state === 'waiting_for_approval' && <Act label="Approve" of={`run ${short(row.id)}`} run={() => act({ action: 'runApprove', id: row.id })}
                     confirm={{ title: `Approve the run of ${String(row.agent)}?`, message: 'The run starts with the permissions and budget of its agent.', confirmLabel: 'Approve' }} />}
-                  {ACTIVE_RUN.includes(String(row.state)) && <Act label="Cancel" of={`run ${short(row.id)}`} run={() => act({ action: 'runCancel', id: row.id })}
+                  {CANCELLABLE_RUN_STATES.includes(String(row.state)) && <Act label="Cancel" of={`run ${short(row.id)}`} run={() => act({ action: 'runCancel', id: row.id })}
                     confirm={{ title: `Cancel the run of ${String(row.agent)}?`, message: 'A running run is stopped; what it already did stays.', confirmLabel: 'Cancel the run' }} />}
                   {['failed', 'timed_out', 'interrupted'].includes(String(row.state)) && <Act label="Retry" of={`run ${short(row.id)}`} run={() => act({ action: 'runRetry', id: row.id })} />}
                 </>
@@ -308,10 +364,11 @@ export function WorkflowsPage() {
   const flows = useQuery(TOOL, { action: 'workflows' });
   const runs = useQuery(TOOL, { action: 'workflowRuns', limit: 30 }, { refreshMs: 5_000 });
   const act = useAction();
-  const [editing, setEditing] = useState<{ source: string | null } | null>(null);
-  const sources = new Map<string, string>(
-    (((flows.result?.structuredContent ?? null) as { workflows?: { workflow?: { id?: string } }[] } | null)?.workflows ?? [])
-      .map((entry) => [String(entry.workflow?.id ?? ''), JSON.stringify(entry.workflow, null, 2)]),
+  const [editing, setEditing] = useState<{ source: string | null; version: number | null } | null>(null);
+  const [starting, setStarting] = useState<string | null>(null);
+  const stored = new Map<string, { source: string; version: number | null }>(
+    (((flows.result?.structuredContent ?? null) as { workflows?: { workflow?: { id?: string }; version?: unknown }[] } | null)?.workflows ?? [])
+      .map((entry) => [String(entry.workflow?.id ?? ''), { source: JSON.stringify(entry.workflow, null, 2), version: typeof entry.version === 'number' ? entry.version : null }]),
   );
   const runList = workflowRunRows(runs.result?.structuredContent ?? null);
   const runTable = (data: unknown): Row[] => workflowRunRows(data).map((run) => ({
@@ -321,20 +378,26 @@ export function WorkflowsPage() {
   }));
   return (
     <Frame title="Workflows" about="Several agents in a graph that ax has checked for cycles. Edit the source and see the graph beside it.">
-      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" onClick={() => setEditing({ source: null })}>New workflow</button>}>
+      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" onClick={() => setEditing({ source: null, version: null })}>New workflow</button>}>
         <Listing query={flows} what="the workflows" rows={workflowRows} empty="No workflows yet. Create one with `ax workflow create`.">
           {(data) => (
             <DataTable label="Workflows" what="workflows" rows={workflowRows(data)} columns={WORKFLOW_COLUMNS} initialSort="id" rowName={(row) => row.id}
               actions={(row) => (
                 <>
-                  <Act label="Edit" of={row.id} run={async () => setEditing({ source: sources.get(row.id) ?? null })} />
-                  <Act label="Start" of={row.id} run={() => act({ action: 'workflowStart', id: row.id })} />
+                  <Act label="Edit" of={row.id} run={async () => { const found = stored.get(row.id); setEditing(found ? { source: found.source, version: found.version } : null); }} />
+                  <button type="button" className="btn btn-subtle btn-sm" aria-label={`Start ${row.id}`} onClick={() => setStarting(row.id)}>Start</button>
+                  <Act label="Delete" of={row.id} run={() => act({ action: 'workflowDelete', id: row.id })}
+                    confirm={{ title: `Delete ${row.id}?`, message: 'The workflow and its versions are removed. It is refused while a run of it is active; its finished runs stay.', confirmLabel: 'Delete' }} />
                 </>
               )} />
           )}
         </Listing>
       </PageCard>
-      {editing && <WorkflowEditor key={editing.source ?? 'new'} source={editing.source} onClose={() => setEditing(null)} />}
+      {editing && <WorkflowEditor key={editing.source ?? 'new'} source={editing.source} version={editing.version} onClose={() => setEditing(null)} />}
+      {starting && (
+        <StartDialog title={`Start ${starting}`} label="Start" field="Input" hint="Given to the nodes as {{input}}. Empty is allowed."
+          onStart={(input) => act({ action: 'workflowStart', id: starting, prompt: input })} onClose={() => setStarting(null)} />
+      )}
       <PageCard title="Workflow runs" description="Open a run to see each node with its recorded state. An approval node waits for a person.">
         <Listing query={runs} what="the workflow runs" rows={workflowRunRows} empty="No workflow runs yet.">
           {(data) => (
@@ -501,14 +564,16 @@ export function WorkersPage() {
   return (
     <Frame title="Workers" about="What can execute runs. Today that is the orchestration service of this environment; remote workers are not available yet.">
       <PageCard title="Workers">
-        <QueryView query={query} what="the workers" lines={3} options={{ isEmpty: (data) => workersOf(data).length === 0 }}
-          empty="No orchestration service runs for this project, so runs are recorded but not executed.">
+        <QueryView query={query} what="the workers" lines={3} empty="">
           {(value) => {
             const isolation = ((value ?? null) as { isolation?: { text?: unknown } } | null)?.isolation;
+            const host = workerHost(value);
+            const rows = workersOf(value);
             return (
               <>
+                <p className="hint" data-field="host">Host: {host}{host === 'absent' ? '. Runs are recorded but not executed until the orchestration service runs.' : ''}</p>
                 <p className="hint" data-field="isolation">{typeof isolation?.text === 'string' ? `Isolation: ${isolation.text}` : 'Isolation: not reported'}</p>
-                <DataTable label="Workers" what="workers" rows={workersOf(value)} columns={WORKER_COLUMNS} initialSort="id" rowName={(row) => row.id} />
+                {rows.length > 0 && <DataTable label="Workers" what="workers" rows={rows} columns={WORKER_COLUMNS} initialSort="id" rowName={(row) => row.id} />}
               </>
             );
           }}
@@ -516,6 +581,15 @@ export function WorkersPage() {
       </PageCard>
     </Frame>
   );
+}
+
+/** Where a capability's state comes from: a documentation link, or the recorded run. */
+function Source({ source }: { source: string | null }) {
+  const link = sourceLink(source);
+  if (!link) return null;
+  return link.href
+    ? <a className="hint" href={link.href} target="_blank" rel="noopener noreferrer">source: {link.label}</a>
+    : <span className="hint">source: {link.label}</span>;
 }
 
 function Capability({ state }: { state: string }) {
@@ -552,7 +626,10 @@ export function VendorsPage() {
                       {vendor.notes && <p className="hint">{vendor.notes}</p>}
                       <ul className="orch-caps">
                         {capabilities.map((capability) => (
-                          <li key={capability}><span>{capabilityLabel(capability)}</span> <Capability state={vendor.capabilities[capability] ?? 'not_verified'} /></li>
+                          <li key={capability}>
+                            <span>{capabilityLabel(capability)}</span>
+                            <span><Capability state={vendor.capabilities[capability] ?? 'not_verified'} /> <Source source={vendor.sources[capability] ?? null} /></span>
+                          </li>
                         ))}
                       </ul>
                     </section>

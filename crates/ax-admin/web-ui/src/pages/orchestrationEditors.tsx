@@ -1,14 +1,15 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  calendar, CRON_PRESETS, describeCron, EMPTY_SCHEDULE, parseSource, runRows, scheduleBody, scheduleProblems,
+  calendar, CRON_PRESETS, describeCron, editedSchedule, EMPTY_SCHEDULE, parseSource, runRows, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems,
   scheduleRows, show, stateTone, when, workflowGraph, type ScheduleForm,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
+import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
 import { failureOf } from '../viewState';
@@ -27,23 +28,93 @@ function useCall() {
   }, [connection.id]);
 }
 
-/** Saves once at a time: `busy` while the call is in flight, and success only when it was not refused. */
+type Refusal = ReturnType<typeof saveRefusal>;
+
+/**
+ * Saves once at a time: `busy` while the call is in flight, and success only
+ * when it was not refused. A refusal is kept to show beside the form, with
+ * what to do for `exists` and `conflict` (AOO-07-05).
+ */
 function useSave(done: () => void) {
   const call = useCall();
   const store = useStore();
   const toast = useToast();
   const once = useOnce();
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
   const save = useCallback((args: Fields, said: string) => once.run(async () => {
+    setRefusal(null);
     try {
       await call(args);
       toast('ok', said);
       store.invalidate([TOOL]);
       done();
     } catch (e) {
-      toast('err', e instanceof Error ? e.message : 'The change was refused');
+      const found = saveRefusal(e instanceof Error ? e.message : 'The change was refused');
+      setRefusal(found);
+      if (found.kind === 'other') toast('err', found.message);
     }
   }), [call, store, toast, done, once.run]);
-  return { save, busy: once.busy };
+  return { save, busy: once.busy, refusal, clearRefusal: () => setRefusal(null) };
+}
+
+/** A refused save beside its form: the server's words, what to do, and Reload for a conflict. */
+function RefusalPanel({ refusal, onReload, reloading }: { refusal: Refusal | null; onReload?: (() => void) | undefined; reloading?: boolean }) {
+  if (!refusal || refusal.kind === 'other') return null;
+  return (
+    <div className="orch-error" role="alert">
+      <strong>{refusal.kind === 'exists' ? 'That id is taken' : 'A newer version is stored'}</strong>
+      <p>{refusal.message}</p>
+      <p>{refusal.advice}</p>
+      {refusal.kind === 'conflict' && onReload && (
+        <button type="button" className="btn btn-secondary btn-sm" disabled={reloading} aria-busy={reloading} onClick={onReload}>{reloading ? 'Reloading…' : 'Reload and compare'}</button>
+      )}
+    </div>
+  );
+}
+
+/** After a reload: the stored version beside the draft, and a choice. The next save starts from the stored version. */
+function CompareStored({ version, stored, onTake, onKeep }: { version: number | null; stored: string; onTake: () => void; onKeep: () => void }) {
+  return (
+    <section className="orch-compare" aria-label="Stored version">
+      <h3>Stored now{version !== null ? ` (v${version})` : ''}</h3>
+      <pre className="orch-log">{stored}</pre>
+      <div className="orch-facts">
+        <button type="button" className="btn btn-secondary btn-sm" onClick={onTake}>Take the stored version</button>
+        <button type="button" className="btn btn-subtle btn-sm" onClick={onKeep}>Keep my changes</button>
+      </div>
+      <p className="hint">Keeping your changes saves them over v{version ?? '?'}.</p>
+    </section>
+  );
+}
+
+/**
+ * Run and Start ask first, in a modal form (AOO-07-05): the prompt or input,
+ * empty allowed. The call runs once; the dialog closes only when it was not refused.
+ */
+export function StartDialog({ title, label, field, hint, onStart, onClose }: {
+  title: string; label: string; field: string; hint: string;
+  onStart: (prompt: string) => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const [prompt, setPrompt] = useState('');
+  const once = useOnce();
+  return (
+    <Dialog title={title} onClose={onClose}
+      footer={
+        <div className="admin-actions admin-actions--end">
+          <button type="button" className="btn btn-subtle" onClick={onClose} disabled={once.busy}>Cancel</button>
+          <button type="submit" form="start-form" className="btn" disabled={once.busy} aria-busy={once.busy}>{once.busy ? `${label}…` : label}</button>
+        </div>
+      }>
+      <form id="start-form" onSubmit={(e) => { e.preventDefault(); void once.run(async () => { if (await onStart(prompt)) onClose(); }); }}>
+        <label className="admin-field">
+          <span className="admin-field-label">{field}</span>
+          <textarea className="drawer-textarea" value={prompt} onChange={(e) => setPrompt(e.target.value)} autoFocus />
+          <span className="admin-field-hint">{hint}</span>
+        </label>
+      </form>
+    </Dialog>
+  );
 }
 
 const NEW_AGENT = JSON.stringify({ id: 'my-agent', name: 'My agent', description: '', instructions: '', vendor: 'claude' }, null, 2);
@@ -52,11 +123,19 @@ const NEW_AGENT = JSON.stringify({ id: 'my-agent', name: 'My agent', description
 export function AgentEditor({ id, onClose }: { id: string | null; onClose: () => void }) {
   const existing = useQuery(TOOL, id ? { action: 'agent', id } : null);
   const templates = useQuery(TOOL, id ? null : { action: 'templates' });
-  const stored = fields(fields(existing.result?.structuredContent).agent).definition;
+  const record = fields(fields(existing.result?.structuredContent).agent);
+  const stored = record.definition;
+  const storedVersion = typeof record.version === 'number' ? record.version : null;
   const [draft, setDraft] = useState<string | null>(null);
+  // The version this edit starts from; it moves only when the person chooses after a reload.
+  const [base, setBase] = useState<number | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const basedOn = base ?? storedVersion;
   const source = draft ?? (id ? (stored ? JSON.stringify(stored, null, 2) : '') : NEW_AGENT);
   const parsed = parseSource(source);
-  const { save, busy } = useSave(onClose);
+  const { save, busy, refusal, clearRefusal } = useSave(onClose);
+  const reloading = useOnce();
+  const reload = () => void reloading.run(async () => { await existing.refetch(); setComparing(true); });
   const list = fields(templates.result?.structuredContent).templates;
   const failed = id ? failureOf(existing) : null;
   return (
@@ -65,11 +144,18 @@ export function AgentEditor({ id, onClose }: { id: string | null; onClose: () =>
         <>
           <label className="admin-field">
             <span className="admin-field-label">Definition</span>
-            <textarea className="drawer-textarea orch-source" spellCheck={false} value={source} onChange={(e) => setDraft(e.target.value)} aria-invalid={parsed.error !== null} />
+            <textarea className="drawer-textarea orch-source" spellCheck={false} value={source} onChange={(e) => { setDraft(e.target.value); clearRefusal(); }} aria-invalid={parsed.error !== null} />
             <span className="admin-field-hint">{parsed.error ?? 'Valid JSON. The environment checks the fields, the references and that no layer widens a permission.'}</span>
           </label>
+          <RefusalPanel refusal={refusal} onReload={id ? reload : undefined} reloading={reloading.busy} />
+          {comparing && (
+            <CompareStored version={storedVersion} stored={JSON.stringify(stored ?? null, null, 2)}
+              onTake={() => { setDraft(null); setBase(storedVersion); setComparing(false); clearRefusal(); }}
+              onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
+          )}
           <div className="orch-facts">
-            <button type="button" className="btn btn-sm" disabled={!parsed.value || busy} aria-busy={busy} onClick={() => void save({ action: 'agentSave', body: parsed.value }, 'The agent was saved.')}>{busy ? 'Saving…' : 'Save'}</button>
+            <button type="button" className="btn btn-sm" disabled={!parsed.value || busy || (id !== null && basedOn === null)} aria-busy={busy}
+              onClick={() => void save(saveArgs('agentSave', parsed.value ?? {}, id ? basedOn : null), 'The agent was saved.')}>{busy ? 'Saving…' : 'Save'}</button>
             <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
           </div>
           {!id && failureOf(templates) && <ErrorState title="The templates could not be read" message={failureOf(templates)} onRetry={templates.refetch} />}
@@ -113,13 +199,56 @@ const ZONES: readonly string[] = (() => {
 })();
 
 /** A schedule as a form, with what it means in words and when it would fire. */
-export function ScheduleEditor({ agents, onClose }: { agents: readonly string[]; onClose: () => void }) {
-  const [form, setForm] = useState<ScheduleForm>({ ...EMPTY_SCHEDULE, agent: agents[0] ?? '' });
+export function ScheduleEditor({ agents, onClose, editId = null }: { agents: readonly string[]; onClose: () => void; editId?: string | null }) {
+  // An existing schedule is read from the list; its stored fields that the form does not show are kept.
+  const list = useQuery(TOOL, editId ? { action: 'schedules' } : null);
+  const entry = editId ? (Array.isArray(fields(list.result?.structuredContent).schedules) ? (fields(list.result?.structuredContent).schedules as unknown[]).map(fields).find((item) => fields(item.schedule).id === editId) : undefined) : undefined;
+  const stored = entry ? entry.schedule : null;
+  const storedVersion = entry && typeof entry.version === 'number' ? entry.version : null;
+  const [form, setForm] = useState<ScheduleForm | null>(editId ? null : { ...EMPTY_SCHEDULE, agent: agents[0] ?? '' });
+  const [base, setBase] = useState<number | null>(null);
+  const [comparing, setComparing] = useState(false);
   const [preview, setPreview] = useState<{ times: number[]; error: string | null } | null>(null);
   const call = useCall();
-  const { save, busy } = useSave(onClose);
+  const { save, busy, refusal, clearRefusal } = useSave(onClose);
+  const reloading = useOnce();
+  if (editId && form === null) {
+    if (failureOf(list)) return <ErrorState title={`${editId} could not be read`} message={failureOf(list)} onRetry={list.refetch} />;
+    if (!list.result) return <Skeleton lines={6} />;
+    if (!stored) return <ErrorState title={`${editId} is not stored any more`} message="Another change removed it." />;
+    setForm(scheduleForm(stored));
+    setBase(storedVersion);
+    return <Skeleton lines={6} />;
+  }
+  return <ScheduleFields form={form!} setForm={setForm} agents={editId ? [form!.agent] : agents} editId={editId} preview={preview} setPreview={setPreview}
+    call={call} save={() => void save(editId ? saveArgs('scheduleSave', editedSchedule(stored, form!), base) : saveArgs('scheduleSave', scheduleBody(form!), null), editId ? 'The schedule was saved.' : 'The schedule was stored, paused.')}
+    busy={busy} onClose={onClose}
+    refusalPanel={<RefusalPanel refusal={refusal} onReload={editId ? () => void reloading.run(async () => { await list.refetch(); setComparing(true); }) : undefined} reloading={reloading.busy} />}
+    compare={comparing && stored ? (
+      <CompareStored version={storedVersion} stored={JSON.stringify(stored, null, 2)}
+        onTake={() => { setForm(scheduleForm(stored)); setBase(storedVersion); setComparing(false); clearRefusal(); setPreview(null); }}
+        onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
+    ) : null}
+    onChange={clearRefusal} />;
+}
+
+function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, call, save, busy, onClose, refusalPanel, compare, onChange }: {
+  form: ScheduleForm;
+  setForm: (update: (old: ScheduleForm | null) => ScheduleForm | null) => void;
+  agents: readonly string[];
+  editId: string | null;
+  preview: { times: number[]; error: string | null } | null;
+  setPreview: (preview: { times: number[]; error: string | null } | null) => void;
+  call: (args: Fields) => Promise<Fields>;
+  save: () => void;
+  busy: boolean;
+  onClose: () => void;
+  refusalPanel: ReactNode;
+  compare: ReactNode;
+  onChange: () => void;
+}) {
   const checking = useOnce();
-  const set = <K extends keyof ScheduleForm>(key: K, value: ScheduleForm[K]) => { setForm((old) => ({ ...old, [key]: value })); setPreview(null); };
+  const set = <K extends keyof ScheduleForm>(key: K, value: ScheduleForm[K]) => { setForm((old) => (old ? { ...old, [key]: value } : old)); setPreview(null); onChange(); };
   const problems = scheduleProblems(form);
   const check = () => checking.run(async () => {
     try {
@@ -130,9 +259,9 @@ export function ScheduleEditor({ agents, onClose }: { agents: readonly string[];
     }
   });
   return (
-    <PageCard title="New schedule" description="A schedule is stored paused. Resume it when it is right.">
+    <PageCard title={editId ? `Edit ${editId}` : 'New schedule'} description={editId ? 'Saving stores a new version. Fields this form does not show stay as they are.' : 'A schedule is stored paused. Resume it when it is right.'}>
       <div className="admin-form orch-form">
-        <label className="admin-field"><span className="admin-field-label">Id</span><input className="settings-input" value={form.id} onChange={(e) => set('id', e.target.value)} placeholder="nightly-review" /></label>
+        <label className="admin-field"><span className="admin-field-label">Id</span><input className="settings-input" value={form.id} disabled={editId !== null} onChange={(e) => set('id', e.target.value)} placeholder="nightly-review" /></label>
         <label className="admin-field"><span className="admin-field-label">Agent</span>
           <select className="settings-input" value={form.agent} onChange={(e) => set('agent', e.target.value)}>{agents.map((agent) => <option key={agent}>{agent}</option>)}</select>
         </label>
@@ -151,7 +280,7 @@ export function ScheduleEditor({ agents, onClose }: { agents: readonly string[];
           </>
         )}
         {form.kind === 'interval' && <label className="admin-field"><span className="admin-field-label">Every (minutes)</span><input className="settings-input" type="number" min={1} value={form.everyMinutes} onChange={(e) => set('everyMinutes', Number(e.target.value))} /></label>}
-        {form.kind === 'once' && <label className="admin-field"><span className="admin-field-label">At</span><input className="settings-input" type="datetime-local" value={form.at} onChange={(e) => set('at', e.target.value)} /></label>}
+        {form.kind === 'once' && <label className="admin-field"><span className="admin-field-label">At</span><input className="settings-input" type="datetime-local" value={form.at} onChange={(e) => set('at', e.target.value)} /><span className="admin-field-hint">On the clock of the timezone below ({form.timezone}).</span></label>}
         {form.kind === 'event' && <label className="admin-field"><span className="admin-field-label">Event type</span><input className="settings-input mono" value={form.eventType} onChange={(e) => set('eventType', e.target.value)} /><span className="admin-field-hint">For example git.commit, spec.updated, plan.updated, memory.changed, run.completed. The agent's own events do not trigger it again.</span></label>}
         <label className="admin-field"><span className="admin-field-label">Timezone</span>
           <select className="settings-input" value={form.timezone} onChange={(e) => set('timezone', e.target.value)}>{ZONES.map((zone) => <option key={zone}>{zone}</option>)}</select>
@@ -167,9 +296,11 @@ export function ScheduleEditor({ agents, onClose }: { agents: readonly string[];
       {problems.length > 0 && <ul className="hint">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
       <div className="orch-facts">
         <button type="button" className="btn btn-secondary btn-sm" disabled={problems.length > 0 || checking.busy} aria-busy={checking.busy} onClick={() => void check()}>{checking.busy ? 'Checking…' : 'Check and preview'}</button>
-        <button type="button" className="btn btn-sm" disabled={problems.length > 0 || preview === null || preview.error !== null || busy} aria-busy={busy} onClick={() => void save({ action: 'scheduleSave', body: scheduleBody(form) }, 'The schedule was stored, paused.')}>{busy ? 'Saving…' : 'Save'}</button>
+        <button type="button" className="btn btn-sm" disabled={problems.length > 0 || preview === null || preview.error !== null || busy} aria-busy={busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
         <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
       </div>
+      {refusalPanel}
+      {compare}
       {preview?.error && <p className="hint" role="alert">{preview.error}</p>}
       {preview && !preview.error && (
         <section aria-label="Preview">
@@ -190,13 +321,21 @@ export function ScheduleEditor({ agents, onClose }: { agents: readonly string[];
 const NEW_WORKFLOW = JSON.stringify({ id: 'review-flow', name: 'Review', nodes: [{ id: 'review', kind: 'agent', agent: 'reviewer', prompt: 'Review {{input}}' }, { id: 'gate', kind: 'approval', needs: ['review'] }] }, null, 2);
 
 /** A workflow as its source and, beside it, the graph that source describes. */
-export function WorkflowEditor({ source: initial, onClose }: { source: string | null; onClose: () => void }) {
+export function WorkflowEditor({ source: initial, version = null, onClose }: { source: string | null; version?: number | null; onClose: () => void }) {
   const [source, setSource] = useState(initial ?? NEW_WORKFLOW);
   const [verdict, setVerdict] = useState<string | null>(null);
+  const [base, setBase] = useState<number | null>(version);
   const parsed = parseSource(source);
   const graph = workflowGraph(parsed.value);
   const call = useCall();
-  const { save, busy } = useSave(onClose);
+  const { save, busy, refusal, clearRefusal } = useSave(onClose);
+  const editing = initial !== null;
+  const editId = editing ? String(fields(parseSource(initial).value).id ?? '') : null;
+  const list = useQuery(TOOL, editing ? { action: 'workflows' } : null);
+  const [comparing, setComparing] = useState(false);
+  const latest = editing ? (Array.isArray(fields(list.result?.structuredContent).workflows) ? (fields(list.result?.structuredContent).workflows as unknown[]).map(fields).find((entry) => fields(entry.workflow).id === editId) : undefined) : undefined;
+  const latestVersion = latest && typeof latest.version === 'number' ? latest.version : null;
+  const reloading = useOnce();
   const checking = useOnce();
   const check = () => checking.run(async () => {
     try {
@@ -215,7 +354,7 @@ export function WorkflowEditor({ source: initial, onClose }: { source: string | 
       <div className="orch-editor">
         <label className="admin-field">
           <span className="admin-field-label">Source</span>
-          <textarea className="drawer-textarea orch-source" spellCheck={false} value={source} onChange={(e) => { setSource(e.target.value); setVerdict(null); }} aria-invalid={parsed.error !== null} />
+          <textarea className="drawer-textarea orch-source" spellCheck={false} value={source} onChange={(e) => { setSource(e.target.value); setVerdict(null); clearRefusal(); }} aria-invalid={parsed.error !== null} />
           <span className="admin-field-hint">{parsed.error ?? graph.error ?? `${graph.nodes.length} nodes in ${graph.columns} steps.`}</span>
         </label>
         <div className="orch-scroll" aria-label="Graph">
@@ -239,9 +378,17 @@ export function WorkflowEditor({ source: initial, onClose }: { source: string | 
       {verdict && <p className="hint" role="status">{verdict}</p>}
       <div className="orch-facts">
         <button type="button" className="btn btn-secondary btn-sm" disabled={!parsed.value || graph.error !== null || checking.busy} aria-busy={checking.busy} onClick={() => void check()}>{checking.busy ? 'Validating…' : 'Validate'}</button>
-        <button type="button" className="btn btn-sm" disabled={!parsed.value || graph.error !== null || busy} aria-busy={busy} onClick={() => void save({ action: 'workflowSave', body: parsed.value }, 'The workflow was stored as a new version.')}>{busy ? 'Saving…' : 'Save'}</button>
+        <button type="button" className="btn btn-sm" disabled={!parsed.value || graph.error !== null || busy || (editing && base === null)} aria-busy={busy}
+          onClick={() => void save(saveArgs('workflowSave', parsed.value ?? {}, editing ? base : null), 'The workflow was stored as a new version.')}>{busy ? 'Saving…' : 'Save'}</button>
         <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
       </div>
+      <RefusalPanel refusal={refusal} reloading={reloading.busy}
+        onReload={editing ? () => void reloading.run(async () => { await list.refetch(); setComparing(true); }) : undefined} />
+      {comparing && latest && (
+        <CompareStored version={latestVersion} stored={JSON.stringify(latest.workflow ?? null, null, 2)}
+          onTake={() => { setSource(JSON.stringify(latest.workflow ?? null, null, 2)); setBase(latestVersion); setComparing(false); clearRefusal(); }}
+          onKeep={() => { setBase(latestVersion); setComparing(false); clearRefusal(); }} />
+      )}
     </PageCard>
   );
 }

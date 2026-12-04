@@ -113,7 +113,7 @@ export const CAPABILITY_STATES: Readonly<Record<string, { label: string; tone: '
   not_verified: { label: 'Not yet verified', tone: undefined },
 };
 
-export interface VendorRow { id: string; name: string; configuration: string; runtime: string; adapter: boolean; installed: string | null; capabilities: Record<string, string>; notes: string }
+export interface VendorRow { id: string; name: string; configuration: string; runtime: string; adapter: boolean; installed: string | null; capabilities: Record<string, string>; sources: Record<string, string | null>; notes: string }
 
 export function vendorRows(raw: unknown): { capabilities: string[]; vendors: VendorRow[] } {
   if (!isRecord(raw) || !isRecord(raw.matrix)) return { capabilities: [], vendors: [] };
@@ -125,6 +125,7 @@ export function vendorRows(raw: unknown): { capabilities: string[]; vendors: Ven
       id: text(v.id), name: text(v.name), configuration: text(v.configuration), runtime: text(v.runtime), adapter: v.adapter === true,
       installed: detected.get(text(v.id)) || null, notes: text(v.notes),
       capabilities: Object.fromEntries(capabilities.map((c) => [c, isRecord(cells[c]) ? text((cells[c] as Record<string, unknown>).state) : 'not_verified'])),
+      sources: Object.fromEntries(capabilities.map((c) => [c, isRecord(cells[c]) ? text((cells[c] as Record<string, unknown>).source) || null : null])),
     };
   });
   return { capabilities, vendors };
@@ -209,7 +210,7 @@ export function scheduleBody(form: ScheduleForm): Record<string, unknown> {
   const trigger: Record<string, unknown> =
     form.kind === 'cron' ? { kind: 'cron', expression: form.expression.trim() }
       : form.kind === 'interval' ? { kind: 'interval', everySecs: Math.round(form.everyMinutes * 60) }
-        : form.kind === 'once' ? { kind: 'once', at: form.at ? new Date(form.at).getTime() : 0 }
+        : form.kind === 'once' ? { kind: 'once', at: zonedToUtc(form.at, form.timezone) ?? 0 }
           : form.kind === 'event' ? { kind: 'event', eventType: form.eventType.trim() }
             : { kind: form.kind };
   return { id: form.id.trim(), agent: form.agent, trigger, timezone: form.timezone, overlap: form.overlap, missed: form.missed, prompt: form.prompt };
@@ -223,6 +224,7 @@ export function scheduleProblems(form: ScheduleForm): string[] {
   if (form.kind === 'cron' && form.expression.trim().split(/\s+/).length !== 5) problems.push('A cron expression has five fields.');
   if (form.kind === 'interval' && !(form.everyMinutes * 60 >= 10)) problems.push('An interval is at least 10 seconds.');
   if (form.kind === 'once' && !form.at) problems.push('Choose a date and time.');
+  else if (form.kind === 'once' && zonedToUtc(form.at, form.timezone) === null) problems.push(`The time cannot be read in ${form.timezone}.`);
   if (form.kind === 'event' && !form.eventType.trim()) problems.push('Name the event type.');
   return problems;
 }
@@ -286,4 +288,134 @@ export function show(value: unknown): string {
   if (Array.isArray(value)) return value.length === 0 ? 'none' : value.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join(', ');
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
+}
+
+// SPEC-07 U9: a wall time in a schedule's own timezone, with Intl only.
+
+/** The parts of `ms` as a clock in `zone` shows them, or null for an unknown zone. */
+function partsIn(ms: number, zone: string): { y: number; mo: number; d: number; h: number; mi: number } | null {
+  let format: Intl.DateTimeFormat;
+  try {
+    format = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return null;
+  }
+  const part = Object.fromEntries(format.formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
+  return { y: Number(part.year), mo: Number(part.month), d: Number(part.day), h: Number(part.hour) % 24, mi: Number(part.minute) };
+}
+
+/** `YYYY-MM-DDTHH:MM` read as a clock in `zone`, as UTC milliseconds; null when either cannot be read. */
+export function zonedToUtc(wall: string, zone: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(wall.trim());
+  if (!m) return null;
+  const want = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+  // Guess, see what the zone's clock shows at the guess, and correct by the difference; twice covers a DST change.
+  let guess = want;
+  for (let i = 0; i < 2; i++) {
+    const p = partsIn(guess, zone);
+    if (!p) return null;
+    const shown = Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi);
+    guess += want - shown;
+  }
+  return guess;
+}
+
+/** UTC milliseconds as `YYYY-MM-DDTHH:MM` on a clock in `zone` (the form's value); '' for an unknown zone. */
+export function wallTimeIn(ms: number, zone: string): string {
+  const p = partsIn(ms, zone);
+  if (!p) return '';
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${p.y}-${two(p.mo)}-${two(p.d)}T${two(p.h)}:${two(p.mi)}`;
+}
+
+// SPEC-07 U10 and U12: the run states the server names (orchestrationContract.json keeps them in step).
+
+/** A person can cancel a run in these states. */
+export const CANCELLABLE_RUN_STATES: readonly string[] = ['pending', 'queued', 'preparing', 'waiting_for_approval', 'running'];
+/** Nothing more happens to a run in these states without a person. */
+export const FINISHED_RUN_STATES: readonly string[] = ['completed', 'failed', 'cancelled', 'timed_out', 'budget_exceeded', 'skipped', 'interrupted', 'unknown_outcome'];
+
+/** The next `run` call of a run detail: only the lines after `lastSeq`, and none once the run has finished. */
+export function nextRunCall(id: string, state: string, lastSeq: number): { action: 'run'; id: string; afterSeq: number } | null {
+  return FINISHED_RUN_STATES.includes(state) ? null : { action: 'run', id, afterSeq: lastSeq };
+}
+
+export interface LogLine { seq: number; text: string }
+
+/** New lines added after the ones held, each sequence number once. */
+export function mergeLogs(held: readonly LogLine[], incoming: readonly LogLine[]): { lines: LogLine[]; lastSeq: number } {
+  const seen = new Set(held.map((line) => line.seq));
+  const lines = [...held];
+  for (const line of incoming) {
+    if (!seen.has(line.seq)) {
+      seen.add(line.seq);
+      lines.push(line);
+    }
+  }
+  lines.sort((a, b) => a.seq - b.seq);
+  return { lines, lastSeq: lines.length > 0 ? lines[lines.length - 1]!.seq : 0 };
+}
+
+// SPEC-07 U8: statuses that say what is true.
+
+/** A schedule is active only when it is enabled, the module is on, the kill switch is off and a host runs. */
+export function scheduleStatus(enabled: boolean, ctx: { module: boolean; killSwitch: boolean | null; host: 'running' | 'absent' | null }): string {
+  if (!enabled) return 'paused';
+  if (!ctx.module) return 'not running: module off';
+  if (ctx.killSwitch === true) return 'not running: kill switch';
+  if (ctx.host === 'absent') return 'not running: no host';
+  if (ctx.killSwitch === null || ctx.host === null) return 'enabled; host not reported';
+  return 'active';
+}
+
+/** Whether the orchestration service (the host) runs, as the `workers` answer says. */
+export function workerHost(raw: unknown): 'running' | 'absent' | 'not reported' {
+  const host = isRecord(raw) ? raw.host : undefined;
+  return host === 'running' || host === 'absent' ? host : 'not reported';
+}
+
+/** A capability's source as a link (a documentation URL) or as text (a recorded run). */
+export function sourceLink(source: string | null | undefined): { href: string | null; label: string } | null {
+  if (!source) return null;
+  if (source.startsWith('https://')) return { href: source, label: source.slice('https://'.length) };
+  if (source.startsWith('run:')) return { href: null, label: `recorded run ${source.slice('run:'.length)}` };
+  return { href: null, label: source };
+}
+
+// AOO-07-05: editors that never replace a definition without saying so.
+
+/** A stored schedule as the form shows it; a once time on the schedule's own clock. */
+export function scheduleForm(stored: unknown): ScheduleForm {
+  const s = isRecord(stored) ? stored : {};
+  const trigger = isRecord(s.trigger) ? s.trigger : {};
+  const kind = text(trigger.kind);
+  const timezone = text(s.timezone) || 'UTC';
+  const known = ['cron', 'interval', 'once', 'startup', 'manual', 'event'] as const;
+  return {
+    ...EMPTY_SCHEDULE,
+    id: text(s.id), agent: text(s.agent), timezone,
+    kind: (known as readonly string[]).includes(kind) ? (kind as ScheduleForm['kind']) : 'cron',
+    expression: kind === 'cron' ? text(trigger.expression) : EMPTY_SCHEDULE.expression,
+    everyMinutes: kind === 'interval' ? (num(trigger.everySecs) ?? 0) / 60 : EMPTY_SCHEDULE.everyMinutes,
+    at: kind === 'once' && num(trigger.at) !== null ? wallTimeIn(num(trigger.at)!, timezone) : '',
+    eventType: kind === 'event' ? text(trigger.eventType) : EMPTY_SCHEDULE.eventType,
+    overlap: text(s.overlap) || 'skip', missed: text(s.missed) || 'skip', prompt: text(s.prompt),
+  };
+}
+
+/** The stored schedule with the form's fields changed; the fields the form does not show stay. */
+export function editedSchedule(stored: unknown, form: ScheduleForm): Record<string, unknown> {
+  return { ...(isRecord(stored) ? stored : {}), ...scheduleBody(form) };
+}
+
+/** A save: `create` for a new id, `basedOn` the version a change starts from. */
+export function saveArgs(action: string, body: Record<string, unknown>, basedOn: number | null): Record<string, unknown> {
+  return basedOn === null ? { action, body, create: true } : { action, body, basedOn };
+}
+
+/** A refused save: an id that is taken, a newer stored version, or another reason. */
+export function saveRefusal(message: string): { kind: 'exists' | 'conflict' | 'other'; message: string; advice: string } {
+  if (/\bexists:/.test(message)) return { kind: 'exists', message, advice: 'Choose another id.' };
+  if (/\bconflict:/.test(message)) return { kind: 'conflict', message, advice: 'Someone saved a newer version. Reload it, compare, and make the change again.' };
+  return { kind: 'other', message, advice: '' };
 }

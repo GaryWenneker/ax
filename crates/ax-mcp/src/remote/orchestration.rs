@@ -931,3 +931,54 @@ async fn tool_as(
         (Err(error), Some(warning)) => Err(format!("{error}. Warning: {warning}")),
     }
 }
+
+#[cfg(test)]
+mod contract {
+    use super::ACTIONS;
+    use ax_orchestrator::runs::RunState;
+    use serde_json::{json, Value};
+
+    /// What ax-admin may send and which run states it acts on (SPEC-07 U12),
+    /// as the fixture its tests read. Set `AX_UPDATE_FIXTURES=1` to rewrite it.
+    fn contract() -> Value {
+        let names = |keep: fn(RunState) -> bool| -> Vec<&'static str> {
+            RunState::all()
+                .iter()
+                .copied()
+                .filter(|state| keep(*state))
+                .map(RunState::as_str)
+                .collect()
+        };
+        json!({
+            "actions": ACTIONS,
+            "runStates": names(|_| true),
+            "finishedRunStates": names(RunState::is_finished),
+            // A person can cancel a run that may still move to cancelled or
+            // cancelling; a run that is cancelling already finishes on its own.
+            "cancellableRunStates": names(|state| state != RunState::Cancelling
+                && state
+                    .next()
+                    .iter()
+                    .any(|to| matches!(to, RunState::Cancelled | RunState::Cancelling))),
+        })
+    }
+
+    #[test]
+    fn the_admin_fixture_matches_the_server() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ax-admin/web-ui/src/orchestrationContract.json");
+        let want = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&contract()).expect("json")
+        );
+        if std::env::var_os("AX_UPDATE_FIXTURES").is_some() {
+            std::fs::write(&path, &want).expect("write the fixture");
+        }
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(
+            have, want,
+            "{} is out of date; run this test with AX_UPDATE_FIXTURES=1",
+            path.display()
+        );
+    }
+}

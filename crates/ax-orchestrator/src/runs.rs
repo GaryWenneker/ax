@@ -59,6 +59,11 @@ const ALL_STATES: [RunState; 15] = [
 ];
 
 impl RunState {
+    /// Every state, in order.
+    pub fn all() -> &'static [RunState] {
+        &ALL_STATES
+    }
+
     /// The name stored in the database and printed in JSON.
     pub fn as_str(self) -> &'static str {
         match self {
