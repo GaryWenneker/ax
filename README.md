@@ -35,6 +35,9 @@ curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 
 # ax-admin: macOS and Linux
 curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
+
+# Or with Homebrew on macOS and Linux
+brew install garywenneker/ax/ax garywenneker/ax/ax-admin
 ```
 
 ```powershell
