@@ -53,6 +53,8 @@ async function connectAdmin(page: Page) {
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
   } else {
     await page.getByRole('button', { name: 'Save and connect' }).click();
+    // Escape before the save has landed cancels it: first the list shows the new connection as active.
+    await expect(page.getByRole('dialog', { name: 'Connections' }).getByRole('option', { name: /Alpha orchestration/ })).toContainText('active', { timeout: 15_000 });
     // The list closes with Escape once the save has landed; wait for it, so no story starts behind it.
     // The overlay is checked, not the dialog's name: the dialog's title changes between its views.
     const overlay = page.locator('.dialog-overlay');
@@ -673,7 +675,7 @@ test('review 7: a refused reload does not open the comparison with the old versi
   expect(await source.inputValue()).toContain('from the browser again');
 });
 
-test('review 8: a refused schedules refresh keeps the stored fields; a refused reload opens no comparison', async ({ page }) => {
+test('review 8: a save while the schedules read is refused keeps the fields the form does not show', async ({ page }) => {
   ensureSchedule();
   await connectAdmin(page);
   await page.goto('/#/agents/schedules');
@@ -681,33 +683,53 @@ test('review 8: a refused schedules refresh keeps the stored fields; a refused r
   const prompt = page.getByRole('textbox', { name: 'Prompt' });
   const now = storedSchedule();
   await expect(prompt).toHaveValue(String(now.schedule.prompt));
-  let refuse = true;
   await page.route(TOOL, async (route) => {
-    if (refuse && actionOf(route) === 'schedules') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the schedules', structuredContent: null, isError: true } });
+    if (actionOf(route) === 'schedules') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the schedules', structuredContent: null, isError: true } });
     else await route.continue();
   });
-  // The page refreshes the list every 15 seconds; its refusal reaches the editor's read too.
-  await expect(page.getByRole('alert').filter({ hasText: 'e2e refusal of the schedules' }).first()).toBeVisible({ timeout: 25_000 });
-  // A conflict, then a reload that is refused: no comparison with old data as "stored".
+  // The page refreshes the list every 15 seconds; the editor says its read failed.
+  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the schedules', { timeout: 25_000 });
+  // No conflict: the save is accepted, and must carry what the form does not show.
+  await prompt.fill('saved while refused');
+  await page.getByRole('button', { name: 'Check and preview' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('The schedule was saved.')).toBeVisible();
+  const after = storedSchedule();
+  expect(after.version).toBe(now.version + 1);
+  expect(after.schedule.prompt).toBe('saved while refused');
+  expect(after.schedule.maxConcurrent).toBe(2);
+  expect(after.schedule.timezone).toBe('Europe/Amsterdam');
+});
+
+test('review 8: a refused schedule reload opens no comparison, also once the reads work again', async ({ page }) => {
+  ensureSchedule();
+  await connectAdmin(page);
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'Edit e2e-sched' }).click();
+  const prompt = page.getByRole('textbox', { name: 'Prompt' });
+  const now = storedSchedule();
+  await expect(prompt).toHaveValue(String(now.schedule.prompt));
   axFile('e2e-sched', { ...now.schedule, prompt: 'from elsewhere 8' }, 'schedule', 'update', '--based-on', String(now.version));
   await prompt.fill('mine 8');
   await page.getByRole('button', { name: 'Check and preview' }).click();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const refusal = page.getByRole('alert').filter({ hasText: 'A newer version is stored' });
+  await expect(refusal).toBeVisible();
+  let refuse = true;
+  await page.route(TOOL, async (route) => {
+    if (refuse && actionOf(route) === 'schedules') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the schedules', structuredContent: null, isError: true } });
+    else await route.continue();
+  });
   await refusal.getByRole('button', { name: 'Reload and compare' }).click();
-  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the schedules');
+  const failedLine = page.getByRole('alert').filter({ hasText: 'could not be read again' });
+  await expect(failedLine).toContainText('e2e refusal of the schedules');
+  await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
+  // A good read arrives later (the page's Try again): the refused reload still opens nothing.
+  refuse = false;
+  await page.getByRole('button', { name: 'Try again' }).first().click();
+  await expect(failedLine).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
   await expect(prompt).toHaveValue('mine 8');
-  // Once the reads work again: compare, keep, save. The fields the form does not show are still there.
-  refuse = false;
-  await refusal.getByRole('button', { name: 'Reload and compare' }).click();
-  await page.getByRole('region', { name: 'Stored version' }).getByRole('button', { name: 'Keep my changes' }).click();
-  await page.getByRole('button', { name: 'Check and preview' }).click();
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByText('The schedule was saved.')).toBeVisible();
-  const after = storedSchedule();
-  expect(after.schedule.prompt).toBe('mine 8');
-  expect(after.schedule.maxConcurrent).toBe(2);
 });
 
 test('review 8: a refused workflow reload opens no comparison', async ({ page }) => {
@@ -722,12 +744,19 @@ test('review 8: a refused workflow reload opens no comparison', async ({ page })
   await source.fill(JSON.stringify({ ...flow, name: 'Mine 8' }, null, 2));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'A newer version is stored' })).toBeVisible();
+  let refuse = true;
   await page.route(TOOL, async (route) => {
-    if (actionOf(route) === 'workflows') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the workflows', structuredContent: null, isError: true } });
+    if (refuse && actionOf(route) === 'workflows') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the workflows', structuredContent: null, isError: true } });
     else await route.continue();
   });
   await page.getByRole('button', { name: 'Reload and compare' }).click();
-  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the workflows');
+  const failedLine = page.getByRole('alert').filter({ hasText: 'could not be read again' });
+  await expect(failedLine).toContainText('e2e refusal of the workflows');
+  await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
+  // A good read arrives later (the page's Try again): the refused reload still opens nothing.
+  refuse = false;
+  await page.getByRole('button', { name: 'Try again' }).first().click();
+  await expect(failedLine).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
   expect(await source.inputValue()).toContain('Mine 8');
 });
