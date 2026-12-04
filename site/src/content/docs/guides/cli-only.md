@@ -46,6 +46,18 @@ printf '%s' '{"outcome":"…","decisions":[]}' \
   | ax turn finish --session "$SESSION" --turn "$TURN" --outcome-stdin --json
 ```
 
+### Session binding
+
+Every agent-facing CLI command is bound to a registered session before it runs, just like an MCP chat, so **Logging**, **Sessions**, the call log, activity and session events fill without extra flags. The session is, in order: `--session <id>`, `AX_SESSION`, the turn an IDE hook opened, the project's current CLI session (`.ax/cli-session.json`, reused while it was used in the last 4 hours — `AX_CLI_SESSION_IDLE_MINUTES`), or a new one. Its id is printed in `<ax_chat session=…>` and by `ax turn begin`. The shortest loop is therefore:
+
+```bash
+printf '%s' "$PROMPT" | ax turn begin --prompt-stdin --json   # opens a turn in the current session
+# … ax explore / ax query / ax node …
+printf '%s' '{"outcome":"…"}' | ax turn finish --outcome-stdin --json   # closes the open turn
+```
+
+`ax turn finish|fail|event|checkpoint` use the turn `ax turn begin` opened when `--turn` is omitted. `ax session start` makes its session current; `ax session end` closes it and the next command starts a new one. `ax index`, `ax sync` and `ax status` join the current session but never start one. Set `AX_AGENT=<name>` to record the agent (Claude Code, Cursor, Codex and Gemini are detected). Pass `--session` (or export `AX_SESSION`) when several chats work in one project at the same time.
+
 Research turns with no file changes still finish and write a Memory row with `source=cli-turn`. Find it with `ax recall`, or on the **Memory** page of [ax-admin](/guides/remote-admin/).
 
 | Need | CLI |

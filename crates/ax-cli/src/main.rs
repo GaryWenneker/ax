@@ -2552,6 +2552,23 @@ async fn async_main() {
     let should_check_update = should_notify_update(&cli.command);
     let started = std::time::Instant::now();
     let busy_notice = spawn_busy_notice(&cli.command);
+    // Bind agent-facing commands to a registered session before they run, so the
+    // verbose log, activity, call log and session events all carry the same chat
+    // as an MCP call would. `ax session` and `ax turn` bind themselves.
+    if cmd_name.as_deref().is_some_and(binds_cli_session) {
+        let root = commands::resolve_project_root(None);
+        if root.join(".ax").is_dir() {
+            let explicit = session_flag_from_argv(std::env::args());
+            if cmd_name
+                .as_deref()
+                .is_some_and(|n| matches!(n, "index" | "sync" | "status"))
+            {
+                ax_usage::cli_session::resolve_existing(&root, explicit.as_deref()).await;
+            } else {
+                ax_usage::cli_session::resolve(&root, explicit.as_deref()).await;
+            }
+        }
+    }
     let result = match cli.command {
         None => commands::welcome::run(),
         Some(Commands::Install {
@@ -3591,11 +3608,14 @@ async fn async_main() {
             }
             ax_telemetry::flush_global(ax_telemetry::DEFAULT_FLUSH_TIMEOUT_MS).await;
             // Transport-agnostic activity: one central recorder for every CLI command.
-            // Skips hooks (cmd_name is None for those). Session from AX_SESSION when set.
+            // Skips hooks (cmd_name is None for those). The session is the CLI
+            // binding (`--session`, AX_SESSION, current CLI session), else AX_SESSION.
             let root = commands::resolve_project_root(None);
-            let session = std::env::var("AX_SESSION")
-                .ok()
-                .filter(|s| !s.trim().is_empty());
+            let session = ax_usage::process_session().or_else(|| {
+                std::env::var("AX_SESSION")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            });
             let summary = format!(
                 "cli cmd={name} status={}",
                 if result.is_ok() { "ok" } else { "fail" }
@@ -3606,7 +3626,7 @@ async fn async_main() {
                 &name,
                 session.as_deref(),
                 result.is_ok(),
-                None,
+                Some(started.elapsed().as_millis() as i64),
                 &summary,
             )
             .await;
@@ -3751,6 +3771,41 @@ fn is_hidden_helper(cmd: &Option<Commands>) -> bool {
 
 /// Telemetry name of a command, or `None` for a hidden hook or helper. The
 /// match is exhaustive, so every new command must decide here.
+/// Commands an agent runs as the CLI twin of an MCP tool. They are bound to a
+/// session before they run (see `ax_usage::cli_session`).
+fn binds_cli_session(name: &str) -> bool {
+    if matches!(name, "session" | "turn") {
+        return false;
+    }
+    ax_usage::cli_mcp_tool(name).is_some()
+        || matches!(
+            name,
+            "policy"
+                | "durable"
+                | "history"
+                | "memory"
+                | "spec"
+                | "insights"
+                | "report"
+                | "cycles"
+                | "test-impact"
+        )
+}
+
+/// The value of `--session` / `--session=<id>` on the command line, if any.
+fn session_flag_from_argv(args: impl IntoIterator<Item = String>) -> Option<String> {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--session" {
+            return args.next().filter(|v| !v.starts_with("--"));
+        }
+        if let Some(value) = arg.strip_prefix("--session=") {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
 fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
     match cmd {
         None => Some("welcome".into()),

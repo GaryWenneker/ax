@@ -9,14 +9,27 @@ triggers: ["ax cli", "cli-only", "no mcp", "turn begin", "preflight", "policy gu
 ## Required loop
 
 ```text
-ax session start --json
-printf '%s' "$PROMPT" | ax turn begin --session $SID --prompt-stdin --json
-# or: printf '%s' "$PROMPT" | ax preflight --prompt-stdin --session $SID --json
+printf '%s' "$PROMPT" | ax turn begin --prompt-stdin --json   # or: ax preflight --prompt-stdin --json
 # graph: ax explore / ax query / ax node
 # before writes: ax policy guard <path>
 # after edits: ax sync ; durable notes: ax remember / ax recall
-printf '%s' '{"outcome":"..."}' | ax turn finish --session $SID --turn $TID --outcome-stdin --json
+printf '%s' '{"outcome":"..."}' | ax turn finish --outcome-stdin --json
 ```
+
+## Session binding
+
+Every CLI call is bound to a registered session, exactly like an MCP chat, so the
+call log, verbose log, activity, session events and turns are filled:
+
+- `--session <id>` on the command, else `AX_SESSION`, else the turn a hook opened,
+  else the project's current CLI session (`.ax/cli-session.json`, reused while it was
+  used in the last 4 hours, `AX_CLI_SESSION_IDLE_MINUTES`), else a new session.
+- The id is printed in `<ax_chat session=…>` and by `ax turn begin`. Pass it with
+  `--session` (or `export AX_SESSION=<id>`) when several chats share one project.
+- `ax turn finish|fail|event|checkpoint` use the turn `ax turn begin` opened when
+  `--turn` is omitted. `ax session start` makes its session current; `ax session end`
+  closes it, and the next command starts a new one.
+- `AX_AGENT=<name>` records the agent (Claude Code, Cursor, Codex and Gemini are detected).
 
 ## Rules
 

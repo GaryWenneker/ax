@@ -43,9 +43,10 @@ pub async fn run(args: SessionArgs) -> Result<(), String> {
     let root = resolve_project_root(args.path);
     let session = match (&args.action, &args.session) {
         (SessionAction::Start, None) => mint_session_id(),
-        (SessionAction::Start, Some(id)) => id.clone(),
         (_, Some(id)) => id.clone(),
-        _ => return Err("--session is required (except for start without an id)".into()),
+        // Without --session: the CLI session this project is working in
+        // (AX_SESSION, the hook's turn, or the current CLI session).
+        (_, None) => ax_usage::cli_session::resolve(&root, None).await.session_id,
     };
 
     let mut params = if args.input_stdin {
@@ -64,7 +65,7 @@ pub async fn run(args: SessionArgs) -> Result<(), String> {
         ax_usage::RegisterSession {
             session_id: session.clone(),
             source: "cli".into(),
-            agent: args.meta.agent.clone(),
+            agent: args.meta.agent.clone().or_else(ax_usage::detect_cli_agent),
             external_chat_id: args.meta.external_chat_id.clone(),
             title: args.meta.title.clone(),
             parent_session_id: args.meta.parent_session_id.clone(),
@@ -72,6 +73,14 @@ pub async fn run(args: SessionArgs) -> Result<(), String> {
         },
     )
     .await?;
+
+    // From now on this is the project's current CLI session: later commands
+    // without --session (`ax preflight`, `ax explore`, ...) log under it. An
+    // ended session is forgotten, so the next command starts a new one.
+    match args.action {
+        SessionAction::End => ax_usage::cli_session::forget(&root, &session),
+        _ => ax_usage::cli_session::bind(&root, &session, "flag"),
+    }
 
     // Ensure durable scope exists for this session.
     let _ = ax_usage::durable_project_apply(&root, &session, &json!({"action": "read"})).await;
@@ -184,7 +193,7 @@ pub enum SessionCliAction {
     },
     Get {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long)]
@@ -192,7 +201,7 @@ pub enum SessionCliAction {
     },
     Add {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
@@ -202,7 +211,7 @@ pub enum SessionCliAction {
     },
     Update {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
@@ -212,7 +221,7 @@ pub enum SessionCliAction {
     },
     Compact {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
@@ -222,7 +231,7 @@ pub enum SessionCliAction {
     },
     Fork {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long)]
@@ -230,7 +239,7 @@ pub enum SessionCliAction {
     },
     Handoff {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
@@ -240,7 +249,7 @@ pub enum SessionCliAction {
     },
     Resume {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long)]
@@ -248,7 +257,7 @@ pub enum SessionCliAction {
     },
     End {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long)]
@@ -286,7 +295,7 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Get,
-                session: Some(session),
+                session,
                 path,
                 input_stdin: false,
                 json,
@@ -299,7 +308,7 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Add,
-                session: Some(session),
+                session,
                 path,
                 input_stdin,
                 json,
@@ -312,7 +321,7 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Update,
-                session: Some(session),
+                session,
                 path,
                 input_stdin,
                 json,
@@ -325,7 +334,7 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Compact,
-                session: Some(session),
+                session,
                 path,
                 input_stdin,
                 json,
@@ -337,7 +346,7 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Fork,
-                session: Some(session),
+                session,
                 path,
                 input_stdin: false,
                 json,
@@ -350,7 +359,7 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Handoff,
-                session: Some(session),
+                session,
                 path,
                 input_stdin,
                 json,
@@ -362,7 +371,7 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Resume,
-                session: Some(session),
+                session,
                 path,
                 input_stdin: false,
                 json,
@@ -374,7 +383,7 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::End,
-                session: Some(session),
+                session,
                 path,
                 input_stdin: false,
                 json,

@@ -23,8 +23,7 @@ ax_preflight({ "prompt": "<full user intent in English>", "files": ["<open or ch
 **CLI-only / MCP unavailable:** use the same engine via CLI (or the turn loop):
 
 ```bash
-ax session start --json   # or resume --session <id>
-printf '%s' "$PROMPT" | ax preflight --prompt-stdin --session <id> --json
+printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json   # joins the current CLI session; --session <id> / AX_SESSION pick one
 # preferred loop: ax turn begin … → work → ax turn finish
 ```
 

@@ -4,6 +4,7 @@ mod activity;
 mod advice;
 mod budget;
 mod cache_status;
+pub mod cli_session;
 pub mod context_authority;
 mod context_cache;
 mod context_export;
@@ -48,6 +49,9 @@ pub use activity::{
     event_to_json, list_activity, project_cli_sessions, record_activity, record_cli_command,
     session_cli_turns, ActivityEvent, ActivityRecord, ActivitySource, ActivityStatus, CliSession,
     CliTurn, TokenMetrics, ACTIVITY_SCHEMA_VERSION,
+};
+pub use cli_session::{
+    detect_cli_agent, mint_cli_session_id, process_binding, process_session, CliBinding,
 };
 pub use session_recovery::{
     session_doctor, session_repair, RecoveryAction, RecoveryFinding, RecoveryReport,

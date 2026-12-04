@@ -5,8 +5,8 @@ Do not require MCP, plugins, IDE hooks, daemons, or network listeners.
 
 ## Every task
 
-1. Ensure a session: `ax session start --json` (or resume with `--session <id>`).
-2. Begin a turn: `printf '%s' "$PROMPT" | ax turn begin --session <id> --prompt-stdin --json`.
+1. Session: every CLI call joins a registered session automatically (id in `<ax_chat session=…>`); `ax session start --json`, `--session <id>` or `AX_SESSION` pick one explicitly.
+2. Begin a turn: `printf '%s' "$PROMPT" | ax turn begin --prompt-stdin --json`.
 3. Read the returned preflight (rules, skills, memories, working context).
 4. Prefer `ax explore`, `ax query`, `ax node`, `ax callers`, `ax impact` over broad filesystem search.
 
