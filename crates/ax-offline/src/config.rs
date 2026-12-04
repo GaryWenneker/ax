@@ -1,0 +1,583 @@
+//! The `"offline"` section of `ax.json` (SPEC.md section 7).
+//!
+//! Precedence: the project file (`ax.json`, or `.ax.json` when only that one
+//! exists) over the user file (`~/.ax/config.json`) over the defaults, with
+//! two security exceptions. `enabled: false` in either file wins, and the
+//! size limits (`max_event_size_bytes`, `max_storage_mb`) take the smaller
+//! value, so a project cannot loosen what the user restricted. Out-of-range
+//! values are clamped and reported; unknown keys are reported, never fatal.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::limits::Limits;
+
+/// Effective offline settings for one project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OfflineConfig {
+    /// Offline persistence and import. False also stops every trigger.
+    pub enabled: bool,
+    /// Automatic imports (startup, preflight, reconnect, periodic). Manual
+    /// `ax offline sync` works either way.
+    pub auto_sync: bool,
+    pub sync_on_startup: bool,
+    pub sync_on_preflight: bool,
+    pub sync_on_reconnect: bool,
+    /// Seconds between periodic imports while the MCP server runs; 0 = off.
+    pub sync_interval_seconds: u64,
+    /// Time a preflight may spend importing.
+    pub preflight_budget_ms: u64,
+    /// Events a preflight imports at most.
+    pub preflight_max_events: usize,
+    pub max_batch_size: usize,
+    pub max_event_size_bytes: u64,
+    pub max_storage_mb: u64,
+    /// Keep imported events in `synced/` until `retention_days`; false prunes
+    /// them (only acknowledged ones) right after an explicit or periodic sync.
+    pub archive_synced_events: bool,
+    pub retention_days: u64,
+    pub export_context_snapshots: bool,
+    /// Only `defer` exists: conflicts wait for a person.
+    pub conflict_policy: String,
+    pub claim_timeout_seconds: u64,
+    pub malformed_grace_seconds: u64,
+}
+
+impl Default for OfflineConfig {
+    fn default() -> Self {
+        let limits = Limits::default();
+        Self {
+            enabled: true,
+            auto_sync: true,
+            sync_on_startup: true,
+            sync_on_preflight: true,
+            sync_on_reconnect: true,
+            sync_interval_seconds: 30,
+            preflight_budget_ms: 50,
+            preflight_max_events: 25,
+            max_batch_size: limits.max_batch_size,
+            max_event_size_bytes: limits.max_event_size_bytes,
+            max_storage_mb: limits.max_storage_bytes / (1024 * 1024),
+            archive_synced_events: true,
+            retention_days: limits.retention.as_secs() / 86_400,
+            export_context_snapshots: true,
+            conflict_policy: "defer".into(),
+            claim_timeout_seconds: limits.claim_timeout.as_secs(),
+            malformed_grace_seconds: limits.malformed_grace.as_secs(),
+        }
+    }
+}
+
+impl OfflineConfig {
+    /// The spool limits these settings describe.
+    pub fn limits(&self) -> Limits {
+        Limits {
+            max_event_size_bytes: self.max_event_size_bytes,
+            max_storage_bytes: self.max_storage_mb.saturating_mul(1024 * 1024),
+            max_batch_size: self.max_batch_size,
+            claim_timeout: Duration::from_secs(self.claim_timeout_seconds),
+            malformed_grace: Duration::from_secs(self.malformed_grace_seconds),
+            retention: Duration::from_secs(self.retention_days.saturating_mul(86_400)),
+            ..Limits::default()
+        }
+    }
+
+    /// Whether a trigger may import now.
+    pub fn trigger_allowed(&self, trigger: Trigger) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        match trigger {
+            Trigger::Manual => true,
+            Trigger::Startup => self.auto_sync && self.sync_on_startup,
+            Trigger::Preflight => self.auto_sync && self.sync_on_preflight,
+            Trigger::Reconnect => self.auto_sync && self.sync_on_reconnect,
+            Trigger::Periodic => self.auto_sync && self.sync_interval_seconds > 0,
+        }
+    }
+}
+
+/// What started an import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    Manual,
+    Startup,
+    Preflight,
+    Reconnect,
+    Periodic,
+}
+
+impl Trigger {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Startup => "startup",
+            Self::Preflight => "preflight",
+            Self::Reconnect => "reconnect",
+            Self::Periodic => "periodic",
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Section {
+    enabled: Option<bool>,
+    auto_sync: Option<bool>,
+    sync_on_startup: Option<bool>,
+    sync_on_preflight: Option<bool>,
+    sync_on_reconnect: Option<bool>,
+    sync_interval_seconds: Option<u64>,
+    preflight_budget_ms: Option<u64>,
+    preflight_max_events: Option<u64>,
+    max_batch_size: Option<u64>,
+    max_event_size_bytes: Option<u64>,
+    max_storage_mb: Option<u64>,
+    archive_synced_events: Option<bool>,
+    retention_days: Option<u64>,
+    export_context_snapshots: Option<bool>,
+    conflict_policy: Option<String>,
+    claim_timeout_seconds: Option<u64>,
+    malformed_grace_seconds: Option<u64>,
+    #[serde(flatten)]
+    unknown: BTreeMap<String, Value>,
+}
+
+/// The settings plus what was noticed while reading them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LoadedConfig {
+    pub config: OfflineConfig,
+    /// Clamped values, unknown keys, unreadable files. Never values of keys.
+    pub warnings: Vec<String>,
+    /// Files that had an `"offline"` section.
+    pub sources: Vec<PathBuf>,
+}
+
+/// `ax.json` of `dir`, or `.ax.json` when only that one exists.
+pub fn project_config_path(dir: &Path) -> PathBuf {
+    let primary = dir.join("ax.json");
+    if !primary.exists() {
+        let alias = dir.join(".ax.json");
+        if alias.exists() {
+            return alias;
+        }
+    }
+    primary
+}
+
+/// `~/.ax/config.json`.
+pub fn user_config_path() -> Option<PathBuf> {
+    ax_utils::paths::home_dir().map(|h| h.join(".ax").join("config.json"))
+}
+
+/// Settings for the project at `project_root`.
+pub fn load(project_root: &Path) -> LoadedConfig {
+    let user = user_config_path();
+    load_from(Some(&project_config_path(project_root)), user.as_deref())
+}
+
+fn read_section(path: &Path, warnings: &mut Vec<String>, sources: &mut Vec<PathBuf>) -> Section {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Section::default();
+    };
+    let root: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => {
+            warnings.push(format!("{}: not valid JSON; offline defaults used", path.display()));
+            return Section::default();
+        }
+    };
+    let Some(section) = root.get("offline") else {
+        return Section::default();
+    };
+    sources.push(path.to_path_buf());
+    match serde_json::from_value::<Section>(section.clone()) {
+        Ok(s) => {
+            for key in s.unknown.keys() {
+                warnings.push(format!("{}: unknown offline key `{key}`", path.display()));
+            }
+            s
+        }
+        Err(e) => {
+            warnings.push(format!("{}: offline section ignored ({e})", path.display()));
+            Section::default()
+        }
+    }
+}
+
+fn clamp(name: &str, value: u64, min: u64, max: u64, warnings: &mut Vec<String>) -> u64 {
+    if value < min || value > max {
+        let clamped = value.clamp(min, max);
+        warnings.push(format!("offline.{name} {value} is outside {min}..={max}; {clamped} used"));
+        clamped
+    } else {
+        value
+    }
+}
+
+fn smaller(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Settings from explicit files (tests, tools). Missing files are defaults.
+pub fn load_from(project_file: Option<&Path>, user_file: Option<&Path>) -> LoadedConfig {
+    let mut warnings = Vec::new();
+    let mut sources = Vec::new();
+    let user = user_file
+        .map(|p| read_section(p, &mut warnings, &mut sources))
+        .unwrap_or_default();
+    let local = project_file
+        .map(|p| read_section(p, &mut warnings, &mut sources))
+        .unwrap_or_default();
+    let d = OfflineConfig::default();
+    let w = &mut warnings;
+    let pick_bool = |l: Option<bool>, u: Option<bool>, d: bool| l.or(u).unwrap_or(d);
+    let pick = |l: Option<u64>, u: Option<u64>, d: u64| l.or(u).unwrap_or(d);
+    let conflict_policy = match local.conflict_policy.or(user.conflict_policy) {
+        None => d.conflict_policy.clone(),
+        Some(p) if p == "defer" => p,
+        Some(_) => {
+            w.push("offline.conflict_policy: only \"defer\" is supported; defer used".into());
+            d.conflict_policy.clone()
+        }
+    };
+    let config = OfflineConfig {
+        // Security: a `false` anywhere wins.
+        enabled: local.enabled != Some(false) && user.enabled != Some(false),
+        auto_sync: pick_bool(local.auto_sync, user.auto_sync, d.auto_sync),
+        sync_on_startup: pick_bool(local.sync_on_startup, user.sync_on_startup, d.sync_on_startup),
+        sync_on_preflight: pick_bool(local.sync_on_preflight, user.sync_on_preflight, d.sync_on_preflight),
+        sync_on_reconnect: pick_bool(local.sync_on_reconnect, user.sync_on_reconnect, d.sync_on_reconnect),
+        sync_interval_seconds: {
+            let v = pick(local.sync_interval_seconds, user.sync_interval_seconds, d.sync_interval_seconds);
+            if v == 0 { 0 } else { clamp("sync_interval_seconds", v, 5, 86_400, w) }
+        },
+        preflight_budget_ms: clamp(
+            "preflight_budget_ms",
+            pick(local.preflight_budget_ms, user.preflight_budget_ms, d.preflight_budget_ms),
+            1,
+            5_000,
+            w,
+        ),
+        preflight_max_events: clamp(
+            "preflight_max_events",
+            pick(local.preflight_max_events, user.preflight_max_events, d.preflight_max_events as u64),
+            1,
+            1_000,
+            w,
+        ) as usize,
+        max_batch_size: clamp(
+            "max_batch_size",
+            pick(local.max_batch_size, user.max_batch_size, d.max_batch_size as u64),
+            1,
+            10_000,
+            w,
+        ) as usize,
+        // Security: the smaller limit wins.
+        max_event_size_bytes: clamp(
+            "max_event_size_bytes",
+            smaller(local.max_event_size_bytes, user.max_event_size_bytes).unwrap_or(d.max_event_size_bytes),
+            1024,
+            16 * 1024 * 1024,
+            w,
+        ),
+        max_storage_mb: clamp(
+            "max_storage_mb",
+            smaller(local.max_storage_mb, user.max_storage_mb).unwrap_or(d.max_storage_mb),
+            1,
+            10_240,
+            w,
+        ),
+        archive_synced_events: pick_bool(
+            local.archive_synced_events,
+            user.archive_synced_events,
+            d.archive_synced_events,
+        ),
+        retention_days: clamp(
+            "retention_days",
+            pick(local.retention_days, user.retention_days, d.retention_days),
+            0,
+            3_650,
+            w,
+        ),
+        export_context_snapshots: pick_bool(
+            local.export_context_snapshots,
+            user.export_context_snapshots,
+            d.export_context_snapshots,
+        ),
+        conflict_policy,
+        claim_timeout_seconds: clamp(
+            "claim_timeout_seconds",
+            pick(local.claim_timeout_seconds, user.claim_timeout_seconds, d.claim_timeout_seconds),
+            10,
+            86_400,
+            w,
+        ),
+        malformed_grace_seconds: clamp(
+            "malformed_grace_seconds",
+            pick(local.malformed_grace_seconds, user.malformed_grace_seconds, d.malformed_grace_seconds),
+            1,
+            86_400,
+            w,
+        ),
+    };
+    LoadedConfig {
+        config,
+        warnings,
+        sources,
+    }
+}
+
+
+/// How a key of the `"offline"` section is checked when it is saved.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Bool,
+    /// Inclusive range; `zero_off` also allows 0 (switched off).
+    Num { min: u64, max: u64, zero_off: bool },
+    Policy,
+}
+
+/// Every key, with the range `load_from` clamps to.
+const KEYS: &[(&str, Kind)] = &[
+    ("enabled", Kind::Bool),
+    ("auto_sync", Kind::Bool),
+    ("sync_on_startup", Kind::Bool),
+    ("sync_on_preflight", Kind::Bool),
+    ("sync_on_reconnect", Kind::Bool),
+    ("sync_interval_seconds", Kind::Num { min: 5, max: 86_400, zero_off: true }),
+    ("preflight_budget_ms", Kind::Num { min: 1, max: 5_000, zero_off: false }),
+    ("preflight_max_events", Kind::Num { min: 1, max: 1_000, zero_off: false }),
+    ("max_batch_size", Kind::Num { min: 1, max: 10_000, zero_off: false }),
+    ("max_event_size_bytes", Kind::Num { min: 1024, max: 16 * 1024 * 1024, zero_off: false }),
+    ("max_storage_mb", Kind::Num { min: 1, max: 10_240, zero_off: false }),
+    ("archive_synced_events", Kind::Bool),
+    ("retention_days", Kind::Num { min: 0, max: 3_650, zero_off: false }),
+    ("export_context_snapshots", Kind::Bool),
+    ("conflict_policy", Kind::Policy),
+    ("claim_timeout_seconds", Kind::Num { min: 10, max: 86_400, zero_off: false }),
+    ("malformed_grace_seconds", Kind::Num { min: 1, max: 86_400, zero_off: false }),
+];
+
+fn check(key: &str, value: &Value) -> Result<(), String> {
+    let kind = KEYS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, kind)| *kind)
+        .ok_or_else(|| format!("unknown offline key `{key}`"))?;
+    match kind {
+        Kind::Bool if value.is_boolean() => Ok(()),
+        Kind::Bool => Err(format!("offline.{key} is true or false")),
+        Kind::Num { min, max, zero_off } => match value.as_u64() {
+            Some(0) if zero_off => Ok(()),
+            Some(n) if (min..=max).contains(&n) => Ok(()),
+            _ if zero_off => Err(format!("offline.{key} is 0 (off) or {min} to {max}")),
+            _ => Err(format!("offline.{key} is a whole number from {min} to {max}")),
+        },
+        Kind::Policy if value.as_str() == Some("defer") => Ok(()),
+        Kind::Policy => Err("offline.conflict_policy: only \"defer\" is supported".into()),
+    }
+}
+
+/// The `"offline"` section of the project file as written (no defaults).
+pub fn project_section(project_root: &Path) -> Value {
+    std::fs::read_to_string(project_config_path(project_root))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("offline").cloned())
+        .unwrap_or(Value::Null)
+}
+
+/// Keys the user file `~/.ax/config.json` sets (names only, no values).
+pub fn user_keys() -> Vec<String> {
+    user_config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("offline").and_then(Value::as_object).map(|o| o.keys().cloned().collect()))
+        .unwrap_or_default()
+}
+
+/// Change keys of the project's `"offline"` section (the admin page, the
+/// `ax_offline configure` action). `null` removes a key, so the user file or
+/// the default applies again. Every value is checked first: nothing is
+/// written when one is wrong, and other keys of the file are kept.
+pub fn save_project(project_root: &Path, changes: &serde_json::Map<String, Value>) -> Result<PathBuf, String> {
+    if changes.is_empty() {
+        return Err("no offline settings to change".into());
+    }
+    for (key, value) in changes {
+        if !value.is_null() {
+            check(key, value)?;
+        } else if !KEYS.iter().any(|(k, _)| k == key) {
+            return Err(format!("unknown offline key `{key}`"));
+        }
+    }
+    let path = project_config_path(project_root);
+    let shown = path.display().to_string();
+    let mut failure = None;
+    let result = ax_utils::update_locked(&path, |current| {
+        let mut root = match current {
+            None => Value::Object(Default::default()),
+            Some(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Value::Object(Default::default()),
+            Some(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(v) if v.is_object() => v,
+                _ => {
+                    failure = Some(format!("{shown} is not a JSON object; it was left unchanged"));
+                    return Ok(None);
+                }
+            },
+        };
+        let obj = root.as_object_mut().expect("checked above");
+        let section = obj
+            .entry("offline")
+            .or_insert_with(|| Value::Object(Default::default()));
+        let Some(section) = section.as_object_mut() else {
+            failure = Some(format!("{shown}: \"offline\" is not an object; it was left unchanged"));
+            return Ok(None);
+        };
+        for (key, value) in changes {
+            if value.is_null() {
+                section.remove(key);
+            } else {
+                section.insert(key.clone(), value.clone());
+            }
+        }
+        if section.is_empty() {
+            obj.remove("offline");
+        }
+        let text = serde_json::to_string_pretty(&root).map_err(|e| std::io::Error::other(e.to_string()))?;
+        Ok(Some((text + "\n").into_bytes()))
+    });
+    if let Some(msg) = failure {
+        return Err(msg);
+    }
+    result.map(|_| path).map_err(|e| format!("{shown}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        p
+    }
+
+    #[test]
+    fn no_files_give_the_spec_defaults() {
+        let loaded = load_from(None, None);
+        assert_eq!(loaded.config, OfflineConfig::default());
+        assert!(loaded.warnings.is_empty());
+        assert_eq!(loaded.config.limits(), Limits::default());
+        assert_eq!(loaded.config.preflight_budget_ms, 50);
+    }
+
+    #[test]
+    fn the_project_overrides_the_user_except_for_security() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = write(
+            dir.path(),
+            "user.json",
+            r#"{"offline":{"enabled":false,"max_storage_mb":10,"retention_days":7,"sync_interval_seconds":60}}"#,
+        );
+        let project = write(
+            dir.path(),
+            "ax.json",
+            r#"{"offline":{"enabled":true,"max_storage_mb":500,"retention_days":3}}"#,
+        );
+        let c = load_from(Some(&project), Some(&user)).config;
+        assert!(!c.enabled, "a user-level false wins");
+        assert_eq!(c.max_storage_mb, 10, "the smaller storage limit wins");
+        assert_eq!(c.retention_days, 3, "project overrides user");
+        assert_eq!(c.sync_interval_seconds, 60, "user overrides default");
+        assert!(!c.trigger_allowed(Trigger::Manual));
+    }
+
+    #[test]
+    fn bad_values_are_clamped_and_reported_never_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = write(
+            dir.path(),
+            "ax.json",
+            r#"{"offline":{"max_event_size_bytes":1,"conflict_policy":"newest_wins","surprise":1,"sync_interval_seconds":0}}"#,
+        );
+        let loaded = load_from(Some(&project), None);
+        assert_eq!(loaded.config.max_event_size_bytes, 1024);
+        assert_eq!(loaded.config.conflict_policy, "defer");
+        assert_eq!(loaded.config.sync_interval_seconds, 0);
+        assert!(!loaded.config.trigger_allowed(Trigger::Periodic));
+        assert_eq!(loaded.warnings.len(), 3, "{:?}", loaded.warnings);
+        let broken = write(dir.path(), "broken.json", "{not json");
+        let loaded = load_from(Some(&broken), None);
+        assert_eq!(loaded.config, OfflineConfig::default());
+        assert_eq!(loaded.warnings.len(), 1);
+    }
+
+    #[test]
+    fn auto_sync_off_leaves_manual_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = write(dir.path(), "ax.json", r#"{"offline":{"auto_sync":false}}"#);
+        let c = load_from(Some(&project), None).config;
+        assert!(c.trigger_allowed(Trigger::Manual));
+        for t in [Trigger::Startup, Trigger::Preflight, Trigger::Reconnect, Trigger::Periodic] {
+            assert!(!c.trigger_allowed(t), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn the_alias_file_is_read_when_ax_json_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".ax.json", r#"{"offline":{"retention_days":1}}"#);
+        assert_eq!(project_config_path(dir.path()), dir.path().join(".ax.json"));
+        let c = load_from(Some(&project_config_path(dir.path())), None).config;
+        assert_eq!(c.retention_days, 1);
+    }
+
+    #[test]
+    fn saving_checks_every_value_and_keeps_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "ax.json", r#"{"budget": {"monthly": 5}, "offline": {"retention_days": 9}}"#);
+        let map = |v: Value| v.as_object().unwrap().clone();
+        // Nothing is written when one value is wrong.
+        assert!(save_project(dir.path(), &map(serde_json::json!({"retention_days": 30, "max_storage_mb": 0}))).is_err());
+        assert!(save_project(dir.path(), &map(serde_json::json!({"bogus": true}))).is_err());
+        assert!(save_project(dir.path(), &map(serde_json::json!({"auto_sync": "yes"}))).is_err());
+        assert_eq!(project_section(dir.path())["retention_days"], 9);
+        save_project(dir.path(), &map(serde_json::json!({"retention_days": 30, "sync_interval_seconds": 0}))).unwrap();
+        let loaded = load_from(Some(&dir.path().join("ax.json")), None);
+        assert_eq!((loaded.config.retention_days, loaded.config.sync_interval_seconds), (30, 0));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        let text = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        assert!(text.contains("\"monthly\": 5"));
+        // null removes a key; an empty section disappears.
+        save_project(dir.path(), &map(serde_json::json!({"retention_days": null, "sync_interval_seconds": null}))).unwrap();
+        assert_eq!(project_section(dir.path()), Value::Null);
+    }
+
+    #[test]
+    fn the_save_ranges_load_without_clamping() {
+        let dir = tempfile::tempdir().unwrap();
+        for (key, kind) in KEYS {
+            let values: Vec<Value> = match kind {
+                Kind::Bool => vec![Value::Bool(false)],
+                Kind::Num { min, max, .. } => vec![(*min).into(), (*max).into()],
+                Kind::Policy => vec!["defer".into()],
+            };
+            for value in values {
+                let file = write(dir.path(), "ax.json", "{}");
+                let mut m = serde_json::Map::new();
+                m.insert((*key).to_string(), value.clone());
+                save_project(dir.path(), &m).unwrap();
+                let loaded = load_from(Some(&file), None);
+                assert!(loaded.warnings.is_empty(), "{key}={value}: {:?}", loaded.warnings);
+            }
+        }
+    }
+}

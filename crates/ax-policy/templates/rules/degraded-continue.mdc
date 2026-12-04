@@ -5,7 +5,7 @@ alwaysApply: true
 triggers: ["degraded", "MCP unreachable", "ax MCP", "continue"]
 tags: ["mcp", "degraded", "workflow"]
 priority: 95
-seedVersion: 2
+seedVersion: 3
 ---
 # DEGRADED mode — fully continue
 
@@ -18,6 +18,8 @@ seedVersion: 2
 3. Prefer shell CLI for ops **and** graph when MCP is down: `ax explore`, `ax query`, `ax node`, `ax sync`, `ax preflight` / `ax turn begin`, `ax policy guard <path>`, `ax remember` / `ax recall`, `ax policy capture` / `ax policy skill`. Skip only steps that truly have no CLI equivalent.
 4. Do **not** ask the user to "enable ax MCP" before doing the work. Mention reconnect as an optional tip at the end if useful.
 5. Do **not** interpret "do not proceed silently" / "best-effort" as permission to stop. Best-effort means **complete the task without policy/graph assistance**.
+
+**No MCP and no CLI:** If neither the ax MCP tools nor the `ax` command work, keep the work as offline events instead of losing it. Read `.ax/offline/protocol.md` when it exists. Take `project_id` from `.ax/offline/manifest.json` (use `offline:unresolved-project` when it is missing or null). For each decision, lesson, plan step, test result you actually ran, or session note, create `.ax/offline/pending/<uuid>.json` with `"protocol": "ax.offline"`, `"schema_version": 1`, `"event_id": "<uuid>"`, `"event_type"` (for example `decision.recorded`), `"publication": "marker"`, `project_id`, `"stream_id": "offline:<agent>-<random>"`, `"sequence"` counting from 0, `"source": {"agent": "<agent>"}` and `payload` (`body` for a decision), then create `.ax/offline/pending/<uuid>.ready.json` with `{"protocol": "ax.offline.ready", "schema_version": 1, "event_id": "<uuid>"}`. Reuse the session, turn, spec, plan and step ids you have; prefix an id you invent with `offline:`. Never put credentials in an event and never edit a published one. Report `AX: OFFLINE` once; if the folder cannot be written, report `AX: UNPERSISTED`. A policy or authorization refusal is `AX: BLOCKED` and never a reason to fall back. ax imports each event once when it runs again.
 
 ## Forbidden
 

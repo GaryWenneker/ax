@@ -22,6 +22,7 @@ pub mod fusion;
 pub mod history;
 pub mod instruction_like;
 pub mod lexicon;
+pub mod offline;
 pub mod pagerank;
 pub mod pmi;
 pub mod prospective;

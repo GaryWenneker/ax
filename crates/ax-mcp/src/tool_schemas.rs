@@ -203,6 +203,26 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ax_offline",
+            "description": "Offline event spool (.ax/offline). Read: status, list (filters), inspect, validate, conflicts, doctor, clients (last known state of uploading clients), settings. sync imports pending events; import takes a client's uploaded events and returns receipts; retry, resolve (retry or dismiss) and prune handle the queue; configure changes the project's offline settings. Applying a destructive event is CLI-only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "list", "inspect", "validate", "conflicts", "doctor", "clients", "settings", "sync", "import", "retry", "resolve", "prune", "configure"], "description": "Default status" },
+                    "folder": { "type": "string", "enum": ["pending", "processing", "conflicts", "rejected", "synced"], "description": "list: default pending" },
+                    "filter": { "type": "object", "description": "list: exact values of projectId, agent, sessionId, turnId, specId, planId, stepId, eventType, receiptStatus" },
+                    "eventId": { "type": "string", "description": "inspect, retry, resolve" },
+                    "resolution": { "type": "string", "enum": ["retry", "dismiss"], "description": "resolve" },
+                    "note": { "type": "string", "description": "resolve: kept in the audit trail" },
+                    "events": { "type": "array", "items": { "type": "object", "properties": { "eventId": { "type": "string" }, "body": { "type": "string", "description": "Exact event JSON text" } }, "required": ["eventId", "body"] }, "description": "import: at most 100" },
+                    "client": { "type": "object", "description": "import: the client's own counts (client_id, label, pending, processing, conflicts, rejected, oldest_pending_age_seconds)" },
+                    "values": { "type": "object", "description": "configure: offline keys to set; null removes one" },
+                    "dryRun": { "type": "boolean", "description": "prune: only list" },
+                    "limit": { "type": "number", "description": "list, validate, conflicts: default 50, maximum 500" }
+                }
+            }
+        }),
+        json!({
             "name": "ax_settings",
             "description": "Read or change the project settings an admin manages: MCP output, context budget, timezone, review comment language, and the ship target branch, test runner, index scope and PR provider, the Command Center dashboard port, policy sync, review and default storage, the name of the rules folder (saving another name moves that folder on the server), and (read-only) the git repositories it found. get returns every value with its schema. set changes only the keys in values and writes nothing when one value is invalid.",
             "inputSchema": {
@@ -536,7 +556,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Related project-relative file paths" },
                     "triggers": { "type": "array", "items": { "type": "string" }, "description": "Exact cue names. CLI: --trigger NAME. The reply includes suggested_triggers; those names are not stored unless you pass them." },
                     "action": { "type": "string", "enum": ["confirm", "useful", "wrong", "purge"], "description": "Acts on the memory named by id instead of storing one. confirm enables a candidate long-term memory (CLI: ax remember --confirm ID); useful and wrong record feedback; purge deletes the memory permanently." },
-                    "id": { "type": "string", "description": "Memory id the action applies to" }
+                    "id": { "type": "string", "description": "Memory id the action applies to" },
+                    "operationId": { "type": "string", "description": "Idempotency key, also the memory id (CLI: --operation-id). Retrying with the same id stores nothing new; an offline copy with this event_id is recognised as already imported." }
                 }
             }
         }),

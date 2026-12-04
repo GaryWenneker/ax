@@ -17,6 +17,7 @@ mod durable;
 mod log_brand;
 mod mcp_audit;
 mod mcp_verbose_log;
+pub mod offline;
 mod output_format;
 mod period;
 mod pricing;

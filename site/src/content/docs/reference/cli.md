@@ -626,6 +626,7 @@ Store a durable project memory (decision, fix, convention). Flags similar existi
 | `--confirm` | string | Confirm a candidate memory by id. Same as `ax_remember` `action=confirm` |
 | `--purge` | string | Purge a memory by id (row, cues, links, vectors, tombstone). Same as `ax_remember` `action=purge` |
 | `--when` | string | Prospective trigger (`file:glob` \| `symbol:name` \| `error:pat` \| `command:pat`). Stored as a `when:` tag. A file glob matches the whole project-relative path: `*` stays within one folder, `**` spans folders, and a pattern without `/` (`*.sql`, `Cargo.toml`) matches the file name in any folder. For the other kinds, a glob must match the whole value and plain text matches anywhere in it |
+| `--operation-id` | string | Idempotency key, also the memory id (letters, digits, `.`, `_`, `-`; at most 128). A retry with the same id stores nothing new and answers `replayed`. An offline event with this `event_id` is later counted as already imported. Same as `ax_remember` `operationId` |
 | `--json` | flag | JSON output, including `suggested_triggers` on a saved memory |
 
 ```bash
@@ -755,6 +756,43 @@ ax memory prune-file-changes
 ax memory prune-file-changes --json
 ax memory prune-file-changes --apply
 ```
+
+### `ax offline`
+
+Inspect and recover the offline event spool (`.ax/offline/`), where agents write their memory when neither the MCP tools nor the CLI work. Every subcommand takes `--json`. Output names event ids, types and reason codes; payload text appears only in `inspect`, and never when it holds something that looks like a credential.
+
+| Subcommand | What it does |
+|---|---|
+| `status` | Counts per folder, storage used and its limit, whether the context snapshot is current, the last import (when, outcome, duration, trigger, last success, failures in a row) and warnings about the `"offline"` settings |
+| `list [FOLDER] [--limit N]` | Events of `pending` (default), `processing`, `conflicts`, `rejected` or `synced`, oldest first, metadata only. Narrow with `--project`, `--agent`, `--session`, `--turn`, `--spec`, `--plan`, `--step`, `--type` and `--status` (exact values); a filtered list reads at most the oldest 5,000 files and says so |
+| `inspect ID` | One event: envelope, payload, receipt and reason |
+| `validate [--limit N]` | Checks pending events without importing or moving them; exits 1 when one is invalid |
+| `sync` | Imports pending events now, refreshes the snapshot when it is due, then prunes acknowledged events past retention |
+| `sync --remote URL [--key-env VAR]` | Uploads pending events to a remote ax (its MCP endpoint for this project) with the API key in `$AX_REMOTE_KEY` (or `VAR`), and applies the receipts it returns. The key needs the write grant |
+| `retry ID`, `retry --all [--from rejected\|conflicts]` | Sends events back to `pending/` for another attempt |
+| `doctor` | Folder safety, project identity, storage pressure, stale claims, old events, conflicts, snapshot age; exits 1 on an error |
+| `conflicts` | Conflicts waiting for a person, with the latest resolutions |
+| `resolve ID --retry \| --dismiss \| --apply --yes` | Decides a conflict. `--dismiss` keeps ax as it is (the event moves to `rejected/` with reason `dismissed`). `--apply --yes` authorizes a destructive event (`memory.deleted`) for exactly its bytes and queues it. `--note` is kept in `.ax/offline/resolutions.jsonl` |
+| `prune [--dry-run]` | Deletes imported events past `retention_days`; only events whose receipt is `accepted` or `already_imported` |
+| `clients` | On a server: the last state each uploading client reported (pending, conflicts, rejected, oldest pending), with its age. A client that never uploaded is not listed; its state is unknown, not zero |
+| `config [--set KEY=VALUE]... [--unset KEY]...` | Shows the `"offline"` settings in force, what the project file sets and which keys the user file sets; `--set` and `--unset` change the project's `ax.json`. Every value is checked first and nothing is written when one is wrong |
+
+```bash
+ax offline status
+ax offline list conflicts --json
+ax offline inspect 3f1c2a9e-7d4b-4c55-9a51-0e7f0a6b1c2d
+ax offline doctor
+ax offline resolve 3f1c2a9e-7d4b-4c55-9a51-0e7f0a6b1c2d --dismiss --note "kept the newer memory"
+AX_REMOTE_KEY=... ax offline sync --remote https://ax.example.com/mcp/my-project
+ax offline prune --dry-run
+ax offline list synced --session 7d0c2f8e --plan ax-plan-resilient-memory-g
+ax offline clients
+ax offline config --set retention_days=60 --unset sync_interval_seconds
+```
+
+`ax offline sync --remote` also tells the server this client's own counts, under an id derived from the spool (no host name or path). `AX_CLIENT_NAME` adds a label.
+
+Settings live under `"offline"` in `ax.json` (see the [memory guide](/guides/memory/#offline-events)).
 
 ### `ax docs-catalog sync`
 
