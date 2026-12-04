@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
@@ -6,13 +6,14 @@ import { ErrorState, QueryView } from '../components/QueryView';
 import {
   calendar, CRON_PRESETS, describeCron, editedSchedule, EMPTY_SCHEDULE, parseSource, runRows, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems,
   scheduleRows, show, stateTone, when, workflowGraph, type ScheduleForm,
+  agentRead, keptRead,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
-import { failureOf, stateOf } from '../viewState';
+import { failureOf } from '../viewState';
 
 const TOOL = 'ax_orchestration';
 type Fields = Record<string, unknown>;
@@ -125,15 +126,19 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
   // It refreshes on its own, so it sees the module go off whichever tab is open below it.
   const existing = useQuery(TOOL, id && !shellOff ? { action: 'agent', id } : null, { refreshMs: 10_000 });
   const templates = useQuery(TOOL, id ? null : { action: 'templates' });
-  const record = fields(fields(existing.result?.structuredContent).agent);
-  const stored = record.definition;
-  const storedVersion = typeof record.version === 'number' ? record.version : null;
+  // The last good read: a failed refresh keeps the version, the comparison and the module state.
+  const good = useRef<unknown>(null);
+  good.current = keptRead(good.current, existing.result);
+  const read = agentRead(good.current);
+  const stored = read.definition;
+  const storedVersion = read.version;
   const [draft, setDraft] = useState<string | null>(null);
   // The version this edit starts from; it moves only when the person chooses after a reload.
   const [base, setBase] = useState<number | null>(null);
   const [comparing, setComparing] = useState(false);
   // The same query refreshes elsewhere (the Run tab); the edit keeps the version and text it opened with.
-  if (id && base === null && storedVersion !== null) {
+  // Once: the pin runs while there is no draft yet, never over one.
+  if (id && draft === null && storedVersion !== null) {
     setBase(storedVersion);
     setDraft(JSON.stringify(stored ?? null, null, 2));
   }
@@ -146,7 +151,7 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
   const list = fields(templates.result?.structuredContent).templates;
   const failed = id && !shellOff ? failureOf(existing) : null;
   // Off in this window (the shell) or elsewhere (a read marked with the module state).
-  const off = shellOff || stateOf(existing, {}).state === 'disabled';
+  const off = shellOff || read.moduleOff;
   return (
     <PageCard title={id ? `Edit ${id}` : 'New agent'} description="The definition as JSON. Saving stores a new revision; nothing runs. Permissions that are not written here are not granted.">
       {/* Before the first read there is nothing to edit; after it, a failed refresh is a line and the draft stays. */}

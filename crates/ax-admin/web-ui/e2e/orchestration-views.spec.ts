@@ -356,10 +356,32 @@ test('review 5: a refused refresh keeps the draft, Save and Close, and says what
     if (actionOf(route) === 'agent') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the agent read', structuredContent: null, isError: true } });
     else await route.continue();
   });
-  await expect(page.getByRole('alert').filter({ hasText: 'e2e refusal of the agent read' }).first()).toBeVisible({ timeout: 25_000 });
+  // The editor's own line, not the Run tab's error panel below it.
+  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' }).filter({ hasText: 'The draft is kept' })).toContainText('e2e refusal of the agent read', { timeout: 25_000 });
   await expect(source).toHaveValue(draft);
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+});
+
+test('review 6: while the module is off a failed refresh does not enable Save', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Edit run settings' }).click();
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  ax('settings', 'set', 'orchestration.enabled=false');
+  try {
+    await expect(save).toBeDisabled({ timeout: 25_000 });
+    await page.route(TOOL, async (route) => {
+      if (actionOf(route) === 'agent') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the agent read', structuredContent: null, isError: true } });
+      else await route.continue();
+    });
+    await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toBeVisible({ timeout: 25_000 });
+    await expect(save).toBeDisabled();
+    await expect(page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.')).toBeVisible();
+  } finally {
+    ax('settings', 'set', 'orchestration.enabled=true');
+  }
 });
 
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   CANCELLABLE_RUN_STATES, FINISHED_RUN_STATES, nextRunCall, mergeLogs, scheduleBody, scheduleStatus, sourceLink,
-  editedSchedule, saveArgs, saveRefusal, scheduleForm, vendorRows, wallTimeIn, workerHost, zonedToUtc, EMPTY_SCHEDULE, hostDegraded,
+  editedSchedule, saveArgs, saveRefusal, scheduleForm, vendorRows, wallTimeIn, workerHost, zonedToUtc, EMPTY_SCHEDULE, hostDegraded, keptRead, agentRead,
 } from './orchestrationModel.ts';
 
 const contract = JSON.parse(readFileSync(new URL('./orchestrationContract.json', import.meta.url), 'utf8')) as {
@@ -160,4 +160,17 @@ test('review 1 (U2): with no service holding the lease the lists are degraded an
   assert.match(hostDegraded({ readiness: { service: 'absent' } }) ?? '', /orchestration service does not run/);
   // Review 2: with the module off nothing new is recorded, and the off panel says so instead.
   assert.equal(hostDegraded({ module: { enabled: false }, readiness: { service: 'absent' } }), null);
+});
+
+test('review 6: a failed refresh keeps the last good read of an agent, its version and module state', () => {
+  const good = { text: 'agent', isError: false, structuredContent: { agent: { version: 4, definition: { id: 'a' } }, module: { enabled: false } } };
+  const refused = { text: 'orchestration: refused', isError: true, structuredContent: null };
+  // A refusal or no answer keeps what was read before; a good answer replaces it.
+  assert.equal(keptRead(good.structuredContent, refused), good.structuredContent);
+  assert.equal(keptRead(good.structuredContent, null), good.structuredContent);
+  const newer = { ...good, structuredContent: { agent: { version: 5, definition: { id: 'a' } } } };
+  assert.equal(keptRead(good.structuredContent, newer), newer.structuredContent);
+  assert.deepEqual(agentRead(good.structuredContent), { version: 4, definition: { id: 'a' }, moduleOff: true });
+  assert.deepEqual(agentRead(newer.structuredContent), { version: 5, definition: { id: 'a' }, moduleOff: false });
+  assert.deepEqual(agentRead(null), { version: null, definition: undefined, moduleOff: false });
 });

@@ -440,3 +440,23 @@ export function hostDegraded(overview: unknown): string | null {
     ? 'The orchestration service does not run here: runs are recorded but not executed until it runs.'
     : null;
 }
+
+/**
+ * Review 6: the last good read of an editor. A refusal or a missing answer keeps
+ * what was read before, so a failed refresh does not empty the stored version,
+ * the comparison or the module state.
+ */
+export function keptRead(previous: unknown, current: { isError: boolean; structuredContent: unknown } | null | undefined): unknown {
+  return current && !current.isError ? current.structuredContent : previous;
+}
+
+/** One agent's read: its stored definition and version, and whether the module is off. */
+export function agentRead(data: unknown): { version: number | null; definition: unknown; moduleOff: boolean } {
+  const read = isRecord(data) ? data : {};
+  const agent = isRecord(read.agent) ? read.agent : {};
+  return {
+    version: typeof agent.version === 'number' ? agent.version : null,
+    definition: agent.definition,
+    moduleOff: isRecord(read.module) && read.module.enabled === false,
+  };
+}
