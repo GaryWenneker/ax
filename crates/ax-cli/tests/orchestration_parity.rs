@@ -100,3 +100,43 @@ fn saves_refuse_a_taken_id_and_a_changed_version_and_workflows_are_deleted() {
     assert_eq!(entries[0]["action"], "workflow.delete", "{audit}");
     assert_eq!(entries[0]["subject"], "review", "{audit}");
 }
+
+/// SPEC-07 C1, `cli-mcp-parity`: with the module off, a read of stored data
+/// still shows it and says the module is off, as `ax_orchestration` does.
+#[test]
+fn a_read_while_the_module_is_off_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let path = root.join("s.json");
+    std::fs::write(
+        &path,
+        r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+    )
+    .unwrap();
+    ok(root, &["agent", "create", &path.to_string_lossy()]);
+    std::fs::write(
+        &path,
+        r#"{"id": "nightly", "agent": "helper", "trigger": {"kind": "manual"}, "prompt": "a"}"#,
+    )
+    .unwrap();
+    ok(
+        root,
+        &["schedule", "create", &path.to_string_lossy(), "--create"],
+    );
+    let (_, _, on) = ax(root, &["schedule", "list"]);
+    assert!(!on.contains("is off"), "{on}");
+    // This project only: the machine setting is shared with the other tests.
+    ok(
+        root,
+        &["settings", "set", "orchestration.project.enabled=false"],
+    );
+    let (code, out, err) = ax(root, &["schedule", "list"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("nightly"), "{out}");
+    assert!(
+        err.contains("Only reading and stopping what is stored"),
+        "{err}"
+    );
+}

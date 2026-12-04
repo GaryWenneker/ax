@@ -51,6 +51,13 @@ Status: **built; review loop in progress; not production-ready.** Slices 07-A to
 - **D7-2.** The Definition tab's source is rebuilt from the frontmatter and body (`agentSource`), not the file's bytes.
 - **D7-3.** The browser stories are in `e2e/orchestration.spec.ts` and `e2e/orchestration-views.spec.ts`, not `admin.spec.ts`; the same harness runs them.
 - **D7-4.** The Logs story and the run-drawer polling story give the runs through `page.route`; the populated stories use real runs from the stand-in runtime.
+- **D7-5.** C3 says a blocked run is `cancelled`. A run the restriction check blocks at execution ends `failed`, and a stranded run a gate refuses ends `cancelled`; both carry a `blocked:` message. The overview counts a run as blocked by that message, whatever its end state, and leaves it out of the failures, the success rate and the unknown cost.
+
+## Review rounds
+
+| Round | Findings | Fixed with RED first |
+|---|---|---|
+| 1 | 6: (1) Edit run settings followed the refreshing query, so a save after another save elsewhere overwrote it silently; (2) the Run tab kept the old run's output when a new run became the latest; (3) editing an event schedule dropped the trigger fields the form does not show; (4) New schedule ignored a refused agents read and showed an empty form; (5) blocked runs were counted as failures too, and unknown cost counted runs that never started; (6) the lists did not say that no service runs here (U2). Found while running the gates: (7) a page open when the module is switched off elsewhere kept its rows and buttons (C1), because a read of stored data did not say the module is off; the CLI said nothing either. | (1), (2), (4), (6): four e2e stories in `orchestration.spec.ts` ("review 1: …"), each red on the 07-F build for the reason named. (3), (6): `orchestrationTruth.test.ts`. (5): `orchestration_actions.rs` overview test (recentFailures was 2). (7): views spec story red, `a_read_while_the_module_is_off_says_so` in `orchestration_actions.rs` (no `module` in the answer) and in `orchestration_parity.rs`. |
 
 ## Gates
 

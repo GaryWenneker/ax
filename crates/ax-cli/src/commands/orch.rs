@@ -678,16 +678,17 @@ async fn gate(session: &Session, access: Option<Access>) -> Result<Gate, String>
         Some(pool) => ax_orchestrator::has_tables(pool).await.map_err(err)?,
         None => false,
     };
+    let reason = status
+        .reason
+        .as_deref()
+        .unwrap_or("agent orchestration is off");
     if stored {
+        // SPEC-07 C1, as `ax_orchestration` marks such a read: the data is
+        // what is stored, and the module is off.
+        eprintln!("{reason}. Only reading and stopping what is stored work while it is off.");
         return Ok(Gate::Go);
     }
-    eprintln!(
-        "{}. Nothing is stored for it in this project.",
-        status
-            .reason
-            .as_deref()
-            .unwrap_or("agent orchestration is off")
-    );
+    eprintln!("{reason}. Nothing is stored for it in this project.");
     Ok(Gate::Nothing)
 }
 

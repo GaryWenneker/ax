@@ -423,3 +423,30 @@ fn the_schema_lists_the_new_actions_and_arguments() {
         );
     }
 }
+
+/// SPEC-07 C1: a page that is open when the module is switched off reads
+/// data that is stored already. Each such answer says the module is off, so
+/// the page shows the off panel and not the rows with their actions.
+#[tokio::test]
+async fn a_read_while_the_module_is_off_says_so() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    p.run("r-1", "helper", "completed", Some(0.1), 1).await;
+    let on = p.ok(json!({"action": "runs"})).await;
+    assert!(on.get("module").is_none(), "{on}");
+    std::fs::write(
+        p.dir.path().join("ax.json"),
+        r#"{"orchestration":{"enabled":false}}"#,
+    )
+    .unwrap();
+    for action in ["runs", "schedules", "workflows", "events", "workers"] {
+        let off = p.ok(json!({"action": action})).await;
+        assert_eq!(off["module"]["enabled"], json!(false), "{action}: {off}");
+    }
+    // The stored rows are still in the answer: reading and stopping go on.
+    let runs = p.ok(json!({"action": "runs"})).await;
+    assert_eq!(runs["runs"].as_array().map(Vec::len), Some(1), "{runs}");
+    // Policy agents exist whatever the module state; their reads are not marked.
+    let agents = p.ok(json!({"action": "agents"})).await;
+    assert!(agents.get("module").is_none(), "{agents}");
+}
