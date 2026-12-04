@@ -15,6 +15,9 @@ use serde_json::{json, Value};
 pub enum Subject<'a> {
     Stored(&'a str),
     Draft(&'a AgentDefinition),
+    /// A policy agent as `ax_policy_manage` saves it: a project agent, or with
+    /// `overrides: global` this project's override of a global agent.
+    Policy(&'a ax_policy::AgentFrontmatter, &'a str),
 }
 
 fn err(error: impl std::fmt::Display) -> String {
@@ -98,37 +101,81 @@ async fn resolve(
             Some(registry.get(id).await.map_err(err)?),
             false,
         ),
-        Subject::Draft(definition) => {
-            // A store that cannot be read is an error, not a new agent.
-            let record = match registry.get(&definition.id).await {
-                Ok(record) => Some(record),
-                Err(ax_orchestrator::Error::NotFound(_)) => None,
-                Err(error) => return Err(err(error)),
-            };
-            let unsaved = match &record {
-                Some(record) => {
-                    ax_orchestrator::policy_view::as_stored(definition).map_err(err)?
-                        != ax_orchestrator::policy_view::as_stored(&record.definition)
-                            .map_err(err)?
-                }
-                None => true,
-            };
-            (
-                registry
-                    .preview_draft(
-                        record
-                            .as_ref()
-                            .map_or(Scope::Project, |record| record.scope),
-                        definition,
-                        vendor,
-                    )
+        Subject::Draft(definition) => draft(registry, definition, vendor).await?,
+        Subject::Policy(frontmatter, body) => {
+            let definition =
+                crate::orchestration_host::definition_of(frontmatter, body).map_err(err)?;
+            let record = stored_record(registry, &definition.id).await?;
+            let global = record
+                .as_ref()
+                .is_some_and(|record| record.scope == Scope::Global);
+            let overrides = frontmatter.properties.get("overrides") == Some(&json!("global"));
+            if overrides {
+                // The global agent with this draft in place of the stored
+                // override (review 08-2), as a save would make it.
+                let patch = definition.patch();
+                let (preview, stored) = registry
+                    .preview_override(&definition.id, &patch, vendor)
                     .await
-                    .map_err(err)?,
-                record,
-                unsaved,
-            )
+                    .map_err(err)?;
+                let unsaved = stored.as_ref() != Some(&patch);
+                (preview, record, unsaved)
+            } else if global {
+                // The save refuses it; the preview does not pretend otherwise.
+                return Err(format!(
+                    "policy agent {} has the id of a global agent: add `overrides: global` to make it this project's override",
+                    definition.id
+                ));
+            } else {
+                draft(registry, &definition, vendor).await?
+            }
         }
     })
+}
+
+/// The stored record of `id`; `None` when there is none. A store that cannot
+/// be read is an error, not a new agent.
+async fn stored_record(
+    registry: &Registry,
+    id: &str,
+) -> Result<Option<ax_orchestrator::AgentRecord>, String> {
+    match registry.get(id).await {
+        Ok(record) => Ok(Some(record)),
+        Err(ax_orchestrator::Error::NotFound(_)) => Ok(None),
+        Err(error) => Err(err(error)),
+    }
+}
+
+/// A definition that is not stored, merged as if it were saved in the scope
+/// of the stored agent of its id (project when there is none).
+async fn draft(
+    registry: &Registry,
+    definition: &AgentDefinition,
+    vendor: Option<&str>,
+) -> Result<
+    (
+        ax_orchestrator::Preview,
+        Option<ax_orchestrator::AgentRecord>,
+        bool,
+    ),
+    String,
+> {
+    let record = stored_record(registry, &definition.id).await?;
+    let unsaved = match &record {
+        Some(record) => {
+            ax_orchestrator::policy_view::as_stored(definition).map_err(err)?
+                != ax_orchestrator::policy_view::as_stored(&record.definition).map_err(err)?
+        }
+        None => true,
+    };
+    let scope = record
+        .as_ref()
+        .map_or(Scope::Project, |record| record.scope);
+    let preview = registry
+        .preview_draft(scope, definition, vendor)
+        .await
+        .map_err(err)?;
+    Ok((preview, record, unsaved))
 }
 
 /// The preview of an agent or a draft for one vendor and prompt (SPEC-08 U4):
@@ -191,7 +238,15 @@ pub async fn preview(
         ));
     }
     match runtime.as_deref() {
-        Some(name) if registry.has_runtime(name) => {}
+        // Runnable as the vendors readiness says it: a runtime here and its
+        // command found (review 08-2).
+        Some(name) if registry.has_runtime(name) => {
+            if ax_orchestrator::vendor::command_found(name) == Some(false) {
+                blockers.push(format!(
+                    "vendor '{name}' is not installed here: its command is not found on PATH"
+                ));
+            }
+        }
         Some(name) => blockers.push(format!("no runtime for vendor '{name}'")),
         None => blockers.push(
             "no runtime: the agent names no vendor and the machine sets no default".to_string(),

@@ -1210,12 +1210,16 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             prompt,
             json,
         } => {
-            let draft = file
-                .as_deref()
-                .map(|file| AgentFile::read(file)?.definition())
-                .transpose()?;
-            let subject = match (&draft, &id) {
-                (Some(definition), _) => ax_mcp::agent_editor::Subject::Draft(definition),
+            let file = file.as_deref().map(AgentFile::read).transpose()?;
+            let subject = match (&file, &id) {
+                (Some(AgentFile::Definition(definition)), _) => {
+                    ax_mcp::agent_editor::Subject::Draft(definition)
+                }
+                // As its save maps it, an override of a global agent included
+                // (review 08-2).
+                (Some(AgentFile::Policy(frontmatter, body)), _) => {
+                    ax_mcp::agent_editor::Subject::Policy(frontmatter, body)
+                }
                 (None, Some(id)) => ax_mcp::agent_editor::Subject::Stored(id),
                 (None, None) => return Err("name an agent or pass --file".into()),
             };

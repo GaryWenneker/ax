@@ -504,3 +504,51 @@ async fn an_empty_task_still_gets_the_named_context_when_matching_is_off() {
     let rules: Vec<String> = serde_json::from_value(context["matchedRules"].clone()).unwrap();
     assert!(rules.contains(&"team-base".to_string()), "{context}");
 }
+
+/// Review 08-2: a tagged memory older than the newest 1000 kept memories
+/// still reaches a run whose agent names its tag (matching off).
+#[tokio::test]
+async fn a_tagged_memory_behind_a_thousand_newer_ones_still_reaches_the_run() {
+    let (_dir, mut ax) = project().await;
+    ax_memory::remember(
+        ax.db_pool(),
+        ax_memory::RememberInput {
+            title: "Old tagged convention".into(),
+            body: "Old tagged convention body.".into(),
+            kind: Some("convention".into()),
+            tags: vec!["deep-notes".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    for n in 0..1000 {
+        ax_memory::remember(
+            ax.db_pool(),
+            ax_memory::RememberInput {
+                title: format!("Newer note {n}"),
+                body: format!("Newer note body {n}."),
+                kind: Some("note".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let built = run_context(
+        &mut ax,
+        "",
+        &RunSelectors {
+            memory_tags: vec!["deep-notes".into()],
+            max_tokens: 8000,
+            ..RunSelectors::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        built.text.contains("Old tagged convention"),
+        "{}",
+        built.text
+    );
+}

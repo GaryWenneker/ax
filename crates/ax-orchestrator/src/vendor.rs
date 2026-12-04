@@ -439,6 +439,14 @@ pub fn detect_cli(id: &str) -> Detection {
     found
 }
 
+/// Whether the command a run of `id` starts is found on PATH: the
+/// `installed` of the vendors readiness for a vendor with an adapter, without
+/// its version command (review 08-2: the preview's readiness). `None` when
+/// the catalog names no command for `id` (a runtime registered in process).
+pub fn command_found(id: &str) -> Option<bool> {
+    ax_installer::cli_catalog::catalog_entry(id).map(|entry| run_program(entry.bin).is_some())
+}
+
 /// The program a run of an adapter's vendor starts: the first `bin` on PATH,
 /// as the operating system finds it for the child, which inherits PATH.
 fn run_program(bin: &str) -> Option<PathBuf> {

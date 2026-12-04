@@ -648,3 +648,74 @@ async fn an_acceptance_that_cannot_be_audited_cancels_its_run() {
         .collect();
     assert_eq!(states, ["cancelled"], "{runs}");
 }
+
+/// Review 08-2: a run started without a vendor is gated with the overrides of
+/// the vendor it will run with, as the preview shows: an approval or a cost cap
+/// that only the vendor's override sets is not skipped.
+#[tokio::test]
+async fn a_run_without_a_vendor_is_gated_with_the_overrides_of_its_vendor() {
+    let p = Project::new().await;
+    p.ok(json!({"action": "agentSave", "body": {
+        "id": "gated", "name": "gated", "vendor": "claude",
+        "vendorOverrides": {"claude": {"executionPolicy": {"requiresApproval": true}}}}}))
+        .await;
+    p.ok(json!({"action": "agentEnable", "id": "gated"})).await;
+    let shown = p.ok(json!({"action": "agentPreview", "id": "gated"})).await;
+    assert_eq!(shown["limits"]["requiresApproval"], json!(true), "{shown}");
+    let started = p
+        .ok(json!({"action": "runStart", "id": "gated", "prompt": "x"}))
+        .await;
+    assert_eq!(started["state"], json!("waiting_for_approval"), "{started}");
+}
+
+/// Review 08-2: an argument that cannot be used is refused, not ignored: an
+/// empty or non-text `newId`, and `body` with `item` in agentValidate.
+#[tokio::test]
+async fn arguments_that_cannot_be_used_are_refused() {
+    let p = Project::new().await;
+    for new_id in [json!(""), json!(7)] {
+        let refused = p
+            .refused(json!({"action": "templateInstall", "id": "code-reviewer", "newId": new_id}))
+            .await;
+        assert!(refused.contains("newId"), "{refused}");
+    }
+    let refused = p
+        .refused(json!({"action": "agentValidate",
+            "body": {"id": "both", "name": "both"},
+            "item": {"frontmatter": {"name": "both", "description": "x"}, "body": ""}}))
+        .await;
+    assert!(refused.contains("not both"), "{refused}");
+}
+
+/// Review 08-2: agentValidate {item} gives the verdict of its save: a scope
+/// other than project and a rootId are refused there, so they are not valid.
+#[tokio::test]
+async fn validate_of_an_item_refuses_what_its_save_refuses() {
+    let p = Project::new().await;
+    for frontmatter in [
+        json!({"name": "scoped", "description": "x", "scope": "global"}),
+        json!({"name": "rooted", "description": "x", "rootId": "elsewhere"}),
+    ] {
+        let verdict = p
+            .ok(json!({"action": "agentValidate", "item": {"frontmatter": frontmatter, "body": ""}}))
+            .await;
+        assert_eq!(verdict["valid"], json!(false), "{frontmatter}: {verdict}");
+    }
+}
+
+/// Review 08-2: concurrent copies to one new id: one is stored, every other
+/// one is refused with `exists`, never with a conflict over an agent the
+/// caller never opened.
+#[tokio::test]
+async fn concurrent_copies_to_one_id_are_refused_with_exists() {
+    let p = Project::new().await;
+    p.agent("source").await;
+    let clone = || p.call(json!({"action": "agentClone", "id": "source", "newId": "copy"}));
+    let (a, b, c, d, e, f) = tokio::join!(clone(), clone(), clone(), clone(), clone(), clone());
+    let answers = [a, b, c, d, e, f];
+    let stored = answers.iter().filter(|answer| answer.is_ok()).count();
+    assert_eq!(stored, 1, "{answers:?}");
+    for refused in answers.iter().filter_map(|answer| answer.as_ref().err()) {
+        assert!(refused.contains("exists"), "{refused}");
+    }
+}

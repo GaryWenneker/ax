@@ -1206,3 +1206,76 @@ async fn grants_are_policy_only_and_a_change_is_audited() {
     assert!(refused.contains("grants names"), "{refused}");
     assert!(ax_policy::ORCHESTRATION_ONLY_KEYS.contains(&"grants"));
 }
+
+/// Review 08-2: the preview of a project's override of a global agent (an
+/// item with `overrides: global`) is the global agent with that draft in place
+/// of the stored override; a plain draft with a global agent's id is refused,
+/// as its save is.
+#[tokio::test]
+async fn the_preview_of_an_override_is_the_global_agent_with_the_draft_patch() {
+    isolate();
+    let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
+    std::fs::create_dir_all(&machine).unwrap();
+    std::fs::write(
+        machine.join("config.json"),
+        r#"{"orchestration":{"enabled":true}}"#,
+    )
+    .unwrap();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let registry = p.registry().await;
+    let id = format!("ov-{}", uuid::Uuid::new_v4().simple());
+    registry
+        .create(
+            Scope::Global,
+            definition(json!({"id": id, "name": "Global", "vendor": "claude",
+                              "instructions": "Global instructions.",
+                              "permissions": {"filesystem": "write"}})),
+            "gary",
+        )
+        .await
+        .unwrap();
+    let stored: ax_orchestrator::Patch =
+        serde_json::from_value(json!({"permissions": {"filesystem": "read"}})).unwrap();
+    registry
+        .set_project_override(&id, stored, "gary")
+        .await
+        .unwrap();
+    let call = |args: serde_json::Value| async move {
+        ax_mcp::remote::orchestration::tool(root, &args, "gary").await
+    };
+    // The draft sets a model; the stored override's filesystem is replaced by
+    // the draft's (none: the global agent's write), the global instructions stay.
+    let shown = call(json!({"action": "agentPreview", "item": {
+        "frontmatter": {"name": id, "description": "x", "overrides": "global", "model": "draft-model"},
+        "body": ""}}))
+    .await
+    .unwrap();
+    let resolved = &shown["resolved"];
+    assert_eq!(resolved["model"], json!("draft-model"), "{shown}");
+    assert_eq!(
+        resolved["instructions"],
+        json!("Global instructions."),
+        "{shown}"
+    );
+    assert_eq!(
+        resolved["permissions"]["filesystem"],
+        json!("write"),
+        "{shown}"
+    );
+    // The stored override itself previews as saved.
+    let same = call(json!({"action": "agentPreview", "item": {
+        "frontmatter": {"name": id, "description": "x", "overrides": "global",
+                        "permissions": {"filesystem": "read"}},
+        "body": ""}}))
+    .await
+    .unwrap();
+    let blockers = same["readiness"]["blockers"].to_string();
+    assert!(!blockers.contains("not saved"), "{same}");
+    // A plain draft with the global id: refused, as the save refuses it.
+    let plain = call(json!({"action": "agentPreview", "item": {
+        "frontmatter": {"name": id, "description": "x"}, "body": ""}}))
+    .await
+    .unwrap_err();
+    assert!(plain.contains("overrides: global"), "{plain}");
+}

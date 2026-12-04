@@ -174,6 +174,23 @@ fn agents_are_previewed_validated_and_their_context_options_listed() {
     assert_eq!(shown["origins"]["vendor"][0]["id"], "base", "{shown}");
     assert_eq!(shown["cost"]["boundUsd"], 2.5, "{shown}");
     assert_eq!(shown["readiness"]["runnable"], false, "{shown}");
+    // Review 08-2: a vendor whose command is not found is not ready, as the
+    // vendors readiness says (a PATH without it).
+    let empty = tempfile::tempdir().unwrap();
+    let (code, out, err) = run_ax_env(
+        root,
+        &["agent", "preview", "base", "--json"],
+        None,
+        &[("PATH", empty.path().as_os_str())],
+    );
+    assert_eq!(code, 0, "{err}");
+    let missing: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        missing["readiness"]["blockers"]
+            .to_string()
+            .contains("not installed"),
+        "{missing}"
+    );
     let text = ok(root, &["agent", "preview", "base"]);
     assert!(text.contains("NOT enforced"), "{text}");
     assert!(text.contains("disabled"), "{text}");

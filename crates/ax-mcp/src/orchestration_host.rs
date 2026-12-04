@@ -303,6 +303,24 @@ async fn registry_over(pool: &sqlx::SqlitePool, root: &Path) -> Result<Registry,
     Ok(Registry::new(global, Some(pool.clone())).with_module(module_source(root)))
 }
 
+/// What `ax_policy_manage` refuses in a frontmatter before it maps it: a scope
+/// other than project and a root id. `agentValidate {item}` refuses the same
+/// (review 08-2).
+pub fn save_shape_problem(frontmatter: &serde_json::Value) -> Option<String> {
+    if frontmatter
+        .get("scope")
+        .is_some_and(|s| !s.is_null() && s.as_str() != Some("project"))
+    {
+        return Some("only project scope can be saved here".into());
+    }
+    if frontmatter.get("rootId").is_some_and(|v| !v.is_null())
+        || frontmatter.get("root_id").is_some_and(|v| !v.is_null())
+    {
+        return Some("rootId is not accepted; only project scope can be saved".into());
+    }
+    None
+}
+
 /// Before policy saves an agent: its orchestration keys must map, its
 /// references must exist, and it must not widen what its parent or the
 /// global agent allows (SPEC-04 R3). The same check the orchestration

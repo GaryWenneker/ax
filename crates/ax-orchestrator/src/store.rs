@@ -993,8 +993,19 @@ impl Registry {
         );
         check(&view, &id)?;
         if let Some(writer) = self.policy_writer(scope, None)? {
-            // A new agent waits to be switched on, as it always did (R7).
-            writer.save(&definition, Some(false), Some(0)).await?;
+            // A new agent waits to be switched on, as it always did (R7). A
+            // create that lost the race for its id is `exists`, not a
+            // conflict over an agent the caller never read (review 08-2).
+            writer
+                .save(&definition, Some(false), Some(0))
+                .await
+                .map_err(|error| match error {
+                    Error::Conflict { based_on: 0, .. } => Error::AlreadyExists {
+                        id: definition.id.clone(),
+                        scope,
+                    },
+                    error => error,
+                })?;
         } else {
             self.write(
                 scope,
@@ -1421,6 +1432,40 @@ impl Registry {
             origins: origins(&layers),
             resolved,
         })
+    }
+
+    /// The global agent `id` with `patch` as this project's override in place
+    /// of the stored one, merged as a run would merge it, with the stored
+    /// override's patch (`None` when there is none). Nothing is written
+    /// (review 08-2: the preview of an `overrides: global` draft).
+    pub async fn preview_override(
+        &self,
+        id: &str,
+        patch: &Patch,
+        vendor: Option<&str>,
+    ) -> Result<(Preview, Option<Patch>)> {
+        let mut view = self.view().await?;
+        if !view
+            .agents
+            .get(id)
+            .is_some_and(|record| record.scope == Scope::Global)
+        {
+            return Err(Error::Invalid(format!(
+                "policy agent {id} overrides a global agent that does not exist"
+            )));
+        }
+        let stored = view.overrides.get(id).cloned();
+        let version = stored.as_ref().map_or(0, |(version, _)| *version);
+        view.overrides
+            .insert(id.to_string(), (version, patch.clone()));
+        let (resolved, layers) = resolve_in(&view, id, vendor)?;
+        Ok((
+            Preview {
+                origins: origins(&layers),
+                resolved,
+            },
+            stored.map(|(_, patch)| patch),
+        ))
     }
 
     /// The agents whose current revision references `ref_id`.

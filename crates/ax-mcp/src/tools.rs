@@ -1143,12 +1143,27 @@ async fn tagged_memories(
         scope: ax_memory::store::MemoryScope::Kept,
         ..Default::default()
     };
-    let (rows, _) = ax_memory::store::list_filtered(pool, &filter, 1000, 0)
-        .await
-        .map_err(|e| format!("memories: {e}"))?;
-    Ok(rows
+    // Every kept memory is looked at, page by page: a tagged memory behind
+    // the newest page is not lost (review 08-2).
+    const PAGE: usize = 1000;
+    let mut found = Vec::new();
+    let mut offset = 0;
+    loop {
+        let (rows, _) = ax_memory::store::list_filtered(pool, &filter, PAGE, offset)
+            .await
+            .map_err(|e| format!("memories: {e}"))?;
+        let last = rows.len() < PAGE;
+        offset += rows.len();
+        found.extend(
+            rows.into_iter()
+                .filter(|row| row.tags.iter().any(|tag| tags.contains(tag))),
+        );
+        if last {
+            break;
+        }
+    }
+    Ok(found
         .into_iter()
-        .filter(|row| row.tags.iter().any(|tag| tags.contains(tag)))
         .map(|memory| ax_memory::MemoryMatch {
             memory,
             score: 0.0,
@@ -3207,11 +3222,11 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
     match action {
         "get" => {
             let id = id_param()?;
-            let agent = ax_policy::get_agent(&pool, &root, &id)
+            // The version an edit starts from (`basedOn`, SPEC-08 U10), read
+            // with the text under one lock (review 08-2).
+            let (agent, version) = ax_policy::get_agent_versioned(&pool, &root, &id)
                 .await?
                 .ok_or_else(|| format!("agent not found: {id}"))?;
-            // The version an edit starts from (`basedOn`, SPEC-08 U10).
-            let version = ax_policy::agent_version(&pool, &id).await?;
             Ok(json!({
                 "text": format!("agent {id} ({})", agent.frontmatter.scope),
                 "ok": true,
@@ -3232,16 +3247,8 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
                 .get("body")
                 .and_then(Value::as_str)
                 .ok_or("item.body is required")?;
-            if fm
-                .get("scope")
-                .is_some_and(|s| !s.is_null() && s.as_str() != Some("project"))
-            {
-                return Err("only project scope can be saved here".into());
-            }
-            if fm.get("rootId").is_some_and(|v| !v.is_null())
-                || fm.get("root_id").is_some_and(|v| !v.is_null())
-            {
-                return Err("rootId is not accepted; only project scope can be saved".into());
+            if let Some(problem) = crate::orchestration_host::save_shape_problem(fm) {
+                return Err(problem);
             }
             let frontmatter = ax_policy::AgentFrontmatter::from_json(fm)?;
             let id = frontmatter.name.clone();
@@ -3296,7 +3303,7 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
                 .await?;
             let verb = if saved.created { "created" } else { "updated" };
             let mut out = answer(format!("agent {id} {verb}"), &id, Some(&saved));
-            out["version"] = json!(ax_policy::agent_version(&pool, &id).await?);
+            out["version"] = json!(saved.version);
             Ok(out)
         }
         "set_enabled" => {
@@ -3430,16 +3437,8 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .ok_or("item.body is required")?
                 .to_string();
-            if fm
-                .get("scope")
-                .is_some_and(|s| !s.is_null() && s.as_str() != Some("project"))
-            {
-                return Err("only project scope can be saved here".into());
-            }
-            if fm.get("rootId").is_some_and(|v| !v.is_null())
-                || fm.get("root_id").is_some_and(|v| !v.is_null())
-            {
-                return Err("rootId is not accepted; only project scope can be saved".into());
+            if let Some(problem) = crate::orchestration_host::save_shape_problem(fm) {
+                return Err(problem);
             }
             // The id and any external source file are checked like every caller's.
             let id = checked_caller_paths(&store, kind, fm).await?;

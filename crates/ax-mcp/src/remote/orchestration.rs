@@ -415,6 +415,9 @@ async fn tool_as(
             let frontmatter = item
                 .get("frontmatter")
                 .ok_or("item.frontmatter is required")?;
+            if let Some(problem) = crate::orchestration_host::save_shape_problem(frontmatter) {
+                return Err(problem);
+            }
             let body = item
                 .get("body")
                 .and_then(Value::as_str)
@@ -578,25 +581,24 @@ async fn tool_as(
             if subjects > 1 {
                 return Err("agentPreview takes one of id, body or item, not both".to_string());
             }
-            let draft = match (args.get("body"), item()) {
-                (Some(body), _) => Some(
+            let draft = match args.get("body") {
+                Some(body) => Some(
                     ax_orchestrator::parse_definition(&body.to_string()).map_err(err)?,
                 ),
-                (None, Some(read)) => {
-                    let (frontmatter, body) = read?;
-                    Some(
-                        crate::orchestration_host::definition_of(&frontmatter, &body)
-                            .map_err(err)?,
-                    )
-                }
-                (None, None) if args.get("id").is_some() => None,
-                (None, None) => {
-                    return Err("agentPreview takes id, body or item".to_string())
-                }
+                None => None,
             };
-            let subject = match &draft {
-                Some(definition) => crate::agent_editor::Subject::Draft(definition),
-                None => crate::agent_editor::Subject::Stored(text(args, "id")?),
+            // The editor's item is previewed as its save maps it: a project
+            // agent, or this project's override of a global agent (review 08-2).
+            let policy = item().transpose()?;
+            let subject = match (&draft, &policy) {
+                (Some(definition), _) => crate::agent_editor::Subject::Draft(definition),
+                (None, Some((frontmatter, body))) => {
+                    crate::agent_editor::Subject::Policy(frontmatter, body)
+                }
+                (None, None) if args.get("id").is_some() => {
+                    crate::agent_editor::Subject::Stored(text(args, "id")?)
+                }
+                (None, None) => return Err("agentPreview takes id, body or item".to_string()),
             };
             let preview = crate::agent_editor::preview(
                 &registry,
@@ -617,6 +619,9 @@ async fn tool_as(
             )
         }
         "agentValidate" => {
+            if args.get("body").is_some() && args.get("item").is_some() {
+                return Err("agentValidate takes body or item, not both".to_string());
+            }
             let checked = match item() {
                 // The editor's item: exactly the check its save makes.
                 Some(Err(problem)) => Err(ax_orchestrator::Error::Invalid(problem)),
@@ -953,9 +958,13 @@ async fn tool_as(
             let installed = ax_orchestrator::templates::install(
                 &registry,
                 text(args, "id")?,
-                args.get("newId")
-                    .and_then(Value::as_str)
-                    .filter(|id| !id.is_empty()),
+                // Present, it is a new id: an empty or non-text one is
+                // refused, not ignored (review 08-2).
+                match args.get("newId") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(id)) if !id.trim().is_empty() => Some(id.as_str()),
+                    Some(_) => return Err("newId must be a non-empty agent id".to_string()),
+                },
                 ax_orchestrator::Scope::Project,
                 actor,
             )

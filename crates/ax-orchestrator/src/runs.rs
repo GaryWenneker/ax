@@ -1016,6 +1016,13 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
             ));
         }
     }
+    // The gates, the model and the reservation use the agent as it runs: with
+    // the overrides of the vendor picked above, also when the caller named
+    // none (review 08-2; the preview resolves the same way).
+    let resolved = match (&new.vendor, &vendor) {
+        (None, Some(picked)) => registry.resolve(&new.agent_id, Some(picked)).await?,
+        _ => resolved,
+    };
     let id = uuid::Uuid::new_v4().simple().to_string();
     let mut tx = pool.begin().await?;
     let inserted = sqlx::query(
