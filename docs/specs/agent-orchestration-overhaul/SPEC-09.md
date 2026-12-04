@@ -2,7 +2,7 @@
 
 Master spec: [SPEC.md](SPEC.md) · Plan: [PLAN-09.md](PLAN-09.md) · Previous: [SPEC-08.md](SPEC-08.md)
 
-Status: **draft, waiting for owner approval** (questions Q9-1 to Q9-6 below). Scope: the owner's instruction "Continue" after phase 08 (2026-12-04), which follows PLAN-09. Everything is built in the headless admin (`crates/ax-admin/web-ui`) and slim ax (`crates/ax-orchestrator`, `crates/ax-mcp`, `crates/ax-cli`); `slim-ax-only` applies. Nothing here is implemented until the owner approves.
+Status: **approved by the owner on 2026-12-04**, with the answers Q9-1 "RunOnce for new", Q9-2 "True trailing edge", Q9-3 "No new sources", Q9-4 "Attribute writes to run", Q9-5 "Yes, 12 for events" and Q9-6 "lastFire + outcomes": C2, C3, C4, C5, C6 and C7 stand as written. Scope: the owner's instruction "Continue" after phase 08 (2026-12-04), which follows PLAN-09. Everything is built in the headless admin (`crates/ax-admin/web-ui`) and slim ax (`crates/ax-orchestrator`, `crates/ax-mcp`, `crates/ax-cli`); `slim-ax-only` applies.
 
 ## Audit (base `1de1c982`)
 

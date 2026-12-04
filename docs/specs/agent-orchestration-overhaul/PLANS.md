@@ -14,7 +14,7 @@ Spec: [SPEC.md](SPEC.md) (`agent-orchestration-overhaul`, draft). Audit: [AUDIT.
 | 06 | [PLAN-06](PLAN-06.md) (`aoo-plan-06`) | Vendor runtime integration | 04, 05 | built; 5 of 8 ticked, 3 open for the owner |
 | 07 | [PLAN-07](PLAN-07.md) (`aoo-plan-07`) | Admin UI and dashboard | 03, 05 | built; 17 of 17 ticked (03 as C1, 11 as D7-3) |
 | 08 | [PLAN-08](PLAN-08.md) (`aoo-plan-08`) | Structured agent editor | 04, 06, 07 | done; all 8 rows ticked (03 as narrowed by SPEC-08 U5, Q8-4) |
-| 09 | [PLAN-09](PLAN-09.md) (`aoo-plan-09`) | Scheduling and event automation | 03, 05, 07 | not started |
+| 09 | [PLAN-09](PLAN-09.md) (`aoo-plan-09`) | Scheduling and event automation | 03, 05, 07 | in progress (SPEC-09 approved 2026-12-04) |
 | 10 | [PLAN-10](PLAN-10.md) (`aoo-plan-10`) | Visual workflow designer | 03, 05, 07 | not started |
 | 11 | [PLAN-11](PLAN-11.md) (`aoo-plan-11`) | Monitoring, budgets and performance | all earlier | not started |
 | 12 | [PLAN-12](PLAN-12.md) (`aoo-plan-12`) | Final integration and production readiness | all | not started |
