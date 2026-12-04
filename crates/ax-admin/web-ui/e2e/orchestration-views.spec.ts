@@ -432,6 +432,7 @@ test('review 11: a new agent from a template sees the module go off elsewhere an
   ax('settings', 'set', 'orchestration.enabled=false');
   try {
     await expect(save).toBeDisabled({ timeout: 25_000 });
+    await expect(drawer.getByRole('button', { name: /^Install / }).first()).toBeDisabled();
     await expect(drawer.getByText('Orchestration is off. The draft is kept here; it can be saved once the module is on again.')).toBeVisible();
   } finally {
     ax('settings', 'set', 'orchestration.enabled=true');
