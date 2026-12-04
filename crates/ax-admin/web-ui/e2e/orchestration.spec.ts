@@ -763,3 +763,25 @@ test('review 8: a refused workflow reload opens no comparison', async ({ page })
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
   expect(await source.inputValue()).toContain('Mine 8');
 });
+
+test('review 13: a new schedule draft stays when a row action reads the agents again and that read fails', async ({ page }) => {
+  ensureSchedule();
+  await connectAdmin(page);
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'New schedule' }).click();
+  const prompt = page.getByRole('textbox', { name: 'Prompt' });
+  await prompt.fill('draft 13');
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) === 'agents') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the agents', structuredContent: null, isError: true } });
+    else await route.continue();
+  });
+  // A row action refreshes every orchestration read on screen, the agents read too.
+  const toggle = page.getByRole('button', { name: /^(Pause|Resume) e2e-sched$/ });
+  await toggle.click();
+  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the agents');
+  await expect(prompt).toHaveValue('draft 13');
+  await page.unroute(TOOL);
+  // Put the schedule back as it was.
+  await toggle.click();
+  await expect(prompt).toHaveValue('draft 13');
+});

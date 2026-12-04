@@ -459,6 +459,20 @@ test('review 11: a new schedule whose refresh fails after the module went off sa
   await expect(note).toContainText('Orchestration was off at the last good read.');
 });
 
+test('review 13: an open run settings draft stays when the Definition tab is opened and closed', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  const tabs = page.getByRole('radiogroup', { name: 'Agent' });
+  await tabs.getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Edit run settings' }).click();
+  const source = page.getByRole('textbox', { name: 'Definition' });
+  await source.fill(`${await source.inputValue()} `);
+  const draft = await source.inputValue();
+  await tabs.getByRole('radio', { name: 'Definition' }).click();
+  await tabs.getByRole('radio', { name: 'Run' }).click();
+  await expect(source).toHaveValue(draft);
+});
+
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {
   ax('settings', 'set', 'orchestration.enabled=false');
   try {

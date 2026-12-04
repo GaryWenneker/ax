@@ -458,9 +458,9 @@ function Detail({ agent, canManage, onEdit, onRemove, onToggle, onClose, orchToo
       </div>
       <div className="detail-body">
         <AgentTabs value={tab} onChange={setTab} />
-        {tab !== 'Definition' ? (
-          <AgentRunTabs id={agent.name} tab={tab} tool={orchTool} module={orchOn} global={false} />
-        ) : (
+        {/* Mounted on every tab: an open run settings draft stays when Definition is opened. */}
+        <AgentRunTabs id={agent.name} tab={tab} tool={orchTool} module={orchOn} global={false} />
+        {tab === 'Definition' && (
           <>
             <div className="orch-facts">
               <button type="button" className="btn btn-subtle btn-sm" aria-pressed={source} onClick={() => setSource((v) => !v)}>{source ? 'Show text' : 'Show source'}</button>

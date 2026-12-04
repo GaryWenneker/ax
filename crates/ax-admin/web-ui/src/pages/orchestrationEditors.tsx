@@ -238,7 +238,7 @@ const ZONES: readonly string[] = (() => {
 })();
 
 /** A schedule as a form, with what it means in words and when it would fire. */
-export function ScheduleEditor({ agents, onClose, editId = null }: { agents: readonly string[]; onClose: () => void; editId?: string | null }) {
+export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = null }: { agents: readonly string[]; onClose: () => void; editId?: string | null; agentsFailed?: string | null }) {
   // An existing schedule is read from the list; its stored fields that the form does not show are kept.
   // It refreshes on its own, so it sees the module go off elsewhere; a new schedule reads it for that too.
   const list = useQuery(TOOL, { action: 'schedules' }, { refreshMs: 10_000 });
@@ -273,6 +273,7 @@ export function ScheduleEditor({ agents, onClose, editId = null }: { agents: rea
     busy={busy} onClose={onClose} off={off}
     notice={<>
       {failed && <ReadFailed what={editId ?? 'The schedules'} failed={failed} />}
+      {agentsFailed && <ReadFailed what="The agents" failed={agentsFailed} />}
       {off && <OffNote stale={failed !== null} />}
     </>}
     refusalPanel={<>
@@ -319,7 +320,7 @@ function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, ca
       <div className="admin-form orch-form">
         <label className="admin-field"><span className="admin-field-label">Id</span><input className="settings-input" value={form.id} disabled={editId !== null} onChange={(e) => set('id', e.target.value)} placeholder="nightly-review" /></label>
         <label className="admin-field"><span className="admin-field-label">Agent</span>
-          <select className="settings-input" value={form.agent} onChange={(e) => set('agent', e.target.value)}>{agents.map((agent) => <option key={agent}>{agent}</option>)}</select>
+          <select className="settings-input" value={form.agent} onChange={(e) => set('agent', e.target.value)}>{(form.agent && !agents.includes(form.agent) ? [form.agent, ...agents] : agents).map((agent) => <option key={agent}>{agent}</option>)}</select>
         </label>
         <div className="admin-field"><span className="admin-field-label">Fires</span>
           <Segmented label="Trigger" value={form.kind} options={['cron', 'interval', 'once', 'event', 'startup', 'manual'] as const} onChange={(kind) => set('kind', kind)} />

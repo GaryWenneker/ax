@@ -18,7 +18,8 @@ const fields = (value: unknown): Fields => (typeof value === 'object' && value !
 
 export interface RunTabsProps {
   id: string;
-  tab: Exclude<AgentPageTab, 'Definition'>;
+  /** On Definition only an open run settings draft is shown, so the tab does not throw it away. */
+  tab: AgentPageTab;
   /** The connection offers `ax_orchestration` (the admin grant). */
   tool: boolean;
   /** The module is on: the shell shows its pages. */
@@ -32,10 +33,11 @@ export function AgentRunTabs({ id, tab, tool, module, global }: RunTabsProps) {
   // The run settings editor lives here, above the tab, so a refresh, the module going off
   // (here or elsewhere) or another tab does not throw an open draft away.
   const [editing, setEditing] = useState(false);
+  const editor = editing && !global && state !== 'no-grant' ? <AgentEditor id={id} off={state === 'off'} onClose={() => setEditing(false)} /> : null;
+  if (tab === 'Definition') return editor;
   if (state === 'no-grant') {
     return <PageEmpty title="Runs need the admin grant"><span>This connection cannot read or start runs. Connect with a key that has the admin grant.</span></PageEmpty>;
   }
-  const editor = editing && !global ? <AgentEditor id={id} off={state === 'off'} onClose={() => setEditing(false)} /> : null;
   if (state === 'off') return <>{editor}<OffPanel message="Agent orchestration is off, so this agent has no runs or schedules here." /></>;
   return (
     <>

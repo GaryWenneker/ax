@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { BulkAction } from '../components/BulkBar';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { callTool } from '../api';
@@ -8,7 +8,7 @@ import { Frame } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, percent, runRows, scheduleRows,
+  agentRows, keptRead, CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, percent, runRows, scheduleRows,
   scheduleStatus, sourceLink, stateTone, vendorRows, when, workerHost, workflowRows, workflowRunRows, type Cell, type LogLine, type Row,
 } from '../orchestrationModel';
 import { auditRows, eventRows, limitsBody, limitsForm, overviewFacts, type LimitsForm } from '../orchestrationPagesModel';
@@ -229,7 +229,12 @@ export function SchedulesPage() {
   const [editing, setEditing] = useState<string | null>(null);
   const truthful = useTruthfulSchedules();
   const agents = useQuery(TOOL, creating ? { action: 'agents' } : null);
-  const names = agentRows(agents.result?.structuredContent ?? null).filter((row) => row.status !== 'archived').map((row) => row.id);
+  // The last good agents read: a row action reads it again, and a refused or changed
+  // answer must not replace an open draft (the editor stays mounted; a failure is said in it).
+  const goodAgents = useRef<unknown>(null);
+  if (!creating) goodAgents.current = null;
+  else goodAgents.current = keptRead(goodAgents.current, agents.result);
+  const names = agentRows((goodAgents.current ?? null) as Parameters<typeof agentRows>[0]).filter((row) => row.status !== 'archived').map((row) => row.id);
   return (
     <Frame title="Schedules" about="When agents run. A schedule is its own record; an agent can have several. New schedules are paused.">
       <PageCard title="Schedules" actions={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}>New schedule</button>}>
@@ -241,10 +246,10 @@ export function SchedulesPage() {
           )}
         </Listing>
       </PageCard>
-      {creating && (failureOf(agents)
-        ? <ErrorState title="The agents could not be read, so no schedule can be made" message={failureOf(agents)} onRetry={agents.refetch} />
-        : !agents.result ? <Skeleton lines={4} />
-        : <ScheduleEditor key={names.join(',')} agents={names} onClose={() => setCreating(false)} />)}
+      {creating && (goodAgents.current !== null
+        ? <ScheduleEditor agents={names} agentsFailed={failureOf(agents)} onClose={() => setCreating(false)} />
+        : failureOf(agents) ? <ErrorState title="The agents could not be read, so no schedule can be made" message={failureOf(agents)} onRetry={agents.refetch} />
+        : <Skeleton lines={4} />)}
       {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
     </Frame>
   );
