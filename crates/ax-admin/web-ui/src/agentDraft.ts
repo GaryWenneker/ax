@@ -1,0 +1,223 @@
+// The structured agent editor's draft (agent-orchestration-overhaul SPEC-08
+// U1, U6, U8): one object that the form and the source mode both edit. It is
+// the policy agent's frontmatter, unknown keys and their order included, and
+// its body. It is saved through `ax_policy_manage`, the one write path.
+import { parse, parseDocument, stringify } from 'yaml';
+
+/** The frontmatter of a policy agent: every key, in the order written. */
+export type Frontmatter = Record<string, unknown>;
+
+export interface Draft {
+  frontmatter: Frontmatter;
+  body: string;
+  /** The stored version this draft starts from; null for a new agent. */
+  version: number | null;
+}
+
+export type SectionId = 'identity' | 'instructions' | 'vendor' | 'context' | 'tools' | 'permissions' | 'execution' | 'budget' | 'scheduling' | 'history';
+
+export interface Section {
+  id: SectionId;
+  title: string;
+  /** The frontmatter keys this section edits. */
+  keys: readonly string[];
+  /** Saved as stored fields while the module is off: nothing runs (U1). */
+  orchestration: boolean;
+}
+
+export const SECTIONS: readonly Section[] = [
+  { id: 'identity', title: 'Identity', keys: ['name', 'displayName', 'description', 'kind', 'parent', 'tags', 'owner', 'enabled'], orchestration: false },
+  { id: 'instructions', title: 'Instructions', keys: [], orchestration: false },
+  { id: 'vendor', title: 'Vendor and model', keys: ['vendor', 'model', 'fallbacks', 'vendorOverrides'], orchestration: true },
+  { id: 'context', title: 'Context', keys: ['skills', 'rules', 'specs', 'plans', 'memory', 'context', 'listMode'], orchestration: false },
+  { id: 'tools', title: 'Tools', keys: ['tools', 'disallowedTools'], orchestration: false },
+  { id: 'permissions', title: 'Permissions', keys: ['permissions', 'grants'], orchestration: true },
+  { id: 'execution', title: 'Execution', keys: ['executionPolicy', 'maxTurns'], orchestration: true },
+  { id: 'budget', title: 'Budget', keys: ['budget'], orchestration: true },
+  { id: 'scheduling', title: 'Scheduling', keys: [], orchestration: true },
+  { id: 'history', title: 'Version history', keys: [], orchestration: false },
+];
+
+/** Keys the server reads that no section edits: shown in source mode only. */
+const READ_ONLY_KEYS = ['status', 'scope', 'extra', 'importedFrom', 'overrides'];
+
+const KNOWN = new Set<string>([...SECTIONS.flatMap((section) => section.keys), ...READ_ONLY_KEYS]);
+
+export function sectionKeys(id: SectionId): readonly string[] {
+  return SECTIONS.find((section) => section.id === id)?.keys ?? [];
+}
+
+/** The top-level keys neither ax-policy nor the orchestrator reads, in order. They are kept. */
+export function unknownKeys(frontmatter: Frontmatter): string[] {
+  return Object.keys(frontmatter).filter((key) => !KNOWN.has(key));
+}
+
+/** SPEC-08 U6 (Q8-3): a new agent starts restrictive. `defaultMaxCostUsd` is the machine's default cap. */
+export function newAgentDraft(name: string, defaultMaxCostUsd?: number | null): Draft {
+  const frontmatter: Frontmatter = {
+    name,
+    description: '',
+    enabled: false,
+    maxTurns: 20,
+    executionPolicy: { requiresApproval: true, timeoutSecs: 1800 },
+    permissions: { filesystem: 'read', network: 'none', gitCommit: false, gitPush: false, deploy: false },
+    context: { matching: false },
+  };
+  if (typeof defaultMaxCostUsd === 'number' && Number.isFinite(defaultMaxCostUsd)) frontmatter.budget = { maxCostUsd: defaultMaxCostUsd };
+  return { frontmatter, body: '', version: null };
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The value at a dotted path (`permissions.network`). */
+export function getPath(frontmatter: Frontmatter, path: string): unknown {
+  let value: unknown = frontmatter;
+  for (const part of path.split('.')) {
+    if (!isObject(value)) return undefined;
+    value = value[part];
+  }
+  return value;
+}
+
+/** Nothing to store: an unset field, empty text, an empty list or an empty section. */
+function empty(value: unknown): boolean {
+  return value === undefined || value === '' || (Array.isArray(value) && value.length === 0) || (isObject(value) && Object.keys(value).length === 0);
+}
+
+/**
+ * The frontmatter with `path` set; an empty value removes the key, and a
+ * section left empty goes too. Other keys keep their place; a new key is
+ * added at the end. The input is not changed.
+ */
+export function setPath(frontmatter: Frontmatter, path: string, value: unknown): Frontmatter {
+  const [head = '', ...rest] = path.split('.');
+  const next: Frontmatter = { ...frontmatter };
+  const inner = rest.length === 0 ? value : setPath(isObject(frontmatter[head]) ? (frontmatter[head] as Frontmatter) : {}, rest.join('.'), value);
+  if (empty(inner)) delete next[head];
+  else next[head] = inner;
+  return next;
+}
+
+export type SourceFormat = 'yaml' | 'json';
+
+/** The frontmatter as YAML or JSON text, keys in their order. */
+export function toSource(frontmatter: Frontmatter, format: SourceFormat): string {
+  if (format === 'json') return `${JSON.stringify(frontmatter, null, 2)}\n`;
+  return stringify(frontmatter, { lineWidth: 0, aliasDuplicateObjects: false });
+}
+
+export type SourceRead = { ok: true; frontmatter: Frontmatter } | { ok: false; error: string; line: number | null };
+
+function lineAt(text: string, position: number): number {
+  return text.slice(0, position).split('\n').length;
+}
+
+/**
+ * The offset of the first JSON error in `text`, or null when it is valid.
+ * The engine's message does not always say where (an unexpected `}` does not).
+ */
+export function jsonErrorOffset(text: string): number | null {
+  let at = 0;
+  const space = () => { while (at < text.length && ' \t\r\n'.includes(text.charAt(at))) at++; };
+  const fail = (): never => { throw at; };
+  const literal = (word: string) => { if (text.startsWith(word, at)) at += word.length; else fail(); };
+  const string = () => {
+    at++;
+    while (at < text.length && text[at] !== '"') {
+      if (text[at] === '\n') fail();
+      if (text[at] === '\\') {
+        at++;
+        if (text[at] === 'u') { if (!/^[0-9a-fA-F]{4}$/.test(text.slice(at + 1, at + 5))) fail(); at += 4; }
+        else if (!'"\\/bfnrt'.includes(text[at] ?? '')) fail();
+      }
+      at++;
+    }
+    if (text[at] !== '"') fail();
+    at++;
+  };
+  const value = (): void => {
+    space();
+    const c = text[at];
+    if (c === '{') {
+      at++; space();
+      if (text[at] === '}') { at++; return; }
+      for (;;) {
+        space(); if (text[at] !== '"') fail(); string();
+        space(); if (text[at] !== ':') fail(); at++;
+        value(); space();
+        if (text[at] === ',') { at++; continue; }
+        if (text[at] === '}') { at++; return; }
+        fail();
+      }
+    }
+    if (c === '[') {
+      at++; space();
+      if (text[at] === ']') { at++; return; }
+      for (;;) {
+        value(); space();
+        if (text[at] === ',') { at++; continue; }
+        if (text[at] === ']') { at++; return; }
+        fail();
+      }
+    }
+    if (c === '"') return string();
+    if (c === 't') return literal('true');
+    if (c === 'f') return literal('false');
+    if (c === 'n') return literal('null');
+    const number = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?/.exec(text.slice(at));
+    if (!number) fail();
+    at += number![0].length;
+  };
+  try {
+    value(); space();
+    return at < text.length ? at : null;
+  } catch (offset) {
+    return typeof offset === 'number' ? offset : at;
+  }
+}
+
+/** Source text read back. An error names the line; the caller keeps its draft. */
+export function fromSource(text: string, format: SourceFormat): SourceRead {
+  let value: unknown;
+  if (format === 'json') {
+    try {
+      value = JSON.parse(text);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const offset = jsonErrorOffset(text);
+      return { ok: false, error: message, line: offset === null ? null : lineAt(text, offset) };
+    }
+  } else {
+    const document = parseDocument(text, { prettyErrors: false, uniqueKeys: true });
+    const first = document.errors[0];
+    if (first) {
+      const line = first.linePos?.[0]?.line ?? (typeof first.pos?.[0] === 'number' ? lineAt(text, first.pos[0]) : null);
+      return { ok: false, error: first.message, line };
+    }
+    value = document.toJS({ maxAliasCount: 0 });
+  }
+  if (!isObject(value)) return { ok: false, error: 'The frontmatter must be a map of keys to values', line: 1 };
+  return { ok: true, frontmatter: value };
+}
+
+/** A draft from an `ax_policy_manage` `get` answer; null when the answer is not one. */
+export function draftFrom(answer: unknown): Draft | null {
+  if (!isObject(answer) || !isObject(answer.item)) return null;
+  const { frontmatter, body } = answer.item;
+  if (!isObject(frontmatter) || typeof body !== 'string') return null;
+  const version = typeof answer.version === 'number' && Number.isInteger(answer.version) ? answer.version : null;
+  return { frontmatter: { ...frontmatter }, body, version };
+}
+
+/** The `ax_policy_manage` save of a draft: `create` for a new agent, `basedOn` for a stored one. */
+export function draftSaveArgs(draft: Draft): Record<string, unknown> {
+  const item = { frontmatter: draft.frontmatter, body: draft.body };
+  return draft.version === null
+    ? { kind: 'agent', action: 'save', create: true, item }
+    : { kind: 'agent', action: 'save', basedOn: draft.version, item };
+}
+
+// Used by source mode to say which keys a text holds before it is applied.
+export { parse as parseYaml };
