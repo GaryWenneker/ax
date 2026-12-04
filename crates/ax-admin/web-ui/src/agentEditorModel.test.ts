@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  contextItems, controlText, filterItems, itemOrigins, previewArgs, readinessFrom, readinessText, runnableVendors,
+  agentSchedules, contextItems, controlText, filterItems, itemOrigins, previewArgs, readinessFrom, readinessText, runnableVendors,
 } from './agentEditorModel.ts';
 
 // SPEC-08 scenario 5: what each control says for the chosen vendor.
@@ -87,4 +87,21 @@ test('the preview is asked for the draft item, the vendor and the prompt', () =>
   const draft = { frontmatter: { name: 'a', description: 'b' }, body: 'Do it.', version: 2 };
   assert.deepEqual(previewArgs(draft, 'claude', 'hello'), { action: 'agentPreview', item: { frontmatter: { name: 'a', description: 'b' }, body: 'Do it.' }, vendor: 'claude', prompt: 'hello' });
   assert.deepEqual(previewArgs(draft, '', ''), { action: 'agentPreview', item: { frontmatter: { name: 'a', description: 'b' }, body: 'Do it.' }, prompt: '' });
+});
+
+// Review 08-4 finding 4 (SPEC-08 C2): the Scheduling section lists the agent's own schedules,
+// and an answer without a list is unreadable (null), never an empty list.
+test("an agent's schedules are read from the answer, and an answer without a list is not read as none", () => {
+  const answer = { schedules: [
+    { schedule: { id: 'nightly', agent: 'writer' }, enabled: true },
+    { schedule: { id: 'other', agent: 'reviewer' }, enabled: false },
+    { schedule: { id: 'paused', agent: 'writer' }, enabled: false },
+    { schedule: { agent: 'writer' } },
+    'not a record',
+  ] };
+  assert.deepEqual(agentSchedules(answer, 'writer'), [{ id: 'nightly', enabled: true }, { id: 'paused', enabled: false }]);
+  assert.deepEqual(agentSchedules({ schedules: [] }, 'writer'), []);
+  assert.equal(agentSchedules({}, 'writer'), null);
+  assert.equal(agentSchedules({ schedules: 'none' }, 'writer'), null);
+  assert.equal(agentSchedules(null, 'writer'), null);
 });

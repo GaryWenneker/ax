@@ -156,3 +156,19 @@ export function previewArgs(draft: Draft, vendor: string, prompt: string): Recor
   args.prompt = prompt;
   return args;
 }
+
+/** One schedule of an agent, as the Scheduling section lists it. */
+export interface AgentSchedule { id: string; enabled: boolean }
+
+/**
+ * The schedules that run `agent`, from a `schedules` answer (SPEC-08 C2). An answer
+ * without a list is null: a failed or unreadable read is never shown as no schedules (review 08-4).
+ */
+export function agentSchedules(answer: unknown, agent: string): AgentSchedule[] | null {
+  if (!isObject(answer) || !Array.isArray(answer.schedules)) return null;
+  return answer.schedules.flatMap((record): AgentSchedule[] => {
+    if (!isObject(record) || !isObject(record.schedule)) return [];
+    const { id, agent: owner } = record.schedule;
+    return typeof id === 'string' && id !== '' && owner === agent ? [{ id, enabled: record.enabled === true }] : [];
+  });
+}

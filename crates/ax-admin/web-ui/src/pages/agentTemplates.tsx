@@ -70,8 +70,12 @@ export function TemplatesDialog({ taken, defaultRuntime, onClose, onInstalled }:
     }
   });
 
+  // While Install is in flight the dialog stays open, as the run dialog does: its late answer would
+  // otherwise close or replace an editor opened after it, with that editor's draft (review 08-4).
+  const close = installing.busy ? () => {} : onClose;
+
   return (
-    <Dialog variant="drawer" title="New agent from a template" subtitle={installNote(defaultRuntime)} onClose={onClose}>
+    <Dialog variant="drawer" title="New agent from a template" subtitle={installNote(defaultRuntime)} onClose={close}>
       <div className="drawer-editor agent-templates">
         {list === null ? (
           failed ? <ErrorState title="The templates could not be read" message={failed} onRetry={query.refetch} /> : <Skeleton lines={8} />
@@ -138,14 +142,16 @@ export function DuplicateDialog({ id, taken, onClose, onDuplicated }: { id: stri
       setRefusal(refusalText(e));
     }
   });
+  // While the copy is in flight the dialog stays open and Cancel is disabled (review 08-4).
+  const close = copying.busy ? () => {} : onClose;
   return (
     <Dialog
       title={`Duplicate ${id}`}
       subtitle="The copy is a new agent, off, with the same definition. Its history starts at v1."
-      onClose={onClose}
+      onClose={close}
       footer={
         <div className="admin-actions admin-actions--end">
-          <button type="button" className="btn btn-subtle" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn btn-subtle" onClick={close} disabled={copying.busy}>Cancel</button>
           <button type="button" className="btn" disabled={problem !== null || copying.busy} aria-busy={copying.busy} onClick={duplicate}>{copying.busy ? 'Duplicating…' : 'Duplicate'}</button>
         </div>
       }
