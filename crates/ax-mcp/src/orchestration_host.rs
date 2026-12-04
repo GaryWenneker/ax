@@ -186,6 +186,37 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
         })
     }
 
+    fn restore<'a>(
+        &'a self,
+        id: &'a str,
+        version: i64,
+        based_on: i64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let revision = ax_policy::agent_revisions(&self.pool, id)
+                .await
+                .map_err(|e| ax_orchestrator::Error::Storage(e.to_string()))?
+                .into_iter()
+                .find(|revision| revision.version == version)
+                .ok_or_else(|| ax_orchestrator::Error::NotFound(format!("{id}@{version}")))?;
+            let (mut frontmatter, body) = ax_policy::parse_agent(&revision.body)
+                .map_err(|e| policy_error(format!("revision {version} of {id}: {e}")))?;
+            // The switch and the review status are not part of a version.
+            if let Some(existing) = ax_policy::get_agent(&self.pool, &self.root, id)
+                .await
+                .map_err(policy_error)?
+            {
+                frontmatter.enabled = existing.frontmatter.enabled;
+                frontmatter.status = existing.frontmatter.status;
+            }
+            ax_policy::save_agent_based_on(&self.pool, &self.root, frontmatter, &body, based_on)
+                .await
+                .map_err(save_error)?;
+            Ok(())
+        })
+    }
+
     fn save_override<'a>(
         &'a self,
         id: &'a str,
@@ -364,25 +395,12 @@ pub async fn check_policy_item(
     let definition = definition_of(frontmatter, body)?;
     if frontmatter.properties.get("overrides") == Some(&serde_json::json!("global")) {
         // A key the patch cannot hold would be saved and then ignored: it is
-        // refused by name (review 08-4). These come from the global agent.
-        let mut dropped = Vec::new();
-        if definition.context.is_some() {
-            dropped.push("context");
-        }
-        if !definition.grants.is_empty() {
-            dropped.push("grants");
-        }
-        if !definition.vendor_overrides.is_empty() {
-            dropped.push("vendorOverrides");
-        }
-        if definition.parent.is_some() {
-            dropped.push("parent");
-        }
+        // refused by name (reviews 08-4 and 08-5). These come from the global agent.
+        let dropped = ax_orchestrator::policy_view::override_dropped_keys(&definition);
         if !dropped.is_empty() {
-            return Err(ax_orchestrator::Error::Invalid(format!(
-                "an override of a global agent cannot set {}: they come from the global agent (change it with ax agent update --global)",
-                dropped.join(", ")
-            )));
+            return Err(ax_orchestrator::policy_view::override_dropped_error(
+                &dropped,
+            ));
         }
         // This project's override of a global agent: a patch over it (R4).
         return registry

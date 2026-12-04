@@ -1039,6 +1039,7 @@ impl Registry {
         based_on: i64,
         actor: &str,
         source: &str,
+        restore_of: Option<i64>,
     ) -> Result<AgentRecord> {
         let mut view = self.view().await?;
         let current = view
@@ -1053,7 +1054,11 @@ impl Registry {
             return Err(Error::Invalid("the id of an agent cannot change".into()));
         }
         validate::definition(&definition, current.scope)?;
-        if content_hash(&canonical_json(&definition)?) == current.content_hash {
+        let writer = self.policy_writer(current.scope, Some(&current))?;
+        // A policy restore also brings back keys the definition does not
+        // hold, so an equal definition is not yet the same file.
+        let policy_restore = writer.is_some() && restore_of.is_some();
+        if !policy_restore && content_hash(&canonical_json(&definition)?) == current.content_hash {
             return Ok(current);
         }
         if based_on != current.version {
@@ -1074,10 +1079,13 @@ impl Registry {
             },
         );
         check(&view, id)?;
-        if let Some(writer) = self.policy_writer(current.scope, Some(&current))? {
-            // The stored switch stays: `current.enabled` is the run gate,
-            // which is also off while the agent waits for review.
-            writer.save(&definition, None, Some(based_on)).await?;
+        if let Some(writer) = writer {
+            match restore_of {
+                Some(version) => writer.restore(id, version, based_on).await?,
+                // The stored switch stays: `current.enabled` is the run gate,
+                // which is also off while the agent waits for review.
+                None => writer.save(&definition, None, Some(based_on)).await?,
+            }
         } else {
             self.write(
                 current.scope,
@@ -1102,7 +1110,8 @@ impl Registry {
         based_on: i64,
         actor: &str,
     ) -> Result<AgentRecord> {
-        self.revise(id, definition, based_on, actor, "edit").await
+        self.revise(id, definition, based_on, actor, "edit", None)
+            .await
     }
 
     /// The current revision of one agent.
@@ -1114,6 +1123,15 @@ impl Registry {
         view.agents
             .remove(id)
             .ok_or_else(|| Error::NotFound(id.to_string()))
+    }
+
+    /// What is stored for `id`: the record the view holds, and the problem a
+    /// stored file of that id has. A global agent shadowed by a project file
+    /// that conflicts with it has both (review 08-5); an unreadable project
+    /// agent has only the problem.
+    pub async fn lookup(&self, id: &str) -> Result<(Option<AgentRecord>, Option<Error>)> {
+        let mut view = self.view().await?;
+        Ok((view.agents.remove(id), view.problems.remove(id)))
     }
 
     /// Every stored revision of one agent, oldest first.
@@ -1191,7 +1209,14 @@ impl Registry {
                 .find(|record| record.version == version)
                 .ok_or_else(|| Error::NotFound(format!("{id}@{version}")))?;
             return self
-                .revise(id, old.definition, based_on, actor, "restore")
+                .revise(
+                    id,
+                    old.definition,
+                    based_on,
+                    actor,
+                    "restore",
+                    Some(version),
+                )
                 .await;
         }
         let body: Option<String> = sqlx::query_scalar(
@@ -1202,8 +1227,15 @@ impl Registry {
         .fetch_optional(self.pool(current.scope)?)
         .await?;
         let body = body.ok_or_else(|| Error::NotFound(format!("{id}@{version}")))?;
-        self.revise(id, parse_definition(&body)?, based_on, actor, "restore")
-            .await
+        self.revise(
+            id,
+            parse_definition(&body)?,
+            based_on,
+            actor,
+            "restore",
+            None,
+        )
+        .await
     }
 
     /// Copy the current revision of `source` to a new, disabled agent.
@@ -1220,8 +1252,13 @@ impl Registry {
             ..original.definition
         };
         let cloned_from = format!("{source}@{}", original.version);
-        self.create_from(scope, definition, actor, "clone", Some(&cloned_from))
-            .await
+        let mut copy = self
+            .create_from(scope, definition, actor, "clone", Some(&cloned_from))
+            .await?;
+        // A policy file does not keep where it came from; the answer still
+        // names it.
+        copy.cloned_from.get_or_insert(cloned_from);
+        Ok(copy)
     }
 
     /// Enabling is refused for a template and for an archived agent.

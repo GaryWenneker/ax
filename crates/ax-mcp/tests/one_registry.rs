@@ -1335,3 +1335,105 @@ async fn an_override_refuses_keys_it_cannot_apply() {
         "{verdict}"
     );
 }
+
+/// Review 08-5: with a conflicting project file stored (a global agent's id
+/// without `overrides: global`), a plain item with that id is still refused,
+/// never previewed as the global layer.
+#[tokio::test]
+async fn a_plain_item_with_a_global_id_is_refused_also_beside_a_conflicting_file() {
+    isolate();
+    let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
+    std::fs::create_dir_all(&machine).unwrap();
+    std::fs::write(
+        machine.join("config.json"),
+        r#"{"orchestration":{"enabled":true}}"#,
+    )
+    .unwrap();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let registry = p.registry().await;
+    let id = format!("glc-{}", uuid::Uuid::new_v4().simple());
+    registry
+        .create(
+            Scope::Global,
+            definition(json!({"id": id, "name": "Global", "vendor": "claude"})),
+            "gary",
+        )
+        .await
+        .unwrap();
+    let folder = root.join(".agents/agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join(format!("{id}.md")),
+        format!("---\nname: {id}\ndescription: d\nmodel: zz\n---\n\nBody.\n"),
+    )
+    .unwrap();
+    let refused = ax_mcp::remote::orchestration::tool(
+        root,
+        &json!({"action": "agentPreview", "item": {
+            "frontmatter": {"name": id, "description": "d", "model": "zz"}, "body": "Body."}}),
+        "gary",
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("overrides: global"), "{refused}");
+}
+
+/// Review 08-5: `kind` is refused in an override like the other keys a patch
+/// cannot hold, and a hand-written override file that holds one is a problem
+/// with the agent, not a patch that silently lost it.
+#[tokio::test]
+async fn an_override_with_a_key_the_patch_drops_is_named() {
+    isolate();
+    let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
+    std::fs::create_dir_all(&machine).unwrap();
+    std::fs::write(
+        machine.join("config.json"),
+        r#"{"orchestration":{"enabled":true}}"#,
+    )
+    .unwrap();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let registry = p.registry().await;
+    let id = format!("ovd-{}", uuid::Uuid::new_v4().simple());
+    registry
+        .create(
+            Scope::Global,
+            definition(json!({"id": id, "name": "Global", "vendor": "claude"})),
+            "gary",
+        )
+        .await
+        .unwrap();
+    let verdict = ax_mcp::remote::orchestration::tool(
+        root,
+        &json!({"action": "agentValidate", "item": {
+            "frontmatter": {"name": id, "description": "x", "overrides": "global",
+                            "kind": "template"},
+            "body": ""}}),
+        "gary",
+    )
+    .await
+    .unwrap();
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    assert!(
+        verdict["problem"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("kind"),
+        "{verdict}"
+    );
+    // Written past the checks, as a hand edit would be.
+    let frontmatter = ax_policy::AgentFrontmatter::from_json(&json!({
+        "name": id, "description": "x", "overrides": "global", "model": "m",
+        "grants": {"git": "unenforced-accepted"}
+    }))
+    .unwrap();
+    ax_policy::save_agent(p.db.pool(), root, frontmatter, "")
+        .await
+        .unwrap();
+    let (_, problem) = registry.lookup(&id).await.unwrap();
+    let problem = problem
+        .map(|problem| problem.to_string())
+        .unwrap_or_default();
+    assert!(problem.contains("grants"), "{problem}");
+}

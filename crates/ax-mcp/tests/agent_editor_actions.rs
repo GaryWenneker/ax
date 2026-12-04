@@ -269,6 +269,8 @@ async fn clone_copies_an_agent_to_a_new_disabled_one() {
     assert_eq!(copy["definition"]["id"], json!("base-copy"), "{copy}");
     assert_eq!(copy["definition"]["model"], json!("sonnet"), "{copy}");
     assert_eq!(copy["enabled"], json!(false), "{copy}");
+    // Review 08-5: the answer names the copied version, also for a policy agent.
+    assert_eq!(copy["clonedFrom"], json!("base@1"), "{copy}");
     let taken = p
         .refused(json!({"action": "agentClone", "id": "base", "newId": "base-copy"}))
         .await;
@@ -745,4 +747,61 @@ async fn a_draft_that_fixes_an_unreadable_agent_is_previewed() {
         "{shown}"
     );
     assert_eq!(shown["resolved"]["id"], json!("broken"), "{shown}");
+}
+
+/// Review 08-5: agentValidate of a body judges the body, not the stored file:
+/// a correct body for an agent whose stored file cannot be read is valid, as
+/// `ax agent validate` and the preview say.
+#[tokio::test]
+async fn validate_of_a_body_judges_the_body_not_an_unreadable_stored_file() {
+    let p = Project::new().await;
+    let folder = p.dir.path().join(".agents/agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("bad.md"),
+        "---\nname: bad\ndescription: d\nbudget: 5\n---\n\nBody.\n",
+    )
+    .unwrap();
+    let verdict = p
+        .ok(json!({"action": "agentValidate", "body": {"id": "bad", "name": "bad", "vendor": "claude"}}))
+        .await;
+    assert_eq!(verdict["valid"], json!(true), "{verdict}");
+}
+
+/// Review 08-5: a restore writes the earlier version as it was, also the keys
+/// the orchestrator does not know (here Claude Code's `permissionMode`).
+#[tokio::test]
+async fn a_restore_brings_back_the_keys_the_orchestrator_does_not_know() {
+    let p = Project::new().await;
+    p.ok(json!({"action": "agentSave", "body": {"id": "base", "name": "base"}}))
+        .await;
+    let pool = p.db.pool();
+    let root = p.dir.path();
+    let write = |mode: &'static str| async move {
+        let agent = ax_policy::get_agent(pool, root, "base")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut frontmatter = agent.frontmatter;
+        frontmatter
+            .properties
+            .insert("permissionMode".into(), json!(mode));
+        ax_policy::save_agent(pool, root, frontmatter, &agent.body)
+            .await
+            .unwrap()
+    };
+    let plan = write("plan").await;
+    let bypass = write("bypassPermissions").await;
+    p.ok(json!({"action": "agentRestore", "id": "base", "version": plan.version, "basedOn": bypass.version}))
+        .await;
+    let restored = ax_policy::get_agent(pool, root, "base")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        restored.frontmatter.properties.get("permissionMode"),
+        Some(&json!("plan")),
+        "{:?}",
+        restored.frontmatter.properties
+    );
 }

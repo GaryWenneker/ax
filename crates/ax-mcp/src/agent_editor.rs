@@ -133,29 +133,36 @@ async fn resolve(
     })
 }
 
-/// The stored record of `id`; `None` when there is none. A store that cannot
-/// be read is an error, not a new agent.
+/// The stored record of `id`, and why the stored agent cannot be read when
+/// it cannot. A global agent stays its record also beside a project file that
+/// conflicts with it (review 08-5); an unreadable project agent is no record,
+/// so a draft that fixes it is previewed (review 08-4). A store that cannot be
+/// read is an error, not a new agent.
+pub async fn stored_state(
+    registry: &Registry,
+    id: &str,
+) -> Result<(Option<ax_orchestrator::AgentRecord>, Option<String>), String> {
+    match registry.lookup(id).await.map_err(err)? {
+        (Some(record), _) if record.scope == Scope::Global => Ok((Some(record), None)),
+        (_, Some(ax_orchestrator::Error::Invalid(problem))) => Ok((None, Some(problem))),
+        (_, Some(problem)) => Err(err(problem)),
+        (record, None) => Ok((record, None)),
+    }
+}
+
 async fn stored_record(
     registry: &Registry,
     id: &str,
 ) -> Result<Option<ax_orchestrator::AgentRecord>, String> {
-    match registry.get(id).await {
-        Ok(record) => Ok(Some(record)),
-        Err(ax_orchestrator::Error::NotFound(_)) => Ok(None),
-        // A stored agent that cannot be read (a file that does not map) is
-        // no readable record: a draft that fixes it is previewed, and the
-        // preview says why it cannot run yet (review 08-4).
-        Err(ax_orchestrator::Error::Invalid(_)) => Ok(None),
-        Err(error) => Err(err(error)),
-    }
+    Ok(stored_state(registry, id).await?.0)
 }
 
 /// Why the stored agent `id` cannot be read, when it cannot.
 async fn unreadable(registry: &Registry, id: &str) -> Option<String> {
-    match registry.get(id).await {
-        Err(ax_orchestrator::Error::Invalid(problem)) => Some(problem),
-        _ => None,
-    }
+    stored_state(registry, id)
+        .await
+        .ok()
+        .and_then(|(_, problem)| problem)
 }
 
 /// A definition that is not stored, merged as if it were saved in the scope

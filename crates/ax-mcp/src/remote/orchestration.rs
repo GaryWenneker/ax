@@ -634,20 +634,22 @@ async fn tool_as(
                 // agent, and a store that cannot be read is not a new agent.
                 None => match ax_orchestrator::parse_definition(&body()?.to_string()) {
                     Err(error) => Err(error),
-                    Ok(definition) => match registry.get(&definition.id).await {
-                        Ok(record) if remote && record.scope == ax_orchestrator::Scope::Global => {
+                    // The body is judged, not a stored file of its id that
+                    // cannot be read (review 08-5): that is no record here.
+                    Ok(definition) => match crate::agent_editor::stored_state(&registry, &definition.id).await {
+                        Ok((Some(record), _)) if remote && record.scope == ax_orchestrator::Scope::Global => {
                             Err(ax_orchestrator::Error::Invalid(format!(
                                 "{}: global agents are changed on the machine (ax agent …)",
                                 definition.id
                             )))
                         }
-                        Ok(record) => registry.check_definition(record.scope, &definition).await,
-                        Err(ax_orchestrator::Error::NotFound(_)) => {
+                        Ok((Some(record), _)) => registry.check_definition(record.scope, &definition).await,
+                        Ok((None, _)) => {
                             registry
                                 .check_definition(ax_orchestrator::Scope::Project, &definition)
                                 .await
                         }
-                        Err(error) => Err(error),
+                        Err(error) => Err(ax_orchestrator::Error::Storage(error)),
                     },
                 },
             };
