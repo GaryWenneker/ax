@@ -9,7 +9,7 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@pulumi/kubernetes": "4.34.3",
+    "@pulumi/kubernetes": "4.35.1",
     "@pulumi/pulumi": "3.274.1"
   },
   "devDependencies": {
