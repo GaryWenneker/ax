@@ -495,3 +495,57 @@ async fn a_draft_of_a_stored_agent_says_whether_it_has_unsaved_changes() {
         "{shown}"
     );
 }
+
+/// SPEC-08 U9: the run dialog asks to accept the controls a run would be
+/// refused on: restricted, not enforced by the runtime, and not granted. A
+/// grant on the stored agent covers its control; push and deployment without
+/// a grant are switched off first, as a run switches them off.
+#[tokio::test]
+async fn a_preview_names_the_unenforced_controls_a_run_would_be_refused_on() {
+    let p = Project::new().await;
+    p.ok(json!({"action": "agentSave", "body": {"id": "guarded", "name": "guarded", "vendor": "claude"}}))
+        .await;
+    p.ok(json!({"action": "agentSave", "body": {
+        "id": "trusted", "name": "trusted", "vendor": "claude",
+        "grants": {"network": "unenforced-accepted", "filesystem": "unenforced-accepted"}}}))
+        .await;
+    let row = |shown: &Value, key: &str| {
+        shown["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"] == json!(key))
+            .cloned()
+            .unwrap()
+    };
+    let guarded = p
+        .ok(json!({"action": "agentPreview", "id": "guarded"}))
+        .await;
+    assert_eq!(
+        row(&guarded, "network")["granted"],
+        json!(false),
+        "{guarded}"
+    );
+    let unaccepted = guarded["readiness"]["unaccepted"].as_array().unwrap();
+    assert!(unaccepted.contains(&json!("network")), "{guarded}");
+    for key in unaccepted {
+        let control = row(&guarded, key.as_str().unwrap());
+        assert_eq!(control["restricted"], json!(true), "{control}");
+        assert_eq!(control["enforced"], json!(false), "{control}");
+    }
+    let trusted = p
+        .ok(json!({"action": "agentPreview", "id": "trusted"}))
+        .await;
+    assert_eq!(
+        row(&trusted, "network")["granted"],
+        json!(true),
+        "{trusted}"
+    );
+    let unaccepted = trusted["readiness"]["unaccepted"].as_array().unwrap();
+    assert!(!unaccepted.contains(&json!("network")), "{trusted}");
+    assert!(!unaccepted.contains(&json!("filesystem")), "{trusted}");
+    // Push and deployment are switched off without their grant, as a run does;
+    // claude does not enforce that, so a run is refused on them unless accepted.
+    assert!(unaccepted.contains(&json!("git")), "{trusted}");
+    assert!(unaccepted.contains(&json!("deploy")), "{trusted}");
+}

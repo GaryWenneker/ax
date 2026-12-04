@@ -273,8 +273,8 @@ function History({ name, live, opened, onRestored }: { name: string | null; live
             </table>
             {other && newest && (
               <section className="agent-compare" aria-label="Compare versions">
-                <div><h4>v{other.version}</h4><pre className="orch-log">{toSource(other.definition as Record<string, unknown>, 'yaml')}</pre></div>
-                <div><h4>v{newest.version}, stored now</h4><pre className="orch-log">{toSource(newest.definition as Record<string, unknown>, 'yaml')}</pre></div>
+                <div><h4>v{other.version}</h4><pre className="orch-log" tabIndex={0} aria-label={`v${other.version} of ${name}`}>{toSource(other.definition as Record<string, unknown>, 'yaml')}</pre></div>
+                <div><h4>v{newest.version}, stored now</h4><pre className="orch-log" tabIndex={0} aria-label={`v${newest.version} of ${name}, stored now`}>{toSource(newest.definition as Record<string, unknown>, 'yaml')}</pre></div>
               </section>
             )}
             {confirming !== null && (
@@ -599,7 +599,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
         return (
           <div className="agent-preview-panel">
             <div className="drawer-meta">
-              <div className="admin-field">
+              <div className="admin-field drawer-wide">
                 <label htmlFor="agent-preview-vendor">Vendor</label>
                 <select id="agent-preview-vendor" className="settings-input" value={previewVendor} onChange={(e) => setPreviewVendor(e.target.value)}>
                   <option value="">The agent's vendor</option>
@@ -665,7 +665,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
           {stored && (
             <section className="orch-compare" aria-label="Stored version">
               <h3>Stored now{stored.version !== null ? ` (v${stored.version})` : ''}</h3>
-              <pre className="orch-log">{`${toSource(stored.frontmatter, 'yaml')}---\n${stored.body}`}</pre>
+              <pre className="orch-log" tabIndex={0} aria-label="The stored version">{`${toSource(stored.frontmatter, 'yaml')}---\n${stored.body}`}</pre>
               <div className="orch-facts">
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(stored); setStored(null); setRefusal(null); setMode('Form'); }}>Take the stored version</button>
                 <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft((d) => (d ? { ...d, version: stored.version } : d)); setStored(null); setRefusal(null); }}>Keep my changes</button>

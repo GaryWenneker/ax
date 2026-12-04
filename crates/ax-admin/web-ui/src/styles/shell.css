@@ -620,6 +620,8 @@ button.tool-bar:hover { background: var(--bg-hover); }
 .agent-picker-list .toggle-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
 .agent-picker-selected { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--fs-sm); }
 .agent-controls { width: 100%; }
+/* The enforcement text wraps: a clipped "Cannot be enforced…" hides what the control does. */
+.agent-controls th, .agent-controls td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
 .agent-control--ok { color: var(--ok); }
 .agent-control--warn { color: var(--warn); }
 .agent-control--muted { color: var(--text-dim); }

@@ -78,26 +78,26 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => window.localStorage.setItem('ax-admin:mode', 'hardcore'));
 });
 
-async function connect(page: Page) {
+async function connect(page: Page, key = ADMIN_KEY, name = NAME) {
   await page.goto('/');
   const fresh = page.getByTestId('connect-screen');
   // The top bar, not the navigation: below 860 px the navigation is behind its button.
   await expect(fresh.or(page.getByRole('banner'))).toBeVisible();
-  if (await page.getByTestId('active-name').filter({ hasText: NAME }).count()) return;
+  if (await page.getByTestId('active-name').filter({ hasText: name }).count()) return;
   if (!(await fresh.isVisible())) {
     await page.getByRole('button', { name: 'Connections' }).click();
     await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
   }
   await page.getByLabel('Address').fill(ALPHA);
-  await page.getByRole('textbox', { name: 'API key' }).fill(ADMIN_KEY);
-  await page.getByLabel(/^Name/).fill(NAME);
+  await page.getByRole('textbox', { name: 'API key' }).fill(key);
+  await page.getByLabel(/^Name/).fill(name);
   await page.getByRole('button', { name: (await fresh.isVisible()) ? 'Connect' : 'Save and connect', exact: true }).click();
   const overlay = page.locator('.dialog-overlay');
   await expect(async () => {
     if (await overlay.count()) await page.keyboard.press('Escape');
     await expect(overlay).toHaveCount(0, { timeout: 1_000 });
   }).toPass({ timeout: 10_000 });
-  await expect(page.getByTestId('active-name')).toHaveText(NAME);
+  await expect(page.getByTestId('active-name')).toHaveText(name);
 }
 
 /** The page does not scroll sideways: its width is the viewport's. */
@@ -789,6 +789,146 @@ test('08 scenario 11: an earlier version is compared and restored as a new versi
   await expect(editor.getByRole('alert').filter({ hasText: 'A newer version is stored' })).toBeVisible();
   expect(ax('agent', 'export', 'e2e-history')).toContain('Third words');
 });
+
+test('08 scenario 9: the run dialog previews the prompt, refuses Start on a validation error, and the started run is queued and completes', async ({ page }) => {
+  await connect(page);
+  // A refused check: the verdict the server would give for a definition that no longer saves.
+  let invalid = true;
+  await page.route(TOOL, async (route) => {
+    if (invalid && actionOf(route) === 'agentValidate') {
+      await route.fulfill({ json: { text: 'not valid', structuredContent: { valid: false, problem: 'e2e: skill ghost does not exist' }, isError: false } });
+    } else {
+      await route.continue();
+    }
+  });
+  await page.goto('/#/shared/agents/e2e-writer');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Run e2e-writer' }).click();
+  let dialog = page.getByRole('dialog', { name: 'Run e2e-writer' });
+  await expect(dialog.getByRole('alert').filter({ hasText: 'e2e: skill ghost does not exist' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Run', exact: true })).toBeDisabled();
+  await expect(dialog.getByRole('note').filter({ hasText: 'The agent is not valid: e2e: skill ghost does not exist' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  invalid = false;
+
+  await page.getByRole('button', { name: 'Run e2e-writer' }).click();
+  dialog = page.getByRole('dialog', { name: 'Run e2e-writer' });
+  // Only vendors that can run here are offered; the stand-in claude is one.
+  await expect(dialog.getByLabel('Vendor').locator('option')).toHaveText(['claude']);
+  await dialog.getByRole('textbox', { name: 'Prompt' }).fill('scenario nine notes');
+  const preview = dialog.getByRole('region', { name: 'Preview for this prompt' });
+  await expect(preview.getByRole('status').filter({ hasText: 'Ready to run with claude' })).toBeVisible();
+  await expect(preview.getByRole('table', { name: 'Controls on claude' })).toBeVisible();
+  await expect(preview.getByText('Context a run gets')).toBeVisible();
+  // e2e-writer holds the grants for what claude does not enforce: nothing to accept.
+  await expect(dialog.getByRole('checkbox', { name: /^Run although/ })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Run', exact: true }).click();
+  const started = dialog.getByRole('region', { name: 'The started run' });
+  await expect(started.getByRole('status')).toContainText(/is (pending|queued|preparing|running|completed)/);
+  // The stand-in runtime finishes it; the dialog follows it until it is over.
+  await expect(started.getByTestId('run-state')).toHaveText('completed', { timeout: 60_000 });
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // An agent without grants: Start waits for an operator to accept what claude does not enforce.
+  await page.goto('/#/shared/agents/e2e-reviewer');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Run e2e-reviewer' }).click();
+  dialog = page.getByRole('dialog', { name: 'Run e2e-reviewer' });
+  const accept = dialog.getByRole('checkbox', { name: /^Run although .* not enforced on claude/ });
+  await expect(accept).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Run', exact: true })).toBeDisabled();
+  await expect(dialog.getByRole('note').filter({ hasText: /^Accept that / })).toBeVisible();
+  await accept.check();
+  await expect(dialog.getByRole('button', { name: 'Run', exact: true })).toBeEnabled();
+  await axeClean(page, 'run dialog');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await noSidewaysScroll(page, 'run dialog at 390');
+  await expect(dialog.getByRole('button', { name: 'Run', exact: true })).toBeInViewport();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+});
+
+// SPEC-08 scenario 10: grants and widening are decided by the server (SPEC-05 X13, X15).
+test('08 scenario 10: a save that widens the parent is refused with the server text, and a key without the admin grant reads agents only', async ({ page, browser }) => {
+  const parent = path.join(ALPHA_DIR, '..', 'e2e-narrow-parent.yaml');
+  fs.writeFileSync(parent, 'id: e2e-narrow-parent\nname: e2e-narrow-parent\ndescription: A parent that reads files only\nvendor: claude\npermissions: { filesystem: read }\n');
+  fs.writeFileSync(path.join(ALPHA_DIR, '..', 'e2e-narrow-child.yaml'), 'id: e2e-narrow-child\nname: e2e-narrow-child\ndescription: A child of the narrow parent\nparent: e2e-narrow-parent\n');
+  ax('agent', 'create', parent);
+  ax('agent', 'create', path.join(ALPHA_DIR, '..', 'e2e-narrow-child.yaml'));
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-narrow-child');
+  await sectionOf(editor, 'Permissions').click();
+  // Grants are not a form field: they are an operator's decision, checked by the server.
+  await expect(editor.getByText(/Grants are an operator's decision/)).toBeVisible();
+  await editor.getByLabel('Files').selectOption('write');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  const refused = editor.getByRole('alert').filter({ hasText: 'The change was refused' });
+  await expect(refused).toContainText('would grant more');
+  // The draft is kept, and nothing was written.
+  await expect(editor.getByLabel('Files')).toHaveValue('write');
+  expect(agentFile('e2e-narrow-child')).not.toContain('write');
+
+  // A key without the admin grant: the agent can be read, not changed or run.
+  const reader = await browser.newPage();
+  try {
+    await connect(reader, env('AX_E2E_CONTEXT_KEY'), 'Alpha reader');
+    await reader.goto('/#/shared/agents/e2e-writer');
+    const detail = reader.locator('.page-frame:not([hidden]) .detail-card');
+    await expect(detail.locator('.detail-title')).toHaveText('e2e-writer');
+    await expect(detail.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: 'Duplicate' })).toHaveCount(0);
+    await expect(detail.getByRole('switch')).toHaveCount(0);
+    await expect(reader.getByRole('button', { name: 'Run e2e-writer' })).toHaveCount(0);
+  } finally {
+    await reader.close();
+  }
+});
+
+// SPEC-08 scenario 12 (SPEC-05 X18): a global agent is read and run from here, never changed.
+test('08 scenario 12: a global agent opens read-only', async ({ page }) => {
+  const file = path.join(ALPHA_DIR, '..', 'e2e-global.yaml');
+  fs.writeFileSync(file, 'id: e2e-global\nname: e2e-global\ndescription: A machine agent\nvendor: claude\n');
+  ax('agent', 'create', file, '--global');
+  await connect(page);
+  await page.goto('/#/shared/agents');
+  await page.getByRole('list', { name: 'Global agents' }).getByRole('button', { name: /^e2e-global\b/ }).click();
+  const detail = page.locator('.page-frame:not([hidden]) .detail-card');
+  await expect(detail.getByRole('note').filter({ hasText: 'Global agents are changed on the machine' })).toBeVisible();
+  await expect(detail.getByLabel('Source')).toContainText('"id": "e2e-global"');
+  await expect(detail.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+  await expect(detail.getByRole('button', { name: 'Duplicate' })).toHaveCount(0);
+  await expect(detail.getByRole('switch')).toHaveCount(0);
+  await axeClean(page, 'global agent');
+});
+
+// SPEC-08 08-F: the editor, its preview and the templates fit each width and pass axe.
+for (const size of WIDTHS) {
+  test(`08 at ${size.width} px the agent editor, its preview and the templates fit and pass axe`, async ({ page }) => {
+    await page.setViewportSize({ width: size.width, height: size.height });
+    await connect(page);
+    const editor = await openEditor(page, 'e2e-writer');
+    await noSidewaysScroll(page, `editor at ${size.width}`);
+    await axeClean(page, `editor at ${size.width}`);
+    await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
+    await sectionOf(editor, 'Preview').click();
+    await editor.getByRole('button', { name: 'Preview the draft' }).click();
+    await expect(editor.getByRole('table', { name: 'Controls on claude' })).toBeVisible();
+    await noSidewaysScroll(page, `preview at ${size.width}`);
+    await axeClean(page, `preview at ${size.width}`);
+    await page.screenshot({ path: path.join(SHOTS, '..', '08', `editor-preview-${size.width}.jpg`), type: 'jpeg', quality: 70 });
+    await page.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
+
+    await page.goto('/#/shared/agents');
+    await page.getByRole('button', { name: 'From a template' }).click();
+    const templates = page.getByRole('dialog', { name: 'New agent from a template' });
+    await templates.getByRole('list', { name: 'Templates' }).getByRole('button').first().click();
+    await expect(templates.getByRole('region', { name: 'Template preview' }).locator('pre')).toBeVisible();
+    await noSidewaysScroll(page, `templates at ${size.width}`);
+    await axeClean(page, `templates at ${size.width}`);
+    await page.screenshot({ path: path.join(SHOTS, '..', '08', `templates-${size.width}.jpg`), type: 'jpeg', quality: 70 });
+  });
+}
 
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {
   ax('settings', 'set', 'orchestration.enabled=false');

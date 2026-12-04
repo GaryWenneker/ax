@@ -33,6 +33,16 @@ const CONTROLS: [(&str, &str); 5] = [
 /// runtime on this machine enforces that restriction. A restriction the
 /// runtime does not enforce is an instruction only.
 fn controls(agent: &ResolvedAgent, vendor: Option<&str>) -> Value {
+    // As a run does: push and deployment are switched off without their grant.
+    let granted = |key: &str| agent.grants.contains_key(key);
+    let mut agent = agent.clone();
+    if !granted("git") {
+        agent.merged.permissions.git_push = false;
+    }
+    if !granted("deploy") {
+        agent.merged.permissions.deploy = false;
+    }
+    let agent = &agent;
     // With nothing enforced, every restriction the agent makes is listed.
     let restricted = unenforced_controls(agent, Enforced::default());
     let adapter = vendor.and_then(|vendor| ax_orchestrator::vendor::adapter(vendor).ok());
@@ -58,6 +68,7 @@ fn controls(agent: &ResolvedAgent, vendor: Option<&str>) -> Value {
                 "restricted": restricts,
                 "enforced": enforced,
                 "claim": claims.get(*key).cloned().unwrap_or(Value::Null),
+                "granted": granted(key),
             })
         })
         .collect();
@@ -162,11 +173,24 @@ pub async fn preview(
             "no runtime: the agent names no vendor and the machine sets no default".to_string(),
         ),
     }
+    let shown_controls = controls(resolved, runtime.as_deref());
+    // What a run is refused on unless an operator accepts it for that run.
+    let unaccepted: Vec<Value> = shown_controls
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row["restricted"] == json!(true)
+                && row["enforced"] == json!(false)
+                && row["granted"] == json!(false)
+        })
+        .map(|row| row["key"].clone())
+        .collect();
     Ok(json!({
         "resolved": serde_json::to_value(resolved).map_err(err)?,
         "origins": serde_json::to_value(&preview.origins).map_err(err)?,
         "context": context,
-        "controls": controls(resolved, runtime.as_deref()),
+        "controls": shown_controls,
         "cost": { "boundUsd": bound, "from": bound_from },
         "limits": {
             "maxTurns": budget.max_turns,
@@ -178,6 +202,7 @@ pub async fn preview(
             "runtimes": ax_orchestrator::exec::RUNTIME_VENDORS,
             "runnable": blockers.is_empty(),
             "blockers": blockers,
+            "unaccepted": unaccepted,
         },
         "version": stored.as_ref().map(|record| record.version),
     }))

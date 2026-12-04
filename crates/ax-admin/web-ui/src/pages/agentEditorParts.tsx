@@ -183,7 +183,7 @@ export function PreviewView({ preview }: { preview: Record<string, unknown> }) {
             </dl>
             {typeof context.note === 'string' && <p className="hint">{context.note}</p>}
             {typeof context.text === 'string' && context.text !== '' && (
-              <details><summary>The text, as the run receives it</summary><pre className="orch-log">{context.text}</pre></details>
+              <details><summary>The text, as the run receives it</summary><pre className="orch-log" tabIndex={0} aria-label="The context text">{context.text}</pre></details>
             )}
           </>
         )}

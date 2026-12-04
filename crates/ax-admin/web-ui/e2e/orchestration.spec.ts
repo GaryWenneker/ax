@@ -132,14 +132,17 @@ test('07-04: a double-click on Run starts one run; switching off asks first and 
   const form = page.getByRole('dialog', { name: 'Run e2e-runner' });
   await form.getByRole('textbox', { name: 'Prompt' }).fill('e2e prompt');
   expect(starts).toBe(0);
+  // The template has no grants: Start waits until what claude does not enforce is accepted (SPEC-08 U9).
   const run = form.getByRole('button', { name: 'Run', exact: true });
+  await expect(run).toBeDisabled();
+  await form.getByRole('checkbox', { name: /^Run although/ }).check();
+  await expect(run).toBeEnabled();
   await run.dblclick();
-  await expect(form.getByRole('button', { name: 'Run…' })).toBeDisabled();
-  // With no vendor the service refuses; the form stays, with the text said.
-  await expect(form.getByRole('button', { name: 'Run', exact: true })).toBeEnabled({ timeout: 10_000 });
+  // One run starts; the dialog shows it instead of the form.
+  await expect(form.getByRole('region', { name: 'The started run' })).toBeVisible({ timeout: 10_000 });
   expect(starts).toBe(1);
   expect(prompts).toEqual(['e2e prompt']);
-  await form.getByRole('button', { name: 'Cancel' }).click();
+  await form.getByRole('button', { name: 'Done' }).click();
   await expect(form).toHaveCount(0);
 
   await page.getByRole('switch', { name: 'e2e-runner on' }).click();
@@ -206,7 +209,7 @@ test('07-02: a global agent is listed, can be read, and offers no change', async
   ax('agent', 'install', 'code-reviewer', '--global', '--id', 'e2e-global');
   await connectAdmin(page);
   await page.goto('/#/shared/agents');
-  await page.getByRole('list', { name: 'Global agents' }).getByRole('button', { name: 'Open global agent e2e-global' }).click();
+  await page.getByRole('list', { name: 'Global agents' }).getByRole('button', { name: /^e2e-global\b/ }).click();
   await expect(page.getByRole('heading', { name: 'e2e-global' })).toBeVisible();
   await expect(page.getByLabel('Source')).toContainText('"id": "e2e-global"');
   await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();

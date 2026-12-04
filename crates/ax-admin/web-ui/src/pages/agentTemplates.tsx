@@ -100,7 +100,7 @@ export function TemplatesDialog({ taken, defaultRuntime, onClose, onInstalled }:
                 {!template ? <p className="hint">Choose a template to read its definition.</p> : (
                   <>
                     <h3>{template.name}</h3>
-                    <pre className="orch-log" aria-label={`Definition of ${template.name}`}>{toSource(template.definition, 'yaml')}</pre>
+                    <pre className="orch-log" tabIndex={0} aria-label={`Definition of ${template.name}`}>{toSource(template.definition, 'yaml')}</pre>
                     <div className="admin-field">
                       <label htmlFor="template-new-id">New agent's name <span className="admin-field-hint">(a-z, 0-9 and -)</span></label>
                       <input id="template-new-id" className="settings-input settings-input--mono" value={newId} aria-invalid={problem !== null} onChange={(e) => { setNewId(e.target.value.trim()); setRefusal(null); }} />

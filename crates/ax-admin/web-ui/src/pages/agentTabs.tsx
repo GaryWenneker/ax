@@ -5,8 +5,9 @@ import { runTabsState, type AgentPageTab } from '../agentPageModel';
 import { cost, runRows, scheduleRows, when, type Row } from '../orchestrationModel';
 import { useQuery } from '../store/hooks';
 import { PageEmpty } from '../ui/Layout';
-import { NextTimes, RunDetail, ScheduleActions, short, State, time, useAction, useTruthfulSchedules } from './orchestration';
-import { Facts, ScheduleEditor, StartDialog } from './orchestrationEditors';
+import { NextTimes, RunDetail, ScheduleActions, short, State, time, useTruthfulSchedules } from './orchestration';
+import { Facts, ScheduleEditor } from './orchestrationEditors';
+import { RunDialog } from './runDialog';
 
 // The run tabs of the one Agents page (SPEC-07 U6). They read and change
 // through `ax_orchestration`; with the module off they show the off panel and
@@ -49,14 +50,11 @@ export function AgentRunTabs({ id, tab, tool, module, global }: RunTabsProps) {
 /** How the agent runs (what it resolves to), Run, and its latest run as it goes. */
 function RunTab({ id, global }: { id: string; global: boolean }) {
   const query = useQuery(TOOL, { action: 'agent', id }, { refreshMs: 10_000 });
-  const act = useAction();
-  const [starting, setStarting] = useState(false);
+  // The run dialog (SPEC-08 U9) checks the stored definition and previews the prompt before Start.
+  const [starting, setStarting] = useState<{ vendor: string | null; definition: Fields } | null>(null);
   return (
     <>
-    {starting && (
-      <StartDialog title={`Run ${id}`} label="Run" field="Prompt" hint="What this run is asked to do, after the agent's instructions. Empty is allowed."
-        onStart={(prompt) => act({ action: 'runStart', id, prompt })} onClose={() => setStarting(false)} />
-    )}
+    {starting && <RunDialog id={id} agentVendor={starting.vendor} definition={starting.definition} onClose={() => setStarting(null)} />}
     <QueryView query={query} what={`the run settings of ${id}`} empty="" lines={6}>
       {(value) => {
         const data = fields(value);
@@ -77,7 +75,7 @@ function RunTab({ id, global }: { id: string; global: boolean }) {
             <div className="orch-facts">
               <State value={enabled ? 'enabled' : 'disabled'} />
               {enabled
-                ? <button type="button" className="btn btn-subtle btn-sm" aria-label={`Run ${id}`} onClick={() => setStarting(true)}>Run</button>
+                ? <button type="button" className="btn btn-subtle btn-sm" aria-label={`Run ${id}`} onClick={() => setStarting({ vendor: typeof resolved.vendor === 'string' ? resolved.vendor : null, definition })}>Run</button>
                 : <span className="hint">Switch the agent on to run it.</span>}
             </div>
             {global && <p className="hint" role="note">Global agents are changed on the machine (ax agent …). From here they can be read and run.</p>}

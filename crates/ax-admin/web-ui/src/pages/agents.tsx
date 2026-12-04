@@ -307,7 +307,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                   <ul className="policy-list" aria-label="Global agents">
                     {globalList.map((agent) => (
                       <li key={agent.id} className="policy-row">
-                        <button type="button" className="policy-row-main btn-reset" aria-label={`Open global agent ${agent.id}`} onClick={() => nav.setItem(`${GLOBAL}${agent.id}`)}>
+                        <button type="button" className="policy-row-main btn-reset" onClick={() => nav.setItem(`${GLOBAL}${agent.id}`)}>
                           <span className="policy-row-title mono">{agent.id}</span>
                           <span className="policy-row-sub">{agent.name}{agent.version !== null ? `, v${agent.version}` : ''}</span>
                         </button>
