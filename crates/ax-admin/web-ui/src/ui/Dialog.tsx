@@ -20,7 +20,7 @@ export interface DialogProps {
  * dialog opened over another one would see the same key (review 08-2): only
  * the topmost one takes Escape and Tab.
  */
-const stack: object[] = [];
+const stack: { panel: HTMLElement | null }[] = [];
 
 /**
  * Whether a dialog is open. The command palette does not open over one (review
@@ -56,7 +56,7 @@ export default function Dialog({ title, subtitle, onClose, children, footer, siz
     if (el && !el.contains(document.activeElement)) {
       (el.querySelector<HTMLElement>('[autofocus]') ?? el.querySelector<HTMLElement>(FOCUSABLE) ?? el).focus();
     }
-    const self = {};
+    const self = { panel: el };
     stack.push(self);
     const onKey = (event: KeyboardEvent) => {
       if (stack[stack.length - 1] !== self) return;
@@ -89,7 +89,11 @@ export default function Dialog({ title, subtitle, onClose, children, footer, siz
       lost.disconnect();
       document.removeEventListener('keydown', onKey, true);
       stack.splice(stack.indexOf(self), 1);
-      before?.focus?.();
+      if (before?.isConnected) { before.focus?.(); return; }
+      // What opened it went away while it was open (the module went off, review 08-6): the focus goes to the
+      // topmost dialog still open, unless it already is in it, never to <body> under a modal dialog.
+      const top = [...stack].reverse().find((entry) => entry.panel?.isConnected)?.panel;
+      if (top && !top.contains(document.activeElement)) top.focus();
     };
   }, []);
 

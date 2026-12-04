@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -334,6 +334,13 @@ export function ScheduleDialog({ agents, editId = null, onClose }: { agents: rea
     if (state.busy) return;
     if (state.changed) setAsking(true); else onClose();
   };
+  // Closing the tab or reloading with a form that is not saved warns, as the agent editor does (review 08-6).
+  useEffect(() => {
+    if (!state.changed) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [state.changed]);
   return (
     <Dialog title={scheduleTitle(editId)} subtitle={scheduleDescription(editId)} size="lg" onClose={requestClose}>
       <ScheduleEditor agents={agents} editId={editId} bare onClose={onClose} onCancel={requestClose} onState={setState} />

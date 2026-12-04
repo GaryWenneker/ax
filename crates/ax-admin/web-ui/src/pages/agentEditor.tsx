@@ -227,6 +227,18 @@ function Scheduling({ name, tool, module }: { name: string | null; tool: boolean
   const state = schedulingState({ name, tool, module });
   const query = useQuery('ax_orchestration', state === 'list' ? { action: 'schedules' } : null, { maxAgeMs: 20_000 });
   const [open, setOpen] = useState<{ editId: string | null } | null>(null);
+  // An open schedule form stays, in the same place, whatever the section shows: switched off elsewhere, the form
+  // says so itself, keeps its text and disables Save; it never unmounts without its question (review 08-6).
+  return (
+    <>
+      <SchedulingBody name={name} state={state} query={query} onOpen={setOpen} />
+      {open && name && <ScheduleDialog key={open.editId ?? 'new'} agents={open.editId ? [] : [name]} editId={open.editId} onClose={() => setOpen(null)} />}
+    </>
+  );
+}
+
+/** What the Scheduling section shows under an open schedule form: a hint, or the agent's schedules. */
+function SchedulingBody({ name, state, query, onOpen }: { name: string | null; state: ReturnType<typeof schedulingState>; query: ReturnType<typeof useQuery>; onOpen: (open: { editId: string | null }) => void }) {
   if (!name || state === 'unsaved') return <p className="hint">Save the agent first; then add a schedule here or on its Schedules tab.</p>;
   if (state === 'off') return <p className="hint">Schedules belong to agent orchestration, which is off. Nothing runs.</p>;
   if (state === 'unavailable') return <p className="hint">The schedules are read through agent orchestration, which is not offered to this key.</p>;
@@ -244,15 +256,14 @@ function Scheduling({ name, tool, module }: { name: string | null; tool: boolean
                 {mine.map((schedule) => (
                   <li key={schedule.id}>
                     <span className="mono">{schedule.id}</span> <span className="hint">{schedule.enabled ? 'active' : 'paused'}</span>{' '}
-                    <button type="button" className="btn btn-subtle btn-sm" aria-label={`Edit ${schedule.id}`} onClick={() => setOpen({ editId: schedule.id })}>Edit</button>
+                    <button type="button" className="btn btn-subtle btn-sm" aria-label={`Edit ${schedule.id}`} onClick={() => onOpen({ editId: schedule.id })}>Edit</button>
                   </li>
                 ))}
               </ul>
             );
         }}
       </QueryView>
-      <div className="orch-facts"><button type="button" className="btn btn-subtle btn-sm" onClick={() => setOpen({ editId: null })}>Add schedule</button></div>
-      {open && <ScheduleDialog key={open.editId ?? 'new'} agents={open.editId ? [] : [name]} editId={open.editId} onClose={() => setOpen(null)} />}
+      <div className="orch-facts"><button type="button" className="btn btn-subtle btn-sm" onClick={() => onOpen({ editId: null })}>Add schedule</button></div>
     </div>
   );
 }

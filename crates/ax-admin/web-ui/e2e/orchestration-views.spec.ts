@@ -1292,6 +1292,68 @@ test('review 08-5: the schedule form opened from the agent editor keeps the head
   await axeClean(page, 'schedule form over the agent editor');
 });
 
+// Review 08-6 finding 1: the module switched off elsewhere while a schedule form was open in the agent editor
+// unmounted the form without the discard question, and it came back empty once the module was on again.
+test('review 08-6: a schedule form open when the module goes off elsewhere keeps its text, disables Save, and keeps the focus in the drawer', async ({ page }) => {
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-writer');
+  await sectionOf(editor, 'Scheduling').click();
+  await editor.getByRole('button', { name: 'Add schedule' }).click();
+  const form = scheduleForm(page, 'New schedule');
+  const id = form.getByRole('textbox', { name: 'Id', exact: true });
+  await id.fill('e2e-held-off');
+  await form.getByRole('button', { name: 'Check and preview' }).click();
+  const save = form.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeEnabled();
+  ax('settings', 'set', 'orchestration.enabled=false');
+  try {
+    // Both reads see the module off: the agent editor's own and the schedule form's.
+    await expect(editor.getByText('Agent orchestration is off: Vendor and model')).toBeVisible({ timeout: 25_000 });
+    await expect(save).toBeDisabled({ timeout: 25_000 });
+    await expect(form).toBeVisible();
+    await expect(id).toHaveValue('e2e-held-off');
+    await expect(form.getByText('The draft is kept here; it can be saved once the module is on again.')).toBeVisible();
+    expect((await focusNow(page)).dialog, 'the focus while the module is off').toMatch(/^(New schedule|Edit e2e-writer)$/);
+    // Closing the form still asks; after it the focus is in the agent editor, though Add schedule is gone.
+    await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Discard the schedule changes?' }).getByRole('button', { name: 'Discard' }).click();
+    await expect(form).toHaveCount(0);
+    expect((await focusNow(page)).dialog, 'the focus after the form closed').toBe('Edit e2e-writer');
+  } finally {
+    ax('settings', 'set', 'orchestration.enabled=true');
+  }
+  // With the module on again the list is back, and no empty form reappears.
+  await expect(editor.getByRole('button', { name: 'Add schedule' })).toBeVisible({ timeout: 25_000 });
+  await expect(form).toHaveCount(0);
+  expect(ax('schedule', 'list', '--json')).not.toContain('e2e-held-off');
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
+});
+
+// Review 08-6 finding 2: closing the tab gave no warning while a schedule form opened from the agent editor held text.
+test('review 08-6: closing the tab warns while a schedule form from the agent editor has unsaved changes', async ({ page }) => {
+  const unloadWarns = () => page.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-writer');
+  await sectionOf(editor, 'Scheduling').click();
+  await editor.getByRole('button', { name: 'Add schedule' }).click();
+  const form = scheduleForm(page, 'New schedule');
+  await expect(form.getByRole('textbox', { name: 'Id', exact: true })).toBeVisible();
+  expect(await unloadWarns(), 'an untouched schedule form').toBe(false);
+  await form.getByRole('textbox', { name: 'Id', exact: true }).fill('e2e-unload');
+  expect(await unloadWarns(), 'a schedule form with typed text').toBe(true);
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Discard the schedule changes?' }).getByRole('button', { name: 'Discard' }).click();
+  await expect(form).toHaveCount(0);
+  expect(await unloadWarns(), 'after the form was discarded').toBe(false);
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveCount(0);
+});
+
 test('08 U1: an open editor keeps its draft when the module goes off elsewhere, says nothing runs, and still saves', async ({ page }) => {
   await connect(page);
   const editor = await openEditor(page, 'e2e-reviewer');
