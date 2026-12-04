@@ -32,9 +32,16 @@ async fn project(ax_json: Option<&str>) -> Project {
     if let Some(text) = ax_json {
         std::fs::write(root.join("ax.json"), text).unwrap();
     }
-    let db = ax_db::Database::open(&root.join(".ax/ax.db")).await.unwrap();
+    let db = ax_db::Database::open(&root.join(".ax/ax.db"))
+        .await
+        .unwrap();
     let project = project_identity(db.pool()).await.unwrap();
-    Project { _tmp: tmp, root, db, project }
+    Project {
+        _tmp: tmp,
+        root,
+        db,
+        project,
+    }
 }
 
 #[tokio::test]
@@ -45,9 +52,18 @@ async fn an_import_leaves_its_metrics_for_the_status() {
     assert!(before["status"].is_null(), "{before}");
 
     let (spool, _) = Spool::init(&p.root, Some(&p.project), Limits::default()).unwrap();
-    let e = Event::new(EventType::DecisionRecorded, &p.project, "offline:a", 0, "agent", json!({"body": "b"}));
+    let e = Event::new(
+        EventType::DecisionRecorded,
+        &p.project,
+        "offline:a",
+        0,
+        "agent",
+        json!({"body": "b"}),
+    );
     spool.publish(&e).unwrap();
-    ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual).await.unwrap();
+    ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual)
+        .await
+        .unwrap();
 
     let status = ax_usage::offline::status_json(&p.root, Some(p.db.pool())).await;
     let sync = &status["sync"];
@@ -65,12 +81,27 @@ async fn an_import_leaves_its_metrics_for_the_status() {
 #[tokio::test]
 async fn an_upload_keeps_the_clients_own_counts_as_last_known() {
     let server = project(None).await;
-    let e = Event::new(EventType::DecisionRecorded, &server.project, "offline:c", 0, "agent", json!({"body": "b"}));
+    let e = Event::new(
+        EventType::DecisionRecorded,
+        &server.project,
+        "offline:c",
+        0,
+        "agent",
+        json!({"body": "b"}),
+    );
     let body = serde_json::to_string(&e).unwrap();
-    let report = clients::parse_report(&json!({"client_id": "0123abcd0123abcd", "label": "ci runner", "pending": 4})).unwrap();
-    ax_usage::offline::import_submitted_from(&server.root, server.db.pool(), &[(e.event_id.clone(), body)], Some(report))
-        .await
-        .unwrap();
+    let report = clients::parse_report(
+        &json!({"client_id": "0123abcd0123abcd", "label": "ci runner", "pending": 4}),
+    )
+    .unwrap();
+    ax_usage::offline::import_submitted_from(
+        &server.root,
+        server.db.pool(),
+        &[(e.event_id.clone(), body)],
+        Some(report),
+    )
+    .await
+    .unwrap();
     let spool = Spool::open(&server.root, Limits::default()).unwrap();
     let all = clients::list(&spool, SystemTime::now());
     assert_eq!(all.len(), 1);
@@ -78,12 +109,15 @@ async fn an_upload_keeps_the_clients_own_counts_as_last_known() {
     assert_eq!(all[0].report.pending, Some(4));
     // What the client did not say stays unknown.
     assert_eq!(all[0].report.conflicts, None);
-    assert_eq!(all[0].report, ClientReport {
-        client_id: "0123abcd0123abcd".into(),
-        label: Some("ci runner".into()),
-        pending: Some(4),
-        ..Default::default()
-    });
+    assert_eq!(
+        all[0].report,
+        ClientReport {
+            client_id: "0123abcd0123abcd".into(),
+            label: Some("ci runner".into()),
+            pending: Some(4),
+            ..Default::default()
+        }
+    );
 }
 
 #[tokio::test]

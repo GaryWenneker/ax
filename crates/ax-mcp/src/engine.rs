@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use ax_context::directory::find_nearest_ax_root;
 use ax_core::Ax;
-use ax_offline::Spool;
 use ax_extraction::orchestrator::IndexOptions;
+use ax_offline::Spool;
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
@@ -253,11 +253,7 @@ fn offline_work_waiting(root: &Path) -> bool {
 /// when events wait: it never creates the spool or writes a snapshot on its
 /// own (preflight does), so an idle project costs a directory read per round
 /// and the catch-up never competes with an import.
-fn start_offline_worker(
-    root: PathBuf,
-    pool: sqlx::SqlitePool,
-    catch_up: Option<Arc<AtomicBool>>,
-) {
+fn start_offline_worker(root: PathBuf, pool: sqlx::SqlitePool, catch_up: Option<Arc<AtomicBool>>) {
     use ax_offline::Trigger;
     static STARTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
         std::sync::OnceLock::new();
@@ -295,7 +291,8 @@ fn start_offline_worker(
             if !offline_work_waiting(&root) {
                 continue;
             }
-            if let Some(result) = ax_usage::offline::sync_for(&root, &pool, Trigger::Periodic).await {
+            if let Some(result) = ax_usage::offline::sync_for(&root, &pool, Trigger::Periodic).await
+            {
                 if let ax_memory::offline::SyncOutcome::Ran(report) = &result.outcome {
                     crate::verbose::push_line(format!("offline periodic sync {report:?}"));
                 }

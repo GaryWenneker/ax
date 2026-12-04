@@ -23,14 +23,16 @@ pub mod transport;
 pub mod validate;
 pub mod writer;
 
-pub use engine::{run, AppliedRecord, ONLINE_CONTENT_HASH, Decision, ImportError, Importer, RunOptions, RunReport};
 pub use config::{LoadedConfig, OfflineConfig, Trigger};
+pub use engine::{
+    run, AppliedRecord, Decision, ImportError, Importer, RunOptions, RunReport, ONLINE_CONTENT_HASH,
+};
 pub use limits::Limits;
-pub use reconstruct::{reconstruct, Reconstruction};
 pub use model::{
     Event, EventType, Manifest, Publication, ReadyMarker, Receipt, ReceiptStatus, References,
     Snapshot, Source,
 };
+pub use reconstruct::{reconstruct, Reconstruction};
 pub use spool::{
     ClaimedEvent, Discovered, InitReport, PublishOutcome, Spool, SpoolDir, SpoolError, SpoolStatus,
 };

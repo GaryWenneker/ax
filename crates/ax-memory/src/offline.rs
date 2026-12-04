@@ -13,6 +13,7 @@
 //! - `session.*` and `turn.*`: rows in `agent_sessions` / `agent_turns`, so
 //!   offline sessions show in session listings and replay; an objective or
 //!   summary also becomes a memory.
+//!
 //! `memory.deleted` is destructive and always becomes a conflict for an
 //! authorized resolution. Spec, plan and working-context events are applied
 //! by `ax_usage::offline`, which wraps this importer; here they wait with
@@ -30,8 +31,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ax_offline::{
-    AppliedRecord, Decision, EventType, ImportError, Importer, RunOptions, RunReport,
-    Spool, SpoolDir, Validated,
+    AppliedRecord, Decision, EventType, ImportError, Importer, RunOptions, RunReport, Spool,
+    SpoolDir, Validated,
 };
 use serde_json::Value;
 use sqlx::SqlitePool;
@@ -63,15 +64,13 @@ const WRITABLE_KINDS: &[&str] = &[
 /// The project id offline events must carry for this database, created once.
 pub async fn project_identity(pool: &SqlitePool) -> Result<String, AxError> {
     let fresh = uuid::Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT OR IGNORE INTO project_metadata (key, value, updated_at) VALUES (?, ?, ?)",
-    )
-    .bind(PROJECT_ID_KEY)
-    .bind(&fresh)
-    .bind(now_ms_pub())
-    .execute(pool)
-    .await
-    .map_err(|e| crate::store::db_err_pub(pool, e))?;
+    sqlx::query("INSERT OR IGNORE INTO project_metadata (key, value, updated_at) VALUES (?, ?, ?)")
+        .bind(PROJECT_ID_KEY)
+        .bind(&fresh)
+        .bind(now_ms_pub())
+        .execute(pool)
+        .await
+        .map_err(|e| crate::store::db_err_pub(pool, e))?;
     sqlx::query_scalar("SELECT value FROM project_metadata WHERE key = ?")
         .bind(PROJECT_ID_KEY)
         .fetch_one(pool)
@@ -107,7 +106,11 @@ pub async fn authorize_destructive(
     Ok(())
 }
 
-async fn is_authorized(pool: &SqlitePool, event_id: &str, content_hash: &str) -> Result<bool, sqlx::Error> {
+async fn is_authorized(
+    pool: &SqlitePool,
+    event_id: &str,
+    content_hash: &str,
+) -> Result<bool, sqlx::Error> {
     let key = format!("{AUTHORIZED_PREFIX}{event_id}");
     let value: Option<String> = retry_locked(|| {
         sqlx::query_scalar("SELECT value FROM project_metadata WHERE key = ?")
@@ -174,7 +177,13 @@ impl IdKind {
                 let slug: String = provisional
                     .trim_start_matches(ax_offline::ids::PROVISIONAL_PREFIX)
                     .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() {
+                            c.to_ascii_lowercase()
+                        } else {
+                            '-'
+                        }
+                    })
                     .collect::<String>()
                     .split('-')
                     .filter(|part| !part.is_empty())
@@ -231,7 +240,7 @@ pub async fn resolve_offline_id(
         resolve_in(&mut conn, kind, id, event_id).await
     })
     .await
-        .map_err(|e| crate::store::db_err_pub(pool, e))
+    .map_err(|e| crate::store::db_err_pub(pool, e))
 }
 
 /// Record that `event` was applied, for importers whose domain operation
@@ -308,10 +317,16 @@ fn new_memory(event: &Validated) -> Option<NewMemory> {
                 .unwrap_or_else(|| "note".into());
             (kind, text(payload, "title"), text(payload, "body")?)
         }
-        EventType::DecisionRecorded => {
-            ("decision".into(), text(payload, "title"), text(payload, "body")?)
-        }
-        EventType::LessonLearned => ("lesson".into(), text(payload, "title"), text(payload, "body")?),
+        EventType::DecisionRecorded => (
+            "decision".into(),
+            text(payload, "title"),
+            text(payload, "body")?,
+        ),
+        EventType::LessonLearned => (
+            "lesson".into(),
+            text(payload, "title"),
+            text(payload, "body")?,
+        ),
         EventType::TestResult => {
             let command = text(payload, "command")?;
             let status = text(payload, "status")?;
@@ -321,7 +336,11 @@ fn new_memory(event: &Validated) -> Option<NewMemory> {
                 body.push_str("\n\n");
                 body.push_str(&summary);
             }
-            ("note".into(), Some(format!("Test {status}: {command}")), body)
+            (
+                "note".into(),
+                Some(format!("Test {status}: {command}")),
+                body,
+            )
         }
         EventType::ErrorRecorded => {
             tags.push("error".into());
@@ -356,7 +375,11 @@ fn new_memory(event: &Validated) -> Option<NewMemory> {
                     body.push_str(&format!("- {item}\n"));
                 }
             }
-            ("note".into(), Some(format!("Plan {plan} step {step} {status}")), body)
+            (
+                "note".into(),
+                Some(format!("Plan {plan} step {step} {status}")),
+                body,
+            )
         }
         EventType::PlanCompleted => {
             let plan = event.event.references.as_ref()?.plan_id.clone()?;
@@ -387,7 +410,14 @@ fn new_memory(event: &Validated) -> Option<NewMemory> {
     tags.push("offline".into());
     tags.sort();
     tags.dedup();
-    let title = title.unwrap_or_else(|| body.lines().next().unwrap_or("").chars().take(120).collect());
+    let title = title.unwrap_or_else(|| {
+        body.lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect()
+    });
     let now = now_ms_pub();
     Some(NewMemory {
         row: MemoryRow {
@@ -488,7 +518,16 @@ async fn insert_tx(
         return Ok(TxOutcome::Recorded(hash, ids));
     }
     let (session, turn) = event_ids(&mut tx, event).await?;
-    if !insert_memory_in(&mut tx, event, row, embedding, session.as_deref(), turn.as_deref()).await? {
+    if !insert_memory_in(
+        &mut tx,
+        event,
+        row,
+        embedding,
+        session.as_deref(),
+        turn.as_deref(),
+    )
+    .await?
+    {
         return Ok(TxOutcome::Conflict("memory_id_taken"));
     }
     record_applied(&mut tx, event, canonical).await?;
@@ -635,7 +674,16 @@ async fn activity_tx(
     }
     if let Some((row, embedding)) = memory {
         let turn = ids.get("turn_id").cloned();
-        if insert_memory_in(&mut tx, event, row, embedding, Some(&session), turn.as_deref()).await? {
+        if insert_memory_in(
+            &mut tx,
+            event,
+            row,
+            embedding,
+            Some(&session),
+            turn.as_deref(),
+        )
+        .await?
+        {
             ids.insert("memory_id".to_string(), row.id.clone());
         }
     }
@@ -715,11 +763,7 @@ async fn update_tx(
     Ok(TxOutcome::Applied)
 }
 
-fn decide(
-    outcome: TxOutcome,
-    event: &Validated,
-    ids: BTreeMap<String, String>,
-) -> Decision {
+fn decide(outcome: TxOutcome, event: &Validated, ids: BTreeMap<String, String>) -> Decision {
     match outcome {
         TxOutcome::Applied => Decision::Accepted { canonical_ids: ids },
         TxOutcome::Recorded(hash, recorded)
@@ -836,10 +880,8 @@ impl Importer for DbImporter<'_> {
             | EventType::TurnFailed => {
                 let project = self.session_project(event);
                 let memory = new_memory(event).map(|new| {
-                    let (vector, model) = crate::embed::embed_labeled(&format!(
-                        "{} {}",
-                        new.row.title, new.row.body
-                    ));
+                    let (vector, model) =
+                        crate::embed::embed_labeled(&format!("{} {}", new.row.title, new.row.body));
                     (new, crate::embed::embedding_to_blob(&vector), model)
                 });
                 let (outcome, ids) = retry_locked(|| {
@@ -847,14 +889,17 @@ impl Importer for DbImporter<'_> {
                         pool,
                         event,
                         &project,
-                        memory.as_ref().map(|(new, blob, _)| (&new.row, blob.as_slice())),
+                        memory
+                            .as_ref()
+                            .map(|(new, blob, _)| (&new.row, blob.as_slice())),
                     )
                 })
                 .await
                 .map_err(store_error)?;
                 if let (TxOutcome::Applied, Some((new, _, model))) = (&outcome, &memory) {
                     if ids.contains_key("memory_id") {
-                        let _ = crate::brain::stamp_memory(pool, &new.row.id, &new.row.kind, model).await;
+                        let _ = crate::brain::stamp_memory(pool, &new.row.id, &new.row.kind, model)
+                            .await;
                         let _ = crate::brain::register_cues(pool, &new.row, &[]).await;
                     }
                 }
@@ -883,7 +928,8 @@ impl Importer for DbImporter<'_> {
                     // Enrichment after the commit. A failure here leaves a
                     // stored memory without cues or anchors; it is not a
                     // reason to apply the event again.
-                    let _ = crate::brain::stamp_memory(pool, &new.row.id, &new.row.kind, model).await;
+                    let _ =
+                        crate::brain::stamp_memory(pool, &new.row.id, &new.row.kind, model).await;
                     let _ = crate::brain::register_cues(pool, &new.row, &new.triggers).await;
                     let _ = crate::anchors::auto_attach_memory(pool, &new.row.id).await;
                 }
@@ -973,7 +1019,10 @@ pub enum SyncOutcome {
     Idle,
     /// The manifest names another project than this database; nothing was
     /// imported.
-    ProjectMismatch { manifest: String, database: String },
+    ProjectMismatch {
+        manifest: String,
+        database: String,
+    },
     /// `"offline": {"enabled": false}` in `ax.json` or `~/.ax/config.json`.
     Disabled,
     Ran(RunReport),

@@ -18,7 +18,9 @@ use serde_json::json;
 const PROJECT: &str = "proj-1";
 
 fn init(dir: &Path) -> Spool {
-    Spool::init(dir, Some(PROJECT), Limits::default()).unwrap().0
+    Spool::init(dir, Some(PROJECT), Limits::default())
+        .unwrap()
+        .0
 }
 
 fn with_limits(dir: &Path, limits: Limits) -> Spool {
@@ -100,7 +102,9 @@ fn spool_folders_and_files_are_private_to_the_owner() {
     assert_eq!(mode(&spool.dir(SpoolDir::Pending)), 0o700);
     let event = decision(0);
     spool.publish(&event).unwrap();
-    let path = spool.dir(SpoolDir::Pending).join(format!("{}.json", event.event_id));
+    let path = spool
+        .dir(SpoolDir::Pending)
+        .join(format!("{}.json", event.event_id));
     assert_eq!(mode(&path), 0o600);
 }
 
@@ -111,16 +115,27 @@ fn publish_is_atomic_idempotent_and_never_overwrites() {
     let spool = init(dir.path());
     let event = decision(0);
     assert_eq!(spool.publish(&event).unwrap(), PublishOutcome::Published);
-    assert_eq!(spool.publish(&event).unwrap(), PublishOutcome::AlreadyPublished);
+    assert_eq!(
+        spool.publish(&event).unwrap(),
+        PublishOutcome::AlreadyPublished
+    );
 
     let mut changed = event.clone();
     changed.payload = json!({"body": "different"});
     let err = spool.publish(&changed).unwrap_err();
     assert!(matches!(err, SpoolError::Collision { .. }));
-    let stored = fs::read(spool.dir(SpoolDir::Pending).join(format!("{}.json", event.event_id))).unwrap();
+    let stored = fs::read(
+        spool
+            .dir(SpoolDir::Pending)
+            .join(format!("{}.json", event.event_id)),
+    )
+    .unwrap();
     assert_eq!(stored, serde_json::to_vec_pretty(&event).unwrap());
     // Staging is empty after publishing.
-    assert_eq!(fs::read_dir(spool.dir(SpoolDir::Staging)).unwrap().count(), 0);
+    assert_eq!(
+        fs::read_dir(spool.dir(SpoolDir::Staging)).unwrap().count(),
+        0
+    );
     assert_eq!(ids(&spool), vec![event.event_id]);
 }
 
@@ -145,10 +160,17 @@ fn a_file_only_agent_publishes_with_a_ready_marker() {
     fs::write(pending.join(format!("{id}.json")), &event).unwrap();
     // TEST-023: without its marker the event is not consumed.
     assert!(ids(&spool).is_empty());
-    assert_eq!(spool.status(SystemTime::now()).unwrap().pending_incomplete, 1);
+    assert_eq!(
+        spool.status(SystemTime::now()).unwrap().pending_incomplete,
+        1
+    );
 
     // TEST-024: a half-written marker is not a marker.
-    fs::write(pending.join(format!("{id}.ready.json")), r#"{"protocol": "ax.off"#).unwrap();
+    fs::write(
+        pending.join(format!("{id}.ready.json")),
+        r#"{"protocol": "ax.off"#,
+    )
+    .unwrap();
     assert!(ids(&spool).is_empty());
 
     fs::write(
@@ -161,7 +183,10 @@ fn a_file_only_agent_publishes_with_a_ready_marker() {
     let claimed = spool.claim(id, "w1").unwrap().unwrap();
     let valid = validate_event(&claimed.bytes, id, Some(PROJECT), spool.limits()).unwrap();
     assert_eq!(valid.event_type, EventType::PlanStepCompleted);
-    assert_eq!(valid.event.references.unwrap().step_id.as_deref(), Some("B.5"));
+    assert_eq!(
+        valid.event.references.unwrap().step_id.as_deref(),
+        Some("B.5")
+    );
 }
 
 // TEST-021, TEST-022: an incomplete event waits for the grace period, then is
@@ -171,23 +196,36 @@ fn incomplete_json_waits_then_is_quarantined() {
     let dir = tempfile::tempdir().unwrap();
     let spool = init(dir.path());
     let pending = spool.dir(SpoolDir::Pending);
-    fs::write(pending.join("half.json"), r#"{"protocol": "ax.offline", "event_"#).unwrap();
+    fs::write(
+        pending.join("half.json"),
+        r#"{"protocol": "ax.offline", "event_"#,
+    )
+    .unwrap();
     assert!(ids(&spool).is_empty());
     let after_grace = spool.discover(later(120)).unwrap();
     assert_eq!(after_grace.len(), 1);
 
     let claimed = spool.claim("half", "w1").unwrap().unwrap();
-    let rejection = validate_event(&claimed.bytes, "half", Some(PROJECT), spool.limits()).unwrap_err();
+    let rejection =
+        validate_event(&claimed.bytes, "half", Some(PROJECT), spool.limits()).unwrap_err();
     assert_eq!(rejection.code, RejectionCode::MalformedJson);
     let receipt = Receipt::new("half", PROJECT, rejection.code.receipt_status(), "h");
     spool
-        .complete(claimed, &receipt, SpoolDir::Rejected, Some((rejection.code, rejection.detail.as_str())))
+        .complete(
+            claimed,
+            &receipt,
+            SpoolDir::Rejected,
+            Some((rejection.code, rejection.detail.as_str())),
+        )
         .unwrap();
     let rejected = spool.dir(SpoolDir::Rejected);
     assert!(rejected.join("half.json").is_file());
     let reason = fs::read_to_string(rejected.join("half.reason.json")).unwrap();
     assert!(reason.contains("malformed_json"));
-    assert_eq!(spool.receipt("half").unwrap().unwrap().status, ReceiptStatus::Rejected);
+    assert_eq!(
+        spool.receipt("half").unwrap().unwrap().status,
+        ReceiptStatus::Rejected
+    );
 }
 
 // D.4 groundwork, TEST-028: concurrent workers claim each event exactly once.
@@ -264,12 +302,17 @@ fn ten_agents_publish_concurrently() {
             })
         })
         .collect();
-    let events: Vec<Event> = handles.into_iter().flat_map(|h| h.join().unwrap()).collect();
+    let events: Vec<Event> = handles
+        .into_iter()
+        .flat_map(|h| h.join().unwrap())
+        .collect();
     assert_eq!(events.len(), 500);
     let found: HashSet<String> = ids(&spool).into_iter().collect();
     assert_eq!(found.len(), 500);
     for e in events {
-        let path = spool.dir(SpoolDir::Pending).join(format!("{}.json", e.event_id));
+        let path = spool
+            .dir(SpoolDir::Pending)
+            .join(format!("{}.json", e.event_id));
         let bytes = fs::read(path).unwrap();
         validate_event(&bytes, &e.event_id, Some(PROJECT), spool.limits()).unwrap();
     }
@@ -297,15 +340,27 @@ fn a_stale_claim_returns_to_pending() {
     // The crashed worker wakes up: its completion must not move the event
     // that is pending again.
     let receipt = Receipt::new(&e.event_id, PROJECT, ReceiptStatus::Accepted, "h");
-    spool.complete(claimed, &receipt, SpoolDir::Synced, None).unwrap();
+    spool
+        .complete(claimed, &receipt, SpoolDir::Synced, None)
+        .unwrap();
     assert_eq!(ids(&spool), vec![e.event_id.clone()]);
     assert!(spool.receipt(&e.event_id).unwrap().is_none());
 
     // A fresh worker finishes it.
     let again = spool.claim(&e.event_id, "w2").unwrap().unwrap();
-    spool.complete(again, &receipt, SpoolDir::Synced, None).unwrap();
-    assert!(spool.dir(SpoolDir::Synced).join(format!("{}.json", e.event_id)).is_file());
-    assert_eq!(fs::read_dir(spool.dir(SpoolDir::Processing)).unwrap().count(), 0);
+    spool
+        .complete(again, &receipt, SpoolDir::Synced, None)
+        .unwrap();
+    assert!(spool
+        .dir(SpoolDir::Synced)
+        .join(format!("{}.json", e.event_id))
+        .is_file());
+    assert_eq!(
+        fs::read_dir(spool.dir(SpoolDir::Processing))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 // B.6 deferred: a deferred event goes back to pending and counts attempts.
@@ -319,7 +374,10 @@ fn deferring_keeps_the_event_and_counts_attempts() {
         let c = spool.claim(&e.event_id, "w").unwrap().unwrap();
         let r = Receipt::new(&e.event_id, PROJECT, ReceiptStatus::Deferred, "h");
         spool.defer(c, &r).unwrap();
-        assert_eq!(spool.receipt(&e.event_id).unwrap().unwrap().attempts, attempt);
+        assert_eq!(
+            spool.receipt(&e.event_id).unwrap().unwrap().attempts,
+            attempt
+        );
         assert_eq!(ids(&spool), vec![e.event_id.clone()]);
     }
 }
@@ -344,25 +402,48 @@ fn prune_never_removes_unacknowledged_events() {
     }
     let c = spool.claim(&accepted.event_id, "w").unwrap().unwrap();
     spool
-        .complete(c, &Receipt::new(&accepted.event_id, PROJECT, ReceiptStatus::Accepted, "h"), SpoolDir::Synced, None)
+        .complete(
+            c,
+            &Receipt::new(&accepted.event_id, PROJECT, ReceiptStatus::Accepted, "h"),
+            SpoolDir::Synced,
+            None,
+        )
         .unwrap();
     let c = spool.claim(&conflicted.event_id, "w").unwrap().unwrap();
     spool
-        .complete(c, &Receipt::new(&conflicted.event_id, PROJECT, ReceiptStatus::Conflict, "h"), SpoolDir::Conflicts, None)
+        .complete(
+            c,
+            &Receipt::new(&conflicted.event_id, PROJECT, ReceiptStatus::Conflict, "h"),
+            SpoolDir::Conflicts,
+            None,
+        )
         .unwrap();
 
-    assert_eq!(spool.prune(SystemTime::now()).unwrap(), 0, "retention not reached");
+    assert_eq!(
+        spool.prune(SystemTime::now()).unwrap(),
+        0,
+        "retention not reached"
+    );
     // A synced file whose receipt does not permit cleanup is kept.
     fs::copy(
-        spool.dir(SpoolDir::Conflicts).join(format!("{}.json", conflicted.event_id)),
-        spool.dir(SpoolDir::Synced).join(format!("{}.json", conflicted.event_id)),
+        spool
+            .dir(SpoolDir::Conflicts)
+            .join(format!("{}.json", conflicted.event_id)),
+        spool
+            .dir(SpoolDir::Synced)
+            .join(format!("{}.json", conflicted.event_id)),
     )
     .unwrap();
     assert_eq!(spool.prune(later(3600)).unwrap(), 1);
     let synced = spool.dir(SpoolDir::Synced);
     assert!(!synced.join(format!("{}.json", accepted.event_id)).exists());
-    assert!(synced.join(format!("{}.json", conflicted.event_id)).exists());
-    assert!(spool.dir(SpoolDir::Conflicts).join(format!("{}.json", conflicted.event_id)).exists());
+    assert!(synced
+        .join(format!("{}.json", conflicted.event_id))
+        .exists());
+    assert!(spool
+        .dir(SpoolDir::Conflicts)
+        .join(format!("{}.json", conflicted.event_id))
+        .exists());
     assert_eq!(ids(&spool), vec![waiting.event_id.clone()]);
 }
 
@@ -402,7 +483,10 @@ fn oversized_events_are_refused() {
     );
     let mut e = decision(0);
     e.payload = json!({"body": "x".repeat(1024)});
-    assert!(matches!(spool.publish(&e).unwrap_err(), SpoolError::TooLarge { .. }));
+    assert!(matches!(
+        spool.publish(&e).unwrap_err(),
+        SpoolError::TooLarge { .. }
+    ));
 
     // Written by hand, it is still discovered so the worker can reject it.
     let pending = spool.dir(SpoolDir::Pending);
@@ -422,7 +506,10 @@ fn traversal_ids_are_refused() {
             spool.publish_bytes(bad, b"{}").unwrap_err(),
             SpoolError::InvalidEventId
         ));
-        assert!(matches!(spool.claim(bad, "w").unwrap_err(), SpoolError::InvalidEventId));
+        assert!(matches!(
+            spool.claim(bad, "w").unwrap_err(),
+            SpoolError::InvalidEventId
+        ));
     }
     assert!(!dir.path().join(".ax/escape.json").exists());
 }
@@ -438,7 +525,10 @@ fn symlinks_are_not_followed() {
     let link = spool.dir(SpoolDir::Pending).join("linked.json");
     std::os::unix::fs::symlink(&outside, &link).unwrap();
     assert!(ids(&spool).is_empty());
-    assert!(matches!(spool.claim("linked", "w").unwrap_err(), SpoolError::UnsafePath(_)));
+    assert!(matches!(
+        spool.claim("linked", "w").unwrap_err(),
+        SpoolError::UnsafePath(_)
+    ));
     assert_eq!(spool.status(SystemTime::now()).unwrap().ignored, 1);
 
     // A symlinked spool folder is refused as a whole.
@@ -485,10 +575,14 @@ fn a_disabled_manifest_refuses_publication() {
     let dir = tempfile::tempdir().unwrap();
     let spool = init(dir.path());
     let path = spool.root().join("manifest.json");
-    let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     manifest["enabled"] = json!(false);
     fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-    assert!(matches!(spool.publish(&decision(0)).unwrap_err(), SpoolError::Disabled));
+    assert!(matches!(
+        spool.publish(&decision(0)).unwrap_err(),
+        SpoolError::Disabled
+    ));
 }
 
 // TEST-057 groundwork: the empty-queue check is a single directory peek.
@@ -518,7 +612,10 @@ fn uploaded_marker_bytes_are_complete_without_the_agents_marker() {
     let found = spool.discover(SystemTime::now()).unwrap();
     assert_eq!(found.len(), 1, "the event must not wait for a marker");
     let pending = spool.dir(ax_offline::SpoolDir::Pending);
-    assert_eq!(fs::read(pending.join(format!("{}.json", e.event_id))).unwrap(), bytes);
+    assert_eq!(
+        fs::read(pending.join(format!("{}.json", e.event_id))).unwrap(),
+        bytes
+    );
     // A resend is a no-op and keeps everything as it is.
     assert!(spool.publish_bytes(&e.event_id, &bytes).is_ok());
     assert_eq!(spool.discover(SystemTime::now()).unwrap().len(), 1);

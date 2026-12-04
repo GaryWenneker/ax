@@ -39,9 +39,13 @@ pub struct AppliedRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     /// Applied now. `canonical_ids` names what was created or changed.
-    Accepted { canonical_ids: BTreeMap<String, String> },
+    Accepted {
+        canonical_ids: BTreeMap<String, String>,
+    },
     /// The same event was applied before (lost acknowledgement, replay).
-    AlreadyImported { canonical_ids: BTreeMap<String, String> },
+    AlreadyImported {
+        canonical_ids: BTreeMap<String, String>,
+    },
     /// Not applied, kept in `conflicts/` for an authorized resolution.
     /// `reason` is a short code such as `event_id_reused` or `stale_revision`.
     Conflict { reason: String },
@@ -139,13 +143,21 @@ struct Planned {
 }
 
 fn plan(spool: &Spool, event_id: &str) -> Planned {
-    let path = spool.dir(SpoolDir::Pending).join(format!("{event_id}.json"));
+    let path = spool
+        .dir(SpoolDir::Pending)
+        .join(format!("{event_id}.json"));
     let value: Value = std::fs::read(&path)
         .ok()
         .filter(|b| b.len() as u64 <= spool.limits().max_event_size_bytes)
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or(Value::Null);
-    let text = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
     Planned {
         event_id: event_id.to_string(),
         stream_id: text("stream_id"),
@@ -191,8 +203,11 @@ pub async fn run<I: Importer>(
         .map(|d| plan(spool, &d.event_id))
         .collect();
     todo.sort_by(|a, b| {
-        (a.stream_id.as_str(), a.sequence, a.event_id.as_str())
-            .cmp(&(b.stream_id.as_str(), b.sequence, b.event_id.as_str()))
+        (a.stream_id.as_str(), a.sequence, a.event_id.as_str()).cmp(&(
+            b.stream_id.as_str(),
+            b.sequence,
+            b.event_id.as_str(),
+        ))
     });
     let mut open: HashSet<String> = todo.iter().map(|p| p.event_id.clone()).collect();
     let mut applied_now: HashSet<String> = HashSet::new();
@@ -205,14 +220,13 @@ pub async fn run<I: Importer>(
                 report.budget_exhausted = true;
                 return Ok(report);
             }
-            let readiness =
-                match readiness(&item, importer, &applied_now, &open).await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        report.store_error = Some(e.detail);
-                        return Ok(report);
-                    }
-                };
+            let readiness = match readiness(&item, importer, &applied_now, &open).await {
+                Ok(r) => r,
+                Err(e) => {
+                    report.store_error = Some(e.detail);
+                    return Ok(report);
+                }
+            };
             if matches!(readiness, Readiness::Postpone) {
                 postponed.push(item);
                 continue;
@@ -224,8 +238,9 @@ pub async fn run<I: Importer>(
                 continue;
             };
             if let Readiness::Wait(dependency) = readiness {
-                let receipt = receipt_for(&claimed, deferred_project(spool), ReceiptStatus::Deferred)
-                    .with_reason(format!("dependency_pending: {dependency}"));
+                let receipt =
+                    receipt_for(&claimed, deferred_project(spool), ReceiptStatus::Deferred)
+                        .with_reason(format!("dependency_pending: {dependency}"));
                 spool.defer(claimed, &receipt)?;
                 report.deferred += 1;
                 continue;
@@ -268,8 +283,7 @@ pub async fn run<I: Importer>(
 }
 
 fn out_of_budget(report: &RunReport, options: &RunOptions) -> bool {
-    report.decided() >= options.max_events
-        || options.deadline.is_some_and(|d| Instant::now() >= d)
+    report.decided() >= options.max_events || options.deadline.is_some_and(|d| Instant::now() >= d)
 }
 
 async fn readiness<I: Importer>(
@@ -578,12 +592,20 @@ mod tests {
         block_on(run(&spool, &mut db, &RunOptions::new("w"))).unwrap();
         // The receipt and the move were lost: the event is pending again.
         std::fs::rename(
-            spool.dir(SpoolDir::Synced).join(format!("{}.json", a.event_id)),
-            spool.dir(SpoolDir::Pending).join(format!("{}.json", a.event_id)),
+            spool
+                .dir(SpoolDir::Synced)
+                .join(format!("{}.json", a.event_id)),
+            spool
+                .dir(SpoolDir::Pending)
+                .join(format!("{}.json", a.event_id)),
         )
         .unwrap();
-        std::fs::remove_file(spool.dir(SpoolDir::Receipts).join(format!("{}.json", a.event_id)))
-            .unwrap();
+        std::fs::remove_file(
+            spool
+                .dir(SpoolDir::Receipts)
+                .join(format!("{}.json", a.event_id)),
+        )
+        .unwrap();
         let report = block_on(run(&spool, &mut db, &RunOptions::new("w"))).unwrap();
         assert_eq!(report.already_imported, 1);
         assert_eq!(db.order.len(), 1, "applied exactly once");

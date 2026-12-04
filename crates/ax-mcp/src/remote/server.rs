@@ -620,7 +620,14 @@ fn offline_writes(args: &Value) -> bool {
     !matches!(
         args.get("action").and_then(Value::as_str),
         None | Some(
-            "status" | "list" | "inspect" | "validate" | "conflicts" | "doctor" | "clients" | "settings"
+            "status"
+                | "list"
+                | "inspect"
+                | "validate"
+                | "conflicts"
+                | "doctor"
+                | "clients"
+                | "settings"
         )
     )
 }

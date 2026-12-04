@@ -1350,7 +1350,10 @@ mod tests {
             ("continue", CONTINUE_RULE_BODY),
             ("cline rules", CLINE_RULE_BODY),
             ("cline block", CLINE_INSTRUCTIONS_BLOCK),
-            ("agents, gemini, copilot, windsurf", AGENTS_INSTRUCTIONS_BLOCK),
+            (
+                "agents, gemini, copilot, windsurf",
+                AGENTS_INSTRUCTIONS_BLOCK,
+            ),
             (
                 "startup skill",
                 include_str!("../templates/skills/startup/SKILL.md"),
@@ -1382,7 +1385,10 @@ mod tests {
             "AX: BLOCKED",
             "credentials",
         ] {
-            assert!(OFFLINE_PROCEDURE_SENTENCE.contains(needle), "missing {needle}");
+            assert!(
+                OFFLINE_PROCEDURE_SENTENCE.contains(needle),
+                "missing {needle}"
+            );
         }
     }
 
