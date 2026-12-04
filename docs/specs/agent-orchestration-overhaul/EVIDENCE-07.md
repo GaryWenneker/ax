@@ -2,7 +2,7 @@
 
 Spec: [SPEC-07.md](SPEC-07.md) · Plan: [PLAN-07.md](PLAN-07.md)
 
-Status: **built; review loop in progress; not production-ready.** Slices 07-A to 07-F are built in the headless admin (`crates/ax-admin/web-ui`) and slim ax (`crates/ax-mcp`, `crates/ax-orchestrator`, `crates/ax-cli`). `crates/ax-web` and `crates/ax-desktop-client` were not touched.
+Status: **built; review loop closed (round 15: zero findings); not production-ready.** Slices 07-A to 07-F are built in the headless admin (`crates/ax-admin/web-ui`) and slim ax (`crates/ax-mcp`, `crates/ax-orchestrator`, `crates/ax-cli`). `crates/ax-web` and `crates/ax-desktop-client` were not touched.
 
 ## Slices
 
@@ -74,10 +74,28 @@ Status: **built; review loop in progress; not production-ready.** Slices 07-A to
 
 ## Gates
 
-(filled in when the review loop is closed)
+Final build: `83ae35f1` (the admin UI and its stories); no Rust file changed after `876597b7`, where the Rust gates ran.
+
+| Gate | Result |
+|---|---|
+| Review loop | 15 independent rounds: 6 (+1), 3, 4, 6, 3, 3, 1, 3, 0 (+2 in the tests), 2, 2, 2 (1 docs, 1 test), 2, 1, 0. |
+| `npm test` (web-ui) | 477/477 |
+| `npm run typecheck`, `tsc -p tsconfig.tools.json`, `vite build` | clean |
+| `orchestration-views.spec.ts` (seeded harness) | 20/20 |
+| `modules.spec.ts` + `orchestration.spec.ts` | 32/32 (and 30/30 six runs in a row before rounds 13–14 added two stories) |
+| admin.spec loop (`--grep-invert` per failure, the ax daemon reniced) | 24 pass; the same 4 older failures as the phase 02 base (F1–F3, nested plans, focus lap, access) — the baseline |
+| `cargo test -p ax-orchestrator -p ax-mcp` | 801 passed, 0 failed |
+| `cargo test -p ax-cli --test orchestration_parity` | 2/2 |
+| `cargo clippy -p ax-orchestrator -p ax-mcp --no-deps --all-targets -D warnings` | clean |
+| `cargo fmt --all --check` | clean |
+
+Not gated here: `cargo clippy -p ax-cli` stops on an older error (`items after a test module`, `crates/ax-cli/src/server_http.rs`), not part of this phase.
 
 ## Open
 
 - The four admin.spec stories that fail on every build since phase 02 (F1–F3, nested plans, focus lap, access) are not part of this phase and still fail.
 - Vendor sources: the real matrix records none yet, so the source link is shown only by a mocked matrix.
+- The per-agent `successRate` of the `agents` action still counts blocked runs as ended; no page shows it (the Overview's rate leaves them out).
+- A workflow node with an unknown field is accepted and the field dropped (phase 10).
+- When the module is switched off in this window, an open schedule or workflow draft goes with its page (documented; only a run settings draft stays).
 - Unknown workflow node fields are dropped silently (phase 10).
