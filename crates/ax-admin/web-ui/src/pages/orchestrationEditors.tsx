@@ -74,6 +74,14 @@ function RefusalPanel({ refusal, onReload, reloading }: { refusal: Refusal | nul
 }
 
 /** After a reload: the stored version beside the draft, and a choice. The next save starts from the stored version. */
+/** A reload gives the comparison only a good answer: a failed one would show old data as stored. */
+const goodAnswer = (answer: { isError: boolean } | null): boolean => answer !== null && !answer.isError;
+
+/** A read that failed while a draft is open: said, and the draft stays. */
+function ReadFailed({ what, failed }: { what: string; failed: string }) {
+  return <p className="orch-degraded" role="alert">{what} could not be read again: {failed.replace(/[.\s]+$/, '')}. The draft is kept.</p>;
+}
+
 function CompareStored({ version, stored, onTake, onKeep }: { version: number | null; stored: string; onTake: () => void; onKeep: () => void }) {
   return (
     <section className="orch-compare" aria-label="Stored version">
@@ -149,8 +157,7 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
   const reloading = useOnce();
   // The comparison opens only on a good answer: a failed reload would show the old version as stored.
   const reload = () => void reloading.run(async () => {
-    const answer = await existing.refetch();
-    if (answer && !answer.isError) setComparing(true);
+    if (goodAnswer(await existing.refetch())) setComparing(true);
   });
   const list = fields(templates.result?.structuredContent).templates;
   const failed = id && !shellOff ? failureOf(existing) : null;
@@ -174,7 +181,7 @@ export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string
               onTake={() => { setDraft(JSON.stringify(stored ?? null, null, 2)); setBase(storedVersion); setComparing(false); clearRefusal(); }}
               onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
           )}
-          {failed && <p className="orch-degraded" role="alert">{id} could not be read again: {failed.replace(/[.\s]+$/, '')}. The draft is kept.</p>}
+          {failed && <ReadFailed what={id ?? 'The agent'} failed={failed} />}
           {off && <p className="orch-degraded" role="status">Orchestration is off. The draft is kept here; it can be saved once the module is on again.</p>}
           <div className="orch-facts">
             <button type="button" className="btn btn-sm" disabled={off || !parsed.value || busy || (id !== null && basedOn === null)} aria-busy={busy}
@@ -225,7 +232,13 @@ const ZONES: readonly string[] = (() => {
 export function ScheduleEditor({ agents, onClose, editId = null }: { agents: readonly string[]; onClose: () => void; editId?: string | null }) {
   // An existing schedule is read from the list; its stored fields that the form does not show are kept.
   const list = useQuery(TOOL, editId ? { action: 'schedules' } : null);
-  const entry = editId ? (Array.isArray(fields(list.result?.structuredContent).schedules) ? (fields(list.result?.structuredContent).schedules as unknown[]).map(fields).find((item) => fields(item.schedule).id === editId) : undefined) : undefined;
+  // The last good read: the list refreshes elsewhere, and a refused refresh must not empty
+  // the stored schedule, or a save would drop the fields the form does not show.
+  const good = useRef<unknown>(null);
+  good.current = keptRead(good.current, list.result);
+  const schedules = fields(good.current).schedules;
+  const entry = editId ? (Array.isArray(schedules) ? (schedules as unknown[]).map(fields).find((item) => fields(item.schedule).id === editId) : undefined) : undefined;
+  const failed = editId ? failureOf(list) : null;
   const stored = entry ? entry.schedule : null;
   const storedVersion = entry && typeof entry.version === 'number' ? entry.version : null;
   const [form, setForm] = useState<ScheduleForm | null>(editId ? null : { ...EMPTY_SCHEDULE, agent: agents[0] ?? '' });
@@ -236,8 +249,8 @@ export function ScheduleEditor({ agents, onClose, editId = null }: { agents: rea
   const { save, busy, refusal, clearRefusal } = useSave(onClose);
   const reloading = useOnce();
   if (editId && form === null) {
-    if (failureOf(list)) return <ErrorState title={`${editId} could not be read`} message={failureOf(list)} onRetry={list.refetch} />;
-    if (!list.result) return <Skeleton lines={6} />;
+    if (failed && good.current === null) return <ErrorState title={`${editId} could not be read`} message={failed} onRetry={list.refetch} />;
+    if (good.current === null) return <Skeleton lines={6} />;
     if (!stored) return <ErrorState title={`${editId} is not stored any more`} message="Another change removed it." />;
     setForm(scheduleForm(stored));
     setBase(storedVersion);
@@ -246,8 +259,11 @@ export function ScheduleEditor({ agents, onClose, editId = null }: { agents: rea
   return <ScheduleFields form={form!} setForm={setForm} agents={editId ? [form!.agent] : agents} editId={editId} preview={preview} setPreview={setPreview}
     call={call} save={() => void save(editId ? saveArgs('scheduleSave', editedSchedule(stored, form!), base) : saveArgs('scheduleSave', scheduleBody(form!), null), editId ? 'The schedule was saved.' : 'The schedule was stored, paused.')}
     busy={busy} onClose={onClose}
-    refusalPanel={<RefusalPanel refusal={refusal} onReload={editId ? () => void reloading.run(async () => { await list.refetch(); setComparing(true); }) : undefined} reloading={reloading.busy} />}
-    compare={comparing && stored ? (
+    refusalPanel={<>
+      {failed && <ReadFailed what={editId ?? 'The schedule'} failed={failed} />}
+      <RefusalPanel refusal={refusal} onReload={editId ? () => void reloading.run(async () => { if (goodAnswer(await list.refetch())) setComparing(true); }) : undefined} reloading={reloading.busy} />
+    </>}
+    compare={comparing && stored && !failed ? (
       <CompareStored version={storedVersion} stored={JSON.stringify(stored, null, 2)}
         onTake={() => { setForm(scheduleForm(stored)); setBase(storedVersion); setComparing(false); clearRefusal(); setPreview(null); }}
         onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
@@ -405,9 +421,10 @@ export function WorkflowEditor({ source: initial, version = null, onClose }: { s
           onClick={() => void save(saveArgs('workflowSave', parsed.value ?? {}, editing ? base : null), 'The workflow was stored as a new version.')}>{busy ? 'Saving…' : 'Save'}</button>
         <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
       </div>
+      {editing && failureOf(list) && <ReadFailed what={editId || 'The workflow'} failed={failureOf(list)!} />}
       <RefusalPanel refusal={refusal} reloading={reloading.busy}
-        onReload={editing ? () => void reloading.run(async () => { await list.refetch(); setComparing(true); }) : undefined} />
-      {comparing && latest && (
+        onReload={editing ? () => void reloading.run(async () => { if (goodAnswer(await list.refetch())) setComparing(true); }) : undefined} />
+      {comparing && latest && !failureOf(list) && (
         <CompareStored version={latestVersion} stored={JSON.stringify(latest.workflow ?? null, null, 2)}
           onTake={() => { setSource(JSON.stringify(latest.workflow ?? null, null, 2)); setBase(latestVersion); setComparing(false); clearRefusal(); }}
           onKeep={() => { setBase(latestVersion); setComparing(false); clearRefusal(); }} />

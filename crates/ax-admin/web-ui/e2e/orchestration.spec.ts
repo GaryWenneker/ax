@@ -672,3 +672,62 @@ test('review 7: a refused reload does not open the comparison with the old versi
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
   expect(await source.inputValue()).toContain('from the browser again');
 });
+
+test('review 8: a refused schedules refresh keeps the stored fields; a refused reload opens no comparison', async ({ page }) => {
+  ensureSchedule();
+  await connectAdmin(page);
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'Edit e2e-sched' }).click();
+  const prompt = page.getByRole('textbox', { name: 'Prompt' });
+  const now = storedSchedule();
+  await expect(prompt).toHaveValue(String(now.schedule.prompt));
+  let refuse = true;
+  await page.route(TOOL, async (route) => {
+    if (refuse && actionOf(route) === 'schedules') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the schedules', structuredContent: null, isError: true } });
+    else await route.continue();
+  });
+  // The page refreshes the list every 15 seconds; its refusal reaches the editor's read too.
+  await expect(page.getByRole('alert').filter({ hasText: 'e2e refusal of the schedules' }).first()).toBeVisible({ timeout: 25_000 });
+  // A conflict, then a reload that is refused: no comparison with old data as "stored".
+  axFile('e2e-sched', { ...now.schedule, prompt: 'from elsewhere 8' }, 'schedule', 'update', '--based-on', String(now.version));
+  await prompt.fill('mine 8');
+  await page.getByRole('button', { name: 'Check and preview' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const refusal = page.getByRole('alert').filter({ hasText: 'A newer version is stored' });
+  await refusal.getByRole('button', { name: 'Reload and compare' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the schedules');
+  await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
+  await expect(prompt).toHaveValue('mine 8');
+  // Once the reads work again: compare, keep, save. The fields the form does not show are still there.
+  refuse = false;
+  await refusal.getByRole('button', { name: 'Reload and compare' }).click();
+  await page.getByRole('region', { name: 'Stored version' }).getByRole('button', { name: 'Keep my changes' }).click();
+  await page.getByRole('button', { name: 'Check and preview' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('The schedule was saved.')).toBeVisible();
+  const after = storedSchedule();
+  expect(after.schedule.prompt).toBe('mine 8');
+  expect(after.schedule.maxConcurrent).toBe(2);
+});
+
+test('review 8: a refused workflow reload opens no comparison', async ({ page }) => {
+  const flow = { id: 'e2e-flow8', name: 'E2E flow 8', nodes: [{ id: 'ask', kind: 'approval' }] };
+  axFile('e2e-flow8', flow, 'workflow', 'create');
+  await connectAdmin(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-flow8' }).click();
+  const source = page.getByRole('textbox', { name: 'Source' });
+  await expect(source).toHaveValue(/e2e-flow8/);
+  axFile('e2e-flow8', { ...flow, name: 'From elsewhere 8' }, 'workflow', 'create');
+  await source.fill(JSON.stringify({ ...flow, name: 'Mine 8' }, null, 2));
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'A newer version is stored' })).toBeVisible();
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) === 'workflows') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the workflows', structuredContent: null, isError: true } });
+    else await route.continue();
+  });
+  await page.getByRole('button', { name: 'Reload and compare' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the workflows');
+  await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
+  expect(await source.inputValue()).toContain('Mine 8');
+});
