@@ -56,7 +56,9 @@ printf '%s' "$PROMPT" | ax turn begin --prompt-stdin --json   # opens a turn in 
 printf '%s' '{"outcome":"…"}' | ax turn finish --outcome-stdin --json   # closes the open turn
 ```
 
-`ax turn finish|fail|event|checkpoint` use the turn `ax turn begin` opened when `--turn` is omitted. `ax session start` makes its session current; `ax session end` closes it and the next command starts a new one. `ax index`, `ax sync` and `ax status` join the current session but never start one. Set `AX_AGENT=<name>` to record the agent (Claude Code, Cursor, Codex and Gemini are detected). Pass `--session` (or export `AX_SESSION`) when several chats work in one project at the same time.
+**`ax preflight` is the turn boundary:** it finishes the turn still open in the session (its turn memory is written, also for research-only turns) and opens a new turn for its prompt, so an agent that only runs `ax preflight` once per turn still fills Sessions, turns and Memory. `ax turn finish --outcome-stdin` adds the outcome. `ax turn finish|fail|event|checkpoint` use the open turn when `--turn` is omitted; `AX_CLI_AUTO_TURN=0` switches the automatic turns off. An IDE hook's turn is left to the hook. `ax session start` makes its session current; `ax session end` closes it and the next command starts a new one. `ax index`, `ax sync` and `ax status` join the current session but never start one. Set `AX_AGENT=<name>` to record the agent (Claude Code, Cursor, Codex and Gemini are detected). Pass `--session` (or export `AX_SESSION`) when several chats work in one project at the same time.
+
+Long actions (`ax index`, `ax sync`, `ax preflight`, `ax explore`, `ax recall`, `ax turn finish`, …) show a spinner on a terminal with a word such as *Percolating…* and the elapsed time. It is drawn on stderr only when stderr is a terminal, so agents and pipes never see it; `AX_NO_SPINNER=1` hides it.
 
 Research turns with no file changes still finish and write a Memory row with `source=cli-turn`. Find it with `ax recall`, or on the **Memory** page of [ax-admin](/guides/remote-admin/).
 

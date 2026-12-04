@@ -49,7 +49,11 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         }),
     );
     ax_usage::log_memory(Some(&root), "remember start");
-    let ax = match ax_core::Ax::open(&root).await {
+    let opened = {
+        let _spinner = crate::ui::SpinnerGuard::new("opening the memory store", json);
+        ax_core::Ax::open(&root).await
+    };
+    let ax = match opened {
         Ok(ax) => ax,
         Err(e) => {
             ax_usage::log_memory(Some(&root), "remember fail stage=open");
@@ -317,6 +321,7 @@ pub async fn run_recall(
         &serde_json::json!({ "query": query, "cue": cue, "id": id, "depth": depth, "limit": limit }),
     );
     ax_usage::log_memory(Some(&root), format!("recall start q_len={q_len}"));
+    let spinner = crate::ui::SpinnerGuard::new("recalling memories", json);
     let ax = match ax_core::Ax::open(&root).await {
         Ok(ax) => ax,
         Err(e) => {
@@ -354,6 +359,7 @@ pub async fn run_recall(
         trace.finish_err(&msg);
         return Err(msg);
     }
+    drop(spinner);
     ax_usage::log_memory(
         Some(&root),
         format!("recall ok hits={} limit={limit}", matches.len()),

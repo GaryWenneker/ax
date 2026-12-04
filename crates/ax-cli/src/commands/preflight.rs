@@ -45,6 +45,21 @@ pub async fn run(args: PreflightArgs) -> Result<(), String> {
             .await;
         }
     }
+    // `ax preflight` runs once per turn, so in CLI mode it is the turn boundary:
+    // it finishes the previous turn (writing its memory) and opens this one. A turn
+    // an IDE hook opened is the hook's to close.
+    if binding.origin != "hook-turn"
+        && !prompt.trim().is_empty()
+        && crate::commands::turn_cmd::auto_turn_enabled()
+    {
+        let agent = ax_usage::detect_cli_agent();
+        if let Err(error) =
+            crate::commands::turn_cmd::begin_cli_turn(&root, &binding, &prompt, agent.as_deref())
+                .await
+        {
+            ax_usage::log_cli(Some(&root), format!("cli turn not opened ({error})"));
+        }
+    }
     let mut params = json!({
         "prompt": prompt,
         "files": args.files,
@@ -88,8 +103,13 @@ fn read_stdin() -> Result<String, String> {
 pub async fn invoke_shared_tool(root: &Path, name: &str, args: Value) -> Result<Value, String> {
     let args = with_cli_session(name, args);
     let trace = ax_usage::ToolTrace::begin(Some(root), name, &args);
-    let mut engine = ax_mcp::McpEngine::with_project_root(root.to_path_buf());
-    match ax_mcp::call_tool(&mut engine, name, args).await {
+    let called = {
+        // Cleared before the caller prints the result.
+        let _spinner = crate::ui::SpinnerGuard::new(tool_activity(name), false);
+        let mut engine = ax_mcp::McpEngine::with_project_root(root.to_path_buf());
+        ax_mcp::call_tool(&mut engine, name, args).await
+    };
+    match called {
         Ok(result) => {
             let preview = result
                 .get("text")
@@ -122,4 +142,16 @@ fn with_cli_session(name: &str, mut args: Value) -> Value {
         map.insert("session".into(), json!(session));
     }
     args
+}
+
+/// What the spinner says ax is doing while `name` runs.
+fn tool_activity(name: &str) -> &'static str {
+    match name {
+        "ax_preflight" => "loading rules, skills and context",
+        "ax_session" => "updating the session",
+        "ax_durable" => "updating the transcript",
+        "ax_remember" => "saving the memory",
+        "ax_recall" => "recalling memories",
+        _ => "working",
+    }
 }

@@ -14,21 +14,22 @@ unset AX_SESSION CLAUDECODE
 cd "$W/proj"
 git init -q . 2>/dev/null; git add -A >/dev/null; git -c user.email=t@t -c user.name=t commit -qm init >/dev/null
 echo "== ax init/index"; "$AX" init >/dev/null 2>&1; "$AX" index >/dev/null 2>&1; echo "index exit=$?"
-echo "== 1) ax preflight (no --session, like an agent following CLAUDE.md)"
+echo "== Turn 1: ax preflight (no --session, no turn begin), explore, edit a file"
 "$AX" preflight --prompt "How does the smoke app start?" 2>/dev/null | grep -o '<ax_chat session=[^ >]*' | head -1
-echo "== 2) ax explore"; "$AX" explore "main entry" >/dev/null 2>&1; echo "exit=$?"
-echo "== 3) ax query";   "$AX" query main >/dev/null 2>&1; echo "exit=$?"
-echo "== 4) second ax preflight (next turn)"
-"$AX" preflight --prompt "Now add a flag" 2>/dev/null | grep -o '<ax_chat session=[^ >]*' | head -1
-echo "== 5) ax turn begin / finish without ids"
+"$AX" explore "main entry" >/dev/null 2>&1; echo "explore exit=$?"
+echo "// started from main" >> App.tsx
+echo "== Turn 2: ax preflight again (closes turn 1 and writes its memory), query"
+"$AX" preflight --prompt "Now add a --verbose flag" 2>/dev/null | grep -o '<ax_chat session=[^ >]*' | head -1
+"$AX" query main >/dev/null 2>&1; echo "query exit=$?"
+echo "== Turn 3: explicit ax turn begin / finish without --session or --turn (closes turn 2)"
 printf 'Fix the start flag' | "$AX" turn begin --prompt-stdin 2>&1 | tail -1
 "$AX" explore "start flag" >/dev/null 2>&1
-printf '{"outcome":"done"}' | "$AX" turn finish --outcome-stdin 2>&1 | tail -1
+printf '{"outcome":"Start flag fixed"}' | "$AX" turn finish --outcome-stdin 2>&1 | tail -1
 echo
 echo "######## EVIDENCE ########"
 DB="$W/home/.ax/usage.db"
 echo "-- current CLI session file"; { cat .ax/cli-session.json 2>/dev/null && echo; } || echo "(none)"
-python3 "$HERE/evidence.py" "$DB" "$W/proj"; exit 0
+python3 "$HERE/evidence.py" "$DB" "$W/proj" "$W/proj/.ax/ax.db"; exit 0
 sqlite3 -header "$DB" "SELECT session_id,status,source,agent,title FROM ax_session" 2>&1
 echo "-- registered turns"
 sqlite3 -header "$DB" "SELECT session_id,turn_id,source,state FROM ax_session_turn" 2>&1 || sqlite3 "$DB" ".tables"

@@ -48,8 +48,7 @@ pub async fn run(mut args: TurnArgs) -> Result<(), String> {
                 String::new()
             };
             let agent = args.agent.clone().or_else(ax_usage::detect_cli_agent);
-            let snap = ax_usage::turn_begin(&root, &session, &prompt, agent.as_deref()).await?;
-            ax_usage::cli_session::set_open_turn(&root, &session, Some(&snap.turn_id));
+            let snap = begin_cli_turn(&root, &binding, &prompt, agent.as_deref()).await?;
 
             // Shared preflight after turn begin.
             let preflight = invoke_shared_tool(
@@ -119,9 +118,11 @@ pub async fn run(mut args: TurnArgs) -> Result<(), String> {
         TurnAction::Finish => {
             let turn_id = require_turn(&args)?;
             let finish = parse_finish_input(args.outcome_stdin || args.input_stdin)?;
-            let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
-            let receipt =
-                ax_usage::turn_finish(&root, ax.db_pool(), &session, &turn_id, finish).await?;
+            let receipt = {
+                let _spinner = crate::ui::SpinnerGuard::new("writing the turn memory", false);
+                let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
+                ax_usage::turn_finish(&root, ax.db_pool(), &session, &turn_id, finish).await?
+            };
             clear_open_turn(&root, &session, &turn_id);
             print_json_or(
                 args.json,
@@ -162,6 +163,90 @@ fn require_turn(args: &TurnArgs) -> Result<String, String> {
     args.turn
         .clone()
         .ok_or_else(|| "--turn <id> is required (no open turn: run ax turn begin first)".into())
+}
+
+/// Outcome recorded on a turn ax closes itself because no `ax turn finish` came.
+const AUTO_CLOSED: &str =
+    "Closed by ax: the next turn began (or the session ended) without `ax turn finish`.";
+
+/// Whether `ax preflight` opens and closes CLI turns itself (`AX_CLI_AUTO_TURN=0` turns it off).
+pub(crate) fn auto_turn_enabled() -> bool {
+    !matches!(
+        std::env::var("AX_CLI_AUTO_TURN")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("0" | "false" | "off" | "no")
+    )
+}
+
+/// Open a CLI turn for `prompt` in the binding's session. A turn still open for the
+/// same prompt is reused; a turn still open for another prompt (or left open by an
+/// idle session) is finished first, so every turn ends with its memory written.
+pub(crate) async fn begin_cli_turn(
+    root: &std::path::Path,
+    binding: &ax_usage::CliBinding,
+    prompt: &str,
+    agent: Option<&str>,
+) -> Result<ax_usage::TurnSnapshot, String> {
+    let session = binding.session_id.as_str();
+    if let Some((old_session, old_turn)) = &binding.previous_open_turn {
+        auto_finish(root, old_session, old_turn).await;
+    }
+    if let Some(open) = ax_usage::cli_session::open_cli_turn(root, session) {
+        let snap = ax_usage::turn_status(root, session, Some(&open))
+            .ok()
+            .and_then(|v| serde_json::from_value::<ax_usage::TurnSnapshot>(v).ok());
+        match snap {
+            Some(snap)
+                if snap.state == ax_usage::TurnState::Open
+                    && (prompt.trim().is_empty() || snap.prompt.trim() == prompt.trim()) =>
+            {
+                return Ok(snap);
+            }
+            Some(snap) if snap.state == ax_usage::TurnState::Open => {
+                auto_finish(root, session, &open).await;
+            }
+            _ => ax_usage::cli_session::set_open_turn(root, session, None),
+        }
+    }
+    let snap = ax_usage::turn_begin(root, session, prompt, agent).await?;
+    ax_usage::cli_session::set_open_turn(root, session, Some(&snap.turn_id));
+    Ok(snap)
+}
+
+/// Finish the open CLI turn of `session` (if any), e.g. before `ax session end`.
+pub(crate) async fn finish_open_cli_turn(root: &std::path::Path, session: &str) {
+    if let Some(open) = ax_usage::cli_session::open_cli_turn(root, session) {
+        auto_finish(root, session, &open).await;
+    }
+}
+
+/// Finish a turn nobody finished, writing its turn memory. Never fails the caller.
+async fn auto_finish(root: &std::path::Path, session: &str, turn_id: &str) {
+    let _spinner = crate::ui::SpinnerGuard::new("closing the previous turn", false);
+    let finished = match ax_core::Ax::open(root).await {
+        Ok(ax) => ax_usage::turn_finish(
+            root,
+            ax.db_pool(),
+            session,
+            turn_id,
+            ax_usage::TurnFinishInput {
+                outcome: AUTO_CLOSED.into(),
+                ..ax_usage::TurnFinishInput::default()
+            },
+        )
+        .await
+        .map(|_| ()),
+        Err(e) => Err(e.to_string()),
+    };
+    if let Err(error) = finished {
+        ax_usage::log_cli(
+            Some(root),
+            format!("turn {turn_id} not auto-finished ({error})"),
+        );
+    }
+    clear_open_turn(root, session, turn_id);
 }
 
 /// The CLI turn is no longer open once it finished or failed.

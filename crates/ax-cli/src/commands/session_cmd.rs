@@ -78,7 +78,11 @@ pub async fn run(args: SessionArgs) -> Result<(), String> {
     // without --session (`ax preflight`, `ax explore`, ...) log under it. An
     // ended session is forgotten, so the next command starts a new one.
     match args.action {
-        SessionAction::End => ax_usage::cli_session::forget(&root, &session),
+        SessionAction::End => {
+            // A turn still open in the ending session is finished, so its memory exists.
+            crate::commands::turn_cmd::finish_open_cli_turn(&root, &session).await;
+            ax_usage::cli_session::forget(&root, &session)
+        }
         _ => ax_usage::cli_session::bind(&root, &session, "flag"),
     }
 

@@ -1,5 +1,6 @@
 import sqlite3, sys, glob, os
 db, proj = sys.argv[1], sys.argv[2]
+project_db = sys.argv[3] if len(sys.argv) > 3 else None
 c = sqlite3.connect(db)
 def q(title, sql):
     print(f"-- {title}")
@@ -19,3 +20,7 @@ lines = [l for f in logs for l in open(f, errors="replace")]
 tool = [l for l in lines if "inbound tool=" in l]
 print(f"-- Verbose log: {len(tool)} inbound tool lines, {sum('session=' in l for l in tool)} carry session=")
 for l in tool[:6]: print("   " + l.strip()[:220])
+if project_db and os.path.exists(project_db):
+    c = sqlite3.connect(project_db)
+    q("Memory (project ax.db: memories written by CLI turns)",
+      "SELECT kind, source, title, substr(replace(body, char(10), ' '), 1, 90) AS body FROM memories WHERE source NOT LIKE 'policy%' ORDER BY created_at")

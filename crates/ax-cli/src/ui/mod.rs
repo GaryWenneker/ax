@@ -6,6 +6,7 @@ pub mod install_log;
 mod paint;
 mod progress;
 mod spinner;
+mod spinner_verbs;
 mod style;
 mod terminal;
 mod update_notice;

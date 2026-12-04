@@ -39,6 +39,9 @@ pub struct CliBinding {
     pub origin: &'static str,
     /// True when this call registered the session for the first time.
     pub created: bool,
+    /// A turn left open in the session this one replaced because it idled out
+    /// or was ended: `(session, turn)`. The caller finishes it so its memory is written.
+    pub previous_open_turn: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -208,6 +211,14 @@ async fn resolve_with(root: &Path, explicit: Option<&str>, mint: bool) -> Option
     } else {
         return None;
     };
+    // A new session replaces the current one: its open turn would never be closed.
+    let previous_open_turn = match (origin, current.as_ref()) {
+        ("new", Some(file)) if file.session_id != session_id => file
+            .turn_id
+            .clone()
+            .map(|turn| (file.session_id.clone(), turn)),
+        _ => None,
+    };
     // The open CLI turn only belongs to this binding when it is the same chat.
     let turn_id = current
         .as_ref()
@@ -249,6 +260,7 @@ async fn resolve_with(root: &Path, explicit: Option<&str>, mint: bool) -> Option
         turn_id,
         origin,
         created,
+        previous_open_turn,
     };
     set_process(binding.clone());
     Some(binding)
@@ -280,6 +292,7 @@ pub fn bind(root: &Path, session_id: &str, origin: &'static str) {
         turn_id: kept_turn,
         origin,
         created: false,
+        previous_open_turn: None,
     });
 }
 
@@ -412,6 +425,26 @@ mod tests {
         let next = resolve(dir.path(), None).await;
         assert_ne!(next.session_id, old.session_id);
         assert_eq!(next.origin, "new");
+        reset_process_for_tests();
+    }
+
+    #[tokio::test]
+    async fn a_new_session_reports_the_turn_the_idle_one_left_open() {
+        let (_env, dir) = setup().await;
+        let old = resolve(dir.path(), None).await;
+        set_open_turn(dir.path(), &old.session_id, Some("trn_left"));
+        reset_process_for_tests();
+        write_current(dir.path(), |c| {
+            let mut c = c.unwrap();
+            c.updated_at_ms -= idle_window_ms() + 1;
+            Some(c)
+        });
+        let next = resolve(dir.path(), None).await;
+        assert_eq!(
+            next.previous_open_turn,
+            Some((old.session_id.clone(), "trn_left".into()))
+        );
+        assert_eq!(next.turn_id, None);
         reset_process_for_tests();
     }
 

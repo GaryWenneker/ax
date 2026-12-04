@@ -72,7 +72,7 @@ Prefer MCP when connected. When MCP is unavailable or the project is CLI-only (`
 | Load skill body | `ax policy skill <name>` |
 | Re-index / memory | `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm` |
 
-See `.agents/skills/ax-cli/SKILL.md` when present. Every CLI call joins a registered session (its id is in `<ax_chat session=…>`), so logging, sessions and turns fill as they do over MCP; keep one chat in one session with `--session <id>` or `AX_SESSION=<id>`, and close each `ax turn begin` with `ax turn finish`. Resume MCP tools as soon as the server is connected.
+See `.agents/skills/ax-cli/SKILL.md` when present. Every CLI call joins a registered session (its id is in `<ax_chat session=…>`), so logging, sessions and turns fill as they do over MCP; keep one chat in one session with `--session <id>` or `AX_SESSION=<id>`, `ax preflight` also closes the previous turn, writing its memory, and opens the next; `ax turn finish --outcome-stdin` adds the outcome. Resume MCP tools as soon as the server is connected.
 
 ## MCP unreachable (Mode: CLI)
 

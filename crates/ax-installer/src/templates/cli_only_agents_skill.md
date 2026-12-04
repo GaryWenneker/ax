@@ -26,19 +26,20 @@ call log, verbose log, activity, session events and turns are filled:
   used in the last 4 hours, `AX_CLI_SESSION_IDLE_MINUTES`), else a new session.
 - The id is printed in `<ax_chat session=…>` and by `ax turn begin`. Pass it with
   `--session` (or `export AX_SESSION=<id>`) when several chats share one project.
-- `ax turn finish|fail|event|checkpoint` use the turn `ax turn begin` opened when
-  `--turn` is omitted. `ax session start` makes its session current; `ax session end`
+- `ax turn finish|fail|event|checkpoint` use the open turn when `--turn` is omitted.
+  `AX_CLI_AUTO_TURN=0` stops `ax preflight` from opening and closing turns. `ax session start` makes its session current; `ax session end`
   closes it, and the next command starts a new one.
 - `AX_AGENT=<name>` records the agent (Claude Code, Cursor, Codex and Gemini are detected).
 
 ## Rules
 
-- Research-only turns (no file changes) must still call `ax turn finish`.
+- `ax preflight` is the turn boundary: it finishes the turn still open (writing its memory, also for research-only turns) and opens the next one. `ax turn finish --outcome-stdin` records the outcome; call it when you can.
 - Prefer `ax explore` over Grep/Read for structural questions.
 - Call `ax policy guard <path>` before Write/Delete when CRITICAL rules exist.
 - Durable directives: `ax policy capture` then `--yes` only after confirm; load skills with `ax policy skill <name>`.
 - Never invent token or cost numbers; use measured or mark unknown.
 - `ax doctor --mode cli --json` diagnoses CLI-only health.
+- Long actions show a spinner on a terminal (never in pipes); `AX_NO_SPINNER=1` hides it.
 - Optional hooks may call the same CLI commands but are not required.
 
 **Memory:** Working notes for this chat stay in `ax session`. They do not go into the vault. A durable decision, fix, or convention is `ax remember --trigger <name>`. Before re-deriving, fetch that name with `ax recall --cue <name>`. If the user names a trigger, that fetch comes before explore. Free-text recall is the fallback. Questions about old graph changes, logs, or past turns use `--depth archive` on `ax recall` and `ax history`. Preflight will not contain those hits. A candidate long-term memory is confirmed with `ax remember --confirm <id>`. The old engram stays.
