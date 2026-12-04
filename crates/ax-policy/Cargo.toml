@@ -1,6 +1,7 @@
 [package]
 name = "ax-policy"
-version = "10.1.4"
+version = "2026.3.0"
+license = "MIT"
 edition = "2021"
 
 [dependencies]
@@ -21,3 +22,11 @@ dirs = { workspace = true }
 zip = { workspace = true }
 tempfile = "3"
 
+
+[target.'cfg(unix)'.dependencies]
+# ENOLCK differs per platform (37 on Linux, 77 on macOS).
+libc = "0.2"
+
+[dev-dependencies]
+# Checks that the offline procedure taught to agents yields events ax accepts.
+ax-offline = { workspace = true }

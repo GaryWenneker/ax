@@ -27,7 +27,7 @@ chmod 0755 "$WORK/bin/ax"
 AX_SUM="$(sha "$WORK/bin/ax")"
 
 run() { # the GitHub API is unreachable on purpose: the pinned version is used as is
-  AX_ADMIN_DOWNLOAD_BASE="file://$RELEASES" AX_GITHUB_API="file://$WORK/no-api" \
+  AX_ADMIN_DOWNLOAD_BASE="file://$RELEASES" AX_GITHUB_API="file://$WORK/no-api" AX_LATEST_URL="file://$WORK/no-latest.txt" \
     GITHUB_TOKEN= GH_TOKEN= sh "$ROOT/install-admin.sh" --bin-dir "$WORK/bin" "$@"
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -116,7 +116,7 @@ API_PID=$!
 trap 'kill "$API_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
 for _ in $(seq 1 50); do curl -fs "http://127.0.0.1:$API_PORT/repos/GaryWenneker/ax/releases/latest" >/dev/null 2>&1 && break; sleep 0.1; done
 with_api() {
-  AX_ADMIN_DOWNLOAD_BASE="file://$RELEASES" AX_GITHUB_API="http://127.0.0.1:$API_PORT" GITHUB_TOKEN= GH_TOKEN= \
+  AX_ADMIN_DOWNLOAD_BASE="file://$RELEASES" AX_GITHUB_API="http://127.0.0.1:$API_PORT" AX_LATEST_URL="file://$WORK/no-latest.txt" GITHUB_TOKEN= GH_TOKEN= \
     sh "$ROOT/install-admin.sh" --bin-dir "$WORK/bin" "$@"
 }
 mkdir -p "$RELEASES/v0.0.2"

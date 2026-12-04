@@ -60,9 +60,9 @@ test('a button can be given the light by another script, for a press whose resul
   assert.match(script, /doc\.removeEventListener\('ax:sheen', onRequest\)/);
   // A requested light runs like a pressed one: on every device, not on a disabled button.
   assert.match(script, /const play = \(target: HTMLElement\) => \{\s*if \(target\.matches\(':disabled'\)\) return;/);
-  // Phones: choosing a platform copies and closes the menu, so the copy light runs on the main button.
+  // Choosing a platform copies its command; the copy light runs on the main button, where "Copied" shows.
   const download = read('src/scripts/minimal-download.ts');
-  assert.match(download, /openPanel\(false\);\s*copyCommand\(selected\);[\s\S]{0,300}main\.dispatchEvent\(new CustomEvent\('ax:sheen', \{ bubbles: true \}\)\)/);
+  assert.match(download, /render\(\);\s*copyCommand\(selected\);[\s\S]{0,300}main\.dispatchEvent\(new CustomEvent\('ax:sheen', \{ bubbles: true \}\)\)/);
 });
 
 test('the main install button gets the amber copy light only when it copies', () => {

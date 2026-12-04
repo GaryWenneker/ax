@@ -113,10 +113,10 @@ export function stableHeight(width: number, height: number, prev: { width: numbe
 }
 
 /**
- * Speed of the waves, as a fraction of the deck's. The website moves slower than the
- * deck, so each frame changes the dots only a little and the motion reads as a calm drift.
+ * Speed of the waves, as a fraction of the deck's. The website moves half again as
+ * fast as the deck, on desktop and on phones alike; a slower drift read as sluggish.
  */
-export const SPEED = 0.35;
+export const SPEED = 1.5;
 
 /**
  * The grid always moves, on every device. With "reduce motion" switched on it moves

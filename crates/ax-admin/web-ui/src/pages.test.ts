@@ -6,7 +6,7 @@ import { MODES, NAV_GROUPS, PAGES, hasAdminAccess, hashFor, modeAllows, modeFrom
 const MANAGEMENT_TOOLS = [
   'ax_sync', 'ax_index', 'ax_policy_index', 'ax_files',
   'ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice', 'ax_logs',
-  'ax_policy_manage', 'ax_sessions', 'ax_specs', 'ax_settings',
+  'ax_policy_manage', 'ax_sessions', 'ax_specs', 'ax_settings', 'ax_offline',
 ];
 const tool = (name: string, admin = false) => ({ name, admin });
 
@@ -23,7 +23,7 @@ test('a context-only server shows the pillars it has tools for and no environmen
 
 test('an admin grant adds the environment pages', () => {
   const pages = visiblePages([...CONTEXT, ...MANAGEMENT_TOOLS]);
-  for (const id of ['system-operations', 'code-files', 'activity-usage', 'activity-logs', 'policy-specs'] as const) assert.ok(pages.some((p) => p.id === id), id);
+  for (const id of ['system-operations', 'system-offline', 'code-files', 'activity-usage', 'activity-logs', 'policy-specs'] as const) assert.ok(pages.some((p) => p.id === id), id);
   assert.ok(visibleSections(pages).some((s) => s.id === 'environment'));
 });
 
@@ -42,8 +42,8 @@ test('one listed tool is enough for its page, and Tools is always there', () => 
   assert.deepEqual(visiblePages(['ax_future_tool']).map((p) => p.id), ['tools']);
 });
 
-test('the sidebar follows the Command Center: policy, code, reference, activity, system', () => {
-  assert.deepEqual(NAV_GROUPS.map((g) => g.id), ['home', 'policy', 'code', 'reference', 'activity', 'system']);
+test('the sidebar follows the Command Center: policy, agents, code, reference, activity, system', () => {
+  assert.deepEqual(NAV_GROUPS.map((g) => g.id), ['home', 'policy', 'agents', 'code', 'reference', 'activity', 'system']);
   // Pages are listed group by group, so the sidebar order is the page order.
   const order = PAGES.map((p) => NAV_GROUPS.findIndex((g) => g.id === p.group));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
@@ -85,10 +85,11 @@ test('hashFor and routeFromHash round-trip', () => {
 });
 
 test('modes show more as they go up, and every page is reachable in hardcore', () => {
-  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status'];
+  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_orchestration'];
   const novice = visiblePages(all, 'novice').map((p) => p.id);
-  const pro = visiblePages(all, 'pro').map((p) => p.id);
-  const hardcore = visiblePages(all, 'hardcore').map((p) => p.id);
+  // Every page, the optional modules' pages included, is reachable with the modules on.
+  const pro = visiblePages(all, 'pro', { orchestration: true }).map((p) => p.id);
+  const hardcore = visiblePages(all, 'hardcore', { orchestration: true }).map((p) => p.id);
   assert.ok(novice.length < pro.length && pro.length < hardcore.length);
   for (const id of novice) assert.ok(pro.includes(id), id);
   for (const id of pro) assert.ok(hardcore.includes(id), id);
@@ -122,4 +123,60 @@ test('Settings is also offered to a credential that only manages access', () => 
   assert.equal(PAGES.find((p) => p.id === 'system-settings')?.tools.includes('ax_access'), true);
   // ...or only the API keys of the server.
   assert.deepEqual(visiblePages(['ax_api_keys'], 'pro').map((p) => p.id), ['system-settings']);
+});
+
+test('the navigation has Agents after Skills, in the Policy group', () => {
+  const policy = PAGES.filter((p) => p.group === 'policy').map((p) => p.id);
+  assert.equal(policy.indexOf('shared-agents'), policy.indexOf('shared-skills') + 1);
+  // A server that offers ax_agents shows it; one that offers neither tool does not.
+  assert.ok(visiblePages(['ax_agents']).some((p) => p.id === 'shared-agents'));
+  assert.ok(!visiblePages(CONTEXT).some((p) => p.id === 'shared-agents'));
+  // An admin of an older server keeps the page, which then says what it needs.
+  assert.ok(visiblePages(['ax_policy_manage']).some((p) => p.id === 'shared-agents'));
+  assert.ok(!visiblePages(['ax_agents'], 'novice').some((p) => p.id === 'shared-agents'));
+  assert.deepEqual(routeFromHash('#/shared/agents/spec-validator', visiblePages(['ax_agents'])), { page: 'shared-agents', item: 'spec-validator' });
+});
+
+test('the agent pages need ax_orchestration, the module on, and at least Pro mode', () => {
+  const ids = ['agents', 'agent-schedules', 'agent-workflows', 'agent-runs', 'agent-workers', 'agent-vendors'];
+  const on = { orchestration: true } as const;
+  const shown = visiblePages(['ax_status', 'ax_orchestration'], 'pro', on).map((p) => p.id);
+  for (const id of ids) assert.ok(shown.includes(id as never), id);
+  assert.ok(!visiblePages(['ax_status'], 'hardcore', on).some((p) => ids.includes(p.id)));
+  assert.ok(!visiblePages(['ax_status', 'ax_orchestration'], 'novice', on).some((p) => ids.includes(p.id)));
+});
+
+test('while the orchestration module is off or unknown its whole navigation and its routes are gone', () => {
+  const ids = ['agents', 'agent-schedules', 'agent-workflows', 'agent-runs', 'agent-workers', 'agent-vendors'];
+  const tools = ['ax_status', 'ax_orchestration', 'ax_agents', 'ax_settings'];
+  for (const modules of [{}, { orchestration: false }]) {
+    const pages = visiblePages(tools, 'hardcore', modules);
+    assert.ok(!pages.some((p) => ids.includes(p.id)), JSON.stringify(modules));
+    // The sidebar group goes with them.
+    assert.ok(!visibleGroups(pages).some((g) => g.id === 'agents'));
+    // A direct address of a hidden page opens the first page instead.
+    for (const hash of ['#/agents/runs', '#/agents/runs/abc123', '#/agents/list', '#/agents/vendors']) {
+      assert.equal(routeFromHash(hash, pages).page, 'overview', hash);
+    }
+    // The policy Agents page (definitions) is no part of the module and stays.
+    assert.ok(pages.some((p) => p.id === 'shared-agents'));
+    // Settings, where the module is switched on, stays.
+    assert.ok(pages.some((p) => p.id === 'system-settings'));
+  }
+  const on = visiblePages(tools, 'hardcore', { orchestration: true });
+  assert.deepEqual(routeFromHash('#/agents/runs/abc123', on), { page: 'agent-runs', item: 'abc123' });
+  assert.ok(visibleGroups(on).some((g) => g.id === 'agents'));
+  // Every module page names its module; no other page does.
+  for (const page of PAGES) assert.equal(page.module === 'orchestration', ids.includes(page.id), page.id);
+});
+
+test('G.1: Offline & recovery is a System page of the memory pillar, for an admin in Pro mode', () => {
+  assert.deepEqual(visiblePages(['ax_offline'], 'pro').map((p) => p.id), ['system-offline']);
+  assert.deepEqual(visiblePages(['ax_offline'], 'novice').map((p) => p.id), []);
+  assert.equal(visiblePages(CONTEXT, 'hardcore').some((p) => p.id === 'system-offline'), false);
+  const page = PAGES.find((p) => p.id === 'system-offline');
+  assert.equal(page?.group, 'system');
+  assert.equal(page?.section, 'memory');
+  assert.equal(hashFor('system-offline'), '#/system/offline');
+  assert.equal(routeFromHash('#/system/offline', visiblePages(['ax_offline'])).page, 'system-offline');
 });

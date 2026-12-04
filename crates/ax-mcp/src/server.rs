@@ -27,6 +27,11 @@ pub struct RequestOutcome {
     pub verbose_lines: Vec<String>,
     /// The JSON-RPC error code to answer with when `result` is an error.
     pub error_code: i32,
+    /// The JSON-RPC error `data`, when the error carries one.
+    pub error_data: Option<Value>,
+    /// Whether `verbose_lines` may go to the client as `notifications/message`.
+    /// A modern request that names no log level gets none.
+    pub emit_log_notifications: bool,
 }
 
 impl RequestOutcome {
@@ -40,23 +45,35 @@ impl RequestOutcome {
             result,
             verbose_lines,
             error_code: INTERNAL_ERROR,
+            error_data: None,
+            emit_log_notifications: true,
         }
     }
 
     /// The request's arguments were rejected before any work ran.
     fn invalid_params(message: String) -> Self {
         Self {
-            result: Err(message),
-            verbose_lines: Vec::new(),
             error_code: INVALID_PARAMS,
+            ..Self::with_lines(Err(message), Vec::new())
         }
     }
 
     fn method_not_found(method: &str) -> Self {
         Self {
-            result: Err(format!("method not found: {method}")),
-            verbose_lines: Vec::new(),
             error_code: METHOD_NOT_FOUND,
+            ..Self::with_lines(Err(format!("method not found: {method}")), Vec::new())
+        }
+    }
+
+    /// A modern request named a version this server does not speak.
+    fn unsupported_version(requested: &str) -> Self {
+        Self {
+            error_code: crate::protocol::UNSUPPORTED_PROTOCOL_VERSION,
+            error_data: Some(crate::protocol::unsupported_version_data(Some(requested))),
+            ..Self::with_lines(
+                Err(crate::protocol::UNSUPPORTED_VERSION_MESSAGE.to_string()),
+                Vec::new(),
+            )
         }
     }
 }
@@ -113,7 +130,12 @@ pub async fn run_stdio_server(
                 let id = req.id.clone().unwrap_or(Value::Null);
                 match outcome.result {
                     Ok(value) => StdioTransport::send_result(id, value)?,
-                    Err(msg) => StdioTransport::send_error(Some(id), outcome.error_code, &msg)?,
+                    Err(msg) => StdioTransport::send_error_with_data(
+                        Some(id),
+                        outcome.error_code,
+                        &msg,
+                        outcome.error_data,
+                    )?,
                 }
                 // Embedded stdio path (no daemon proxy): stderr + log file +
                 // MCP logging notifications on stdout for Cursor Output.
@@ -121,9 +143,12 @@ pub async fn run_stdio_server(
                     &outcome.verbose_lines,
                     engine.project_root().map(|p| p.as_path()),
                 );
-                for text in &outcome.verbose_lines {
-                    let _ =
-                        StdioTransport::send_notification_line(&format_mcp_log_notification(text));
+                if outcome.emit_log_notifications {
+                    for text in &outcome.verbose_lines {
+                        let _ = StdioTransport::send_notification_line(
+                            &format_mcp_log_notification(text),
+                        );
+                    }
                 }
             }
             // The client closed stdin: stop instead of reading a closed pipe.
@@ -149,19 +174,46 @@ pub(crate) fn resolve_request_project_root(engine: &McpEngine) -> Option<PathBuf
         .or_else(|| resolve_mcp_project_root(None))
 }
 
-const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
-    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-
-fn negotiate_protocol_version(params: &Value) -> &'static str {
-    let requested = params.get("protocolVersion").and_then(|v| v.as_str());
-    SUPPORTED_PROTOCOL_VERSIONS
-        .iter()
-        .find(|v| Some(**v) == requested)
-        .copied()
-        .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0])
+/// Answers one JSON-RPC request. A request whose `params._meta` names a
+/// protocol version is a modern (stateless) one; anything else is legacy.
+pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value) -> RequestOutcome {
+    // `Some(logs)` for a modern request.
+    let modern = match crate::protocol::request_version(&params) {
+        None => None,
+        Some(version) if !crate::protocol::is_modern(version) => {
+            return RequestOutcome::unsupported_version(version);
+        }
+        Some(_) => Some(crate::protocol::wants_logs(&params)),
+    };
+    if modern.is_some() {
+        if let Some(client) = crate::protocol::client_name(&params) {
+            engine.policy_sessions().set_client_name(client);
+        }
+        // The handshake and `ping` do not exist in the stateless era.
+        if matches!(method, "initialize" | "notifications/initialized" | "ping") {
+            return RequestOutcome::method_not_found(method);
+        }
+    }
+    // Boxed: the dispatch future is large, and callers that nest it (the
+    // daemon, the remote server, tests) would otherwise carry it on the stack.
+    let mut outcome = Box::pin(dispatch(engine, method, params, modern.is_some())).await;
+    if let Some(logs) = modern {
+        if let Ok(value) = outcome.result.as_mut() {
+            if !value.is_null() {
+                crate::protocol::mark_complete(value);
+            }
+        }
+        outcome.emit_log_notifications = logs;
+    }
+    outcome
 }
 
-pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value) -> RequestOutcome {
+async fn dispatch(
+    engine: &mut McpEngine,
+    method: &str,
+    params: Value,
+    modern: bool,
+) -> RequestOutcome {
     let project_root = resolve_request_project_root(engine);
     let has_policy = project_root
         .as_ref()
@@ -176,7 +228,9 @@ pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value)
                 .unwrap_or("");
             engine.policy_sessions().begin(client);
             RequestOutcome::ok(json!({
-            "protocolVersion": negotiate_protocol_version(&params),
+            "protocolVersion": crate::protocol::negotiate_legacy(
+                params.get("protocolVersion").and_then(Value::as_str),
+            ),
             "capabilities": { "tools": {} },
             "serverInfo": {
                 "name": "ax",
@@ -190,22 +244,38 @@ pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value)
             "instructions": server_instructions(has_policy),
             }))
         }
-        "tools/list" => RequestOutcome::ok(ToolHandler::list_tools(has_policy).await),
+        "server/discover" => RequestOutcome::ok(crate::protocol::discover_result(
+            &server_instructions(has_policy),
+        )),
+        "tools/list" => {
+            let mut tools = ToolHandler::list_tools(has_policy).await;
+            if modern {
+                crate::protocol::mark_cacheable(&mut tools);
+            }
+            RequestOutcome::ok(tools)
+        }
         "tools/call" => {
             let name = params
                 .get("name")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let args = crate::request_context::public_args(
+            let mut args = crate::request_context::public_args(
                 params.get("arguments").cloned().unwrap_or(Value::Null),
             );
+            if engine.is_remote() && name == "ax_policy_index" && args.is_object() {
+                // Private fields a caller sent are gone (`public_args`), so this
+                // one is the server's: a remote restore stays in the project.
+                args[crate::tools::PROJECT_ONLY] = json!(true);
+            }
             if let Some(root) = project_root.as_deref() {
                 if let Err(message) = crate::request_context::validate(root, &args) {
                     return RequestOutcome::invalid_params(message);
                 }
             }
-            let verbose = verbose_enabled(project_root.as_deref());
+            // An observer's reads leave no trace: they are not AX activity.
+            let verbose = verbose_enabled(project_root.as_deref())
+                && crate::event_source::records_activity(engine.event_source(), &name, &args);
             if verbose {
                 // Resolved once per call; remote callers never get the host's Cursor session.
                 let session = if engine.is_remote() {
@@ -411,16 +481,12 @@ async fn call_tool_and_wrap_as(
     mode: StructuredMode,
 ) -> Result<Value, String> {
     // handle_request already removed private keys and validated the arguments.
-    if is_policy_tool(name) {
-        if let Err(e) = engine.ensure_policy_fresh().await {
-            tracing::warn!("ensure_policy_fresh failed (tool {name} continues): {e}");
-            engine.ensure_initialized().await?;
-            engine.reopen_if_replaced().await?;
-        }
-    } else {
-        engine.ensure_initialized().await?;
-        engine.reopen_if_replaced().await?;
-    }
+    let request_started = std::time::Instant::now();
+    let policy = prepare_engine_for(engine, name).await?;
+    // Whether this call is AX activity. A monitoring client's reads
+    // (`EventSource::Observer`) write no call log row, session event,
+    // transcript note or telemetry; its operations are recorded as usual.
+    let records = crate::event_source::records_activity(engine.event_source(), name, &args);
     if verbose {
         push_inbound(name, &args);
     }
@@ -452,22 +518,25 @@ async fn call_tool_and_wrap_as(
             if verbose {
                 push_outbound(name, &wrapped, false, started.elapsed().as_millis() as i64);
             }
-            spawn_record_mcp_call(McpCallRecord {
-                tool: name.to_string(),
-                project: project_root.map(|p| p.display().to_string()),
-                response_chars: text.len() as i64,
-                response_tokens_est: sent,
-                counterfactual_files: None,
-                counterfactual_exact_files: None,
-                counterfactual_tokens_est: Some(hit.original_tokens),
-                tokens_saved_est: Some(avoided),
-                duration_ms: Some(started.elapsed().as_millis() as i64),
-                ok: true,
-                savings_eligible: true,
-                response_preview: Some(text),
-                counterfactual_preview: None,
-                transport: "mcp".into(),
-            });
+            if records {
+                spawn_record_mcp_call(McpCallRecord {
+                    tool: name.to_string(),
+                    project: project_root.map(|p| p.display().to_string()),
+                    response_chars: text.len() as i64,
+                    response_tokens_est: sent,
+                    counterfactual_files: None,
+                    counterfactual_exact_files: None,
+                    counterfactual_tokens_est: Some(hit.original_tokens),
+                    tokens_saved_est: Some(avoided),
+                    duration_ms: Some(started.elapsed().as_millis() as i64),
+                    ok: true,
+                    savings_eligible: true,
+                    response_preview: Some(text),
+                    counterfactual_preview: None,
+                    transport: "mcp".into(),
+                    session_id: Some(conversation.clone()),
+                });
+            }
             return Ok(wrapped);
         }
     }
@@ -489,7 +558,10 @@ async fn call_tool_and_wrap_as(
     engine.wait_for_catch_up(name).await;
     // Calls on one engine run one at a time: they share its single Ax handle.
     let result = {
+        // Time spent queued behind another call on this engine, per tool.
+        let queued = std::time::Instant::now();
         let mut guard = engine.lock_ax().await;
+        crate::perf::record_since(&format!("tool.{name}.engine_wait"), queued);
         if let Some(ax) = guard.as_mut() {
             ToolHandler::call_tool(ax, name, args).await
         } else {
@@ -499,7 +571,7 @@ async fn call_tool_and_wrap_as(
     if session_write && result.is_ok() {
         engine.turns().on_write(&conversation);
     }
-    if let Ok(value) = result.as_ref() {
+    if let (true, Ok(value)) = (records, result.as_ref()) {
         if name != "ax_durable" && !conversation.is_empty() {
             let summary: String = tool_result_text(value).chars().take(160).collect();
             if let Some(root) = project_root {
@@ -510,12 +582,17 @@ async fn call_tool_and_wrap_as(
         }
     }
     // Record in memory only; the background flush persists the queue off this task.
-    if let Ok(mut t) = telemetry().lock() {
-        t.record_usage("mcp_tool", name, result.is_ok(), None);
+    if records {
+        if let Ok(mut t) = telemetry().lock() {
+            t.record_usage("mcp_tool", name, result.is_ok(), None);
+        }
+        ax_telemetry::trigger_background_flush();
     }
-    ax_telemetry::trigger_background_flush();
     let result = result.map(|value| record_policy_delivery(engine, value));
     let result = result.map(|value| engine.note_catch_up(name, value));
+    let result = result.map(|value| policy.annotate(value));
+    let result = result.map(|value| annotate_performance(name, value));
+    crate::perf::record_since(&format!("tool.{name}"), request_started);
     let duration_ms = started.elapsed().as_millis() as i64;
     let project = project_root.map(|p| p.display().to_string());
     match &result {
@@ -622,45 +699,48 @@ async fn call_tool_and_wrap_as(
                 ax_usage::CacheOutcome::Stubbed { id, .. } => Some(id.clone()),
                 ax_usage::CacheOutcome::Passthrough => None,
             };
-            ax_usage::spawn_note_session_event(
-                Some(conversation.clone()),
-                name.to_string(),
-                annotated,
-                cache_id,
-                project_root.map(std::path::Path::to_path_buf),
-            );
-            spawn_record_mcp_call(McpCallRecord {
-                tool: name.to_string(),
-                project,
-                response_chars,
-                response_tokens_est: response_tokens,
-                counterfactual_files: if est.savings_eligible {
-                    Some(est.counterfactual_files)
-                } else {
-                    None
-                },
-                counterfactual_exact_files: if est.savings_eligible {
-                    Some(est.counterfactual_exact_files)
-                } else {
-                    None
-                },
-                counterfactual_tokens_est: if est.savings_eligible {
-                    Some(est.counterfactual_tokens_est)
-                } else {
-                    None
-                },
-                tokens_saved_est: if est.savings_eligible {
-                    Some(tokens_saved)
-                } else {
-                    None
-                },
-                duration_ms: Some(duration_ms),
-                ok: !is_error,
-                savings_eligible: est.savings_eligible,
-                response_preview: est.response_preview.clone(),
-                counterfactual_preview: est.counterfactual_preview.clone(),
-                transport: "mcp".into(),
-            });
+            if records {
+                ax_usage::spawn_note_session_event(
+                    Some(conversation.clone()),
+                    name.to_string(),
+                    annotated,
+                    cache_id,
+                    project_root.map(std::path::Path::to_path_buf),
+                );
+                spawn_record_mcp_call(McpCallRecord {
+                    tool: name.to_string(),
+                    project,
+                    response_chars,
+                    response_tokens_est: response_tokens,
+                    counterfactual_files: if est.savings_eligible {
+                        Some(est.counterfactual_files)
+                    } else {
+                        None
+                    },
+                    counterfactual_exact_files: if est.savings_eligible {
+                        Some(est.counterfactual_exact_files)
+                    } else {
+                        None
+                    },
+                    counterfactual_tokens_est: if est.savings_eligible {
+                        Some(est.counterfactual_tokens_est)
+                    } else {
+                        None
+                    },
+                    tokens_saved_est: if est.savings_eligible {
+                        Some(tokens_saved)
+                    } else {
+                        None
+                    },
+                    duration_ms: Some(duration_ms),
+                    ok: !is_error,
+                    savings_eligible: est.savings_eligible,
+                    response_preview: est.response_preview.clone(),
+                    counterfactual_preview: est.counterfactual_preview.clone(),
+                    transport: "mcp".into(),
+                    session_id: Some(conversation.clone()),
+                });
+            }
             Ok(wrapped)
         }
         Err(msg) => {
@@ -669,26 +749,29 @@ async fn call_tool_and_wrap_as(
             }
             let err_val = json!({ "error": msg });
             let text = tool_result_text(&err_val);
-            spawn_record_mcp_call(McpCallRecord {
-                tool: name.to_string(),
-                project,
-                response_chars: text.len() as i64,
-                response_tokens_est: ax_usage::count_tokens(&text) as i64,
-                counterfactual_files: None,
-                counterfactual_exact_files: None,
-                counterfactual_tokens_est: None,
-                tokens_saved_est: None,
-                duration_ms: Some(duration_ms),
-                ok: false,
-                savings_eligible: false,
-                response_preview: if text.is_empty() {
-                    None
-                } else {
-                    Some(ax_usage::truncate_utf8(&text, ax_usage::PREVIEW_MAX_BYTES))
-                },
-                counterfactual_preview: None,
-                transport: "mcp".into(),
-            });
+            if records {
+                spawn_record_mcp_call(McpCallRecord {
+                    tool: name.to_string(),
+                    project,
+                    response_chars: text.len() as i64,
+                    response_tokens_est: ax_usage::count_tokens(&text) as i64,
+                    counterfactual_files: None,
+                    counterfactual_exact_files: None,
+                    counterfactual_tokens_est: None,
+                    tokens_saved_est: None,
+                    duration_ms: Some(duration_ms),
+                    ok: false,
+                    savings_eligible: false,
+                    response_preview: if text.is_empty() {
+                        None
+                    } else {
+                        Some(ax_usage::truncate_utf8(&text, ax_usage::PREVIEW_MAX_BYTES))
+                    },
+                    counterfactual_preview: None,
+                    transport: "mcp".into(),
+                    session_id: Some(conversation.clone()),
+                });
+            }
             Ok(wrap_call_tool_result(err_val, true))
         }
     }
@@ -868,6 +951,8 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
             "contextBudget": value.get("contextBudget"),
             "policySources": value.get("policySources"),
             "policyError": value.get("policyError"),
+            "policyFreshness": value.get("policyFreshness"),
+            "timings": value.get("timings"),
         })),
         // Summary text is in content.text; keep structured stats for scripts.
         "ax_status" => Some(json!({
@@ -877,6 +962,7 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
             "pendingFilesTotal": value.get("pendingFilesTotal"),
             "integrity": value.get("integrity"),
             "policy": value.get("policy"),
+            "performance": value.get("performance"),
         })),
         // The markdown context is in content.text; drop the heavy graph payload.
         "ax_context" => Some(json!({
@@ -973,11 +1059,39 @@ fn tool_result_text(value: &Value) -> String {
     crate::smart_output::model_text(value)
 }
 
-fn is_policy_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "ax_preflight" | "ax_rules" | "ax_skill" | "ax_policy_capture" | "ax_guard" | "ax_status"
-    )
+/// Opens (or reopens) the engine's handle for `name` and, for a tool that reads
+/// policy, brings the policy up to date ([`crate::engine::policy_need`]). A
+/// failed refresh is reported, aggregated over repeats, and the tool runs on
+/// the policy as last stored. Shared by the stdio server, the remote server and
+/// in-process calls.
+pub(crate) async fn prepare_engine_for(
+    engine: &mut McpEngine,
+    name: &str,
+) -> Result<crate::engine::PolicyRefresh, String> {
+    let need = crate::engine::policy_need(name);
+    match engine.refresh_policy(need).await {
+        Ok(refresh) => Ok(refresh),
+        Err(e) => {
+            crate::perf::warn_repeated(
+                "ensure_policy_fresh",
+                &format!("ensure_policy_fresh failed (tool {name} continues): {e}"),
+            );
+            engine.ensure_initialized().await?;
+            engine.reopen_if_replaced().await?;
+            Ok(crate::engine::PolicyRefresh::NotNeeded)
+        }
+    }
+}
+
+/// `ax_status` reports this process's latency percentiles and repeated
+/// warnings as `performance` (structured only; the text stays the same).
+fn annotate_performance(name: &str, mut value: Value) -> Value {
+    if name == "ax_status" {
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("performance".into(), crate::perf::snapshot());
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -986,7 +1100,8 @@ mod wrap_tests {
 
     #[test]
     fn file_exclusions_keep_their_data_and_the_file_list_stays_text_only() {
-        let report = json!({"text": "10 built-in folders skipped", "builtin": ["target"], "configured": []});
+        let report =
+            json!({"text": "10 built-in folders skipped", "builtin": ["target"], "configured": []});
         assert_eq!(lean_structured("ax_files", &report), Some(report.clone()));
         assert_eq!(lean_structured("ax_files", &json!({"files": []})), None);
     }
@@ -1011,7 +1126,7 @@ mod wrap_tests {
             "ax_callees",
         ];
         let mut defs = crate::tools::ToolHandler::tool_definitions(&tools);
-        defs.push(crate::tools::explore_tool());
+        defs.push(crate::tool_schemas::explore_tool());
         for name in tools {
             let hint = token_budget_hint(name, 9_000).expect(name);
             let def = defs.iter().find(|d| d["name"] == name).expect(name);
@@ -3012,6 +3127,11 @@ mod reuse_integration {
             r#"{"context":{"budgetTokens":1}}"#,
         )
         .unwrap();
+        // Bundled rules are optional: pick the ones that carry a CRITICAL rule.
+        let target = ax_policy::seeding::Target::project(dir.path());
+        ax_policy::seeding::select_profile(&target, ax_policy::seeding::Profile::Full).unwrap();
+        ax_policy::seeding::reconcile(&target).unwrap();
+        call(&mut engine, "ax_policy_index", json!({"action":"index"})).await;
         let reply = call(
             &mut engine,
             "ax_preflight",
@@ -3059,5 +3179,318 @@ mod error_codes {
         }
         let unknown = handle_request(&mut engine, "resources/list", json!({})).await;
         assert_eq!(unknown.error_code, METHOD_NOT_FOUND);
+    }
+}
+
+/// ax-admin observes AX: its reads are not AX activity (`event_source`).
+#[cfg(test)]
+mod event_source_integration {
+    use super::*;
+    use crate::event_source::EventSource;
+
+    async fn fixture() -> (tempfile::TempDir, McpEngine) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/lib.rs"),
+            "pub fn observed_fixture() -> u32 { 1 }\n",
+        )
+        .unwrap();
+        {
+            let mut ax = ax_core::Ax::init(&root).await.unwrap();
+            ax.index_all(
+                ax_extraction::orchestrator::IndexOptions {
+                    quiet: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let mut engine = McpEngine::with_project_root(root);
+        handle_request(
+            &mut engine,
+            "initialize",
+            json!({ "clientInfo": { "name": "ax-admin" } }),
+        )
+        .await;
+        (dir, engine)
+    }
+
+    async fn call(engine: &mut McpEngine, name: &str, args: Value) {
+        let outcome = handle_request(
+            engine,
+            "tools/call",
+            json!({ "name": name, "arguments": args }),
+        )
+        .await;
+        assert!(outcome.result.is_ok(), "{name}: {:?}", outcome.result);
+    }
+
+    async fn pool() -> sqlx::SqlitePool {
+        let db = std::env::var("AX_USAGE_DB").expect("isolated usage db");
+        sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db))
+            .await
+            .unwrap()
+    }
+
+    /// (tool, session) of every call log row of this project, oldest first.
+    async fn call_log(root: &std::path::Path) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT tool, COALESCE(session_id, '') FROM mcp_call_log WHERE project = ? ORDER BY id",
+        )
+        .bind(root.display().to_string())
+        .fetch_all(&pool().await)
+        .await
+        .unwrap_or_default()
+    }
+
+    async fn session_events(session: &str) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM mcp_session_index WHERE session_id = ?")
+            .bind(session)
+            .fetch_one(&pool().await)
+            .await
+            .unwrap_or(0)
+    }
+
+    /// Rows are written by spawned tasks. Waits for the agent's control call,
+    /// which was made last, then a little longer for anything spawned earlier.
+    async fn settle(root: &std::path::Path, control: &str) -> Vec<(String, String)> {
+        for _ in 0..200 {
+            if call_log(root).await.iter().any(|(_, s)| s == control) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        call_log(root).await
+    }
+
+    #[tokio::test]
+    async fn observer_reads_leave_no_activity_and_its_operations_are_recorded_once() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = fixture().await;
+        let root = engine.project_root().unwrap().to_path_buf();
+        let observer = crate::chat_session::mint_session();
+        let operation = crate::chat_session::mint_session();
+        let agent = crate::chat_session::mint_session();
+
+        engine.set_event_source(EventSource::Observer);
+        // Dashboards and polling, many times over.
+        for _ in 0..5 {
+            for (name, args) in [
+                ("ax_status", json!({})),
+                ("ax_logs", json!({"limit": 100})),
+                ("ax_cache_status", json!({})),
+                ("ax_settings", json!({})),
+                ("ax_memory_manage", json!({"action": "list"})),
+                ("ax_search", json!({"query": "observed_fixture"})),
+            ] {
+                let mut args = args;
+                args["session"] = json!(observer);
+                call(&mut engine, name, args).await;
+            }
+        }
+        // An operation started from ax-admin.
+        call(&mut engine, "ax_sync", json!({"session": operation})).await;
+
+        // An agent's read on the same engine is AX activity.
+        engine.set_event_source(EventSource::Agent);
+        call(
+            &mut engine,
+            "ax_search",
+            json!({"query": "observed_fixture", "session": agent}),
+        )
+        .await;
+
+        let rows = settle(&root, &agent).await;
+        assert!(
+            !rows.iter().any(|(_, s)| s == &observer),
+            "observer reads are not in the call log: {rows:?}"
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|(_, s)| s == &operation)
+                .collect::<Vec<_>>(),
+            vec![&("ax_sync".to_string(), operation.clone())],
+            "the operation is recorded exactly once: {rows:?}"
+        );
+        assert_eq!(
+            rows.iter().filter(|(_, s)| s == &agent).count(),
+            1,
+            "agent calls are still recorded: {rows:?}"
+        );
+        assert_eq!(session_events(&observer).await, 0, "no session events");
+    }
+}
+
+/// Dual-era MCP: stateless 2026-07-28 requests next to the legacy handshake.
+/// Spec: specs/2026-12-04-mcp-dual-era/SPEC.md.
+#[cfg(test)]
+mod dual_era {
+    use super::*;
+    use crate::protocol::{self, Era, SUPPORTED};
+
+    fn modern(version: &str, mut params: Value) -> Value {
+        params["_meta"] = json!({
+            protocol::META_PROTOCOL_VERSION: version,
+            protocol::META_CLIENT_CAPABILITIES: {},
+            protocol::META_CLIENT_INFO: {"name": "modern-test", "version": "1"},
+        });
+        params
+    }
+
+    async fn engine() -> (tempfile::TempDir, McpEngine) {
+        let dir = tempfile::tempdir().unwrap();
+        ax_core::Ax::init(dir.path()).await.unwrap();
+        let engine = McpEngine::with_project_root(dir.path().canonicalize().unwrap());
+        (dir, engine)
+    }
+
+    #[tokio::test]
+    async fn stateless_tools_list_needs_no_initialize() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        let outcome =
+            handle_request(&mut engine, "tools/list", modern("2026-07-28", json!({}))).await;
+        let value = outcome.result.expect("tools/list");
+        assert_eq!(value["resultType"], "complete");
+        assert_eq!(value["ttlMs"], protocol::LIST_TTL_MS);
+        assert_eq!(value["cacheScope"], protocol::CACHE_SCOPE);
+        assert!(value["tools"].as_array().is_some_and(|t| !t.is_empty()));
+        assert_eq!(engine.policy_sessions().client_name(), "modern-test");
+    }
+
+    #[tokio::test]
+    async fn discover_matches_initialize() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        let discover = handle_request(
+            &mut engine,
+            "server/discover",
+            modern("2026-07-28", json!({})),
+        )
+        .await
+        .result
+        .expect("discover");
+        let init = handle_request(
+            &mut engine,
+            "initialize",
+            json!({"protocolVersion": "2025-11-25", "clientInfo": {"name": "legacy"}}),
+        )
+        .await
+        .result
+        .expect("initialize");
+        assert_eq!(discover["resultType"], "complete");
+        assert_eq!(
+            discover["supportedVersions"],
+            json!(protocol::supported_ids())
+        );
+        assert_eq!(discover["capabilities"], json!({"tools": {}}));
+        assert_eq!(discover["instructions"], init["instructions"]);
+        assert_eq!(discover["_meta"][protocol::META_SERVER_INFO]["name"], "ax");
+        assert_eq!(
+            discover["_meta"][protocol::META_SERVER_INFO]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+
+    #[tokio::test]
+    async fn unsupported_version_lists_supported_ones() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        let outcome =
+            handle_request(&mut engine, "tools/list", modern("1900-01-01", json!({}))).await;
+        assert!(outcome.result.is_err());
+        assert_eq!(outcome.error_code, protocol::UNSUPPORTED_PROTOCOL_VERSION);
+        let data = outcome.error_data.expect("error data");
+        assert_eq!(data["supported"], json!(protocol::supported_ids()));
+        assert_eq!(data["requested"], "1900-01-01");
+    }
+
+    #[tokio::test]
+    async fn handshake_methods_do_not_exist_statelessly() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        for method in ["initialize", "ping"] {
+            let outcome =
+                handle_request(&mut engine, method, modern("2026-07-28", json!({}))).await;
+            assert_eq!(outcome.error_code, METHOD_NOT_FOUND, "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_initialize_never_offers_the_stateless_era() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        for requested in ["2026-07-28", "2024-11-05", "1900-01-01"] {
+            let value = handle_request(
+                &mut engine,
+                "initialize",
+                json!({"protocolVersion": requested}),
+            )
+            .await
+            .result
+            .unwrap();
+            assert_eq!(
+                value["protocolVersion"],
+                protocol::LATEST_LEGACY,
+                "{requested}"
+            );
+            assert!(value.get("resultType").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn log_notifications_only_when_asked() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut engine) = engine().await;
+        let quiet =
+            handle_request(&mut engine, "tools/list", modern("2026-07-28", json!({}))).await;
+        assert!(!quiet.emit_log_notifications);
+        let mut params = modern("2026-07-28", json!({}));
+        params["_meta"][protocol::META_LOG_LEVEL] = json!("info");
+        let loud = handle_request(&mut engine, "tools/list", params).await;
+        assert!(loud.emit_log_notifications);
+        let legacy = handle_request(&mut engine, "tools/list", json!({})).await;
+        assert!(legacy.emit_log_notifications);
+    }
+
+    /// Every supported version works in its own era.
+    #[tokio::test]
+    async fn protocol_matrix() {
+        let _env = crate::test_env::shared().await;
+        for version in SUPPORTED {
+            let (_dir, mut engine) = engine().await;
+            let call = json!({"name": "ax_status", "arguments": {}});
+            let value = match version.era {
+                Era::Modern => {
+                    handle_request(&mut engine, "tools/call", modern(version.id, call)).await
+                }
+                Era::Legacy => {
+                    let init = handle_request(
+                        &mut engine,
+                        "initialize",
+                        json!({"protocolVersion": version.id}),
+                    )
+                    .await
+                    .result
+                    .unwrap();
+                    assert_eq!(init["protocolVersion"], version.id);
+                    handle_request(&mut engine, "tools/call", call).await
+                }
+            }
+            .result
+            .unwrap_or_else(|e| panic!("{}: {e}", version.id));
+            assert!(value["content"].is_array(), "{}: {value}", version.id);
+            assert_eq!(
+                value.get("resultType").is_some(),
+                version.era == Era::Modern,
+                "{}",
+                version.id
+            );
+        }
     }
 }

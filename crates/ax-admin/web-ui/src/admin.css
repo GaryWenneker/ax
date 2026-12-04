@@ -163,3 +163,36 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .admin-copy-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .admin-copy-button { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; }
 .admin-copy-code { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-input); color: var(--text); font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+/* Shell commands in a copy block: program name blue, flags and quoted text green. */
+.admin-sh-command { color: var(--info); font-weight: 600; }
+.admin-sh-flag { color: var(--ok); }
+.admin-sh-string { color: var(--ok); }
+
+/* Agents, schedules, workflows, runs, workers, vendors: compact sortable tables. */
+.orch-scroll { overflow-x: auto; max-width: 100%; }
+.orch-table { min-width: 640px; }
+.orch-table td, .orch-table th { white-space: nowrap; }
+.orch-sort { all: unset; cursor: pointer; font: inherit; color: inherit; }
+.orch-sort:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
+.orch-actions { display: flex; gap: 4px; justify-content: flex-end; }
+.orch-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.orch-times, .orch-nodes, .orch-caps, .orch-flows { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.orch-flows, .orch-caps { list-style: none; padding-left: 0; }
+.orch-caps li { display: flex; justify-content: space-between; gap: 12px; }
+.orch-log { max-height: 320px; overflow: auto; margin: 8px 0 0; padding: 8px; border: 1px solid var(--border); white-space: pre-wrap; font-size: 12px; }
+.orch-source { min-height: 260px; font-family: var(--font-mono, monospace); font-size: 12px; width: 100%; }
+.orch-form { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.orch-editor { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); align-items: start; }
+.orch-dl { display: grid; gap: 4px; margin: 8px 0 0; }
+.orch-dl > div { display: grid; grid-template-columns: minmax(140px, 220px) 1fr; gap: 12px; }
+.orch-dl dt { color: var(--text-dim, inherit); }
+.orch-dl dd { margin: 0; overflow-wrap: anywhere; }
+.orch-tab { margin-top: 10px; }
+.orch-calendar { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; }
+.orch-calendar li { display: grid; grid-template-columns: minmax(150px, 200px) 1fr; gap: 12px; }
+.orch-edge { stroke: var(--border); stroke-width: 1; }
+.orch-node { fill: transparent; stroke: var(--accent-text); stroke-width: 1; }
+.orch-node--approval { stroke: var(--warn); }
+.orch-node--wait { stroke: var(--border); }
+.orch-node-id { fill: currentColor; font-size: 12px; }
+.orch-node-kind { fill: currentColor; font-size: 10px; opacity: 0.75; }

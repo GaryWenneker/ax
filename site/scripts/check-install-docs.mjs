@@ -13,9 +13,9 @@ try {
     // Headless ax is the default product and is pressed before any choice is made.
     assert.equal(await page.$eval('[data-ax-product="slim"]',el=>el.getAttribute('aria-pressed')),'true');
     assert.equal(await page.$eval('[data-ax-product="slim"]',el=>el.textContent.trim()),'Headless ax');
-    assert.equal(await page.$eval('[data-ax-product="ax"]',el=>el.textContent.trim()),'Full ax (phasing out)');
-    // Headless ax first, as the page loads; then the full ax, chosen in the menu.
-    for (const [product,unix,windows] of [['slim','install-slim.sh','install-slim.ps1'],['ax','install.sh','install.ps1']]) {
+    // The full ax is not distributed, so the menu does not offer it.
+    assert.equal(await page.$('[data-ax-product="ax"]'),null);
+    for (const [product,unix,windows] of [['slim','install-slim.sh','install-slim.ps1']]) {
       for (const os of ['macos','linux','windows','wsl2']) {
         await page.locator('[data-ax-platform-toggle]').click();
         await page.locator(`[data-ax-product="${product}"]`).click();
@@ -49,6 +49,6 @@ try {
     }
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.close();
-    console.log(`${width}: all four installer platforms for headless ax and the full ax, copy/fallback and shared docs motion/overlay passed`);
+    console.log(`${width}: all four installer platforms for headless ax, copy/fallback and shared docs motion/overlay passed`);
   }
 } catch (error) {const pages = await browser.pages(); await pages.at(-1).screenshot({path:'/tmp/ax-install-failure.png',fullPage:true}); console.log(await pages.at(-1).$eval('[data-ax-install-status]',el=>el.textContent)); throw error;} finally {await browser.close();}

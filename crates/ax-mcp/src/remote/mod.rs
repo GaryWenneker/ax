@@ -4,13 +4,23 @@ pub mod auth;
 pub mod config;
 pub mod export;
 pub mod keys;
+pub mod knowledge_export;
+pub mod login;
 pub mod oauth;
+pub mod orchestration;
+pub mod plugins;
+pub mod policy_pack;
+pub mod policy_review;
+pub mod policy_share;
 pub mod probe;
 pub mod publications;
 #[cfg(feature = "replication")]
 pub mod replication;
 pub mod runtime_file;
 pub mod server;
+pub mod setup;
+pub mod sign_ins;
+pub mod vault_folders;
 
 pub use ax_remote_client::{client, credentials};
 pub use config::RemoteConfig;

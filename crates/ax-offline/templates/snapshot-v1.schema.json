@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ax.offline/snapshot-v1.schema.json",
+  "title": "ax offline context snapshot, schema version 1",
+  "description": "Written by ax under context/. A snapshot is last-known context, not current authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "schema_version", "snapshot_id", "kind", "project_id", "created_at", "source_transport", "completeness", "classification", "data"],
+  "properties": {
+    "protocol": { "const": "ax.offline.snapshot" },
+    "schema_version": { "const": 1 },
+    "snapshot_id": { "type": "string" },
+    "kind": { "type": "string" },
+    "project_id": { "type": "string" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "source_revision": { "type": "string" },
+    "source_transport": { "type": "string" },
+    "completeness": { "enum": ["complete", "partial"] },
+    "classification": { "type": "string" },
+    "limitations": { "type": "array", "items": { "type": "string" } },
+    "data": {}
+  }
+}

@@ -1,4 +1,4 @@
-use ax_types::SearchOptions;
+use ax_types::{NodeKind, SearchOptions};
 use serde_json::json;
 
 use crate::commands::resolve_project_root;
@@ -6,7 +6,7 @@ use crate::ui::{accent, dim, SpinnerGuard};
 
 pub async fn run(
     text: String,
-    _kind: Option<String>,
+    kind: Option<String>,
     limit: Option<u32>,
     json: bool,
 ) -> Result<(), String> {
@@ -25,13 +25,7 @@ pub async fn run(
         }
     };
     let results = match ax
-        .search_nodes(
-            &text,
-            &SearchOptions {
-                limit,
-                ..Default::default()
-            },
-        )
+        .search_nodes(&text, &search_options(kind.as_deref(), limit)?)
         .await
     {
         Ok(r) => r,
@@ -76,4 +70,36 @@ pub async fn run(
         crate::commands::stash_cli_graph("ax_search", &structured, &text);
     }
     Ok(())
+}
+
+/// Search options for `ax query`; `--kind` limits the results to that node kind.
+fn search_options(kind: Option<&str>, limit: Option<u32>) -> Result<SearchOptions, String> {
+    let kinds = match kind {
+        None => None,
+        Some(name) => Some(vec![serde_json::from_value::<NodeKind>(json!(name))
+            .map_err(|_| {
+                format!("unknown node kind '{name}' (for example function, method, class, struct, file)")
+            })?]),
+    };
+    Ok(SearchOptions {
+        kinds,
+        limit,
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::search_options;
+    use ax_types::NodeKind;
+
+    #[test]
+    fn kind_filters_the_search() {
+        let opts = search_options(Some("function"), Some(5)).unwrap();
+        assert_eq!(opts.kinds, Some(vec![NodeKind::Function]));
+        assert_eq!(opts.limit, Some(5));
+        assert!(search_options(None, None).unwrap().kinds.is_none());
+        let error = search_options(Some("funcion"), None).unwrap_err();
+        assert!(error.contains("funcion"), "{error}");
+    }
 }

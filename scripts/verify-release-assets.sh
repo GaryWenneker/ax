@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Verify all six ax release archives exist before GitHub upload or getax deploy.
+# Verify that every release archive exists before the GitHub upload: six of headless ax
+# (ax-slim-*), six of ax-admin, and six migration bundles (ax-<bundle>) under the names
+# the full ax upgrades from. A migration bundle must hold only the headless binary of the
+# matching ax-slim archive: the full ax is no longer released.
 #
 # Usage:
 #   bash scripts/verify-release-assets.sh           # checks ./dist
@@ -13,30 +16,88 @@ if [[ "$DIST" != /* ]]; then
 fi
 
 REQUIRED=(
-  ax-win32-x64.zip
-  ax-win32-arm64.zip
+  ax-slim-linux-x64.tar.gz
+  ax-slim-linux-arm64.tar.gz
+  ax-slim-darwin-x64.tar.gz
+  ax-slim-darwin-arm64.tar.gz
+  ax-slim-win32-x64.zip
+  ax-slim-win32-arm64.zip
+  ax-admin-linux-x64.tar.gz
+  ax-admin-linux-arm64.tar.gz
+  ax-admin-darwin-x64.tar.gz
+  ax-admin-darwin-arm64.tar.gz
+  ax-admin-win32-x64.zip
+  ax-admin-win32-arm64.zip
+)
+# Migration bundles: the names the full ax's `ax upgrade` downloads. Each must hold
+# exactly ax-<bundle>/ax[.exe], identical to the binary in ax-slim-<bundle>.
+MIGRATION=(
   ax-linux-x64.tar.gz
   ax-linux-arm64.tar.gz
   ax-darwin-x64.tar.gz
   ax-darwin-arm64.tar.gz
+  ax-win32-x64.zip
+  ax-win32-arm64.zip
 )
 
 missing=()
-for name in "${REQUIRED[@]}"; do
-  if [[ ! -f "${DIST}/${name}" ]]; then
-    missing+=("$name")
-  fi
+for name in "${REQUIRED[@]}" "${MIGRATION[@]}"; do
+  [[ -f "${DIST}/${name}" ]] || missing+=("$name")
 done
 
 if ((${#missing[@]} > 0)); then
-  echo "ax: incomplete release — missing ${#missing[@]}/6 required asset(s) in ${DIST}:" >&2
+  total=$(( ${#REQUIRED[@]} + ${#MIGRATION[@]} ))
+  echo "ax: incomplete release — missing ${#missing[@]}/${total} required asset(s) in ${DIST}:" >&2
   for name in "${missing[@]}"; do
     echo "  - ${name}" >&2
   done
   echo >&2
-  echo "Required for Windows, macOS (Intel + Apple Silicon), Linux, and WSL2 (linux-*)." >&2
-  echo "Run Release CI for tag v* or build all targets locally before publish." >&2
+  echo "Required: headless ax, ax-admin and the migration bundles for Windows, macOS and Linux, on x64 and arm64." >&2
+  echo "Create the migration bundles with: bash scripts/package-migration-bundles.sh ${DIST}" >&2
   exit 1
 fi
 
-echo "OK: all 6 release assets present in ${DIST}"
+# List entries and print the sha256 of one member, for tar.gz and zip alike.
+archive_check() {
+  python3 - "$@" <<'PY2'
+import hashlib, sys, tarfile, zipfile
+mode, path = sys.argv[1], sys.argv[2]
+if path.endswith(".zip"):
+    z = zipfile.ZipFile(path)
+    # Compress-Archive on Windows writes backslashes; compare with forward slashes.
+    members = {n.replace("\\", "/"): n for n in z.namelist() if not n.endswith(("/", "\\"))}
+    names = list(members)
+    read = lambda n: z.read(members[n])
+else:
+    t = tarfile.open(path, "r:gz")
+    names = [m.name for m in t.getmembers() if m.isfile()]
+    read = lambda n: t.extractfile(n).read()
+if mode == "names":
+    print("\n".join(names))
+else:
+    print(hashlib.sha256(read(sys.argv[3])).hexdigest())
+PY2
+}
+
+bad=()
+for name in "${MIGRATION[@]}"; do
+  bundle="${name#ax-}"; bundle="${bundle%.tar.gz}"; bundle="${bundle%.zip}"
+  case "$bundle" in win32-*) ext=zip; exe=ax.exe ;; *) ext=tar.gz; exe=ax ;; esac
+  entries="$(archive_check names "${DIST}/${name}")"
+  if [[ "$entries" != "ax-${bundle}/${exe}" ]]; then
+    bad+=("${name}: holds more than ax-${bundle}/${exe} (a full ax?)")
+    continue
+  fi
+  want="$(archive_check sha "${DIST}/ax-slim-${bundle}.${ext}" "ax-slim-${bundle}/${exe}")"
+  got="$(archive_check sha "${DIST}/${name}" "ax-${bundle}/${exe}")"
+  [[ "$want" == "$got" ]] || bad+=("${name}: binary differs from ax-slim-${bundle}.${ext}")
+done
+if ((${#bad[@]} > 0)); then
+  echo "ax: migration bundles must hold only the headless ax:" >&2
+  for line in "${bad[@]}"; do
+    echo "  - ${line}" >&2
+  done
+  exit 1
+fi
+
+echo "OK: all $(( ${#REQUIRED[@]} + ${#MIGRATION[@]} )) release assets present in ${DIST}; migration bundles hold the headless ax"

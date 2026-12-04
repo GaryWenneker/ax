@@ -772,11 +772,13 @@ pub(crate) async fn project_context_with(
     chat: &str,
 ) -> Result<Option<StoredWorkingContext>, String> {
     let suffix = format!("\u{1f}{}", root.display());
-    let row: Option<StoredRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("{STORED_SELECT} WHERE scope = ?")))
-        .bind(scope(chat, root))
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    let row: Option<StoredRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{STORED_SELECT} WHERE scope = ?"
+    )))
+    .bind(scope(chat, root))
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(row.and_then(|row| stored_from_row(&suffix, row)))
 }
 

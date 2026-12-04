@@ -4,8 +4,9 @@
 # Without a binary, a stand-in script is installed, which is enough for the installer's
 # own logic. Covers: Linux, WSL2, WSL 1 and macOS (Intel, Apple silicon, Rosetta) asset
 # selection through a stand-in `uname`, checksum verification, upgrade, a tampered
-# archive and a binary that does not run (both refused), the full-ax guard, the PATH
-# note, an unsupported system and uninstall.
+# archive and a binary that does not run (both refused), replacing a full ax (its install
+# tree goes, its data stays), the PATH note, an unsupported system and uninstall.
+# HOME points into the work folder, so nothing outside it is touched.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -54,8 +55,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # unreachable on purpose, so the pinned version is used as is.
 run_as() {
   local system="$1" machine="$2" release="$3" bin_dir="$4"; shift 4
-  FAKE_SYSTEM="$system" FAKE_MACHINE="$machine" FAKE_RELEASE="$release" PATH="$SHIM:$PATH" \
-    AX_SLIM_DOWNLOAD_BASE="file://$RELEASES" AX_GITHUB_API="file://$WORK/no-api" GITHUB_TOKEN= GH_TOKEN= \
+  HOME="$WORK/home" FAKE_SYSTEM="$system" FAKE_MACHINE="$machine" FAKE_RELEASE="$release" PATH="$SHIM:$PATH" \
+    AX_SLIM_DOWNLOAD_BASE="file://$RELEASES" AX_GITHUB_API="file://$WORK/no-api" AX_LATEST_URL="file://$WORK/no-latest.txt" GITHUB_TOKEN= GH_TOKEN= \
     sh "$ROOT/install-slim.sh" --bin-dir "$bin_dir" --version "$TAG" "$@"
 }
 # expect_asset LABEL EXPECTED-PLATFORM SYSTEM MACHINE KERNEL-RELEASE
@@ -128,19 +129,60 @@ cp "$WORK/good.tar.gz" "$RELEASES/$TAG/$ASSET"
 sums
 echo "ok unusable download refused"
 
-# A full ax (it has `ax server`) is replaced only with --force, also on macOS.
+# A full ax (it has `ax server`) is replaced by the headless ax without --force: the copy in
+# the bin directory and in ~/.cargo/bin, and its install tree. Its data stays.
 F="$WORK/bin-full"
-mkdir -p "$F"
-printf '#!/bin/sh\nexit 0\n' > "$F/ax"
-chmod 0755 "$F/ax"
-FULL_SUM="$(sha "$F/ax")"
-if run_as Darwin arm64 25.1.0 "$F" 2>"$WORK/full.log"; then fail "a full ax was replaced without --force"; fi
-grep -q "is the full ax" "$WORK/full.log" || { cat "$WORK/full.log" >&2; fail "no full-ax error"; }
-[[ "$(sha "$F/ax")" == "$FULL_SUM" ]] || fail "the full ax was modified"
-if run_as Darwin arm64 25.1.0 "$F" --uninstall 2>/dev/null; then fail "a full ax was uninstalled without --force"; fi
-run_as Darwin arm64 25.1.0 "$F" --force 2>/dev/null || fail "--force install"
-[[ "$(sha "$F/ax")" == "$(sha "$BIN")" ]] || fail "--force did not replace the full ax"
-echo "ok full ax kept without --force"
+H="$WORK/home"
+full_ax() { mkdir -p "$(dirname "$1")"; printf '#!/bin/sh\nexit 0\n' > "$1"; chmod 0755 "$1"; }
+full_ax "$F/ax"
+full_ax "$H/.cargo/bin/ax"
+full_ax "$H/.ax/current/ax"
+mkdir -p "$H/.ax/versions/v10.1.4" "$H/.ax/upgrade-staging-42" "$H/.ax/projects"
+echo data > "$H/.ax/global.db"
+echo memory > "$H/.ax/projects/keep.txt"
+echo failed > "$H/.ax/upgrade-status.txt"
+run_as Darwin arm64 25.1.0 "$F" 2>"$WORK/full.log" || { cat "$WORK/full.log" >&2; fail "replacing a full ax"; }
+grep -q "found the full ax" "$WORK/full.log" || { cat "$WORK/full.log" >&2; fail "no notice about the full ax"; }
+[[ "$(sha "$F/ax")" == "$(sha "$BIN")" ]] || fail "the full ax in the bin directory was not replaced"
+[[ "$(sha "$H/.cargo/bin/ax")" == "$(sha "$BIN")" ]] || fail "the full ax in ~/.cargo/bin was not replaced"
+for gone in current versions upgrade-staging-42 upgrade-status.txt; do
+  [[ ! -e "$H/.ax/$gone" ]] || fail "~/.ax/$gone of the full ax is still there"
+done
+[[ "$(cat "$H/.ax/global.db")" == data && "$(cat "$H/.ax/projects/keep.txt")" == memory ]] \
+  || fail "data in ~/.ax was changed"
+grep -q "ax init --all" "$WORK/full.log" || { cat "$WORK/full.log" >&2; fail "agent configurations were not refreshed"; }
+echo "ok full ax replaced, its data kept"
+
+# A leftover install tree alone (the bin directory already headless) is cleared as well.
+full_ax "$H/.ax/current/ax"
+AX_SKIP_PROJECT_INIT=1 run_as Darwin arm64 25.1.0 "$F" 2>"$WORK/tree.log" || fail "install over a leftover tree"
+[[ ! -e "$H/.ax/current" ]] || fail "a leftover ~/.ax/current was kept"
+grep -q "skipped project discovery" "$WORK/tree.log" || { cat "$WORK/tree.log" >&2; fail "AX_SKIP_PROJECT_INIT was ignored"; }
+[[ -e "$H/.ax/global.db" ]] || fail "global.db was removed"
+
+# A plain headless install leaves ~/.ax alone and runs no project discovery.
+run_as Darwin arm64 25.1.0 "$F" 2>"$WORK/plain.log" || fail "headless reinstall"
+grep -q "found the full ax\|ax init --all" "$WORK/plain.log" && { cat "$WORK/plain.log" >&2; fail "a headless reinstall acted as a migration"; }
+
+# --uninstall still refuses a full ax without --force.
+U="$WORK/bin-full-uninstall"
+full_ax "$U/ax"
+if run_as Darwin arm64 25.1.0 "$U" --uninstall 2>/dev/null; then fail "a full ax was uninstalled without --force"; fi
+run_as Darwin arm64 25.1.0 "$U" --uninstall --force 2>/dev/null || fail "--uninstall --force"
+[[ ! -e "$U/ax" ]] || fail "--uninstall --force kept the full ax"
+echo "ok uninstall of a full ax needs --force"
+
+# The old install.sh address hands over to install-slim.sh, which replaces a full ax.
+O="$WORK/bin-old-command"
+full_ax "$O/ax"
+HOME="$WORK/home" FAKE_SYSTEM=Linux FAKE_MACHINE=x86_64 FAKE_RELEASE=6.8.0-generic PATH="$SHIM:$PATH" \
+  AX_INSTALL_SLIM_URL="file://$ROOT/install-slim.sh" AX_SKIP_PROJECT_INIT=1 \
+  AX_SLIM_DOWNLOAD_BASE="file://$RELEASES" AX_GITHUB_API="file://$WORK/no-api" AX_LATEST_URL="file://$WORK/no-latest.txt" GITHUB_TOKEN= GH_TOKEN= \
+  sh "$ROOT/install.sh" --bin-dir "$O" --version "$TAG" 2>"$WORK/old-command.log" \
+  || { cat "$WORK/old-command.log" >&2; fail "install.sh"; }
+[[ "$(sha "$O/ax")" == "$(sha "$BIN")" ]] || fail "install.sh did not install the headless ax over the full ax"
+grep -q "no longer distributed; installing the headless ax" "$WORK/old-command.log" || fail "install.sh gave no notice"
+echo "ok old install.sh address installs the headless ax"
 
 # Another ax earlier on PATH is pointed out; the same file is not.
 OTHER="$WORK/other"

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { axisTicks, bestSavingCall, compact, cumulativeSaved, duration, logPageFrom, logStats, savedBy, savingsOverTime, savingsWindow, toolSavings } from './logModel.ts';
+import { arrivedIds, axisTicks, bestSavingCall, compact, cumulativeSaved, duration, logPageFrom, logStats, savedBy, savingsOverTime, savingsWindow, toolSavings } from './logModel.ts';
 
 const PAGE = {
   entries: [
-    { id: 3, at: 1_795_000_003_000, tool: 'ax_explore', transport: 'remote', ok: true, durationMs: 120, responseTokens: 900, responseChars: 3600 },
+    { id: 3, at: 1_795_000_003_000, tool: 'ax_explore', transport: 'remote', ok: true, durationMs: 120, responseTokens: 900, responseChars: 3600, sessionId: 'axs_1' },
     { id: 2, at: 1_795_000_002, tool: 'ax_explore', transport: 'remote', ok: false, durationMs: 40, responseTokens: 10, responseChars: 40 },
     { id: 1, at: 1_795_000_001_000, tool: 'ax_status', transport: 'remote', ok: true, durationMs: null, responseTokens: 50, responseChars: 200 },
     { id: 'x', tool: 'broken' },
@@ -19,6 +19,8 @@ test('the call log is read defensively, with seconds or milliseconds', () => {
   assert.equal(page.entries[1]?.at, 1_795_000_002_000);
   assert.equal(page.entries[1]?.ok, false);
   assert.equal(page.nextBefore, 1);
+  assert.equal(page.entries[0]?.sessionId, 'axs_1');
+  assert.equal(page.entries[1]?.sessionId, null, 'a call without a session');
   assert.equal(logPageFrom({ text: 'stub' }), null, 'a stub is not a page');
 });
 
@@ -109,4 +111,14 @@ test('axis ticks are round numbers that reach the top', () => {
   assert.equal(t[0], 0);
   assert.ok((t[t.length - 1] ?? 0) >= 7300);
   assert.ok(t.every((v, i) => i === 0 || v - (t[i - 1] ?? 0) === 2000), String(t));
+});
+
+test('only calls that were not in the previous answer have arrived', () => {
+  const entries = (...ids: number[]) => ids.map((id) => ({ id }));
+  const sorted = (set: ReadonlySet<number>) => [...set].sort((a, b) => a - b);
+  assert.deepEqual(sorted(arrivedIds(null, entries(1, 2, 3))), [], 'U1: a first answer marks nothing');
+  assert.deepEqual(sorted(arrivedIds(new Set([1, 2, 3]), entries(5, 4, 3, 2, 1))), [4, 5], 'U2');
+  assert.deepEqual(sorted(arrivedIds(new Set([1, 2, 3]), entries(3, 2, 1))), [], 'U3: the same answer');
+  assert.deepEqual(sorted(arrivedIds(new Set([1, 2, 3]), entries())), [], 'U4: an empty answer');
+  assert.deepEqual(sorted(arrivedIds(new Set([4, 5, 6]), entries(3, 2, 1))), [1, 2, 3], 'U5: every row unknown');
 });

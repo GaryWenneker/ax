@@ -11,7 +11,7 @@ name: ax-mcp
 services:
   ax:
     # The ax release this file was published with (deploy/scripts/set-version.mjs).
-    image: ghcr.io/garywenneker/ax-slim:10.1.4-server
+    image: ghcr.io/garywenneker/ax-slim:2026.3.0-server
     environment:
       AX_PUBLIC_URL: ${AX_PUBLIC_URL:?set AX_PUBLIC_URL to https://<your domain>}
       AX_REPO_URL: ${AX_REPO_URL:?set AX_REPO_URL to the git URL of the repository to serve}
@@ -30,8 +30,9 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      # The image has perl but no curl; ask /health on the server port.
-      test: ["CMD", "perl", "-MIO::Socket::INET", "-e", "$$s=IO::Socket::INET->new(PeerAddr=>'127.0.0.1',PeerPort=>$$ENV{PORT}||8080,Timeout=>3) or exit 1; print $$s qq(GET /health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n); exit((join '', <$$s>) =~ /\"ready\":true/ ? 0 : 1)"]
+      # The image has perl but no curl; ask /health on the server port. The script
+      # has no spaces: Podman splits a CMD healthcheck on spaces.
+      test: ["CMD", "perl", "-MIO::Socket::INET", "-e", "$$s=IO::Socket::INET->new(PeerAddr=>q(127.0.0.1),PeerPort=>$$ENV{PORT}||8080,Timeout=>3)||exit(1);$$s->print(qq(GET\\x20/health\\x20HTTP/1.0\\r\\nHost:localhost\\r\\n\\r\\n));exit(join(q(),<$$s>)=~/\"ready\":true/?0:1)"]
       interval: 30s
       timeout: 5s
       retries: 3

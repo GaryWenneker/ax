@@ -6,16 +6,18 @@ mod github;
 mod provider;
 mod seed;
 mod ship_config;
+#[cfg(test)]
+mod test_http;
 
+pub use config::config_path as ship_config_path;
 pub use config::{AzureDevOpsSection, GithubSection, RemoteConfig};
 pub use provider::{DraftPrRequest, PrProvider, PrRef, ReviewComment};
 pub use seed::{seed_ship_config, ShipSeedResult};
 pub use ship_config::{
-    load_ship_config, save_ship_config, try_load_ship_config, QualityGateSection, ShipConfig,
-    ShipSection, TestRunnerSection,
+    load_ship_config, save_ship_config, try_load_ship_config, AutoCommitSection,
+    QualityGateSection, ShipConfig, ShipSection, TestRunnerSection, UiSection,
 };
 
-use std::path::Path;
 use std::sync::Arc;
 
 pub fn build_provider(config: &RemoteConfig) -> Result<Arc<dyn PrProvider>, String> {
@@ -48,9 +50,3 @@ pub fn build_provider(config: &RemoteConfig) -> Result<Arc<dyn PrProvider>, Stri
         other => Err(format!("unknown remote provider: {other}")),
     }
 }
-
-pub fn ship_config_path(project_root: &Path) -> std::path::PathBuf {
-    config_path(project_root)
-}
-
-use config::config_path;

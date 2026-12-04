@@ -250,6 +250,10 @@ CREATE TABLE IF NOT EXISTS node_credentials (
     node_id TEXT NOT NULL,
     token_prefix TEXT NOT NULL UNIQUE,
     verifier TEXT NOT NULL,
+    -- Key that signs UDP push datagrams, derived from the token apart from
+    -- the verifier. Whoever reads this column can sign UDP hints for the
+    -- node. NULL for credentials issued before it existed (no UDP push).
+    push_key TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     last_used_at TIMESTAMP,
     expires_at TIMESTAMP,

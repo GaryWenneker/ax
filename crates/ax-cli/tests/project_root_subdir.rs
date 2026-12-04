@@ -69,7 +69,13 @@ fn project() -> Project {
     )
     .unwrap();
     let root_arg = root.display().to_string();
-    let out = ax(&root, &home, &["init", &root_arg], None);
+    // Recommended, so a bundled rule is there for the prompt hook to inject.
+    let out = ax(
+        &root,
+        &home,
+        &["init", &root_arg, "--profile", "recommended"],
+        None,
+    );
     assert!(out.status.success(), "init: {}", text(&out));
     let out = ax(&root, &home, &["sync", "--quiet"], None);
     assert!(out.status.success(), "sync: {}", text(&out));

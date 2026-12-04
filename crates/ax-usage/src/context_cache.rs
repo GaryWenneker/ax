@@ -33,6 +33,8 @@ const NEVER_STUB: &[&str] = &[
     "ax_tool_economics",
     "ax_budget",
     "ax_optimization_advice",
+    // Receipts of an offline upload: the client must read every one of them.
+    "ax_offline",
 ];
 
 /// Graph answers replace file reads, so they stay inline up to a larger budget
@@ -1042,9 +1044,20 @@ mod tests {
     fn page_reports_how_much_of_the_text_is_the_reply() {
         let body = "é".repeat(30);
         let first = page_body(&body, 0, Some(20));
-        assert_eq!((first.chars, first.total, first.next_offset), (20, 30, Some(20)));
-        assert_eq!(first.text.chars().take(first.chars).collect::<String>(), "é".repeat(20));
-        assert!(first.text.chars().skip(first.chars).collect::<String>().contains("more remains"));
+        assert_eq!(
+            (first.chars, first.total, first.next_offset),
+            (20, 30, Some(20))
+        );
+        assert_eq!(
+            first.text.chars().take(first.chars).collect::<String>(),
+            "é".repeat(20)
+        );
+        assert!(first
+            .text
+            .chars()
+            .skip(first.chars)
+            .collect::<String>()
+            .contains("more remains"));
         let last = page_body(&body, 20, Some(20));
         assert_eq!((last.chars, last.next_offset), (10, None));
         assert_eq!(last.text, "é".repeat(10));
@@ -1162,20 +1175,34 @@ mod tests {
         let other = dir.path().join("other");
         std::fs::create_dir_all(&other).unwrap();
         let there = project_scope(&other);
-        sqlx::query("INSERT INTO mcp_context_cache VALUES ('cc_old', 'ax_node', 'b', 1, 1, 9999999999, ?)")
-            .bind(&here)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO mcp_context_cache VALUES ('cc_old', 'ax_node', 'b', 1, 1, 9999999999, ?)",
+        )
+        .bind(&here)
+        .execute(&pool)
+        .await
+        .unwrap();
         for (session, tool, at, project, cache) in [
             ("axs_now", "ax_node", 300, Some(here.as_str()), None),
             ("axs_now", "ax_preflight", 200, Some(here.as_str()), None),
             ("axs_before", "ax_preflight", 100, None, Some("cc_old")), // older row, matched through its cache entry
-            ("axs_elsewhere", "ax_preflight", 400, Some(there.as_str()), None),
+            (
+                "axs_elsewhere",
+                "ax_preflight",
+                400,
+                Some(there.as_str()),
+                None,
+            ),
             ("axs_tool_only", "ax_logs", 450, Some(here.as_str()), None), // ax-admin: no preflight
             ("axs_logged", "ax_preflight", 50, None, None), // older row, matched through the call log
             ("axs_ambiguous", "ax_preflight", 70, None, None), // both projects called then: no proof
-            ("not-a-session", "ax_preflight", 500, Some(here.as_str()), None),
+            (
+                "not-a-session",
+                "ax_preflight",
+                500,
+                Some(here.as_str()),
+                None,
+            ),
         ] {
             sqlx::query("INSERT INTO mcp_session_index (session_id, tool, summary, original_tokens, cache_id, created_at, project) VALUES (?, ?, 's', 1, ?, ?, ?)")
                 .bind(session)
@@ -1195,7 +1222,9 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let found = project_session_activity_with(&pool, dir.path(), 10).await.unwrap();
+        let found = project_session_activity_with(&pool, dir.path(), 10)
+            .await
+            .unwrap();
         let ids: Vec<&str> = found.iter().map(|a| a.session_id.as_str()).collect();
         assert_eq!(ids, vec!["axs_now", "axs_before", "axs_logged"]);
         assert_eq!((found[0].last_at_ms, found[0].events), (300_000, 2));

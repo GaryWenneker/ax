@@ -34,7 +34,7 @@ param location string = resourceGroup().location
 param sku string = 'B1'
 
 @description('Published ax release; the image is ghcr.io/garywenneker/ax-slim:<axVersion>-server.')
-param axVersion string = '10.1.4'
+param axVersion string = '2026.3.0'
 
 @description('Git URL of the repository to serve. May carry a read token for a private repository.')
 @secure()

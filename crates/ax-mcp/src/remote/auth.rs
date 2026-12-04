@@ -142,6 +142,12 @@ impl TokenVerifier {
     pub fn api_keys(&self) -> &super::api_keys::ApiKeyStore {
         &self.api_keys
     }
+    /// Uses `store` as the built-in authorization server's store, as
+    /// [`Self::discover`] does for a configuration with the built-in sign-in.
+    pub fn with_oauth_store(mut self, store: super::oauth::OAuthStore) -> Self {
+        self.built_in = Some(store);
+        self
+    }
     pub fn oauth_store(&self) -> Option<super::oauth::OAuthStore> {
         self.built_in.clone()
     }

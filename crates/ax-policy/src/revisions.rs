@@ -6,6 +6,7 @@ use sqlx::SqlitePool;
 
 use crate::index::{get_rule, get_skill, rule_row_to_doc, skill_row_to_doc};
 
+/// Revisions kept per rule or skill. Agent revisions are not capped.
 pub const POLICY_REVISION_CAP: i64 = 20;
 pub const SOURCE_SAVE: &str = "save";
 pub const SOURCE_RESTORE: &str = "restore";
@@ -75,7 +76,11 @@ pub async fn record_if_changed(
     .execute(pool)
     .await
     .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
-    prune_old(pool, kind, item_id).await?;
+    // Runs name the agent version they ran (SPEC-04 R6), so agent history is
+    // kept whole; rules and skills keep the cap.
+    if kind != "agent" {
+        prune_old(pool, kind, item_id).await?;
+    }
     Ok(true)
 }
 
@@ -327,4 +332,69 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].source, SOURCE_SAVE);
     }
+}
+
+/// One revision of an agent, with the version it holds (SPEC-04 R6).
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRevision {
+    pub version: i64,
+    /// The whole policy file text: frontmatter and body.
+    pub body: String,
+    pub source: String,
+    pub created_at: i64,
+}
+
+/// Record `raw` as revision `version` of agent `name`, unless that version
+/// already holds this text. Agent revisions are never pruned.
+pub async fn record_agent_revision(
+    pool: &SqlitePool,
+    name: &str,
+    raw: &str,
+    version: i64,
+    source: &str,
+) -> Result<bool, AxError> {
+    let hash = content_hash(raw);
+    // One revision per version: the same version with the same text is
+    // already there.
+    let known: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM policy_revisions
+         WHERE kind = 'agent' AND item_id = ? AND version = ? AND content_hash = ?",
+    )
+    .bind(name)
+    .bind(version)
+    .bind(&hash)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
+    if known.is_some() {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO policy_revisions (kind, item_id, content_hash, body, source, created_at, version)
+         VALUES ('agent', ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(name)
+    .bind(&hash)
+    .bind(raw)
+    .bind(source)
+    .bind(now_ms())
+    .bind(version)
+    .execute(pool)
+    .await
+    .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
+    Ok(true)
+}
+
+/// Every numbered revision of agent `name`, oldest first.
+pub async fn agent_revisions(pool: &SqlitePool, name: &str) -> Result<Vec<AgentRevision>, AxError> {
+    sqlx::query_as(
+        "SELECT version, body, source, created_at FROM policy_revisions
+         WHERE kind = 'agent' AND item_id = ? AND version IS NOT NULL
+         ORDER BY version, id",
+    )
+    .bind(name)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))
 }

@@ -112,7 +112,7 @@ mutant C2 installer "$AXCMD" 's/        \.filter\(\|dir\| dir\.is_absolute\(\)\)
 mutant C3 installer "$AXCMD" 's/Some\(running\) if !same_file\(&self\.path, running\) =>/Some(running) if false =>/'
 mutant C4 installer "$AXCMD" 's/        if !self\.on_path \{\n            return Some/        if self.on_path \&\& false {\n            return Some/'
 mutant C5 installer "$TARGETS" 's/        Some\(entry\) => entry\["command"\] = Value::String\(hook_cmd\),/        Some(_) => groups.push(serde_json::json!({ "hooks": [{ "type": "command", "command": hook_cmd }] })),/'
-mutant C6 installer "$TARGETS" 's/    if existed && json_equal\(&before, value\) \{/    if false {/'
+mutant C6 installer "$TARGETS" 's/    if existed && read_json_lenient\(path\)\.is_ok_and\(\|before\| json_equal\(&before, value\)\) \{/    if false {/'
 
 # D. Proxy reconnect
 mutant D1 mcp "$PUMP" 's/    for id in pending\.drain\(\.\.\) \{/    for id in pending.drain(..).take(0) {/'
@@ -136,7 +136,7 @@ mutant E2 mcp "$EXE" 's/\(Some\(m\), Some\(d\)\) if m == d => Attach::Same,/(Som
 mutant E3 mcp "$EXE" 's/\(_, None\) if my_version != daemon_version => Attach::RestartOnMine,\n//'
 mutant E4 mcp "$EXE" 's/Self::of\(Path::new\(&self\.path\)\)\.as_ref\(\) != Some\(self\)/Self::of(Path::new(\&self.path)).is_none()/'
 mutant E5 mcp "$DAEMON" 's/if !me\.is_stopping\(\) && replaced \{/if !me.is_stopping() \&\& false {/'
-mutant E6 mcp "$DAEMON" 's/exe: daemon_exe\(\),\n    \};/exe: None,\n    };/'
+mutant E6 mcp "$DAEMON" 's/exe: daemon_exe\(\),\n        token,/exe: None,\n        token,/'
 mutant E7 mcp "$DAEMON" 's/exe: daemon_exe\(\),\n    \}\n\}/exe: None,\n    }\n}/'
 mutant E8 mcp "$PROXY" 's/Attach::RestartOnMine if may_spawn =>/Attach::RestartOnMine if false =>/'
 mutant E9 mcp "$EXE" 's/match text\.strip_suffix\(" \(deleted\)"\)/match None::<\&str>/'

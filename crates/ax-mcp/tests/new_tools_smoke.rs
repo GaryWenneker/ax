@@ -1,11 +1,13 @@
 //! Smoke: new competitive-gap MCP tools against the local ax index.
 //! Run: cargo test -p ax-mcp --test new_tools_smoke -- --nocapture
+mod common;
 
 use ax_mcp::tools::ToolHandler;
 use serde_json::json;
 
 #[tokio::test]
 async fn default_tools_list_shows_graph_surface_and_gates_heavy_ops() {
+    common::isolate_process();
     std::env::remove_var("AX_MCP_TOOLS");
     let listed = ToolHandler::list_tools(true).await;
     let names: Vec<&str> = listed["tools"]
@@ -47,6 +49,7 @@ async fn default_tools_list_shows_graph_surface_and_gates_heavy_ops() {
 
 #[tokio::test]
 async fn cycles_api_path_handlers_work() {
+    common::isolate_process();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("src")).unwrap();

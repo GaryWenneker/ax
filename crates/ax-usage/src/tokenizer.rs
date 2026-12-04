@@ -51,6 +51,21 @@ fn bpe() -> Option<&'static CoreBPE> {
     BPE.get_or_init(|| tiktoken_rs::o200k_base().ok()).as_ref()
 }
 
+/// Build the o200k encoder on a background thread, so a long-running server
+/// pays its ~130 ms (loading and sorting the BPE tables) at start instead of
+/// inside the first preflight. Calls after the first do nothing; a caller that
+/// needs the encoder before the thread is done waits for it in [`bpe`].
+pub fn warm_tokenizer() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("ax-tokenizer-warm".into())
+            .spawn(|| {
+                bpe();
+            });
+    });
+}
+
 /// Whether exact BPE counting is available (o200k_base loaded).
 pub fn tokenizer_available() -> bool {
     bpe().is_some()
@@ -266,6 +281,14 @@ pub struct TokenCacheStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warming_twice_leaves_one_encoder_that_counts() {
+        warm_tokenizer();
+        warm_tokenizer();
+        assert!(tokenizer_available());
+        assert!(count_tokens("restart the remote server") > 0);
+    }
 
     #[test]
     fn counts_tokens_exactly() {

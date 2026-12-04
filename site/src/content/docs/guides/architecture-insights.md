@@ -3,7 +3,7 @@ title: Architecture Insights
 description: Communities, god nodes, surprising connections, the architecture report, and graph exports — from one analysis engine.
 ---
 
-ax turns the knowledge graph into a map of your architecture. One analysis engine powers three surfaces: the `ax insights` / `ax report` CLI commands, the `ax_insights` / `ax_report` MCP tools, and the **Insights** page of [ax-admin](/guides/remote-admin/). It works entirely on your local index — no LLM calls required.
+ax turns the knowledge graph into a map of your architecture. One analysis engine powers three surfaces: the `ax insights` / `ax report` CLI commands, the `ax_insights` / `ax_report` MCP tools, and the **Architecture** page of [ax-admin](/guides/remote-admin/). It works entirely on your local index — no LLM calls required.
 
 ## What it computes
 
@@ -52,9 +52,13 @@ Use `ax_insights` for a fast architectural overview before diving into a large u
 
 ## ax-admin
 
-The **Insights** page of [ax-admin](/guides/remote-admin/) shows the same analysis for the environment it is connected to: the subsystems, the most connected symbols and the architecture report. It appears when the connected server offers `ax_insights` and `ax_report`. From there, the **Nodes** page opens the source, callers, callees and impact of one symbol.
+The **Insights** view of the **Architecture** page in [ax-admin](/guides/remote-admin/) shows the same analysis for the environment it is connected to: the subsystems, the most connected symbols and the architecture report. It appears when the connected server offers `ax_insights` and `ax_report`. From there, the **Nodes** page opens the source, callers, callees and impact of one symbol.
 
-`ax-admin` has no graph canvas. To look at the graph itself, export it; see [Visual graph](#visual-graph).
+The **Architecture** page of ax-admin opens on the **Map**: the graph itself, filling the window. A rail on the left lists the communities, largest first, each named after the folder most of its code lives in (for example `ax-mcp / remote`) with its best-connected symbol as the hub. Click a community to show only it; click it again or **Show all** to bring the rest back. Below the list sit the hubs, questions to ask an agent and the key. **Hide panel** gives the canvas the full width. The **More** menu holds time travel (**As of**), export and **Recompute communities**. On a slow laptop the map keeps its pace: it takes extra layout steps per frame and draws lighter while the nodes move, so it comes to rest in about five seconds either way, then draws in full.
+
+The **Domain** view shows the code as domains, flows and steps, read left to right. ax builds it from the call graph, with no agent involved: each area of the code (a crate, a package, a top folder) is a domain, its entry points (functions nothing calls that call other code, and API routes) are its flows, and what a flow calls first, in call order, are its steps. Tests and helpers called from everywhere are left out. It follows the index. To give it business names instead, ask an agent to run the `domain` skill: a saved `.ax/domain-graph.json` with flows replaces the built map. The **Insights** and **Report** views show the lists and the report described above.
+
+To take the graph elsewhere, export it; see [Visual graph](#visual-graph).
 
 ## Visual graph
 
@@ -73,7 +77,7 @@ ax export graph-html --limit 1500 --resolution 1.2
 
 The HTML export inlines the graph data and a small renderer, so it opens in any browser with no server. Use it as a PR attachment, in a wiki, or as a committed artifact. `--limit` caps the file at the top nodes by degree (default 3000).
 
-The full ax, which is being phased out, also has an interactive **Graph** page in its Command Center, with a settings panel, an insights panel, a Domain view read from `.ax/domain-graph.json` and a graph of rules, skills and memories; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also has an interactive **Graph** page in its Command Center, with a settings panel, an insights panel, a Domain view read from `.ax/domain-graph.json` and a graph of rules, skills and memories; see [Command Center](/guides/command-center/).
 
 ### Portable export
 

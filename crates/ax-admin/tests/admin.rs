@@ -464,7 +464,11 @@ async fn a3_a_valid_address_and_key_are_saved_activated_and_usable() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{tested}");
-    assert_eq!(tested["info"]["protocolVersion"], "2025-11-25");
+    // Legacy era: ax-admin connects with `initialize`.
+    assert_eq!(
+        tested["info"]["protocolVersion"],
+        ax_remote_client::mcp_versions::LATEST_LEGACY
+    );
     assert!(!admin.config_file().exists(), "a test saves nothing");
 
     let (status, created) = admin
@@ -2513,4 +2517,185 @@ async fn the_interface_is_served_with_a_restrictive_content_policy() {
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         assert!(String::from_utf8_lossy(&bytes).contains("<meta charset=\"UTF-8\""));
     }
+}
+
+// ------------------------------------------------------------ event sources
+//
+// ax-admin observes AX; observing must not pollute what it observes
+// (docs/specs/ax-admin/SPEC.md, "Event sources").
+
+#[test]
+fn the_admin_names_itself_an_observer_with_the_servers_own_header() {
+    assert_eq!(
+        ax_admin::mcp::EVENT_SOURCE_HEADER,
+        ax_mcp::event_source::EVENT_SOURCE_HEADER
+    );
+    assert_eq!(ax_admin::mcp::OBSERVER, ax_mcp::event_source::OBSERVER);
+}
+
+#[tokio::test]
+async fn every_request_of_the_admin_is_marked_as_an_observer() {
+    isolate_usage_db();
+    let (script, url) = scripted(|method, _, _, _| match method {
+        "initialize" => initialized("2025-11-25", "session-1"),
+        "tools/list" => tool_list(&["ax_status"]),
+        _ => rpc_ok(json!({"content": [{"type": "text", "text": "ok"}]})),
+    })
+    .await;
+    let remote = remote(url);
+    remote.info().await.unwrap();
+    remote.call_tool("ax_status", json!({})).await.unwrap();
+    for method in [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "tools/call",
+    ] {
+        let all = script.headers(method);
+        assert!(!all.is_empty(), "{method} was sent");
+        for headers in all {
+            assert_eq!(headers["x-ax-event-source"], "observer", "{method}");
+        }
+    }
+}
+
+/// One call of an agent that does not mark itself: AX activity.
+async fn agent_call(url: &str, key: &str, tool: &str, arguments: Value) {
+    let http = reqwest::Client::new();
+    let post = |body: Value, session: Option<&str>| {
+        let mut request = http
+            .post(url)
+            .bearer_auth(key)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .body(body.to_string());
+        if let Some(id) = session {
+            request = request
+                .header("mcp-session-id", id)
+                .header("mcp-protocol-version", "2025-11-25");
+        }
+        request.send()
+    };
+    let init = post(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "agent", "version": "1"}}}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(init.status().is_success());
+    let session = init.headers()["mcp-session-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let reply = post(
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments}}),
+        Some(&session),
+    )
+    .await
+    .unwrap();
+    assert!(reply.status().is_success(), "{tool}");
+}
+
+/// The tools in AX's own call log of the connection's project, as its Logging
+/// page shows them.
+async fn logged_tools(admin: &Admin) -> Vec<String> {
+    let (status, logs) = admin.tool("ax_logs", json!({"limit": 500})).await;
+    assert_eq!(status, StatusCode::OK, "{logs}");
+    logs["structuredContent"]["entries"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .map(|e| e["tool"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn opening_signing_in_and_watching_for_30_minutes_write_no_ax_activity() {
+    isolate_usage_db();
+    let upstream = Upstream::start().await;
+    let admin = Admin::start().await;
+    let url = upstream.url("alpha");
+
+    // Authenticating: test the address and key, save it, open the catalog.
+    let (status, tested) = admin
+        .call(
+            "POST",
+            "/api/connections/test",
+            json!({"url": url, "auth": {"type": "api_key", "key": ADMIN_KEY}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{tested}");
+    admin.add("alpha", &url, ADMIN_KEY).await;
+    let (status, info) = admin.get("/api/remote/info").await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    assert!(
+        logged_tools(&admin).await.is_empty(),
+        "opening ax-admin is not AX activity"
+    );
+
+    // 30 minutes with the overview, statistics, logging, files and specs
+    // pages open, on the pages' own refresh intervals (`refreshMs`), plus a
+    // manual dashboard refresh every 5 minutes.
+    // (interval in seconds, tool, arguments)
+    let polls: [(u32, &str, Value); 10] = [
+        (30, "ax_status", json!({})),
+        (30, "ax_cache_status", json!({})),
+        (30, "ax_logs", json!({"limit": 100})),
+        (15, "ax_logs", json!({"limit": 50})),
+        (
+            60,
+            "ax_memory_manage",
+            json!({"action": "list", "limit": 3, "offset": 0}),
+        ),
+        (
+            60,
+            "ax_sessions",
+            json!({"action": "list", "limit": 50, "offset": 0}),
+        ),
+        (60, "ax_specs", json!({"action": "list"})),
+        (60, "ax_files", json!({})),
+        (300, "ax_settings", json!({})),
+        (300, "ax_search", json!({"query": "remote_fixture"})),
+    ];
+    let mut calls = 0;
+    for t in (0..30 * 60u32).step_by(15) {
+        for (interval, tool, arguments) in &polls {
+            if t.is_multiple_of(*interval) {
+                let (status, body) = admin.tool(tool, arguments.clone()).await;
+                assert_eq!(status, StatusCode::OK, "{tool}: {body}");
+                calls += 1;
+            }
+        }
+    }
+    assert!(calls > 300, "{calls} polls");
+
+    // An operation started from ax-admin is AX activity, recorded once.
+    let (status, synced) = admin.tool("ax_sync", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{synced}");
+    // A control: an agent's read is AX activity. Rows are written in the
+    // background, so wait for it before counting.
+    agent_call(
+        &url,
+        CONTEXT_KEY,
+        "ax_node",
+        json!({"name": "remote_fixture"}),
+    )
+    .await;
+    for _ in 0..200 {
+        if logged_tools(&admin).await.iter().any(|t| t == "ax_node") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut logged = logged_tools(&admin).await;
+    logged.sort();
+    assert_eq!(
+        logged,
+        vec!["ax_node".to_string(), "ax_sync".to_string()],
+        "only the operation and the agent's call are AX activity"
+    );
 }

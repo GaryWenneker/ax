@@ -4,12 +4,22 @@ use sqlx::{Connection, SqlitePool};
 
 use ax_utils::errors::{AxError, DatabaseError};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 47;
+pub const CURRENT_SCHEMA_VERSION: i32 = 56;
 
 struct Migration {
     version: i32,
     description: &'static str,
     sql: &'static str,
+}
+
+/// Feeds every migration (version, description, SQL) to a hasher, for the
+/// schema fingerprint in `Database::open`.
+pub(crate) fn feed_fingerprint(feed: &mut impl FnMut(&[u8])) {
+    for m in MIGRATIONS {
+        feed(&m.version.to_le_bytes());
+        feed(m.description.as_bytes());
+        feed(m.sql.as_bytes());
+    }
 }
 
 const MIGRATIONS: &[Migration] = &[
@@ -691,6 +701,57 @@ const MIGRATIONS: &[Migration] = &[
         description: "Index generation: one counter bumped by every write to files",
         sql: include_str!("index_state.sql"),
     },
+    Migration {
+        version: 48,
+        description: "Agent definitions as the third kind of policy",
+        sql: include_str!("policy_agents.sql"),
+    },
+    Migration {
+        version: 49,
+        description: "Agent definitions: the hash of the policy file as Ax last wrote or read it",
+        sql: include_str!("policy_agents_file_hash.sql"),
+    },
+    Migration {
+        version: 50,
+        description: "Indexed memory paths: memory_files kept in step with memories.files",
+        sql: include_str!("memory_files.sql"),
+    },
+    Migration {
+        version: 51,
+        description: "Turn full-text index: memories_turns_fts kept in step with turn memories",
+        sql: include_str!("memories_turns_fts.sql"),
+    },
+    Migration {
+        version: 52,
+        description: "Hot kind filter: idx_memories_tier_kind",
+        // The hot recall queries (preflight's injectable set, its vector scan,
+        // the PMI sample) select one tier and leave out change-record kinds.
+        // With idx_memories_tier alone SQLite read every hot row to check its
+        // kind: 37k file changes for 57 durable memories, ~25 ms per query
+        // at 428k memories. With the kind in the index it checks the index
+        // entry and reads only the rows it keeps: ~3 ms.
+        sql: "CREATE INDEX IF NOT EXISTS idx_memories_tier_kind ON memories(tier, kind);",
+    },
+    Migration {
+        version: 53,
+        description: "Agent definitions: a version that goes up when the content changes",
+        sql: include_str!("policy_agents_version.sql"),
+    },
+    Migration {
+        version: 54,
+        description: "Agent revisions: the agent version each one holds",
+        sql: include_str!("policy_revisions_version.sql"),
+    },
+    Migration {
+        version: 55,
+        description: "Offline events: which spool events were applied, for idempotent import",
+        sql: include_str!("offline_applied.sql"),
+    },
+    Migration {
+        version: 56,
+        description: "Offline events: canonical ids for provisional offline ids",
+        sql: include_str!("offline_id_map.sql"),
+    },
 ];
 
 pub async fn get_current_version(pool: &SqlitePool) -> Result<i32, AxError> {
@@ -824,8 +885,11 @@ mod tests {
         let opts = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(true);
+        // A cancelled statement keeps the one connection until SQLite finishes it;
+        // on a loaded CI runner that can take longer than the default 30 seconds.
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_secs(180))
             .connect_with(opts)
             .await
             .unwrap();
@@ -868,11 +932,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pool = single_connection_pool(&dir.path().join("m.db")).await;
         // Seconds of work, so the future is dropped while the migration's
-        // transaction is open.
+        // transaction is open; small enough that the statement it leaves behind
+        // ends well within the pool's acquire timeout on a busy machine.
         let slow = [Migration {
             version: 1,
             description: "test: slow",
-            sql: "CREATE TABLE slow AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 30000000) SELECT count(*) AS n FROM c;",
+            sql: "CREATE TABLE slow AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10000000) SELECT count(*) AS n FROM c;",
         }];
         let cancelled = tokio::time::timeout(
             std::time::Duration::from_millis(200),

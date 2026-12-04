@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use crate::paths::{rule_file, skill_file};
 
 /// Relative path under `.agents/` and file body (UTF-8, no BOM).
-struct Template {
-    rel: &'static str,
-    body: &'static str,
+pub(crate) struct Template {
+    pub(crate) rel: &'static str,
+    pub(crate) body: &'static str,
 }
 
 const TEMPLATES: &[Template] = &[
@@ -119,17 +119,34 @@ const TEMPLATES: &[Template] = &[
 ];
 
 /// Relative path + embedded body within a skill directory (e.g. `SKILL.md`, `references/gauntlet.md`).
-struct SkillBundleFile {
-    rel: &'static str,
-    body: &'static str,
+pub(crate) struct SkillBundleFile {
+    pub(crate) rel: &'static str,
+    pub(crate) body: &'static str,
 }
 
 /// Multi-file skill bundle (SKILL.md + references/). Vendored from upstream repos.
-struct SkillBundle {
-    name: &'static str,
-    files: &'static [SkillBundleFile],
+pub(crate) struct SkillBundle {
+    pub(crate) name: &'static str,
+    pub(crate) files: &'static [SkillBundleFile],
     /// Also stored as a machine skill in `~/.ax/global.db` on install / init.
-    global_db: bool,
+    pub(crate) global_db: bool,
+}
+
+/// The bundled project templates (`rules/<id>.mdc`, `skills/<name>/SKILL.md`),
+/// for the seeding catalog.
+pub(crate) fn project_templates() -> &'static [Template] {
+    TEMPLATES
+}
+
+/// The bundled machine rules (`rules/<id>.mdc`), for the seeding catalog.
+pub(crate) fn machine_rule_templates() -> &'static [Template] {
+    GLOBAL_RULE_TEMPLATES
+}
+
+/// Every vendored skill bundle. Bundles without `global_db` are also
+/// project components; all of them are machine components.
+pub(crate) fn skill_bundles() -> &'static [SkillBundle] {
+    GLOBAL_SKILL_BUNDLES
 }
 
 /// Global company-scope rules seeded to `~/.ax/global_policy/rules/`.
@@ -338,32 +355,43 @@ fn shareable_policy_root(ax_dir: &Path) -> PathBuf {
     crate::agents_share::agents_dir(project)
 }
 
-/// Write embedded default policy files when missing. Never overwrites existing files.
+/// Bring the project's bundled rules and skills in line with its seeding
+/// selection (`ax.json` → `policy.seeding`, see `crate::seeding`). Writes only
+/// enabled components that are missing and that the user did not delete;
+/// never overwrites a file. A project without a selection is migrated from
+/// what is on disk first, so an existing install keeps exactly what it has
+/// and a new one starts clean.
 pub fn seed_default_policy(ax_dir: &Path) -> std::io::Result<SeedResult> {
     let project = ax_dir.parent().unwrap_or(ax_dir);
     let _ = crate::agents_share::migrate_legacy_policy_to_agents(project);
     let policy = shareable_policy_root(ax_dir);
     std::fs::create_dir_all(policy.join("rules"))?;
     std::fs::create_dir_all(policy.join("skills"))?;
-    let history = crate::history::project_history_path(project);
-    record_template_catalog(&history, &policy, ax_dir)?;
-    let mut result = SeedResult::default();
-    for t in TEMPLATES {
-        let dest = policy_path(&policy, t.rel);
-        let kind = kind_for_rel(t.rel);
-        if dest.exists() {
-            result.skipped.push(t.rel.to_string());
-            continue;
-        }
-        if crate::history::leave_absent(&history, kind, t.rel, false)? {
-            result.skipped.push(t.rel.to_string());
-            continue;
-        }
-        write_template(&policy, t.rel)?;
-        crate::history::note_written(&history, kind, t.rel, false)?;
-        result.created.push(t.rel.to_string());
+    let report = crate::seeding::reconcile(&crate::seeding::Target::project(project))
+        .map_err(std::io::Error::other)?;
+    Ok(seed_result_of(crate::seeding::SeedScope::Project, &report))
+}
+
+/// The created/skipped view of a reconcile, for the callers that print it.
+fn seed_result_of(
+    scope: crate::seeding::SeedScope,
+    report: &crate::seeding::ApplyReport,
+) -> SeedResult {
+    let primary = |key: &String| {
+        crate::seeding::find(scope, key)
+            .and_then(|c| c.files.first().cloned())
+            .unwrap_or_else(|| key.clone())
+    };
+    SeedResult {
+        created: report
+            .written
+            .iter()
+            .chain(&report.restored)
+            .chain(&report.upgraded)
+            .map(primary)
+            .collect(),
+        skipped: report.missing.iter().map(primary).collect(),
     }
-    Ok(result)
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -377,6 +405,36 @@ pub struct RestoredItem {
 
 /// Write one removed bundled rule or skill back and record `restored`.
 pub fn restore_removed_item(project_root: &Path, id: &str) -> std::io::Result<RestoredItem> {
+    if let Some(restored) = restore_project_template(project_root, id)? {
+        return Ok(restored);
+    }
+    let (wanted_kind, bare_id) = match id.split_once(':') {
+        Some((kind @ ("rule" | "skill"), rest)) => (Some(kind), rest),
+        _ => (None, id),
+    };
+    restore_global_rule(id, wanted_kind, bare_id)
+}
+
+/// As [`restore_removed_item`], but only for the project at `project_root`:
+/// a rule of the machine's global policy is never written. For callers that
+/// act for one project only, such as the remote server.
+pub fn restore_removed_project_item(
+    project_root: &Path,
+    id: &str,
+) -> std::io::Result<RestoredItem> {
+    restore_project_template(project_root, id)?.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no bundled rule or skill of this project matches '{id}'"),
+        )
+    })
+}
+
+/// The project half of a restore. `None` when no bundled template matches.
+fn restore_project_template(
+    project_root: &Path,
+    id: &str,
+) -> std::io::Result<Option<RestoredItem>> {
     let ax_dir = project_root.join(".ax");
     let policy = shareable_policy_root(&ax_dir);
     let (wanted_kind, bare_id) = match id.split_once(':') {
@@ -418,14 +476,28 @@ pub fn restore_removed_item(project_root: &Path, id: &str) -> std::io::Result<Re
             kind,
             template.rel,
         )?;
-        return Ok(RestoredItem {
+        // A restored bundled item is an enabled component from now on.
+        let (kind_name, template_id) = template_id(template.rel);
+        if let Some(kind) = crate::seeding::ComponentKind::parse(kind_name) {
+            crate::seeding::note_user_choice(project_root, kind, template_id, true);
+        }
+        return Ok(Some(RestoredItem {
             ok: true,
             id: template.rel.to_string(),
             kind: kind.to_string(),
             action: "restored".into(),
             path: dest.display().to_string(),
-        });
+        }));
     }
+    Ok(None)
+}
+
+/// The machine half of a restore: a bundled rule of the global policy.
+fn restore_global_rule(
+    id: &str,
+    wanted_kind: Option<&str>,
+    bare_id: &str,
+) -> std::io::Result<RestoredItem> {
     if let Some(home) = crate::paths::home_dir() {
         let rules = home.join(".ax").join("global_policy").join("rules");
         if let Some(template) = GLOBAL_RULE_TEMPLATES.iter().find(|template| {
@@ -441,6 +513,9 @@ pub fn restore_removed_item(project_root: &Path, id: &str) -> std::io::Result<Re
                 "global-rule",
                 rule_id,
             )?;
+            if let Some(target) = crate::seeding::Target::machine() {
+                crate::seeding::set_choice(&target, &format!("rule:{rule_id}"), true);
+            }
             return Ok(RestoredItem {
                 ok: true,
                 id: rule_id.to_string(),
@@ -477,25 +552,6 @@ fn kind_for_rel(rel: &str) -> &'static str {
     } else {
         "rule"
     }
-}
-
-fn record_template_catalog(history: &Path, policy: &Path, ax_dir: &Path) -> std::io::Result<()> {
-    let mut rules = Vec::new();
-    let mut skills = Vec::new();
-    for t in TEMPLATES {
-        let item = (t.rel.to_string(), policy_path(policy, t.rel).exists());
-        if kind_for_rel(t.rel) == "skill" {
-            skills.push(item);
-        } else {
-            rules.push(item);
-        }
-    }
-    let established = ax_dir.join("ax.db").exists()
-        || rules.iter().any(|(_, exists)| *exists)
-        || skills.iter().any(|(_, exists)| *exists);
-    crate::history::establish(history, "rule", &rules, established)?;
-    crate::history::establish(history, "skill", &skills, established)?;
-    Ok(())
 }
 
 fn write_skill_bundle(
@@ -562,7 +618,7 @@ pub fn global_db_seed_skills() -> Vec<(&'static str, &'static str)> {
 
 /// A seeded file is rewritten when the template carries a newer `seedVersion`
 /// (hand edits included), or when it lacks a guard the template requires.
-fn seeded_content_needs_upgrade(existing: &str, template: &str) -> bool {
+pub(crate) fn seeded_content_needs_upgrade(existing: &str, template: &str) -> bool {
     if seed_version(template) > seed_version(existing) {
         return true;
     }
@@ -675,15 +731,6 @@ fn catalog_is_established(root: &Path, history: &Path, items: &[(String, bool)])
     root.is_dir() || history.is_file() || items.iter().any(|(_, exists)| *exists)
 }
 
-fn history_for_rules(rules_root: &Path) -> PathBuf {
-    if let Some(parent) = rules_root.parent() {
-        if parent.file_name().and_then(|s| s.to_str()) == Some("global_policy") {
-            return crate::history::global_history_path(parent);
-        }
-    }
-    rules_root.join(".history.jsonl")
-}
-
 /// Write machine-wide bundled skills to a Cursor skills directory.
 /// Project-specific skills are installed only through stack packs.
 pub fn seed_cursor_skills(skills_root: &Path) -> std::io::Result<SeedResult> {
@@ -694,84 +741,33 @@ pub fn seed_cursor_skills(skills_root: &Path) -> std::io::Result<SeedResult> {
     Ok(result)
 }
 
-fn seed_project_bundles(skills_root: &Path) -> std::io::Result<SeedResult> {
-    seed_bundles(
-        skills_root,
-        ".cursor/skills",
-        GLOBAL_SKILL_BUNDLES.iter().filter(|b| !b.global_db),
-        false,
-    )
-}
-
-fn seed_global_policy_rules(rules_root: &Path, force: bool) -> std::io::Result<SeedResult> {
-    let history = history_for_rules(rules_root);
-    let items: Vec<(String, bool)> = GLOBAL_RULE_TEMPLATES
-        .iter()
-        .map(|t| {
-            let id = global_rule_id(t.rel);
-            (
-                id.to_string(),
-                rules_root.join(format!("{id}.mdc")).exists(),
-            )
-        })
-        .collect();
-    let established = catalog_is_established(rules_root, &history, &items);
-    crate::history::establish(&history, "global-rule", &items, established)?;
-    std::fs::create_dir_all(rules_root)?;
-    let mut result = SeedResult::default();
-    for t in GLOBAL_RULE_TEMPLATES {
-        let id = global_rule_id(t.rel);
-        let dest = rules_root.join(format!("{id}.mdc"));
-        let label = format!("~/.ax/global_policy/rules/{id}.mdc");
-        if !dest.exists() && crate::history::leave_absent(&history, "global-rule", id, force)? {
-            result.skipped.push(label);
-            continue;
-        }
-        if dest.exists() {
-            if !force {
-                result.skipped.push(label);
-                continue;
-            }
-            let existing = std::fs::read_to_string(&dest).unwrap_or_default();
-            if !seeded_content_needs_upgrade(&existing, t.body) {
-                result.skipped.push(label);
-                continue;
-            }
-        }
-        std::fs::write(&dest, t.body.as_bytes())?;
-        crate::history::note_written(&history, "global-rule", id, force)?;
-        result.created.push(label);
-    }
-    Ok(result)
-}
-
 fn global_rule_id(rel: &str) -> &str {
     rel.strip_prefix("rules/")
         .and_then(|s| s.strip_suffix(".mdc"))
         .unwrap_or("rule")
 }
 
-fn global_policy_root() -> Option<PathBuf> {
-    crate::paths::home_dir().map(|home| home.join(".ax").join("global_policy"))
-}
-
-/// Seed `~/.ax/global_policy/` with machine-wide rules and skills (company scope via MCP).
-/// Existing files are never overwritten (create-missing only).
+/// Bring `~/.ax/global_policy/` (and `~/.cursor/skills/` when Cursor is
+/// installed) in line with the machine's seeding selection
+/// (`~/.ax/config.json` → `policy.seeding`). A new machine starts clean; an
+/// existing one keeps what it has. Never overwrites a file.
 pub fn seed_global_policy() -> std::io::Result<SeedResult> {
     seed_global_policy_with_force(false)
 }
 
-/// Like [`seed_global_policy`], but `force` may rewrite existing files that need a template upgrade.
+/// As [`seed_global_policy`]. `force` no longer rewrites existing files: an
+/// edited machine rule is the user's (rule `preserve-user-policy`).
 pub fn seed_global_policy_with_force(force: bool) -> std::io::Result<SeedResult> {
-    let Some(global) = global_policy_root() else {
+    let Some(target) = crate::seeding::Target::machine() else {
         return Ok(SeedResult::default());
     };
-    std::fs::create_dir_all(&global)?;
-    let mut result = seed_global_policy_rules(&global.join("rules"), force)?;
-    let skills = seed_skill_bundles(&global.join("skills"), "~/.ax/global_policy/skills", force)?;
-    result.created.extend(skills.created);
-    result.skipped.extend(skills.skipped);
-    Ok(result)
+    let report = if force {
+        crate::seeding::reconcile_upgrading(&target)
+    } else {
+        crate::seeding::reconcile(&target)
+    }
+    .map_err(std::io::Error::other)?;
+    Ok(seed_result_of(crate::seeding::SeedScope::Machine, &report))
 }
 
 /// Seed `~/.ax/global_policy/skills/` with machine-wide skills (company scope via MCP).
@@ -779,19 +775,17 @@ pub fn seed_global_policy_skills() -> std::io::Result<SeedResult> {
     seed_global_policy()
 }
 
-/// Seed `~/.cursor/skills/` with baseline rollout skills (machine-wide Cursor agents).
+/// Machine skills reach `~/.cursor/skills/` through [`seed_global_policy`]:
+/// one selection decides both places.
 pub fn seed_global_cursor_skills() -> std::io::Result<SeedResult> {
-    let Some(home) = crate::paths::home_dir() else {
-        return Ok(SeedResult::default());
-    };
-    seed_cursor_skills(&home.join(".cursor").join("skills"))
+    seed_global_policy()
 }
 
-/// Seed `<project>/.cursor/skills/` with baseline rollout skills.
-/// Skills stored in `~/.ax/global.db` are left out: a project copy would only duplicate them.
+/// Link `<project>/.cursor/skills/<name>` to the project's skills. Which
+/// skills exist is the seeding selection's business ([`seed_default_policy`]);
+/// where links are not possible the enabled bundled skills are copied.
 pub fn seed_project_cursor_skills(project_root: &Path) -> std::io::Result<SeedResult> {
-    let agents_skills = crate::agents_share::agents_dir(project_root).join("skills");
-    let mut result = seed_project_bundles(&agents_skills)?;
+    let mut result = SeedResult::default();
     match crate::agents_share::link_cursor_skills_to_agents(project_root) {
         Ok(linked) => {
             for name in linked {
@@ -801,12 +795,43 @@ pub fn seed_project_cursor_skills(project_root: &Path) -> std::io::Result<SeedRe
             }
         }
         Err(_) => {
-            let copied = seed_project_bundles(&project_root.join(".cursor").join("skills"))?;
+            let enabled = crate::seeding::enabled_keys(project_root);
+            let cursor = project_root.join(".cursor").join("skills");
+            let bundles = GLOBAL_SKILL_BUNDLES
+                .iter()
+                .filter(|b| !b.global_db && enabled.contains(&format!("skill:{}", b.name)));
+            let copied = seed_bundles(&cursor, ".cursor/skills", bundles, false)?;
             result.created.extend(copied.created);
             result.skipped.extend(copied.skipped);
         }
     }
     Ok(result)
+}
+
+/// The `global_db` skills the machine selection enables, for `~/.ax/global.db`.
+pub fn global_db_seed_skills_enabled() -> Vec<(&'static str, &'static str)> {
+    let selection = machine_selection();
+    global_db_seed_skills()
+        .into_iter()
+        .filter(|(name, _)| selection.get(&format!("skill:{name}")) == Some(true))
+        .collect()
+}
+
+/// Machine skills stored in `~/.ax/global.db` that the machine selection
+/// switched off; their rows are removed (a revision keeps the last body).
+pub fn global_db_seed_skills_disabled() -> Vec<&'static str> {
+    let selection = machine_selection();
+    global_db_seed_skills()
+        .into_iter()
+        .filter(|(name, _)| selection.get(&format!("skill:{name}")) == Some(false))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn machine_selection() -> crate::seeding::Selection {
+    crate::seeding::Target::machine()
+        .and_then(|t| crate::seeding::ensure_selection(&t).ok())
+        .unwrap_or_default()
 }
 
 pub fn verify_content(content: &str) -> Vec<String> {
@@ -847,11 +872,14 @@ fn managed_file_issues(rel: &str, content: &str, optional: bool) -> Vec<String> 
 /// Verify default instruction files match ax preflight workflow (Recall instruction-sync parity).
 pub fn verify_instructions(ax_dir: &Path) -> Vec<InstructionCheck> {
     let policy = shareable_policy_root(ax_dir);
+    let project = ax_dir.parent().unwrap_or(ax_dir);
+    let enabled = crate::seeding::enabled_keys(project);
     MANAGED
         .iter()
         .map(|(label, rel, optional)| {
             let path = policy_path(&policy, rel);
-            if *optional && !path.exists() {
+            // A protocol file the selection does not enable is optional content.
+            if !enabled.contains(&managed_key(rel)) || (*optional && !path.exists()) {
                 return InstructionCheck {
                     label: (*label).to_string(),
                     path,
@@ -909,17 +937,17 @@ pub fn sync_instructions_with_force(
     let policy = shareable_policy_root(ax_dir);
     std::fs::create_dir_all(policy.join("rules"))?;
     std::fs::create_dir_all(policy.join("skills"))?;
-    record_template_catalog(
-        &crate::history::project_history_path(project),
-        &policy,
-        ax_dir,
-    )?;
     let history = crate::history::project_history_path(project);
+    let enabled = crate::seeding::enabled_keys(project);
     let mut result = SyncResult::default();
     for (label, rel, optional) in MANAGED {
         let path = policy_path(&policy, rel);
         let kind = kind_for_rel(rel);
-        if !path.exists() && crate::history::leave_absent(&history, kind, rel, force)? {
+        // Only protocol files the seeding selection enables are checked or restored.
+        let not_selected = !enabled.contains(&managed_key(rel));
+        if not_selected
+            || (!path.exists() && crate::history::leave_absent(&history, kind, rel, force)?)
+        {
             result.checks.push(InstructionCheck {
                 label: (*label).to_string(),
                 path,
@@ -980,6 +1008,12 @@ pub fn sync_instructions_with_force(
         }
     }
     Ok(result)
+}
+
+/// The seeding key of a managed template path (`rules/x.mdc` → `rule:x`).
+fn managed_key(rel: &str) -> String {
+    let (kind, id) = template_id(rel);
+    format!("{kind}:{id}")
 }
 
 /// Known ax policy rule ids that must not be duplicated in `.cursor/rules/`.
@@ -1076,34 +1110,69 @@ mod tests {
     }
     use tempfile::tempdir;
 
+    /// New projects are clean; these tests exercise the bundled files, so
+    /// they select every component first.
+    fn select_full(ax: &Path) {
+        let root = ax.parent().unwrap();
+        crate::seeding::select_profile(
+            &crate::seeding::Target::project(root),
+            crate::seeding::Profile::Full,
+        )
+        .unwrap();
+    }
+
     #[test]
     fn seed_writes_defaults_once() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
+        select_full(&ax);
         let first = seed_default_policy(&ax).unwrap();
-        assert_eq!(first.created.len(), TEMPLATES.len());
+        for t in TEMPLATES {
+            assert!(
+                first.created.iter().any(|c| c == t.rel),
+                "{} not written: {:?}",
+                t.rel,
+                first.created
+            );
+        }
         assert!(first.skipped.is_empty());
         let second = seed_default_policy(&ax).unwrap();
-        assert!(second.created.is_empty());
-        assert_eq!(second.skipped.len(), TEMPLATES.len());
+        assert!(second.created.is_empty(), "{:?}", second.created);
+        assert!(second.skipped.is_empty());
     }
 
     #[test]
-    fn seed_writes_author_skill_rule_matching_repo_copy() {
+    fn a_clean_project_gets_no_optional_files() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
+        let first = seed_default_policy(&ax).unwrap();
+        assert!(first.created.is_empty(), "{:?}", first.created);
+        for sub in ["rules", "skills"] {
+            let folder = dir.path().join(".agents").join(sub);
+            let n = std::fs::read_dir(&folder).map(|d| d.count()).unwrap_or(0);
+            assert_eq!(n, 0, "{} is not empty", folder.display());
+        }
+    }
+
+    #[test]
+    fn seed_writes_author_skill_rule_matching_its_template() {
+        let dir = tempdir().unwrap();
+        let ax = dir.path().join(".ax");
+        select_full(&ax);
         seed_default_policy(&ax).unwrap();
         let seeded =
             std::fs::read_to_string(dir.path().join(".agents/rules/author-skill-rule.mdc"))
                 .expect("author-skill-rule is seeded");
-        let repo_copy = include_str!("../../../.agents/rules/author-skill-rule.mdc");
-        assert_eq!(seeded, repo_copy);
+        // This repository's own policy no longer carries the rule; new projects get the template.
+        let template = include_str!("../templates/rules/author-skill-rule.mdc");
+        assert_eq!(seeded, template);
     }
 
     #[test]
     fn seeded_files_pass_verify() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
+        select_full(&ax);
         seed_default_policy(&ax).unwrap();
         let checks = verify_instructions(&ax);
         for c in checks.iter().filter(|c| !c.optional) {
@@ -1115,6 +1184,7 @@ mod tests {
     fn sync_fix_keeps_a_deleted_startup_skill() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
+        select_full(&ax);
         seed_default_policy(&ax).unwrap();
         let startup = dir.path().join(".agents/skills/startup/SKILL.md");
         std::fs::remove_file(&startup).unwrap();
@@ -1150,28 +1220,40 @@ mod tests {
         assert!(!dir.path().join(".agents/skills/startup/SKILL.md").exists());
     }
 
+    fn machine(home: &Path) -> (crate::seeding::Target, PathBuf) {
+        let rules = home.join(".ax").join("global_policy").join("rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        (
+            crate::seeding::Target::Machine {
+                home: home.to_path_buf(),
+            },
+            rules,
+        )
+    }
+
     #[test]
     fn a_global_rule_that_is_already_gone_stays_gone() {
         let dir = tempdir().unwrap();
-        let rules = dir.path().join("global_policy").join("rules");
-        std::fs::create_dir_all(&rules).unwrap();
+        let (target, rules) = machine(dir.path());
         std::fs::write(rules.join("old-coder-mandatory.mdc"), "kept\n").unwrap();
-        let seeded = seed_global_policy_rules(&rules, false).unwrap();
+        let seeded = crate::seeding::reconcile(&target).unwrap();
         assert!(
             !rules.join("frontend-production-build.mdc").exists(),
             "the absent sibling must stay absent: {seeded:?}"
         );
-        assert!(rules.join("old-coder-mandatory.mdc").exists());
+        assert_eq!(
+            std::fs::read_to_string(rules.join("old-coder-mandatory.mdc")).unwrap(),
+            "kept\n"
+        );
     }
 
     #[test]
     fn an_empty_global_rules_directory_is_not_refilled() {
         let dir = tempdir().unwrap();
-        let rules = dir.path().join("global_policy").join("rules");
-        std::fs::create_dir_all(&rules).unwrap();
-        let seeded = seed_global_policy_rules(&rules, false).unwrap();
+        let (target, rules) = machine(dir.path());
+        let seeded = crate::seeding::reconcile(&target).unwrap();
         assert!(
-            seeded.created.is_empty(),
+            !seeded.changed(),
             "deleted rules must not be written back: {seeded:?}"
         );
         assert!(std::fs::read_dir(&rules).unwrap().next().is_none());
@@ -1181,6 +1263,7 @@ mod tests {
     fn restore_item_writes_one_deleted_rule_back() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
+        select_full(&ax);
         seed_default_policy(&ax).unwrap();
         let rule = dir.path().join(".agents/rules/utf8-no-bom.mdc");
         std::fs::remove_file(&rule).unwrap();
@@ -1193,9 +1276,36 @@ mod tests {
     }
 
     #[test]
+    fn restore_item_switches_a_disabled_rule_on_in_the_selection() {
+        let dir = tempdir().unwrap();
+        let ax = dir.path().join(".ax");
+        select_full(&ax);
+        seed_default_policy(&ax).unwrap();
+        let target = crate::seeding::Target::project(dir.path());
+        let mut off = crate::seeding::enabled_keys(dir.path());
+        off.remove("rule:utf8-no-bom");
+        let plan = crate::seeding::plan(&target, &off, "custom", Default::default()).unwrap();
+        crate::seeding::apply(&target, &plan).unwrap();
+        let rule = dir.path().join(".agents/rules/utf8-no-bom.mdc");
+        assert!(!rule.exists());
+        let selection = crate::seeding::read_selection(&target).unwrap();
+        assert_eq!(selection.get("rule:utf8-no-bom"), Some(false));
+
+        let restored = restore_removed_item(dir.path(), "utf8-no-bom").unwrap();
+        assert!(restored.ok, "{restored:?}");
+        assert!(rule.exists());
+        let selection = crate::seeding::read_selection(&target).unwrap();
+        assert_eq!(selection.get("rule:utf8-no-bom"), Some(true));
+        // The next reconcile keeps it: the selection and the file agree.
+        assert!(!crate::seeding::reconcile(&target).unwrap().changed());
+        assert!(rule.exists());
+    }
+
+    #[test]
     fn restore_item_writes_one_deleted_skill_back_by_its_name() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
+        select_full(&ax);
         seed_default_policy(&ax).unwrap();
         let skill = dir.path().join(".agents/skills/startup/SKILL.md");
         std::fs::remove_file(&skill).unwrap();
@@ -1208,6 +1318,7 @@ mod tests {
     fn restore_item_needs_a_kind_when_a_rule_and_a_skill_share_the_id() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
+        select_full(&ax);
         seed_default_policy(&ax).unwrap();
         let rule = dir.path().join(".agents/rules/subagents.mdc");
         let skill = dir.path().join(".agents/skills/subagents/SKILL.md");
@@ -1223,6 +1334,34 @@ mod tests {
         assert_eq!(restored.kind, "rule");
         assert!(rule.is_file());
         assert!(restore_removed_item(dir.path(), "SKILL").is_err());
+    }
+
+    #[test]
+    fn a_project_restore_writes_a_project_item_and_never_a_global_rule() {
+        let dir = tempdir().unwrap();
+        let ax = dir.path().join(".ax");
+        select_full(&ax);
+        seed_default_policy(&ax).unwrap();
+        let rule = dir.path().join(".agents/rules/utf8-no-bom.mdc");
+        std::fs::remove_file(&rule).unwrap();
+        let restored = restore_removed_project_item(dir.path(), "rules/utf8-no-bom.mdc").unwrap();
+        assert_eq!(restored.kind, "rule");
+        assert!(rule.is_file());
+        // A rule of the machine's global policy is not this project's to restore.
+        for id in [
+            GLOBAL_RULE_TEMPLATES[0].rel,
+            global_rule_id(GLOBAL_RULE_TEMPLATES[0].rel),
+        ] {
+            if TEMPLATES
+                .iter()
+                .any(|t| t.rel == id || template_id(t.rel).1 == id)
+            {
+                continue;
+            }
+            let err = restore_removed_project_item(dir.path(), id).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{id}: {err}");
+        }
+        assert!(restore_removed_project_item(dir.path(), "no-such-item").is_err());
     }
 
     #[test]
@@ -1245,6 +1384,9 @@ mod tests {
     #[test]
     fn project_seed_leaves_global_db_skills_out() {
         let dir = tempdir().unwrap();
+        let ax = dir.path().join(".ax");
+        select_full(&ax);
+        seed_default_policy(&ax).unwrap();
         seed_project_cursor_skills(dir.path()).unwrap();
         let skills = dir.path().join(".agents/skills");
         assert!(skills.join("old-coder/SKILL.md").is_file());
@@ -1310,30 +1452,24 @@ mod tests {
     #[test]
     fn seed_global_policy_rules_upgrades_require_skill() {
         let dir = tempdir().unwrap();
-        let rules = dir.path().join("rules");
-        std::fs::create_dir_all(&rules).unwrap();
+        let (target, rules) = machine(dir.path());
         std::fs::write(
             rules.join("old-coder-mandatory.mdc"),
             "---\nid: old-coder-mandatory\nlevel: CRITICAL\nalwaysApply: true\n---\n\nNo guard yet.\n",
         )
         .unwrap();
-        let result = seed_global_policy_rules(&rules, true).unwrap();
+        let result = crate::seeding::reconcile_upgrading(&target).unwrap();
         assert!(
             result
-                .created
+                .upgraded
                 .iter()
-                .any(|s| s.contains("old-coder-mandatory")),
-            "{:?}",
-            result
+                .any(|k| k == "rule:old-coder-mandatory"),
+            "{result:?}"
         );
         let body = std::fs::read_to_string(rules.join("old-coder-mandatory.mdc")).unwrap();
         assert!(body.to_ascii_lowercase().contains("require-skill"));
-        let second = seed_global_policy_rules(&rules, false).unwrap();
-        assert!(second.created.is_empty());
-        assert!(second
-            .skipped
-            .iter()
-            .any(|s| s.contains("old-coder-mandatory")));
+        let second = crate::seeding::reconcile(&target).unwrap();
+        assert!(!second.changed(), "{second:?}");
     }
 
     fn review_loop_bundle() -> &'static SkillBundle {
@@ -1453,25 +1589,18 @@ mod tests {
     #[test]
     fn older_seeded_old_coder_rule_is_upgraded_once() {
         let dir = tempdir().unwrap();
-        let rules = dir.path().join("rules");
-        std::fs::create_dir_all(&rules).unwrap();
+        let (target, rules) = machine(dir.path());
         std::fs::write(
             rules.join("old-coder-mandatory.mdc"),
             "---\nid: old-coder-mandatory\nlevel: CRITICAL\nalwaysApply: true\n---\n\nguard: require-skill: \"old-coder\"\nhand edited\n",
         )
         .unwrap();
-        let first = seed_global_policy_rules(&rules, true).unwrap();
-        assert!(
-            first
-                .created
-                .iter()
-                .any(|s| s.contains("old-coder-mandatory")),
-            "{first:?}"
-        );
+        let first = crate::seeding::reconcile_upgrading(&target).unwrap();
+        assert_eq!(first.upgraded, vec!["rule:old-coder-mandatory".to_string()]);
         let body = std::fs::read_to_string(rules.join("old-coder-mandatory.mdc")).unwrap();
         assert!(body.contains("review-loop"));
-        let second = seed_global_policy_rules(&rules, false).unwrap();
-        assert!(second.created.is_empty(), "{second:?}");
+        let second = crate::seeding::reconcile_upgrading(&target).unwrap();
+        assert!(second.upgraded.is_empty(), "{second:?}");
     }
 
     #[test]
@@ -1489,25 +1618,14 @@ mod tests {
     #[test]
     fn seed_global_keeps_hand_edited_rule_without_force() {
         let dir = tempdir().unwrap();
-        let rules = dir.path().join("rules");
-        std::fs::create_dir_all(&rules).unwrap();
+        let (target, rules) = machine(dir.path());
         let dest = rules.join("old-coder-mandatory.mdc");
         let custom = "---\nid: old-coder-mandatory\nlevel: CRITICAL\nalwaysApply: true\n---\n\nCUSTOM HAND EDIT\n";
         std::fs::write(&dest, custom).unwrap();
-        let result = seed_global_policy_rules(&rules, false).unwrap();
+        let result = crate::seeding::reconcile(&target).unwrap();
         assert!(
-            result
-                .skipped
-                .iter()
-                .any(|s| s.contains("old-coder-mandatory")),
-            "custom rule must be skipped, got {result:?}"
-        );
-        assert!(
-            !result
-                .created
-                .iter()
-                .any(|s| s.contains("old-coder-mandatory")),
-            "custom rule must not be rewritten, got {result:?}"
+            result.upgraded.is_empty(),
+            "custom rule must not be rewritten: {result:?}"
         );
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), custom);
     }
@@ -1586,6 +1704,9 @@ mod tests {
         );
 
         let dir = tempdir().unwrap();
+        let ax = dir.path().join(".ax");
+        select_full(&ax);
+        seed_default_policy(&ax).unwrap();
         seed_project_cursor_skills(dir.path()).unwrap();
         let skills = dir.path().join(".agents/skills");
         for name in [
@@ -1657,6 +1778,7 @@ mod tests {
     fn sync_fix_restores_drifted_startup_template() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
+        select_full(&ax);
         seed_default_policy(&ax).unwrap();
         let startup = dir.path().join(".agents/skills/startup/SKILL.md");
         let mut body = std::fs::read_to_string(&startup).unwrap();
@@ -1676,6 +1798,7 @@ mod tests {
     fn sync_fix_keeps_drifted_startup_without_force() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
+        select_full(&ax);
         seed_default_policy(&ax).unwrap();
         let startup = dir.path().join(".agents/skills/startup/SKILL.md");
         let mut body = std::fs::read_to_string(&startup).unwrap();
@@ -1696,6 +1819,7 @@ mod tests {
     fn sync_fix_brings_pre_cache_projects_the_conversation_cache_text() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
+        select_full(&ax);
         seed_default_policy(&ax).unwrap();
         let rels = [
             ".agents/rules/explore-before-grep.mdc",
@@ -1740,6 +1864,7 @@ mod tests {
     fn sync_fix_keeps_hand_edits_of_optional_files_at_the_current_seed_version() {
         let dir = tempdir().unwrap();
         let ax = dir.path().join(".ax");
+        select_full(&ax);
         seed_default_policy(&ax).unwrap();
         let path = dir.path().join(".agents/rules/subagents.mdc");
         let edited = format!("{}\n- team note\n", std::fs::read_to_string(&path).unwrap());

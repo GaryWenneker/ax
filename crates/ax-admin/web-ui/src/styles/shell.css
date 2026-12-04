@@ -212,6 +212,24 @@ kbd {
 .policy-row-sub { color: var(--text-dim); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .policy-row-badges { display: inline-flex; gap: 6px; flex-shrink: 0; }
 
+/* ---------- Multi-select ---------- */
+.check { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 16px; height: 16px; cursor: pointer; user-select: none; }
+.check input { width: 14px; height: 14px; margin: 0; cursor: pointer; }
+.check input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.check--disabled, .check--disabled input { cursor: not-allowed; }
+.check--disabled input { opacity: 0.4; }
+/* A ticked row: a highlight and a border, lighter than the open row so both can show. */
+.policy-row--picked { background: color-mix(in srgb, var(--accent) 5%, var(--bg-panel)); border-color: color-mix(in srgb, var(--accent) 28%, transparent); }
+.policy-row--picked:hover { background: color-mix(in srgb, var(--accent) 9%, var(--bg-panel)); }
+.bulk-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex-shrink: 0;
+  min-height: 38px; padding: 5px var(--card-pad-x) 5px 17px;
+  border-bottom: 1px solid var(--border); color: var(--text-dim); font-size: var(--fs-xs);
+  transition: background var(--t-fast);
+}
+.bulk-bar--active { background: color-mix(in srgb, var(--accent) 6%, var(--bg-panel)); color: var(--text-hi); }
+.bulk-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+
 .detail-card { animation: slide-in var(--t-slow) var(--ease-out); overflow: hidden; }
 .detail-head { display: flex; flex-direction: column; gap: 10px; padding: 18px 20px 14px; border-bottom: 1px solid var(--border); }
 .detail-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
@@ -399,14 +417,15 @@ kbd {
 }
 
 /* ---------- Memory and sessions ---------- */
-.memory-kind { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; border-radius: 8px; border: 1px solid var(--border-hi); color: var(--accent); background: var(--bg-input); }
-.memory-kind--fix { color: var(--info); }
-.memory-kind--convention { color: var(--warn); }
-.memory-kind--note { color: var(--text-dim); }
-.memory-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
+.memory-kind { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--kind-hue) 32%, var(--border)); color: var(--kind-hue); background: color-mix(in srgb, var(--kind-hue) 7%, var(--bg-input)); --kind-hue: var(--text-dim); }
+.memory-kind--accent { --kind-hue: var(--accent); }
+.memory-kind--info { --kind-hue: var(--info); }
+.memory-kind--warn { --kind-hue: var(--warn); }
+.memory-kind--ok { --kind-hue: var(--ok); }
+.memory-kind--dim { --kind-hue: var(--text-dim); background: transparent; }
+.memory-kind-label { color: var(--text); }
+.memory-row .policy-row-title { font-weight: 500; }
 .memory-age { color: var(--text-dim); font-size: 11px; white-space: nowrap; }
-.confidence { display: block; width: 46px; height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
-.confidence > span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent-dim), var(--accent)); }
 .list-more { display: flex; justify-content: center; padding: 10px; }
 .session-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--border-hi); }
 .session-dot--live { background: var(--accent); box-shadow: 0 0 10px var(--accent); animation: pulse-dot 2s infinite; }
@@ -416,6 +435,37 @@ kbd {
 .session-section-title .codicon { color: var(--accent); }
 .session-items { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; color: var(--text); }
 .session-items.mono { font-size: 12.5px; }
+/* Context from ax: a total, one stacked bar, a row per part. Colors are theme tokens only. */
+.ctx-tone--policy { --ctx: var(--accent); }
+.ctx-tone--code { --ctx: var(--ok); }
+.ctx-tone--memory { --ctx: var(--warn); }
+.ctx-tone--session { --ctx: color-mix(in srgb, var(--accent) 50%, var(--ok)); }
+.ctx-tone--cache { --ctx: color-mix(in srgb, var(--warn) 55%, var(--danger)); }
+.ctx-tone--specs { --ctx: color-mix(in srgb, var(--accent) 45%, var(--text-hi)); }
+.ctx-tone--other { --ctx: var(--text-dim); }
+.ctx-total { margin: 0; display: flex; align-items: baseline; gap: 8px; }
+.ctx-total-value { font-size: 22px; font-weight: 600; color: var(--text-hi); }
+.ctx-bar { display: flex; gap: 1px; height: 6px; overflow: hidden; background: var(--border); }
+.ctx-seg { flex: 0 1 0; background: var(--ctx); }
+.ctx-parts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.ctx-row {
+  width: 100%; display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 56px 16px; align-items: center; gap: 10px;
+  padding: 5px 4px; border: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer;
+}
+.ctx-row:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.ctx-row:disabled { cursor: default; }
+.ctx-row:disabled .turn-caret { visibility: hidden; }
+.ctx-row:focus-visible { outline: 1px solid var(--accent-text); outline-offset: -1px; }
+.ctx-swatch { width: 10px; height: 10px; background: var(--ctx); }
+.ctx-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-tokens { color: var(--text-hi); text-align: right; }
+.ctx-share { color: var(--text-dim); text-align: right; }
+.ctx-tools { list-style: none; margin: 2px 0 6px 20px; padding: 0; }
+.ctx-tools li { display: grid; grid-template-columns: minmax(0, 1fr) auto 64px; gap: 10px; align-items: center; padding: 3px 4px; font-size: 12.5px; }
+.ctx-note { margin: 0; }
+/* The part and tool of the call that is open in the Call log. */
+.ctx-parts > li.is-current > .ctx-row { background: color-mix(in srgb, var(--accent) 9%, transparent); outline: 1px solid var(--accent-text); outline-offset: -1px; }
+.ctx-tools li.is-current { color: var(--text-hi); box-shadow: inset 2px 0 0 var(--ctx); background: color-mix(in srgb, var(--ctx) 10%, transparent); }
 .pillar-recent { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .pillar-recent button { width: 100%; padding: 3px 0; border: 0; background: transparent; color: var(--text); font-size: var(--fs-xs); text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pillar-recent button::before { content: '› '; color: var(--accent); }
@@ -651,7 +701,9 @@ button.tool-bar:hover { background: var(--bg-hover); }
 .log-detail-row > td { padding: 0 var(--card-pad-x) 14px; background: color-mix(in srgb, var(--accent-text) 6%, var(--bg-panel)); border-bottom: 1px solid var(--border); }
 .log-detail { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(260px, 1fr); gap: 8px 32px; padding: 6px 0 2px 28px; animation: rise-in var(--t-med) var(--ease-out) both; }
 .log-detail .log-savings { margin-top: 0; }
-.log-detail-actions, .log-detail .detail-raw, .log-detail .log-savings-none { grid-column: 1 / -1; }
+.log-detail-actions, .log-detail .detail-raw, .log-detail .log-savings-none, .log-detail > .ctx { grid-column: 1 / -1; }
+.log-detail > .ctx { max-width: 720px; }
+.memory-tokens { padding: 0 20px 18px; border-top: 1px solid var(--border); padding-top: 14px; }
 .log-detail .log-savings-none { margin: 0; }
 @media (max-width: 900px) { .log-detail { grid-template-columns: 1fr; padding-left: 0; } }
 
@@ -663,7 +715,32 @@ button.tool-bar:hover { background: var(--bg-hover); }
   .page--fill.log-page > .log-card { flex: 0 0 auto; }
   .log-scroll { max-height: 70vh; }
 }
-@media (prefers-reduced-motion: reduce) { .log-row, .log-detail, .log-bytool { animation: none; } }
+
+/* A call that just arrived: its text starts dimmed, one bright band in the
+ * accent color passes from left to right, and behind the band the text has its
+ * own color again. The gradient is three windows wide (own color, band,
+ * dimmed) and is anchored to the window, not to the cell: every cell of the
+ * row shows its own slice of the same band, so it reads as one sweep. The dot
+ * and the duration bar are no text and stay as they are. */
+.log-row.is-arrived { animation: none; }
+.log-row.is-arrived td,
+.log-row.is-arrived td :is(.hint, .mono, .log-flag) {
+  --arrive-dim: color-mix(in srgb, currentColor 45%, transparent);
+  background-image: linear-gradient(90deg, currentColor 0 46%, color-mix(in srgb, var(--accent-text) 80%, currentColor) 50%, var(--arrive-dim) 54% 100%);
+  background-size: 300% 100%;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: arrive-sweep 1100ms linear both;
+}
+@keyframes arrive-sweep { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .log-row, .log-detail, .log-bytool { animation: none; }
+  .log-row.is-arrived td, .log-row.is-arrived td :is(.hint, .mono, .log-flag) { animation: none; background-image: none; -webkit-text-fill-color: currentColor; }
+  .log-row.is-arrived:not(.is-failed) .log-c-tool { color: var(--accent-text); }
+}
 
 /* ---------- Rules and skills: groups ---------- */
 .policy-arrange { gap: 10px; }
@@ -673,8 +750,11 @@ button.tool-bar:hover { background: var(--bg-hover); }
 .policy-list--grouped { padding-top: 2px; }
 .policy-section { list-style: none; }
 .policy-section + .policy-section { margin-top: 4px; }
+/* The head and its tick box stick together, so the box lines up with the rows below. */
+.policy-section-bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; background: var(--bg-panel); border-radius: 6px; }
+.policy-section-bar > .check { margin-left: 11px; }
 .policy-section-head {
-  position: sticky; top: 0; z-index: 1;
+  flex: 1; min-width: 0;
   display: flex; align-items: center; gap: 6px; width: 100%;
   padding: 6px 8px; border: 0; border-radius: 6px;
   background: var(--bg-panel); color: var(--text-dim);
@@ -811,6 +891,11 @@ button.tool-bar:hover { background: var(--bg-hover); }
 .usage-budget-body .meter { width: 96px; height: 96px; }
 .usage-budget-body .budget-text { flex: 1; min-width: 160px; }
 .usage-note { margin: 10px 0 0; }
+.usage-reset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; }
+.usage-subhead { margin: 14px 0 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-hi); }
+.advice-text { font-size: var(--fs-sm); color: var(--text); }
+.token-seg--cache-write { background: var(--warn); }
+.dot--cache-write { background: var(--warn); }
 .usage-budget-switch { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
 
 @media (max-width: 1080px), (max-height: 760px) {
@@ -838,3 +923,32 @@ button.tool-bar:hover { background: var(--bg-hover); }
 .policy-readonly .codicon { margin-top: 1px; color: var(--text-dim); }
 .policy-switch { display: inline-flex; }
 .switch input:disabled + .switch-track { opacity: 0.4; cursor: not-allowed; }
+
+/* ---------- Vault, Sessions and Call log pointing at each other ---------- */
+/* The session a list is narrowed to: a chip with its own clear button, then the jumps. */
+.log-scope { gap: 6px; }
+.log-scope-chip { max-width: min(100%, 420px); border-color: color-mix(in srgb, var(--accent-text) 40%, transparent); padding-right: 2px; }
+.log-scope-chip .codicon { color: var(--accent-text); flex-shrink: 0; }
+.log-scope-name { overflow: hidden; text-overflow: ellipsis; }
+.log-scope-clear { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-dim); cursor: pointer; }
+.log-scope-clear .codicon { color: inherit; font-size: 12px; }
+.log-scope-clear:hover { color: var(--text-hi); background: color-mix(in srgb, var(--text) 10%, transparent); }
+.log-scope-clear:focus-visible, .log-session:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+/* The session of a call in the table: reads as text, acts as a filter. */
+.log-c-session { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-session { max-width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 11.5px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent-text) 45%, transparent); text-underline-offset: 3px; }
+.log-session:hover { color: var(--text-hi); text-decoration-color: var(--accent-text); }
+.log-detail-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+/* A memory's session in the Vault. */
+.memory-session { width: 24px; height: 24px; flex-shrink: 0; color: var(--text-dim); }
+.memory-session:hover { color: var(--accent-text); }
+.memory-session-links { display: flex; gap: 6px; flex-wrap: wrap; }
+.memory-session-links .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* A session's own rows of the call log. */
+.session-section-link { margin-left: auto; text-transform: none; letter-spacing: 0; font-family: var(--font-text); }
+.session-calls { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.session-calls th { padding: 4px 8px; text-align: left; color: var(--text-dim); font-weight: 500; font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+.session-calls td { padding: 5px 8px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); white-space: nowrap; }
+.session-calls :is(th, td).num { text-align: right; }
+.session-calls :is(th, td):first-child { width: 16px; padding-right: 0; }
+.session-calls tr.is-failed td { color: var(--danger); }

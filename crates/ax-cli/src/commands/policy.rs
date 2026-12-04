@@ -1,6 +1,6 @@
 use ax_policy::{GuardOp, ImportMode, MatchInput, PolicyStorage};
 
-use owo_colors::OwoColorize;
+use crate::ui::Paint;
 
 use crate::commands::resolve_project_root;
 use crate::ui::{dim, info_line, ok_line, warn_line};
@@ -42,14 +42,23 @@ pub async fn run_index(path: Option<String>, force: bool) -> Result<(), String> 
             result.rules_indexed, result.skills_indexed
         ),
     );
+    let agents = match ax_policy::index_agents(ax.db_pool(), &root, force).await {
+        Ok(a) => a,
+        Err(msg) => {
+            ax_usage::log_policy(Some(&root), "index fail");
+            trace.finish_err(&msg);
+            return Err(msg);
+        }
+    };
+    let agent_count = agents.agents_indexed;
     trace.finish_ok(&format!(
-        "{} rules, {} skills",
+        "{} rules, {} skills, {agent_count} agents",
         result.rules_indexed, result.skills_indexed
     ));
     match storage {
         ax_policy::PolicyStorage::Database if !force => {
             println!(
-                "Database mode: {} rules, {} skills in ax.db (use --force to import from .ax/policy/ files)",
+                "Database mode: {} rules, {} skills, {agent_count} agents in ax.db (use --force to import from .ax/policy/ files)",
                 result.rules_indexed, result.skills_indexed
             );
             if result.rules_indexed == 0 && ax_policy::policy_exists_filesystem(&root) {
@@ -60,18 +69,18 @@ pub async fn run_index(path: Option<String>, force: bool) -> Result<(), String> 
         }
         ax_policy::PolicyStorage::Database if force => {
             println!(
-                "Imported {} rules, {} skills from .ax/policy/ into database (merge)",
+                "Imported {} rules, {} skills, {agent_count} agents from .ax/policy/ into database (merge)",
                 result.rules_indexed, result.skills_indexed
             );
         }
         _ => {
             println!(
-                "Indexed {} rules, {} skills",
+                "Indexed {} rules, {} skills, {agent_count} agents",
                 result.rules_indexed, result.skills_indexed
             );
         }
     }
-    for skip in &result.skipped {
+    for skip in result.skipped.iter().chain(&agents.skipped) {
         eprintln!(
             "Skipped {} ({}): {}",
             skip.path,
@@ -292,6 +301,67 @@ pub async fn run_rules(path: Option<String>, json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// `ax policy agents`: the agent definitions of the project, and the files in
+/// the IDE folder that Ax does not manage.
+pub async fn run_agents(path: Option<String>, json: bool) -> Result<(), String> {
+    let root = resolve_project_root(path);
+    let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
+    let ax_policy::AgentList {
+        agents,
+        unmanaged,
+        problems,
+    } = ax_policy::list_agents(ax.db_pool(), &root).await?;
+    if json {
+        let rows: Vec<serde_json::Value> = agents
+            .iter()
+            .map(|agent| {
+                let fm = &agent.frontmatter;
+                serde_json::json!({
+                    "name": fm.name,
+                    "description": fm.description,
+                    "model": fm.model,
+                    "tools": fm.tools,
+                    "maxTurns": fm.max_turns,
+                    "enabled": fm.enabled,
+                    "status": fm.status,
+                    "scope": fm.scope,
+                    "export": ax_policy::agent_export_state(&root, agent),
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &serde_json::json!({ "agents": rows, "unmanaged": unmanaged, "problems": problems })
+            )
+            .unwrap_or_default()
+        );
+        return Ok(());
+    }
+    for agent in &agents {
+        let fm = &agent.frontmatter;
+        let export = ax_policy::agent_export_state(&root, agent);
+        let state = if fm.enabled { "" } else { " [disabled]" };
+        let ide = match export.state {
+            "written" => " [in .claude/agents]",
+            "conflict" => " [conflict in .claude/agents]",
+            _ => "",
+        };
+        println!(
+            "{}{state}{ide} — {}",
+            fm.name,
+            fm.description.lines().next().unwrap_or("")
+        );
+    }
+    for file in &unmanaged {
+        println!("not managed: {}", file.path);
+    }
+    for problem in &problems {
+        eprintln!("not used: {} ({})", problem.path, problem.reason);
+    }
+    Ok(())
+}
+
 pub async fn run_skills(path: Option<String>, json: bool) -> Result<(), String> {
     let root = resolve_project_root(path);
     let trace = ax_usage::ToolTrace::begin(
@@ -354,6 +424,11 @@ pub async fn run_skill(path: Option<String>, name: String) -> Result<(), String>
     let skill = match ax.get_policy_skill(&name).await {
         Ok(Some(s)) => s,
         Ok(None) => {
+            if let Some(body) = ax_policy::seeding::core_skill_notice(&name) {
+                trace.finish_ok(body);
+                print!("{body}");
+                return Ok(());
+            }
             let err = format!("skill not found: {name}");
             ax_usage::log_policy(Some(&root), "skill get fail");
             trace.finish_err(&err);
@@ -451,7 +526,10 @@ pub async fn run_guard(
         for v in &result.violations {
             eprintln!("{}: {}", v.rule_id, v.message);
         }
-        std::process::exit(1);
+    }
+    // The exit status does not depend on the output format.
+    if !result.allowed {
+        super::exit_with_status(1);
     }
     Ok(())
 }
@@ -504,7 +582,8 @@ pub async fn run_sync(path: Option<String>, fix: bool, force: bool) -> Result<()
         }
     }
     if fail_count > 0 {
-        std::process::exit(1);
+        super::exit_with_status(1);
+        return Ok(());
     }
     let dupes = ax_policy::check_cursor_rule_duplicates(&root);
     for w in &dupes {
@@ -591,11 +670,21 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
     };
 
     let ready = ax.ensure_policy_ready().await.map_err(|e| e.to_string())?;
+    // Bundled rules and skills are optional: a clean project has none and is
+    // healthy. Rules are required only when the selection enables one.
+    let selected = ax_policy::seeding::enabled_keys(&root);
+    let rule_selected = selected.iter().any(|k| k.starts_with("rule:"));
+    let startup_selected = selected.contains("skill:startup");
+    let none_selected = if rule_selected {
+        ""
+    } else {
+        " (no bundled rule selected)"
+    };
     check(
         "ensure_policy_ready",
-        ready.rules_indexed > 0,
+        ready.rules_indexed > 0 || !rule_selected,
         &format!(
-            "{} rules, {} skills",
+            "{} rules, {} skills{none_selected}",
             ready.rules_indexed, ready.skills_indexed
         ),
     );
@@ -603,9 +692,9 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
     let status = ax.policy_status().await.map_err(|e| e.to_string())?;
     check(
         "policy_status",
-        status.indexed && status.rules > 0,
+        (status.indexed && status.rules > 0) || !rule_selected,
         &format!(
-            "mode={} rules={} skills={}",
+            "mode={} rules={} skills={}{none_selected}",
             status.mode, status.rules, status.skills
         ),
     );
@@ -618,7 +707,15 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
         .await
         .map_err(|e| e.to_string())?;
     let startup_skill = skills.iter().any(|s| s.name == "startup");
-    check("startup_skill", startup_skill, "startup skill indexed");
+    if startup_selected || startup_skill {
+        check("startup_skill", startup_skill, "startup skill indexed");
+    } else {
+        check(
+            "startup_skill",
+            true,
+            "skipped — startup skill not selected",
+        );
+    }
 
     let baseline = MatchInput {
         prompt: "generic session".into(),
@@ -734,7 +831,15 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
         .checks
         .iter()
         .any(|c| c.label.contains("startup") && c.ok);
-    check("bootstrap_startup", startup_ok, "startup skill file OK");
+    if startup_selected || startup_ok {
+        check("bootstrap_startup", startup_ok, "startup skill file OK");
+    } else {
+        check(
+            "bootstrap_startup",
+            true,
+            "skipped — startup skill not selected",
+        );
+    }
 
     if root.join(".cursor").is_dir() {
         let ide = ax_policy::sync_ide_bootstrap(&root, false).map_err(|e| e.to_string())?;
@@ -1249,16 +1354,30 @@ async fn set_enabled(path: Option<String>, id: &str, enabled: bool) -> Result<()
     let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
     let store = ax_policy::PolicyStore::new(ax.db_pool().clone(), root.clone());
     let (kind, bare_id) = ax_policy::PolicyItemKind::split_prefixed(id);
+    let verb = if enabled { "Enabled" } else { "Disabled" };
     let found = store
         .set_enabled(kind, bare_id, enabled)
         .await
         .map_err(|e| e.to_string())?;
-    if !found {
-        return Err(format!("rule or skill not found: {id}"));
+    if found {
+        println!("{verb}: {id}");
+        return Ok(());
     }
-    let verb = if enabled { "Enabled" } else { "Disabled" };
-    println!("{verb}: {id}");
-    Ok(())
+    // No rule or skill of that name: an agent, when the id may name one.
+    if kind.is_none() || kind == Some(ax_policy::PolicyItemKind::Agent) {
+        if let Some(saved) =
+            ax_policy::set_agent_enabled(ax.db_pool(), &root, bare_id, enabled).await?
+        {
+            println!("{verb}: agent {bare_id}");
+            if saved.export.state == "conflict" {
+                if let Some(reason) = &saved.export.reason {
+                    println!("{reason}");
+                }
+            }
+            return Ok(());
+        }
+    }
+    Err(format!("rule, skill or agent not found: {id}"))
 }
 
 pub async fn run_pack_export(

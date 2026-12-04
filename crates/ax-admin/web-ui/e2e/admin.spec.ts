@@ -1,4 +1,6 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -593,6 +595,166 @@ test('M1-M3: the vault lists memories without searching, and sessions show what 
   await expect(page.getByRole('listbox', { name: 'Sessions' }).or(page.getByText('No agent sessions yet.'))).toBeVisible();
 });
 
+test('agents: an admin makes an agent, sees its IDE file, a hand edit is a conflict, a found file is imported, and both are deleted', async ({ page }) => {
+  // docs/specs/agent-orchestration/SPEC-1B.md, D1 and D3 to D5.
+  const ide = join(ALPHA_DIR, '.claude', 'agents');
+  const policy = join(ALPHA_DIR, '.agents', 'agents');
+  mkdirSync(ide, { recursive: true });
+  writeFileSync(join(ide, 'e2e-found.md'), '---\nname: e2e-found\ndescription: Found in the IDE folder.\ntools: Read\n---\n\nYou were found.\n');
+
+  await page.goto('/#/shared/agents');
+  await expect(page.getByTestId('active-name')).toHaveText('Alpha admin');
+  await expect(page.getByRole('heading', { name: 'Agents', level: 1 })).toBeVisible();
+  // Agents is in the Policy group, right after Skills.
+  const labels = await nav(page).getByRole('link').allTextContents();
+  const at = labels.findIndex((label) => label.trim() === 'Skills');
+  expect(labels[at + 1]?.trim()).toBe('Agents');
+
+  // Create: the policy file and the IDE file are both written.
+  await page.getByRole('button', { name: 'New agent' }).click();
+  const create = page.getByRole('dialog', { name: 'New agent' });
+  await create.getByLabel(/^Name/).fill('e2e-agent');
+  await create.getByLabel(/^Description/).fill('Checks things in the browser story.');
+  await create.getByLabel(/^Tools/).fill('Read, Grep');
+  await create.getByRole('textbox', { name: /^Instructions/ }).fill('You check things.');
+  await create.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('e2e-agent is saved.')).toBeVisible();
+  const agents = page.getByRole('listbox', { name: 'Agents' });
+  const row = agents.getByRole('option').filter({ hasText: 'e2e-agent' });
+  await expect(row).toBeVisible();
+  await expect(page).toHaveURL(/#\/shared\/agents\/e2e-agent$/);
+  const detail = page.locator('.page-frame:not([hidden]) .detail-card');
+  await expect(detail.locator('.detail-title')).toHaveText('e2e-agent');
+  await expect(detail).toContainText('.claude/agents/e2e-agent.md');
+  await expect(detail.locator('.detail-body')).toContainText('You check things.');
+  expect(readFileSync(join(policy, 'e2e-agent.md'), 'utf8')).toContain('enabled: true');
+  expect(readFileSync(join(ide, 'e2e-agent.md'), 'utf8')).toContain('You check things.');
+  await shot(page, 'ax-admin-agents');
+
+  // Off removes the IDE file Ax wrote; on writes it again.
+  await row.getByRole('switch').click();
+  await expect(page.getByText('e2e-agent is off.', { exact: false })).toBeVisible();
+  expect(existsSync(join(ide, 'e2e-agent.md'))).toBe(false);
+  expect(readFileSync(join(policy, 'e2e-agent.md'), 'utf8')).toContain('enabled: false');
+  await row.getByRole('switch').click();
+  await expect(page.getByText('e2e-agent is on.', { exact: false })).toBeVisible();
+  expect(existsSync(join(ide, 'e2e-agent.md'))).toBe(true);
+
+  // A hand edit of the IDE file: the next save says so and leaves the file alone.
+  writeFileSync(join(ide, 'e2e-agent.md'), 'edited by hand');
+  await detail.getByRole('button', { name: 'Edit' }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit e2e-agent' });
+  await expect(edit.getByLabel(/^Tools/)).toHaveValue('Read, Grep');
+  await edit.getByLabel(/^Description/).fill('Checks more things.');
+  await edit.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText(/e2e-agent is saved, but the IDE file was not changed/)).toBeVisible();
+  await expect(row).toContainText('IDE file conflict');
+  await expect(detail).toContainText('Ax leaves it alone');
+  expect(readFileSync(join(ide, 'e2e-agent.md'), 'utf8')).toBe('edited by hand');
+  expect(readFileSync(join(policy, 'e2e-agent.md'), 'utf8')).toContain('Checks more things.');
+
+  // The file Ax does not manage is listed, and imported on request.
+  const found = page.getByRole('list', { name: 'Files Ax does not manage' });
+  await expect(found.getByRole('listitem')).toHaveCount(1);
+  expect(existsSync(join(policy, 'e2e-found.md'))).toBe(false);
+  await found.getByRole('listitem').filter({ hasText: 'e2e-found' }).getByRole('button', { name: 'Import' }).click();
+  await expect(page.getByText(/e2e-found is imported/)).toBeVisible();
+  await expect(agents.getByRole('option').filter({ hasText: 'e2e-found' })).toBeVisible();
+  await expect(found).toHaveCount(0);
+  expect(readFileSync(join(policy, 'e2e-found.md'), 'utf8')).toContain('You were found.');
+
+  // Delete asks first. The imported agent's IDE file goes with it; the hand-edited one stays.
+  for (const name of ['e2e-found', 'e2e-agent']) {
+    await agents.getByRole('option').filter({ hasText: name }).click();
+    await page.locator('.page-frame:not([hidden]) .detail-card').getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('dialog', { name: `Delete ${name}?` }).getByRole('button', { name: 'Delete' }).click();
+    // The hand-edited IDE file of e2e-agent stays, and the message says so.
+    await expect(page.getByText(new RegExp(`^${name} is deleted`))).toBeVisible();
+    await expect(agents.getByRole('option').filter({ hasText: name })).toHaveCount(0);
+    expect(existsSync(join(policy, `${name}.md`))).toBe(false);
+  }
+  expect(existsSync(join(ide, 'e2e-found.md'))).toBe(false);
+  expect(readFileSync(join(ide, 'e2e-agent.md'), 'utf8')).toBe('edited by hand');
+  rmSync(join(ALPHA_DIR, '.claude'), { recursive: true, force: true });
+});
+
+test('vault scope: kept memories first, automatic records one click away, each kind with its own icon', async ({ page, request }) => {
+  // docs/specs/vault-kind-filters/SPEC.md, B1-B5, C1, D1-D2.
+  const headers = { authorization: `Bearer ${ADMIN_KEY}`, accept: 'application/json, text/event-stream' };
+  const opened = await request.post(ALPHA, {
+    headers,
+    data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } },
+  });
+  const session = opened.headers()['mcp-session-id'] ?? '';
+  let nextId = 2;
+  const call = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const answer = await request.post(ALPHA, {
+      headers: { ...headers, 'mcp-session-id': session, 'mcp-protocol-version': '2025-11-25' },
+      data: { jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args } },
+    });
+    const body = await answer.json() as { result: { isError?: boolean; structuredContent?: Record<string, unknown> } };
+    expect(body.result.isError ?? false, `${name} ${JSON.stringify(args)}`).toBe(false);
+    return body.result.structuredContent ?? {};
+  };
+  const idOf = async (title: string): Promise<string> => {
+    const listed = await call('ax_memory_manage', { action: 'list', text: title });
+    const found = (listed.memories as { id: string; title: string }[]).find((m) => m.title === title);
+    expect(found, title).toBeTruthy();
+    return found!.id;
+  };
+  // One kept decision, and one record of an automatic kind (a memory moved to `doc`).
+  await call('ax_remember', { title: 'E2E scope decision', body: 'Line one.\nLine two of the decision.', kind: 'decision' });
+  await call('ax_remember', { title: 'E2E scope record', body: 'A page ax indexed by itself.', kind: 'note' });
+  const decisionId = await idOf('E2E scope decision');
+  const recordId = await idOf('E2E scope record');
+  await call('ax_memory_manage', { action: 'update', id: recordId, kind: 'doc' });
+
+  await page.goto('/#/memory/vault');
+  const frame = page.locator('.page-frame:not([hidden])');
+  const memories = frame.getByRole('listbox', { name: 'Memories' });
+  const scope = frame.getByRole('radiogroup', { name: 'Scope' });
+  const kind = frame.getByRole('combobox', { name: 'Kind' });
+
+  // B1: the page opens on Kept; the automatic record is not in the list.
+  await expect(scope.getByRole('radio', { name: 'Kept' })).toHaveAttribute('aria-checked', 'true');
+  const decision = memories.getByRole('option').filter({ hasText: 'E2E scope decision' });
+  await expect(decision).toBeVisible();
+  await expect(memories.getByRole('option').filter({ hasText: 'E2E scope record' })).toHaveCount(0);
+  await expect(frame.locator('.stat-label')).toHaveText('kept');
+  // C1, D1, D2: the icon and label of the kind, one line of text, and no confidence bar.
+  await expect(decision.getByRole('img', { name: 'Decision' }).locator('.codicon-milestone')).toBeVisible();
+  await expect(decision.locator('.policy-row-sub')).toHaveText('Decision · Line one. Line two of the decision.');
+  await expect(decision.locator('.confidence')).toHaveCount(0);
+  // B3: the menu lists the kinds that exist, with their counts, and not the automatic one.
+  await expect(kind.locator('option', { hasText: /^Decision \(\d[\d,]*\)$/ })).toHaveCount(1);
+  await expect(kind.locator('option', { hasText: /^Document/ })).toHaveCount(0);
+  await shot(page, 'ax-admin-vault-kept');
+
+  // B4: a kind chosen under Kept does not survive the switch to Automatic.
+  await kind.selectOption('decision');
+  await expect(frame.locator('.stat-label')).toHaveText('matching');
+  await scope.getByRole('radio', { name: 'Automatic' }).click();
+  await expect(kind).toHaveValue('all');
+  const record = memories.getByRole('option').filter({ hasText: 'E2E scope record' });
+  await expect(record).toBeVisible();
+  await expect(record.getByRole('img', { name: 'Document' }).locator('.codicon-book')).toBeVisible();
+  await expect(memories.getByRole('option').filter({ hasText: 'E2E scope decision' })).toHaveCount(0);
+  await expect(kind.locator('option', { hasText: /^Document \(\d[\d,]*\)$/ })).toHaveCount(1);
+  await expect(kind.locator('option', { hasText: /^Decision/ })).toHaveCount(0);
+
+  // Everything shows both; the choice survives a reload (B2 keeps the stored filter).
+  await scope.getByRole('radio', { name: 'Everything' }).click();
+  await expect(decision).toBeVisible();
+  await expect(record).toBeVisible();
+  await page.reload();
+  await expect(frame.getByRole('radiogroup', { name: 'Scope' }).getByRole('radio', { name: 'Everything' })).toHaveAttribute('aria-checked', 'true');
+
+  // Leave the vault as the other tests expect it: default filter, test rows gone.
+  await frame.getByRole('radiogroup', { name: 'Scope' }).getByRole('radio', { name: 'Kept' }).click();
+  await call('ax_memory_manage', { action: 'forget', id: decisionId });
+  await call('ax_memory_manage', { action: 'forget', id: recordId });
+});
+
 test('settings: an admin changes project settings, sees what is unsaved, and is asked before leaving', async ({ page }) => {
   // docs/specs/remote-admin-settings/SPEC.md, behaviors 12-17.
   const shipFile = join(ALPHA_DIR, '.ax', 'ship.toml');
@@ -775,9 +937,9 @@ test('accent: the color is chosen under This browser, colors the dot grid, and s
 
 test('focus lap: a light laps the border of every text box on every page, once per focus', async ({ page }) => {
   // docs/specs/admin-focus-lap/SPEC.md, scenarios F1-F8.
-  const routes = ['/overview', '/shared/rules', '/shared/skills', '/policy/specs', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/code/architecture', '/code/files', '/memory/vault', '/memory/sessions', '/activity/logs', '/activity/stats', '/activity/usage', '/system/operations', '/system/settings', '/tools'];
+  const routes = ['/overview', '/shared/rules', '/shared/skills', '/shared/agents', '/policy/specs', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/code/architecture', '/code/files', '/memory/vault', '/memory/sessions', '/activity/logs', '/activity/stats', '/activity/usage', '/system/operations', '/system/settings', '/tools'];
   // These pages have a text box for certain; the sweep waits for it, so a page that is still loading does not pass empty.
-  const withBoxes = ['/overview', '/shared/rules', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/memory/vault', '/activity/logs', '/system/settings'];
+  const withBoxes = ['/overview', '/shared/rules', '/shared/agents', '/shared/capture', '/code/search', '/code/symbol', '/code/explore', '/memory/vault', '/activity/logs', '/system/settings'];
   // F3: every text box on every page.
   const perPage: Record<string, number> = {};
   for (const route of routes) {
@@ -875,6 +1037,128 @@ test('focus lap: a light laps the border of every text box on every page, once p
   await plain.blur();
   expect((await sweepLaps(page)).wrong.every((line) => line.endsWith(': no lap'))).toBe(true);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
+});
+
+// docs/specs/architecture-restore: the Map view is the Command Center Graph page,
+// restored. These steps are the original graph e2e specs (graph-obsidian,
+// graph-selection-idle) on the real index of the alpha project, no mock data.
+const graphWrap = (page: Page) => visible(page).locator('.graph-canvas-wrap');
+async function settledGraphNodes(page: Page) {
+  const wrap = graphWrap(page);
+  await expect(wrap).toHaveAttribute('data-settled', 'true', { timeout: 30_000 });
+  return wrap.evaluate((el) => {
+    const probe = el as HTMLElement & { axGraphNodes?: () => { key: string; x: number; y: number }[] };
+    const canvas = el.querySelector('canvas');
+    return (probe.axGraphNodes?.() ?? []).filter((n) => document.elementFromPoint(n.x, n.y) === canvas);
+  });
+}
+
+test('architecture map R1-R9: the restored graph streams, lays out, hovers, selects, filters and exports', async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as Window & { axClears?: number };
+    w.axClears = 0;
+    const clear = CanvasRenderingContext2D.prototype.clearRect;
+    CanvasRenderingContext2D.prototype.clearRect = function (...args: Parameters<typeof clear>) {
+      // Only the map's canvas: the admin's animated grid backdrop clears its own.
+      if (this.canvas.classList.contains('graph-canvas')) w.axClears = (w.axClears ?? 0) + 1;
+      return clear.apply(this, args);
+    };
+  });
+  await page.goto('/#/code/architecture');
+  const view = visible(page);
+  // R1: Map is the first view, and Insights and Report stay available.
+  await expect(view.getByRole('radio', { name: 'Map' })).toBeChecked();
+  await expect(view.getByRole('radio', { name: 'Insights' })).toBeVisible();
+  await expect(view.getByRole('radio', { name: 'Report' })).toBeVisible();
+  // R2: the original toolbar, legend and canvas tools.
+  await expect(view.getByRole('tab', { name: 'Structure' })).toHaveAttribute('aria-selected', 'true');
+  await expect(view.getByRole('tab', { name: 'Domain' })).toBeVisible();
+  await expect(view.locator('.graph-meta').first()).toHaveText(/\d+ of \d+ nodes · \d+ edges/, { timeout: 30_000 });
+  await expect(view.locator('.graph-density-value').first()).toHaveText('100 nodes');
+  // The redesign: a communities rail named after folders, and a page that never scrolls.
+  const rail = view.getByRole('complementary', { name: 'Communities and hubs' });
+  await expect(rail.locator('.graph-rail-title').first()).toHaveText('Communities');
+  await expect(rail.locator('.graph-rail-row').first()).toBeVisible();
+  await rail.locator('summary', { hasText: 'Key' }).click();
+  for (const kind of ['extracted', 'inferred', 'ambiguous']) await expect(rail).toContainText(kind);
+  await rail.locator('summary', { hasText: 'Key' }).click();
+  expect(await page.evaluate(() => { const c = document.querySelector('.content')!; return c.scrollHeight - c.clientHeight; })).toBeLessThanOrEqual(1);
+  // R3: the force layout comes to rest with nodes on the canvas.
+  const found = await settledGraphNodes(page);
+  expect(found.length).toBeGreaterThan(0);
+  await shot(page, 'architecture-map');
+
+  // R4: hover marks the node and lights up its neighbourhood.
+  const node = found[0]!;
+  await page.mouse.move(node.x, node.y);
+  await expect(graphWrap(page)).toHaveAttribute('data-hover', node.key);
+  // R5: a click opens the detail blade with callers and callees; Show selection appears.
+  await page.mouse.down();
+  await page.mouse.up();
+  const blade = page.getByRole('complementary', { name: node.key });
+  await expect(blade).toBeVisible();
+  await expect(blade).toContainText('Callers');
+  await expect(blade).toContainText('Callees');
+  await expect(view.getByRole('button', { name: /Show selection/ })).toBeVisible();
+  await shot(page, 'architecture-map-selected');
+  // R6: the selection ring pulses a few times and then the canvas stops redrawing.
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(6000);
+  const before = await page.evaluate(() => (window as Window & { axClears?: number }).axClears ?? 0);
+  await page.waitForTimeout(1000);
+  const after = await page.evaluate(() => (window as Window & { axClears?: number }).axClears ?? 0);
+  expect(after - before).toBeLessThan(5);
+  await blade.getByRole('button', { name: 'Close' }).click();
+
+  // R7: the Obsidian-style settings panel with its defaults; an outside click closes it.
+  await view.getByRole('button', { name: 'Graph settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Graph settings' });
+  await expect(settings).toBeVisible();
+  for (const title of ['Filters', 'Groups', 'Display', 'Forces']) await expect(settings.getByRole('button', { name: title, exact: false }).first()).toBeVisible();
+  await expect(settings.getByLabel('Repel force')).toHaveValue('10');
+  await expect(settings.getByLabel('Link distance')).toHaveValue('250');
+  const box = (await view.locator('canvas.graph-canvas').boundingBox())!;
+  await page.mouse.click(box.x + 20, box.y + box.height - 20);
+  await expect(settings).toHaveCount(0);
+
+  // R8: a community in the rail filters the canvas; the rail can be hidden and shown.
+  const railRow = rail.locator('.graph-rail-row').first();
+  await railRow.click();
+  await expect(railRow).toHaveAttribute('aria-pressed', 'true');
+  await expect(view.locator('.graph-meta').filter({ hasText: /match/ })).toBeVisible();
+  await railRow.click();
+  await expect(railRow).toHaveAttribute('aria-pressed', 'false');
+  await view.getByRole('button', { name: 'Hide panel' }).click();
+  await expect(rail).toHaveCount(0);
+  await view.getByRole('button', { name: 'Communities' }).click();
+  await expect(rail).toBeVisible();
+
+  // R9: export downloads the density slice from the environment.
+  await view.locator('.graph-more > summary').click();
+  const download = page.waitForEvent('download');
+  await view.getByRole('button', { name: 'Download' }).click();
+  expect((await download).suggestedFilename()).toBe('graph.json');
+  await expect(view.locator('.graph-export-summary')).toHaveText(/\d+ nodes · \d+ edges · density limit 100/);
+
+  // R10: the domain view needs no agent: without a saved map with flows, ax
+  // builds one from the call graph. `ax init` seeds a responsibility model whose
+  // `symbol references symbol` edge the validator rejects; that file is skipped
+  // with a note instead of leaving the view empty.
+  await view.getByRole('tab', { name: 'Domain' }).click();
+  await expect(view.locator('.graph-legend-title').first()).toHaveText('Domain kinds');
+  await expect(view.locator('.graph-domain-source, .graph-overlay').first()).toContainText(/Built by ax|No entry points found/);
+  await view.getByRole('tab', { name: 'Structure' }).click();
+  await settledGraphNodes(page);
+
+  // R11: visual regression of the settled map, against the recorded baseline.
+  await expect(view.locator('.arch-graph')).toHaveScreenshot('architecture-map.png', { maxDiffPixelRatio: 0.02, animations: 'disabled' });
+
+  // R12: Insights keeps the newer lists, without a second graph canvas.
+  await view.getByRole('radio', { name: 'Insights' }).click();
+  await expect(view.getByRole('heading', { name: 'Most connected' })).toBeVisible();
+  await expect(view.getByRole('heading', { name: 'Surprising links' })).toBeVisible();
+  await expect(view.locator('canvas')).toHaveCount(0);
+  await view.getByRole('radio', { name: 'Map' }).click();
 });
 
 test('access: an admin adds a member and a client, sees a new token once, and takes it all back', async ({ page }) => {
@@ -1096,9 +1380,9 @@ test('api keys: an admin makes a key, sees it once, uses it at once, changes its
 });
 
 test('replication: an admin makes this node a Primary, reads its credential, stops, starts and removes it', async ({ page, request }) => {
-  // docs/specs/remote-admin-access/SPEC-C.md. The headless build has no replication:
-  // there the section shows the trusted nodes only.
-  const full = process.env.AX_E2E_FULL_BUILD === '1';
+  // docs/specs/remote-admin-access/SPEC-C.md and docs/specs/headless-replication/SPEC.md.
+  // A build without the `replication` feature shows the trusted nodes only.
+  const full = process.env.AX_E2E_REPLICATION === '1';
   await page.goto('/#/system/settings');
   const sections = page.getByRole('navigation', { name: 'Settings sections' });
   await sections.getByRole('button', { name: 'Replication' }).click();
@@ -1215,7 +1499,7 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
       probe.close(() => resolve(port));
     });
   });
-  // A stand-in for a running Command Center: a program that listens on the saved port.
+  // A stand-in for a running dashboard: a program that listens on the saved port.
   const center = createServer();
   await new Promise<void>((resolve) => { center.listen(0, '127.0.0.1', resolve); });
   const current = (center.address() as AddressInfo).port;
@@ -1227,7 +1511,8 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
     await page.goto('/#/system/settings');
     const sections = page.getByRole('navigation', { name: 'Settings sections' });
     const bar = page.getByRole('region', { name: 'Unsaved changes' });
-    await sections.getByRole('button', { name: 'Command Center' }).click();
+    // A headless Ax keeps the dashboard port and the repositories under Ship.
+    await sections.getByRole('button', { name: 'Ship' }).click();
 
     // D2: the found repositories are shown and cannot be edited.
     const roots = page.locator('[data-setting="ship.git_roots"]');
@@ -1250,7 +1535,7 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
     await expect(bar).toContainText('Nothing was saved.');
     expect(stored()).toContain(`web_port = ${current}`);
 
-    // With the Command Center stopped the same change is saved.
+    // With that program stopped the same change is saved.
     await new Promise<void>((resolve) => { center.close(() => resolve()); });
     await bar.getByRole('button', { name: 'Save changes' }).click();
     await expect(bar).toHaveCount(0);
@@ -1265,7 +1550,7 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
     await expect(facts).toContainText('https://ax.example.test');
     await expect(facts).toContainText('https://ax.example.test/projects/alpha/mcp');
     await expect(facts).toContainText('Built-in sign-in of this server');
-    await expect(facts).toContainText(process.env.AX_E2E_FULL_BUILD === '1' ? 'Can run on this server' : 'Not available on this server');
+    await expect(facts).toContainText(process.env.AX_E2E_REPLICATION === '1' ? 'Can run on this server' : 'Not available on this server');
     await expect(page.getByRole('region', { name: 'Status' })).not.toContainText(ADMIN_KEY);
 
     // D3: the entry for an IDE names the project address and nothing secret.
@@ -1316,6 +1601,361 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
     expect(await ground()).toBe('rgb(8, 10, 9)');
   } finally {
     if (center.listening) center.close();
+  }
+});
+
+test('slice E: policy settings, a knowledge export with its check, and the neural status', async ({ page }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-E.md.
+  const axJson = () => JSON.parse(readFileSync(join(ALPHA_DIR, 'ax.json'), 'utf8'));
+  const bundle = join(ALPHA_DIR, '.ax', 'knowledge', 'index.md');
+  await page.goto('/#/system/settings');
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  const bar = page.getByRole('region', { name: 'Unsaved changes' });
+
+  // E1: two policy settings are saved with one request, where the policy engine reads them.
+  await sections.getByRole('button', { name: 'Policy', exact: true }).click();
+  const review = page.getByRole('switch', { name: 'Review required' });
+  const storage = page.getByRole('combobox', { name: 'Default storage' });
+  await expect(review).toHaveAttribute('aria-checked', 'false');
+  await expect(storage).toHaveValue('files');
+  await review.click();
+  await storage.selectOption('database');
+  await expect(bar).toContainText('2 unsaved changes');
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await expect(bar).toHaveCount(0);
+  expect(axJson().policy.requireReview).toBe(true);
+  expect(axJson().policy.storage).toBe('database');
+  // L2: renaming the rules folder asks first, then moves it on the server.
+  const folder = page.getByRole('textbox', { name: 'Rules folder' });
+  const move = page.getByRole('dialog', { name: 'Move the rules folder of Alpha admin?' });
+  await expect(folder).toHaveValue('.agents');
+  expect(existsSync(join(ALPHA_DIR, '.agents'))).toBe(true);
+  await folder.fill('.ax');
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await move.getByRole('button', { name: 'Save and move' }).click();
+  await expect(page.locator('[data-setting="policy.agentsDir"]').getByRole('alert')).toBeVisible();
+  expect(existsSync(join(ALPHA_DIR, '.agents'))).toBe(true);
+  await folder.fill('team-rules');
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await expect(move).toContainText('The folder .agents on the server machine is renamed to team-rules');
+  await move.getByRole('button', { name: 'Cancel' }).click();
+  await expect(bar).toContainText('1 unsaved change');
+  expect(existsSync(join(ALPHA_DIR, 'team-rules'))).toBe(false);
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await move.getByRole('button', { name: 'Save and move' }).click();
+  await expect(bar).toHaveCount(0);
+  expect(existsSync(join(ALPHA_DIR, 'team-rules'))).toBe(true);
+  expect(existsSync(join(ALPHA_DIR, '.agents'))).toBe(false);
+  expect(axJson().policy.agentsDir).toBe('team-rules');
+  // And back, so the rest of the story finds the rules where they were.
+  await folder.fill('.agents');
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await move.getByRole('button', { name: 'Save and move' }).click();
+  await expect(bar).toHaveCount(0);
+  expect(existsSync(join(ALPHA_DIR, '.agents'))).toBe(true);
+  expect(existsSync(join(ALPHA_DIR, 'team-rules'))).toBe(false);
+  // Back to how it was, so the rest of the story is not affected.
+  await review.click();
+  await storage.selectOption('files');
+  await bar.getByRole('button', { name: 'Save changes' }).click();
+  await expect(bar).toHaveCount(0);
+  expect(axJson().policy.requireReview).toBe(false);
+  expect(axJson().policy.storage).toBe('files');
+
+  // E2: nothing is exported yet; the check waits for a bundle.
+  expect(existsSync(bundle)).toBe(false);
+  await sections.getByRole('button', { name: 'Knowledge export' }).click();
+  const panel = page.getByRole('region', { name: 'Knowledge export' });
+  const status = panel.getByTestId('knowledge-status');
+  await expect(status).toContainText('.ax/knowledge');
+  await expect(status).toContainText('no bundle yet');
+  await expect(panel.getByRole('button', { name: 'Check the bundle' })).toBeDisabled();
+
+  // The export asks first, names the environment and the folder, and Cancel writes nothing.
+  await panel.getByRole('button', { name: 'Export', exact: true }).click();
+  const ask = page.getByRole('dialog', { name: 'Export the knowledge of Alpha admin?' });
+  await expect(ask).toContainText('A bundle is written to .ax/knowledge on that machine.');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(ask).toHaveCount(0);
+  expect(existsSync(bundle)).toBe(false);
+
+  await panel.getByRole('button', { name: 'Export', exact: true }).click();
+  await ask.getByRole('button', { name: 'Export', exact: true }).click();
+  await expect(panel.getByTestId('knowledge-exported')).toContainText(/Exported \d+ pages? to \.ax\/knowledge\./);
+  expect(existsSync(bundle)).toBe(true);
+  await expect(status).toContainText('bundle written just now');
+
+  // The check reads the bundle that was just written.
+  await panel.getByRole('button', { name: 'Check the bundle' }).click();
+  await expect(panel.getByTestId('knowledge-checked')).toContainText(/\d+ pages?/);
+  // No answer showed a path of the server machine.
+  await expect(panel).not.toContainText(ALPHA_DIR);
+  // A second export says the bundle is replaced.
+  await panel.getByRole('button', { name: 'Export', exact: true }).click();
+  await expect(ask).toContainText('The bundle in .ax/knowledge on that machine is replaced.');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+
+  // L3: publishing is offered only when the project sets a wiki remote.
+  await expect(panel.getByTestId('wiki-off')).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Publish to wiki' })).toHaveCount(0);
+  const wiki = realpathSync(mkdtempSync(join(tmpdir(), 'ax-e2e-wiki-')));
+  const before = readFileSync(join(ALPHA_DIR, 'ax.json'), 'utf8');
+  try {
+    execFileSync('git', ['init', '--bare', '-q', wiki]);
+    writeFileSync(join(ALPHA_DIR, 'ax.json'), JSON.stringify({ ...JSON.parse(before), okf: { azdoWiki: { enabled: true, remote: wiki, subdir: 'ax-knowledge' } } }));
+    await sections.getByRole('button', { name: 'Status' }).click();
+    await sections.getByRole('button', { name: 'Knowledge export' }).click();
+    const commits = () => execFileSync('git', ['rev-list', '--all', '--count'], { cwd: wiki }).toString().trim();
+    // A preview changes nothing.
+    await panel.getByRole('button', { name: 'Preview' }).click();
+    await expect(panel.getByTestId('knowledge-published')).toContainText(/A publish would copy \d+ pages? to the wiki, under ax-knowledge\. Nothing was changed\./);
+    expect(commits()).toBe('0');
+    // The real thing asks first and says whose credentials push.
+    await panel.getByRole('button', { name: 'Publish to wiki' }).click();
+    const publish = page.getByRole('dialog', { name: 'Publish the knowledge of Alpha admin to its wiki?' });
+    await expect(publish).toContainText('with the git credentials of the server machine');
+    await publish.getByRole('button', { name: 'Cancel' }).click();
+    expect(commits()).toBe('0');
+    await panel.getByRole('button', { name: 'Publish to wiki' }).click();
+    await publish.getByRole('button', { name: 'Publish', exact: true }).click();
+    await expect(panel.getByTestId('knowledge-published')).toContainText(/Published \d+ pages? to the wiki, under ax-knowledge\./);
+    expect(commits()).toBe('1');
+    // The address of the remote is never shown.
+    await expect(panel).not.toContainText(wiki);
+  } finally {
+    writeFileSync(join(ALPHA_DIR, 'ax.json'), before);
+    rmSync(wiki, { recursive: true, force: true });
+    rmSync(join(ALPHA_DIR, '.ax', 'wiki-okf'), { recursive: true, force: true });
+  }
+
+  // E3: the neural status is shown, read-only.
+  await sections.getByRole('button', { name: 'Status' }).click();
+  const neural = page.getByTestId('neural-facts');
+  await expect(neural).toContainText('Model');
+  await expect(neural).toContainText('Ranking');
+  await expect(neural.getByRole('button')).toHaveCount(0);
+  await expect(neural.getByRole('textbox')).toHaveCount(0);
+});
+
+test('slices F and L: the plugins of the project are listed, and an admin trusts one after seeing what it runs', async ({ page }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-F.md and SPEC-L.md (L1).
+  const folder = join(ALPHA_DIR, '.ax', 'plugins', 'proto');
+  // The sandbox has its own home folder, so this is not the trust store of this computer.
+  const trustStore = join(homedir(), '.ax', 'plugin-trust.json');
+  expect(homedir()).not.toBe(userInfo().homedir);
+  await page.goto('/#/system/settings');
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  await sections.getByRole('button', { name: 'Plugins' }).click();
+  const panel = page.getByRole('region', { name: 'Plugins' });
+  await expect(panel.getByTestId('plugins-summary')).toHaveText('This project has no plugins.');
+  await expect(panel.getByTestId('plugins')).toHaveCount(0);
+  // No Sharing section exists: sharing is done on the machine itself.
+  await expect(sections.getByRole('button', { name: /Sharing/ })).toHaveCount(0);
+
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'plugin.toml'), 'name = "proto"\nextensions = [".proto", ".pb"]\ncommand = "/opt/tools/extract"\nargs = ["--mode", "fast"]\n');
+  try {
+    await sections.getByRole('button', { name: 'Status' }).click();
+    await sections.getByRole('button', { name: 'Plugins' }).click();
+    await expect(panel.getByTestId('plugins-summary')).toHaveText('1 plugin, not trusted to run.');
+    const row = panel.getByRole('row', { name: /proto/ });
+    await expect(row).toContainText('.proto');
+    await expect(row).toContainText('.pb');
+    await expect(row).toContainText('Program');
+    // The admin sees what would run before trusting it.
+    await expect(row).toContainText('/opt/tools/extract --mode fast');
+    await expect(row).toContainText('not trusted');
+    await expect(panel).not.toContainText(ALPHA_DIR);
+
+    // Trust asks first and shows the command; Cancel trusts nothing.
+    await row.getByRole('button', { name: 'Trust proto' }).click();
+    const ask = page.getByRole('dialog', { name: 'Let proto run on Alpha admin?' });
+    await expect(ask).toContainText('The server will start this program with its own rights for every matching file: /opt/tools/extract --mode fast');
+    await ask.getByRole('button', { name: 'Cancel' }).click();
+    await expect(row).toContainText('not trusted');
+    expect(existsSync(trustStore)).toBe(false);
+    await row.getByRole('button', { name: 'Trust proto' }).click();
+    await ask.getByRole('button', { name: 'Trust', exact: true }).click();
+    await expect(panel.getByTestId('plugins-summary')).toHaveText('1 plugin, trusted to run.');
+    expect(readFileSync(trustStore, 'utf8')).toContain('proto');
+
+    // A changed plugin loses its trust without anybody asking.
+    writeFileSync(join(folder, 'extra.sh'), 'echo changed\n');
+    await sections.getByRole('button', { name: 'Status' }).click();
+    await sections.getByRole('button', { name: 'Plugins' }).click();
+    await expect(panel.getByTestId('plugins-summary')).toHaveText('1 plugin, not trusted to run.');
+
+    // Trusted again, then untrusted on purpose.
+    await row.getByRole('button', { name: 'Trust proto' }).click();
+    await ask.getByRole('button', { name: 'Trust', exact: true }).click();
+    await expect(panel.getByTestId('plugins-summary')).toHaveText('1 plugin, trusted to run.');
+    await row.getByRole('button', { name: 'Stop trusting proto' }).click();
+    await page.getByRole('dialog', { name: 'Stop trusting proto?' }).getByRole('button', { name: 'Stop trusting' }).click();
+    await expect(panel.getByTestId('plugins-summary')).toHaveText('1 plugin, not trusted to run.');
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('slice H: an admin adds a vault folder, imports it, stops importing and removes it', async ({ page }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-H.md, option C.
+  const notes = realpathSync(mkdtempSync(join(tmpdir(), 'ax-e2e-vault-')));
+  writeFileSync(join(notes, 'launch.md'), '# Launch\n\nThe launch code word is tangerine-harbor.\n');
+  const listFile = join(ALPHA_DIR, '.ax', 'vault-folders.json');
+  const saved = () => (existsSync(listFile) ? JSON.parse(readFileSync(listFile, 'utf8')) : []);
+  try {
+    await page.goto('/#/system/settings');
+    const sections = page.getByRole('navigation', { name: 'Settings sections' });
+    await sections.getByRole('button', { name: 'Vault folders' }).click();
+    const panel = page.getByRole('region', { name: 'Vault folders' });
+    await expect(panel.getByTestId('vault-empty')).toBeVisible();
+
+    // The form refuses what the server would refuse, before any call.
+    const name = panel.getByRole('textbox', { name: 'Name' });
+    const path = panel.getByRole('textbox', { name: 'Path on the server machine' });
+    const add = panel.getByRole('button', { name: 'Add folder' });
+    await name.fill('bad/name');
+    await path.fill(notes);
+    await add.click();
+    await expect(panel.getByRole('alert')).toContainText('Use letters, digits, spaces, - and _ only.');
+    await name.fill('Team notes');
+    await path.fill('relative/notes');
+    await add.click();
+    await expect(panel.getByRole('alert')).toContainText('Enter an absolute path');
+    // A folder that does not exist is refused by the server, and nothing is saved.
+    await path.fill(join(notes, 'missing'));
+    await add.click();
+    await expect(panel.getByRole('alert')).toContainText('the folder does not exist');
+    expect(saved()).toEqual([]);
+
+    // Adding with import asks first and says what importing means; Cancel adds nothing.
+    await path.fill(notes);
+    await panel.getByRole('checkbox', { name: 'Import its text files as memories' }).check();
+    await add.click();
+    const ask = page.getByRole('dialog');
+    await expect(ask).toContainText(`Import ${notes} into Alpha admin?`);
+    await expect(ask).toContainText('Every text file in that folder on the server machine becomes a memory');
+    await ask.getByRole('button', { name: 'Cancel' }).click();
+    expect(saved()).toEqual([]);
+    await add.click();
+    await ask.getByRole('button', { name: 'Add and import' }).click();
+    const row = panel.getByRole('row', { name: /Team notes/ });
+    await expect(row).toContainText(notes);
+    await expect(row.getByRole('switch', { name: 'Import Team notes' })).toHaveAttribute('aria-checked', 'true');
+    await expect(panel.getByTestId('vault-result')).toHaveText('1 added.');
+    expect(saved()).toEqual([{ name: 'Team notes', path: notes, index: true }]);
+    await expect(name).toHaveValue('');
+
+    // A sync with nothing new says so; a changed file is picked up.
+    await row.getByRole('button', { name: 'Sync' }).click();
+    await expect(panel.getByTestId('vault-result')).toHaveText('Nothing changed.');
+    writeFileSync(join(notes, 'launch.md'), '# Launch\n\nThe launch code word is now walnut-meridian.\n');
+    await row.getByRole('button', { name: 'Sync' }).click();
+    await expect(panel.getByTestId('vault-result')).toHaveText('1 updated.');
+
+    // Switching import off asks first and says the memories go.
+    await row.getByRole('switch', { name: 'Import Team notes' }).click();
+    await expect(ask).toContainText('Stop importing Team notes?');
+    await expect(ask).toContainText('The memories that came from this folder are deleted from Alpha admin.');
+    await ask.getByRole('button', { name: 'Stop importing' }).click();
+    await expect(row.getByRole('switch', { name: 'Import Team notes' })).toHaveAttribute('aria-checked', 'false');
+    await expect(row.getByRole('button', { name: 'Sync' })).toBeDisabled();
+    expect(saved()).toEqual([{ name: 'Team notes', path: notes, index: false }]);
+
+    // Removing asks first; the folder on disk stays.
+    await row.getByRole('button', { name: 'Remove' }).click();
+    await expect(ask).toContainText('Remove Team notes from Alpha admin?');
+    await expect(ask).toContainText('It leaves the list. The folder on the server machine is not touched.');
+    await ask.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(panel.getByTestId('vault-empty')).toBeVisible();
+    expect(saved()).toEqual([]);
+    expect(existsSync(join(notes, 'launch.md'))).toBe(true);
+  } finally {
+    rmSync(notes, { recursive: true, force: true });
+  }
+});
+
+test('slice I: a received rule waits for review, and an admin decides on the text that was shown', async ({ page }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-I.md.
+  const pending = join(ALPHA_DIR, '.ax', 'policy', 'pending', 'rules');
+  const staged = join(pending, 'e2e-review.mdc');
+  const stage = (body: string) => {
+    mkdirSync(pending, { recursive: true });
+    writeFileSync(staged, `---\nid: e2e-review\nlevel: INFO\nalwaysApply: true\nstatus: pending\n---\n${body}\n`);
+  };
+  await page.goto('/#/system/settings');
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  const reopen = async () => {
+    await sections.getByRole('button', { name: 'Status' }).click();
+    await sections.getByRole('button', { name: 'Review', exact: true }).click();
+  };
+  await sections.getByRole('button', { name: 'Review', exact: true }).click();
+  const panel = page.getByRole('region', { name: 'Review' });
+  await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+
+  try {
+    // A received file that is not a valid rule is said to be unreadable, not hidden.
+    mkdirSync(pending, { recursive: true });
+    writeFileSync(join(pending, 'e2e-broken.mdc'), '---\nid: e2e-broken\nlevel: NOPE\n---\nBody.\n');
+    await reopen();
+    await expect(panel.getByTestId('review-invalid')).toContainText('e2e-broken');
+    await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+    rmSync(join(pending, 'e2e-broken.mdc'), { force: true });
+
+    stage('Say tangerine before every launch.');
+    await reopen();
+    await expect(panel.getByTestId('review-invalid')).toHaveCount(0);
+    await expect(panel.getByTestId('review-summary')).toHaveText('1 item waits for review.');
+    const row = panel.getByRole('row', { name: /e2e-review/ });
+    await expect(row).toContainText('new');
+    // The queue does not show the text or where the file is on the server.
+    await expect(panel).not.toContainText('tangerine');
+    await expect(panel).not.toContainText(ALPHA_DIR);
+
+    // One item: the received text, nothing active to compare with.
+    await row.getByRole('button', { name: 'Review the rule e2e-review' }).click();
+    const item = panel.getByTestId('review-item');
+    await expect(item.getByTestId('review-incoming')).toContainText('Say tangerine before every launch.');
+    await expect(item.getByTestId('review-current')).toHaveCount(0);
+
+    // The staged text changes behind the reviewer's back: the approval is refused.
+    stage('Say walnut before every launch.');
+    await item.getByRole('button', { name: 'Approve' }).click();
+    const approve = page.getByRole('dialog', { name: 'Approve the rule e2e-review?' });
+    await expect(approve).toContainText('It becomes active: every agent of Alpha admin receives it from now on.');
+    await approve.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(panel.getByRole('alert')).toContainText('Policy changed since inspection');
+    await expect(item.getByTestId('review-incoming')).toContainText('tangerine');
+
+    // Looked at again, the new text is approved and leaves the queue.
+    await item.getByRole('button', { name: 'Back to the queue' }).click();
+    await reopen();
+    await row.getByRole('button', { name: 'Review the rule e2e-review' }).click();
+    await expect(item.getByTestId('review-incoming')).toContainText('Say walnut before every launch.');
+    await item.getByRole('button', { name: 'Approve' }).click();
+    await approve.getByRole('button', { name: 'Approve', exact: true }).click();
+    await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+    expect(existsSync(staged)).toBe(false);
+
+    // Another version of the same rule is a replacement: both texts side by side, then rejected.
+    stage('Say cedar before every launch.');
+    await reopen();
+    await expect(row).toContainText('replaces the active one');
+    await row.getByRole('button', { name: 'Review the rule e2e-review' }).click();
+    await expect(item.getByTestId('review-current')).toContainText('Say walnut before every launch.');
+    await expect(item.getByTestId('review-incoming')).toContainText('Say cedar before every launch.');
+    await expect(item).toContainText('Differs in:');
+    await item.getByRole('button', { name: 'Reject' }).click();
+    const reject = page.getByRole('dialog', { name: 'Reject the rule e2e-review?' });
+    await expect(reject).toContainText('The active version stays as it is.');
+    await reject.getByRole('button', { name: 'Cancel' }).click();
+    expect(existsSync(staged)).toBe(true);
+    await item.getByRole('button', { name: 'Reject' }).click();
+    await reject.getByRole('button', { name: 'Reject', exact: true }).click();
+    await expect(panel.getByTestId('review-summary')).toHaveText('Nothing waits for review.');
+    expect(existsSync(staged)).toBe(false);
+  } finally {
+    rmSync(staged, { force: true });
   }
 });
 
@@ -1432,3 +2072,34 @@ test('focus lap: the text boxes of the connect screen get it too', async ({ page
   expect(wrong).toEqual([]);
   expect(checked).toBeGreaterThanOrEqual(3);
 });
+
+test('slice L: an admin stops the server, after a clear question, and the admin says so', async ({ page, request }) => {
+  // docs/specs/remote-admin-settings-rest/SPEC-L.md (L4). Last on purpose: nothing answers afterwards.
+  const health = `${new URL(ALPHA).origin}/health`;
+  expect((await request.get(health)).status()).toBe(200);
+  await page.goto('/');
+  await fillConnection(page, ALPHA, ADMIN_KEY, 'Alpha admin');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(nav(page)).toBeVisible();
+  await page.goto('/#/system/settings');
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Status' }).click();
+  const zone = page.getByTestId('stop-server');
+  await expect(zone).toContainText('It cannot be started again from ax-admin.');
+
+  // The question says who is cut off; Cancel stops nothing.
+  await zone.getByRole('button', { name: /Stop the server/ }).click();
+  const ask = page.getByRole('dialog', { name: 'Stop the server of Alpha admin?' });
+  await expect(ask).toContainText('for all 2 projects it serves and for every connected agent');
+  await expect(ask).toContainText('cannot start the server again');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  expect((await request.get(health)).status()).toBe(200);
+  await expect(page.getByTestId('server-stopped')).toHaveCount(0);
+
+  await zone.getByRole('button', { name: /Stop the server/ }).click();
+  await ask.getByRole('button', { name: 'Stop the server', exact: true }).click();
+  await expect(page.getByTestId('server-stopped')).toContainText('The server of Alpha admin is stopping.');
+  await expect(zone).toHaveCount(0);
+  // The server really is gone.
+  await expect.poll(async () => request.get(health, { timeout: 2000 }).then((r) => r.status(), () => 0), { timeout: 30_000 }).toBe(0);
+});
+

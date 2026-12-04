@@ -1,11 +1,14 @@
 [package]
 name = "ax-replication-setup"
-version = "10.1.2"
+version = "2026.3.0"
+license = "MIT"
 edition = "2021"
 description = "Set up this Ax as a replication Primary or Replica: settings, credentials and the managed service. Shared by the Command Center and the remote MCP server."
 
 [dependencies]
 ax-db = { workspace = true }
+ax-utils = { workspace = true }
+blake3 = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -32,6 +35,7 @@ required-features = ["test-fake-node"]
 test = false
 
 [dev-dependencies]
+axum = "0.8"
 tempfile = "3"
 ax-global-db = { workspace = true }
 fs2 = { workspace = true }

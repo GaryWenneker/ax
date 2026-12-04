@@ -9,12 +9,24 @@
 #   .\install-slim.ps1 -Uninstall
 #
 # Environment: AX_VERSION, AX_SLIM_INSTALL_DIR (default %LOCALAPPDATA%\ax-slim),
-# AX_GITHUB_REPO, AX_SLIM_DOWNLOAD_BASE, AX_GITHUB_API.
+# AX_INSTALL_DIR (the full ax's folder, default %LOCALAPPDATA%\ax),
+# AX_SKIP_PROJECT_INIT=1 (skip `ax init --all` after replacing a full ax),
+# AX_VERIFY (auto, require or off), AX_GITHUB_REPO, AX_SLIM_DOWNLOAD_BASE, AX_GITHUB_API.
+#
+# Every download is checked against the release's SHA256SUMS. AX_VERIFY=auto (the
+# default) also checks the Sigstore signature of SHA256SUMS when cosign is on PATH, or
+# the archive's GitHub attestation when gh is signed in; require refuses a release it
+# cannot check that way, off skips the signature check.
 #
 # Installs %LOCALAPPDATA%\ax-slim\bin\ax.exe and adds that folder to the user
-# PATH. A full ax from install.ps1 lives in another folder and is not touched.
-# No agent configuration, no ~/.ax install tree and no self-update: run this
-# script again to upgrade.
+# PATH. No self-update: run this script again to upgrade.
+#
+# A computer that still runs the full ax is moved to the headless ax: the full ax's
+# programs stop, its program folders (%LOCALAPPDATA%\ax\current, versions and upgrade
+# leftovers) and PATH entries are removed, a full ax in %USERPROFILE%\.cargo\bin is
+# replaced, and `ax init --all` points agent hooks and MCP configurations at the
+# headless ax. Projects, memories and settings stay; the headless ax upgrades their
+# database schema when it opens them.
 param(
   [string]$Version = $env:AX_VERSION,
   [switch]$Uninstall
@@ -29,8 +41,17 @@ $apiBase = if ($env:AX_GITHUB_API) { $env:AX_GITHUB_API } else { 'https://api.gi
 $installDir = if ($env:AX_SLIM_INSTALL_DIR) { $env:AX_SLIM_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'ax-slim' }
 $binDir = Join-Path $installDir 'bin'
 $exe = Join-Path $binDir 'ax.exe'
+$legacyRoot = if ($env:AX_INSTALL_DIR) { $env:AX_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'ax' }
 
 function Say([string]$message) { Write-Host "ax: $message" }
+
+# Runs a native program and returns its exit code and output. Local 'Continue': Windows
+# PowerShell 5.1 turns a native program's stderr into errors, which 'Stop' would throw.
+function Invoke-Native([string]$file, [string[]]$arguments) {
+  $ErrorActionPreference = 'Continue'
+  $out = & $file @arguments 2>&1 | Out-String
+  return @{ Code = $LASTEXITCODE; Out = $out.Trim() }
+}
 
 # The user PATH is read and written unexpanded, so entries such as
 # %USERPROFILE%\bin stay as they are.
@@ -118,6 +139,25 @@ function Get-ReleaseTagsWithAsset($releases) {
   }
 }
 
+# Without the GitHub API (a proxy blocks it, or a shared company connection used up its
+# limit per address): the version the website points at, then GitHub's latest-release page.
+$latestUrl = if ($env:AX_LATEST_URL) { $env:AX_LATEST_URL } else { 'https://getax.wenneker.io/releases/latest.txt' }
+function Resolve-TagWithoutApi {
+  try {
+    $text = (Invoke-WebRequest -Uri $latestUrl -Headers $headers -UseBasicParsing).Content
+    if ($text -is [byte[]]) { $text = [Text.Encoding]::UTF8.GetString($text) }
+    $tag = "$text".Trim()
+    if ($tag -match '^v\d+\.\d+\.\d+$') { return $tag }
+  } catch { }
+  try {
+    $page = ($downloadBase -replace '/download$', '') + '/latest'
+    $response = Invoke-WebRequest -Uri $page -Headers $headers -UseBasicParsing
+    $final = if ($response.BaseResponse.ResponseUri) { $response.BaseResponse.ResponseUri.AbsoluteUri } else { $response.BaseResponse.RequestMessage.RequestUri.AbsoluteUri }
+    if ($final -match '/releases/tag/(v\d+\.\d+\.\d+)$') { return $Matches[1] }
+  } catch { }
+  return $null
+}
+
 function Resolve-Tag {
   if ($Version) {
     if ($Version -notmatch '^v') { $script:Version = "v$Version" }
@@ -142,7 +182,13 @@ function Resolve-Tag {
       Select-Object -First 1
     if ($tag) { return $tag }
   } catch {
-    throw "Cannot reach the GitHub API to find the newest release. Pass -Version vX.Y.Z. ($($_.Exception.Message))"
+    $apiError = $_.Exception.Message
+    $tag = Resolve-TagWithoutApi
+    if ($tag) {
+      Say "the GitHub API is not reachable ($apiError); installing $tag, the newest release the website names"
+      return $tag
+    }
+    throw "Cannot find the newest release: the GitHub API refused ($apiError) and $latestUrl could not be read. Set AX_VERSION to a release, for example `$env:AX_VERSION = 'v2026.1.0', and run the installer again."
   }
   throw "No published release of $repo contains $asset yet."
 }
@@ -150,6 +196,7 @@ function Resolve-Tag {
 $tag = Resolve-Tag
 Say "installing headless ax $tag (win32-$arch) to $exe"
 
+$stagingDir = $null
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("ax-slim-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp -Force | Out-Null
 try {
@@ -167,19 +214,66 @@ try {
   $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($actual -ne $expected) { throw "checksum mismatch for $asset (expected $expected, got $actual)" }
 
+  # Signature check, set with AX_VERIFY: auto (default), require or off. Releases sign
+  # SHA256SUMS with Sigstore (SHA256SUMS.sigstore.json); with the checksum check above, a
+  # valid signature on SHA256SUMS covers the archive. Without cosign, a signed-in gh
+  # checks the archive's GitHub attestation instead. Releases from before signing have no
+  # SHA256SUMS.sigstore.json; auto installs those on the checksum alone, require refuses.
+  $verify = if ($env:AX_VERIFY) { $env:AX_VERIFY.ToLowerInvariant() } else { 'auto' }
+  if ($verify -notin @('auto', 'require', 'off')) { throw "AX_VERIFY must be auto, require or off (got $verify)" }
+  if ($verify -ne 'off') {
+    $bundle = Join-Path $temp 'SHA256SUMS.sigstore.json'
+    $signed = $true
+    try {
+      Invoke-WebRequest -Uri "$downloadBase/$tag/SHA256SUMS.sigstore.json" -OutFile $bundle -Headers $headers -UseBasicParsing
+    } catch { $signed = $false }
+    $cosign = Get-Command cosign -ErrorAction SilentlyContinue
+    $gh = Get-Command gh -ErrorAction SilentlyContinue
+    if ($gh -and ((Invoke-Native $gh.Source @('auth', 'status')).Code -ne 0 -or
+                  (Invoke-Native $gh.Source @('attestation', 'verify', '--help')).Code -ne 0)) { $gh = $null }
+    if (-not $signed) {
+      if ($verify -eq 'require') { throw "$tag has no signature (SHA256SUMS.sigstore.json); AX_VERIFY=require refuses it" }
+      Say "$tag has no signature to check; the checksum was checked"
+    } elseif ($cosign) {
+      $r = Invoke-Native $cosign.Source @('verify-blob', $sums, '--bundle', $bundle,
+        '--certificate-identity-regexp', "^https://github.com/$repo/.github/workflows/release.yml@",
+        '--certificate-oidc-issuer', 'https://token.actions.githubusercontent.com')
+      if ($r.Code -ne 0) { throw "the Sigstore signature of SHA256SUMS in $tag does not verify; nothing was installed ($($r.Out))" }
+      Say "Sigstore signature of $tag checked with cosign"
+    } elseif ($gh) {
+      $r = Invoke-Native $gh.Source @('attestation', 'verify', $zip, '--repo', $repo)
+      if ($r.Code -ne 0) { throw "the GitHub attestation of $asset does not verify; nothing was installed ($($r.Out))" }
+      Say "GitHub attestation of $asset checked with gh"
+    } elseif ($verify -eq 'require') {
+      throw 'AX_VERIFY=require needs cosign, or gh signed in, on PATH'
+    } else {
+      Say 'install cosign (or sign in to gh) to have the signature checked; the checksum was checked'
+    }
+  }
+
   Expand-Archive -LiteralPath $zip -DestinationPath $temp -Force
   $source = Join-Path (Join-Path $temp $name) 'ax.exe'
   if (-not (Test-Path -LiteralPath $source)) { throw "archive $asset does not contain $name\ax.exe" }
 
-  # The working program is replaced only by one that runs on this computer.
-  $installed = $null
-  try { $installed = & $source version } catch { $global:LASTEXITCODE = 1 }
-  if ($LASTEXITCODE -ne 0) { throw "the downloaded ax does not run on this computer; $exe was left as it was" }
-
+  # The new program is tried in the install folder, not in %TEMP%: device policy
+  # (AppLocker, App Control, attack surface reduction, antivirus) often blocks
+  # programs in the temp folder while it allows them under %LOCALAPPDATA%.
   New-Item -ItemType Directory -Path $binDir -Force | Out-Null
   Remove-StaleBinaries
-  $staged = "$exe.new"
+  $stagingDir = Join-Path $installDir ('staging-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+  $staged = Join-Path $stagingDir 'ax.exe'
   Copy-Item -LiteralPath $source -Destination $staged -Force
+
+  # The working program is replaced only by one that runs on this computer.
+  $installed = $null
+  $blocked = $null
+  try { $installed = & $staged version } catch { $blocked = $_.Exception.Message; $global:LASTEXITCODE = 1 }
+  if ($blocked) {
+    throw "Windows did not allow ax to run from $stagingDir ($blocked). A device policy (AppLocker, App Control, attack surface reduction or antivirus) probably blocks programs there; ask your IT department to allow ax, or set AX_SLIM_INSTALL_DIR to a folder where programs may run. $exe was left as it was."
+  }
+  if ($LASTEXITCODE -ne 0) { throw "the downloaded ax does not run on this computer; $exe was left as it was" }
+
   try {
     Move-Item -LiteralPath $staged -Destination $exe -Force
   } catch {
@@ -197,6 +291,7 @@ try {
   }
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+  if ($stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Say "installed $(($installed | Select-Object -First 1) -replace '\x1b\[[0-9;]*m', '')"
 
@@ -209,7 +304,73 @@ if (-not ($entries | Where-Object { $_.TrimEnd('\') -eq $binDir.TrimEnd('\') }))
   Set-UserPathEntries ($entries + $binDir)
   Say "added $binDir to the user PATH; open a new terminal, then run: ax"
 }
-# Another ax earlier on PATH (a full ax from install.ps1) would still win.
+# Move a computer that runs the full ax to the headless ax.
+function Test-FullAx([string]$path) {
+  if (-not (Test-Path -LiteralPath $path)) { return $false }
+  $out = $null
+  try { $out = & $path version 2>$null } catch { return $false }
+  return -not (($out | Out-String) -match '\(headless\)')
+}
+
+$legacyCurrent = Join-Path $legacyRoot 'current'
+$cargoAx = Join-Path $env:USERPROFILE '.cargo\bin\ax.exe'
+$fullCargo = Test-FullAx $cargoAx
+if ((Test-Path -LiteralPath $legacyCurrent) -or $fullCargo) {
+  Say 'found the full ax; it is replaced by the headless ax (projects, memories and settings stay)'
+  # Its programs (Command Center, desktop, MCP servers) hold the files open.
+  Get-Process -Name ax, ax-desktop -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and ($_.Path -like "$legacyRoot\*" -or $_.Path -eq $cargoAx) } |
+    Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 500
+  foreach ($dir in @('current', 'current.old', 'versions')) {
+    $target = Join-Path $legacyRoot $dir
+    if (Test-Path -LiteralPath $target) {
+      try {
+        Remove-Item -LiteralPath $target -Recurse -Force
+        Say "removed $target"
+      } catch {
+        Say "note: $target could not be removed yet; remove it after the programs that use it stop"
+      }
+    }
+  }
+  if (Test-Path -LiteralPath $legacyRoot) {
+    Get-ChildItem -LiteralPath $legacyRoot -Directory -Filter 'upgrade-staging-*' -ErrorAction SilentlyContinue |
+      ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath (Join-Path $legacyRoot 'upgrade-status.txt') -Force -ErrorAction SilentlyContinue
+  }
+  # The full ax's PATH entries point into its install folder.
+  $prefix = $legacyRoot.TrimEnd('\') + '\'
+  $entries = Get-UserPathEntries
+  $kept = @($entries | Where-Object {
+      $expanded = [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') + '\'
+      -not $expanded.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+    })
+  if ($kept.Count -ne $entries.Count) {
+    Set-UserPathEntries $kept
+    Say "removed the full ax's folders from the user PATH"
+  }
+  if ($fullCargo) {
+    try {
+      Copy-Item -LiteralPath $exe -Destination $cargoAx -Force
+      Say "replaced the full ax at $cargoAx"
+    } catch {
+      Say "note: $cargoAx is still the full ax; remove it by hand"
+    }
+  }
+  # This session finds the headless ax first, so the configurations name it.
+  $env:Path = $binDir + ';' + (@($env:Path -split ';' | Where-Object {
+        $_ -and -not ([Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') + '\').StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+      }) -join ';')
+  if ($env:AX_SKIP_PROJECT_INIT -eq '1') {
+    Say "skipped project discovery (AX_SKIP_PROJECT_INIT=1); run 'ax init --all' to point agents at the headless ax"
+  } else {
+    Say 'pointing agent hooks and MCP configurations at the headless ax (ax init --all)'
+    & $exe init --all
+    if ($LASTEXITCODE -ne 0) { Say 'project discovery reported errors; re-run: ax init --all' }
+  }
+}
+
+# Another ax earlier on PATH (an older full ax) would still win.
 $first = Get-Command ax -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($first -and $first.Source -and ($first.Source -ne $exe)) {
   Say "note: 'ax' on PATH is $($first.Source), not $exe; remove the other ax or put $binDir before it in PATH"

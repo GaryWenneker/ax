@@ -2,7 +2,7 @@
 
 mod remote_host;
 pub mod replication_setup;
-pub use ax_replication_setup::{server_config, server_discovery};
+pub use ax_replication_setup::{server_config, server_discovery, server_node_credential};
 
 mod access_api;
 mod actions;
@@ -847,6 +847,22 @@ fn dist_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Whether `raw_path` can be a client route of the app: no `//` and no `.`
+/// or `..` segment, also when the dots or slashes are percent-encoded. Anything
+/// else gets 404 instead of the app shell.
+fn is_client_route(raw_path: &str) -> bool {
+    let decoded = raw_path
+        .to_ascii_lowercase()
+        .replace("%2e", ".")
+        .replace("%2f", "/")
+        .replace("%5c", "/")
+        .replace('\\', "/");
+    !decoded.contains("//")
+        && decoded
+            .split('/')
+            .all(|segment| segment != "." && segment != "..")
+}
+
 async fn handle_spa(uri: Uri) -> impl IntoResponse {
     let raw_path = uri.path();
     let path = raw_path.trim_start_matches('/');
@@ -897,7 +913,7 @@ async fn handle_spa(uri: Uri) -> impl IntoResponse {
             builder = builder.header("Service-Worker-Allowed", "/");
         }
         builder.body(Body::from(bytes)).unwrap()
-    } else if path.starts_with("assets/") || path.contains('.') {
+    } else if path.starts_with("assets/") || path.contains('.') || !is_client_route(raw_path) {
         Response::builder()
             .status(StatusCode::NOT_FOUND)
             .header("Content-Type", "text/plain; charset=utf-8")

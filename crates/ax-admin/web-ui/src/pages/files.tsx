@@ -11,6 +11,7 @@ import { bytes } from '../statsModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery } from '../store/hooks';
 import CountUp from '../ui/CountUp';
 import Icon from '../ui/Icon';
+import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/environment.css';
 
@@ -54,6 +55,9 @@ export function FilesPage() {
   }), [files]);
   const current = files?.find((f) => f.path === selected) ?? null;
 
+  // Arriving with no file open shows the first file in tree order; the effect below opens its folders.
+  const firstFile = useMemo(() => visibleRows(tree, open, true).find((row) => row.node.kind === 'file')?.node.path ?? null, [tree, open]);
+  useFirstRow(useMemo(() => (firstFile ? [firstFile] : []), [firstFile]), files !== null && !query.loading && !query.refreshing, current?.path ?? null, setSelected);
   // The remembered file is shown open in the tree once the list is there.
   const shownSelection = useRef('');
   useEffect(() => {

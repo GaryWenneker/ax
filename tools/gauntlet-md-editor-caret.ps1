@@ -32,6 +32,8 @@ try {
 Write-Host '== playwright md-editor-caret (desktop-chrome) =='
 Push-Location $webUi
 $env:AX_WEB_URL = $url
+# The caret specs run against a live server (e2e/backends.ts tags them live).
+$env:AX_E2E_BACKEND = 'live'
 npx playwright test e2e/md-editor-caret.spec.ts --project=desktop-chrome
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Pop-Location

@@ -36,20 +36,104 @@ pub fn run(
             "{}",
             serde_json::to_string_pretty(&snap).unwrap_or_default()
         );
-        return Ok(());
+    } else {
+        print!("{}", format_markdown_report(&snap));
     }
-
-    print!("{}", format_markdown_report(&snap));
-
-    // Non-zero exit when critical findings (useful for CI).
+    // Exit 2 on critical findings, in text and JSON alike (useful for CI).
     if snap.critical_count > 0 {
-        std::process::exit(2);
+        super::exit_with_status(2);
     }
     Ok(())
 }
 
 /// `ax mcp remote key`: generate an API key and, with `--config`, add its hash to that
 /// configuration. The token is printed once; it is stored nowhere.
+/// `ax mcp remote init`: write a configuration for one project and print its key once.
+#[allow(clippy::too_many_arguments)]
+pub fn run_remote_init(
+    config: PathBuf,
+    path: PathBuf,
+    project: Option<String>,
+    public_url: Option<String>,
+    key_id: String,
+    grant: String,
+    port: u16,
+    json: bool,
+) -> Result<(), String> {
+    use ax_mcp::remote::{keys, setup};
+    let grant: keys::Grant = grant.parse()?;
+    let done = setup::init(&setup::InitOptions {
+        config: &config,
+        root: &path,
+        project_id: project.as_deref(),
+        public_url: public_url.as_deref(),
+        key_id: &key_id,
+        grant,
+    })?;
+    let serve = format!(
+        "ax mcp remote serve --config {} --port {port}",
+        quote_arg(&config.display().to_string())
+    );
+    let local_url = format!("http://127.0.0.1:{port}/projects/{}/mcp", done.project_id);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "config": config,
+                "project": done.project_id,
+                "root": done.root,
+                "public_url": done.public_url,
+                "key_id": done.key.id,
+                "grant": done.key.grant.as_str(),
+                "token": done.key.token,
+                "local_url": local_url,
+                "public_urls": done.key.urls,
+                "serve": serve,
+            })
+        );
+        return Ok(());
+    }
+    println!(
+        "Created {} for project '{}' ({}).",
+        config.display(),
+        done.project_id,
+        done.root.display()
+    );
+    println!();
+    println!(
+        "API key '{}' ({}). Shown once; the configuration keeps only its SHA-256:",
+        done.key.id,
+        done.key.grant.as_str()
+    );
+    println!("  {}", done.key.token);
+    println!();
+    println!("Start the server:");
+    println!("  {serve}");
+    println!();
+    println!("Then connect ax-admin, or an IDE, with that key to:");
+    println!("  {local_url}");
+    if done.public_url != ax_mcp::remote::setup::LOCAL_PUBLIC_URL {
+        for url in &done.key.urls {
+            println!("  {url}  (through your tunnel or proxy)");
+        }
+    }
+    println!();
+    println!(
+        "More keys: ax mcp remote key --config {}",
+        quote_arg(&config.display().to_string())
+    );
+    Ok(())
+}
+
+/// Quote a path for a copy-paste command when it holds a space.
+fn quote_arg(value: &str) -> String {
+    if value.contains(char::is_whitespace) {
+        format!("\"{value}\"")
+    } else {
+        value.to_string()
+    }
+}
+
 pub fn run_remote_key(
     config: Option<PathBuf>,
     id: String,

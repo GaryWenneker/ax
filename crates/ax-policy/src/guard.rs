@@ -62,6 +62,10 @@ pub async fn guard_operation_with_extra_skills(
         if PolicyLevel::parse(&rule.level) != Some(PolicyLevel::Critical) {
             continue;
         }
+        // A rule that is switched off enforces nothing, as in the matcher.
+        if !rule.enabled {
+            continue;
+        }
         let id_lc = rule.id.to_lowercase();
         let tags: Vec<String> = rule.tags.iter().map(|t| t.to_lowercase()).collect();
 
@@ -918,6 +922,34 @@ mod tests {
         assert!(!result.allowed);
         assert_eq!(result.violations[0].rule_id, "old-coder-mandatory");
         assert!(result.violations[0].message.contains("old-coder"));
+    }
+
+    #[tokio::test]
+    async fn a_disabled_rule_does_not_block() {
+        let (dir, pool) = pool_with_utf8_rule().await;
+        insert_rule(
+            &pool,
+            "old-coder-mandatory",
+            "[]",
+            "guard: require-skill: \"old-coder\"\nguard: forbid-path: \"**/*.rs\"\n",
+        )
+        .await;
+        let root = dir.path();
+        let target = root.join("src").join("lib.rs");
+        let blocked = guard_operation(&pool, root, &target, GuardOp::Write, Some(b"fn f() {}"))
+            .await
+            .unwrap();
+        assert!(!blocked.allowed);
+
+        sqlx::query("UPDATE policy_rules SET enabled = 0 WHERE id = 'old-coder-mandatory'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let allowed = guard_operation(&pool, root, &target, GuardOp::Write, Some(b"fn f() {}"))
+            .await
+            .unwrap();
+        assert!(allowed.allowed, "{:?}", allowed.violations);
+        assert!(allowed.violations.is_empty());
     }
 
     #[tokio::test]

@@ -2,7 +2,9 @@
 // read, which rows a section shows, what changed, and what may be sent.
 
 export type SettingValue = string | number | boolean | null;
-export type SettingKind = 'boolean' | 'integer' | 'string' | 'enum' | 'timezone' | 'envName' | 'text';
+export type SettingKind = 'boolean' | 'integer' | 'number' | 'string' | 'enum' | 'timezone' | 'envName' | 'text';
+/** Where a value is kept: the machine decides, a project only restricts. */
+export type SettingScope = 'machine' | 'project';
 export type Values = Readonly<Record<string, SettingValue>>;
 
 export interface SettingDef {
@@ -20,6 +22,22 @@ export interface SettingDef {
   readOnly?: boolean;
   /** The row is shown only while another setting has this value. */
   when?: { key: string; equals: SettingValue };
+  /** What the number counts, shown next to it ("runs", "USD"). */
+  unit?: string;
+  /** The value a switched-off (null) number starts at when switched on. */
+  initial?: number;
+  /** `machine` when the value applies to every project on that machine. */
+  scope?: SettingScope;
+}
+
+/** What the server reports about one optional module. */
+export interface ModuleFacts {
+  enabled: boolean;
+  /** Why it is off; empty when on. */
+  reason: string;
+  maxConcurrency: number;
+  /** Values the server ignored, each with the reason. */
+  notes: string[];
 }
 
 export interface SettingsData {
@@ -29,6 +47,8 @@ export interface SettingsData {
   /** What a remote server says about itself; `null` from a local or older one. */
   remote: RemoteFacts | null;
   warnings: string[];
+  /** The optional modules as the server enforces them; `null` from an older server. */
+  modules: { orchestration: ModuleFacts | null };
 }
 
 export interface RemoteFacts {
@@ -54,11 +74,14 @@ export const SECTIONS: readonly SectionDef[] = [
   { id: 'reviews', label: 'Reviews', icon: 'comment-discussion', about: 'How agents write on pull requests.' },
   { id: 'ship', label: 'Ship', icon: 'rocket', about: 'The quality gate that runs before work is shipped.' },
   { id: 'provider', label: 'PR provider', icon: 'git-pull-request', about: 'Where ship opens and updates pull requests.' },
-  { id: 'command-center', label: 'Command Center', icon: 'dashboard', about: 'Settings of the Command Center on the machine that runs Ax.' },
+  { id: 'policy', label: 'Policy', icon: 'law', about: 'How rules and skills are kept and shared for this project.' },
+  { id: 'modules', label: 'Optional modules', icon: 'extensions', about: 'Parts of Ax that are off until you switch them on. A machine setting applies to every project on that machine; a project can only restrict it.' },
+  // Sent by a full Ax only; a headless Ax keeps these two rows under Ship.
+  { id: 'command-center', label: 'Dashboard (full Ax)', icon: 'dashboard', about: 'Settings of the dashboard that a full Ax runs on its machine. A headless Ax has none.' },
   { id: 'other', label: 'Other', icon: 'settings', about: 'Settings this version of the admin has no section for.' },
 ];
 
-const KINDS: readonly string[] = ['boolean', 'integer', 'string', 'enum', 'timezone', 'envName', 'text'];
+const KINDS: readonly string[] = ['boolean', 'integer', 'number', 'string', 'enum', 'timezone', 'envName', 'text'];
 
 const isValue = (v: unknown): v is SettingValue =>
   v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v));
@@ -88,7 +111,21 @@ function parseDef(raw: unknown): SettingDef | null {
   if (isRecord(raw.when) && text(raw.when.key) && isValue(raw.when.equals)) {
     def.when = { key: text(raw.when.key), equals: raw.when.equals };
   }
+  if (text(raw.unit)) def.unit = text(raw.unit);
+  if (typeof raw.initial === 'number' && Number.isFinite(raw.initial)) def.initial = raw.initial;
+  if (raw.scope === 'machine' || raw.scope === 'project') def.scope = raw.scope;
   return def;
+}
+
+/** One module's state from `status.modules`, or from the `module` action of `ax_orchestration`. */
+export function parseModule(raw: unknown): ModuleFacts | null {
+  if (!isRecord(raw) || typeof raw.enabled !== 'boolean') return null;
+  return {
+    enabled: raw.enabled,
+    reason: text(raw.reason),
+    maxConcurrency: typeof raw.maxConcurrency === 'number' ? raw.maxConcurrency : 1,
+    notes: Array.isArray(raw.notes) ? raw.notes.filter((n): n is string => typeof n === 'string') : [],
+  };
 }
 
 function parseRemote(raw: unknown): RemoteFacts | null {
@@ -123,7 +160,15 @@ export function parseSettings(raw: unknown): SettingsData | null {
     embeddings: embed ? { backend: text(embed.backend), model: text(embed.model) } : null,
     remote: isRecord(raw.status) ? parseRemote(raw.status.remote) : null,
     warnings: Array.isArray(raw.warnings) ? raw.warnings.filter((w): w is string => typeof w === 'string') : [],
+    modules: {
+      orchestration: isRecord(raw.status) && isRecord(raw.status.modules) ? parseModule(raw.status.modules.orchestration) : null,
+    },
   };
+}
+
+/** True when a save changed a setting of the orchestration module: the navigation must look again. */
+export function touchesModules(changed: readonly string[]): boolean {
+  return changed.some((key) => key.startsWith('orchestration.'));
 }
 
 /** The sections that have at least one setting, each with its rows in schema order. */
@@ -167,6 +212,12 @@ export function check(def: SettingDef, value: SettingValue): string | null {
     case 'integer': {
       if (value === null) return def.nullable ? null : 'Enter a number.';
       if (typeof value !== 'number' || !Number.isInteger(value)) return 'Enter a whole number.';
+      const { min = -Infinity, max = Infinity } = def;
+      return value < min || value > max ? `Enter a number from ${min} to ${max}.` : null;
+    }
+    case 'number': {
+      if (value === null) return def.nullable ? null : 'Enter a number.';
+      if (typeof value !== 'number' || !Number.isFinite(value)) return 'Enter a number.';
       const { min = -Infinity, max = Infinity } = def;
       return value < min || value > max ? `Enter a number from ${min} to ${max}.` : null;
     }
@@ -217,4 +268,50 @@ export function errorDetail(message: string, key: string): string {
 /** "1 unsaved change" / "3 unsaved changes". */
 export function unsavedLabel(count: number): string {
   return `${count} unsaved change${count === 1 ? '' : 's'}`;
+}
+
+const RULES_FOLDER = 'policy.agentsDir';
+
+/**
+ * The question before a save that renames the rules folder: the server moves
+ * that folder. `null` when the save does not rename it.
+ */
+export function renameAsk(environment: string, server: Values, draft: Values): { title: string; message: string; confirm: string } | null {
+  const from = server[RULES_FOLDER];
+  const next = draft[RULES_FOLDER];
+  if (typeof from !== 'string' || typeof next !== 'string') return null;
+  const to = next.trim() || '.agents';
+  if (to === from) return null;
+  return {
+    title: `Move the rules folder of ${environment}?`,
+    message: `The folder ${from} on the server machine is renamed to ${to}, with every rule and skill in it.`,
+    confirm: 'Save and move',
+  };
+}
+
+const ORCHESTRATION = 'orchestration.enabled';
+const PROJECT_ORCHESTRATION = 'orchestration.project.enabled';
+
+/**
+ * The question before a save that switches Agent orchestration off on the
+ * machine: running runs are stopped. `null` when the save does not do that.
+ */
+export function moduleOffAsk(environment: string, server: Values, draft: Values): { title: string; message: string; confirm: string } | null {
+  const kept = 'Agents, schedules, runs and logs are kept, and switching it on again does not start old queued runs.';
+  if (server[ORCHESTRATION] === true && draft[ORCHESTRATION] === false) {
+    return {
+      title: `Switch Agent orchestration off on ${environment}?`,
+      message: `No agent run, schedule, event or workflow starts any more, on every project of that machine. Runs that are running are stopped and runs that wait are cancelled. ${kept}`,
+      confirm: 'Switch off',
+    };
+  }
+  // The project switching itself off stops this project's runs.
+  if (server[PROJECT_ORCHESTRATION] === true && draft[PROJECT_ORCHESTRATION] === false && draft[ORCHESTRATION] !== false) {
+    return {
+      title: `Switch Agent orchestration off for this project on ${environment}?`,
+      message: `No agent run, schedule, event or workflow of this project starts any more. Its running runs are stopped and its waiting runs are cancelled. ${kept}`,
+      confirm: 'Switch off for this project',
+    };
+  }
+  return null;
 }

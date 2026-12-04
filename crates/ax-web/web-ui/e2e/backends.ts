@@ -40,6 +40,7 @@ export const E2E_SPECS: Record<string, E2eBackend> = {
   'link-picker-search.spec.ts': 'live',
   'list-columns.spec.ts': 'live',
   'logging-blade.spec.ts': 'live',
+  'logging-call-context.spec.ts': 'mocked',
   'logging-history-failure.spec.ts': 'mocked',
   'logging-layout.spec.ts': 'mocked',
   'logging-text.spec.ts': 'live',

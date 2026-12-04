@@ -24,6 +24,8 @@ export interface LogEntry {
   counterfactualExactFiles: number | null;
   /** Set when the row came from another machine. */
   replicaOrigin: string;
+  /** The session (chat) the call belongs to; null when the environment did not record one. */
+  sessionId: string | null;
 }
 
 export interface LogPage {
@@ -55,6 +57,7 @@ export function logPageFrom(structured: unknown): LogPage | null {
         counterfactualTokens: num(r.counterfactualTokens),
         counterfactualExactFiles: num(r.counterfactualExactFiles),
         replicaOrigin: typeof r.replicaOrigin === 'string' ? r.replicaOrigin : '',
+        sessionId: typeof r.sessionId === 'string' && r.sessionId ? r.sessionId : null,
       };
     })
     .filter((e): e is LogEntry => e !== null);
@@ -141,6 +144,18 @@ export function logStats(entries: readonly LogEntry[]): LogStats {
     eligibleCalls,
     filesAvoided,
   };
+}
+
+/**
+ * The calls that arrived since the previous answer for the same list: ids that
+ * answer did not hold. `previous` is null when there was no such answer (first
+ * load, another filter, another page); nothing has arrived then.
+ */
+export function arrivedIds(previous: ReadonlySet<number> | null, entries: readonly { id: number }[]): ReadonlySet<number> {
+  const arrived = new Set<number>();
+  if (previous === null) return arrived;
+  for (const e of entries) if (!previous.has(e.id)) arrived.add(e.id);
+  return arrived;
 }
 
 /** Tokens one call saved: the server's figure, else what reading the files would have cost minus what was sent. */

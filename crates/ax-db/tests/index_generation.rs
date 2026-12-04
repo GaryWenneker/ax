@@ -125,7 +125,8 @@ async fn an_older_database_gains_the_counter_on_open() {
             "DROP TRIGGER files_generation_au",
             "DROP TRIGGER files_generation_ad",
             "DROP TABLE index_state",
-            "DELETE FROM schema_versions WHERE version = 47",
+            // A database from before version 47: later versions are gone too.
+            "DELETE FROM schema_versions WHERE version >= 47",
         ] {
             sqlx::query(sql).execute(db.pool()).await.unwrap();
         }

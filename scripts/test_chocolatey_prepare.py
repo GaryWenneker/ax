@@ -1,86 +1,90 @@
 #!/usr/bin/env python3
-"""Unit tests for Chocolatey prepare/stamp helpers (runs on macOS)."""
+"""Unit tests for scripts/chocolatey_prepare.py (no Chocolatey needed)."""
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from chocolatey_prepare import (
+    PACKAGES,
+    REPO_ROOT,
+    TEMPLATES,
+    PLACEHOLDER,
+    build_package,
     normalize_tag,
     parse_sha256sums,
     required_checksums,
-    stamp_files,
 )
 
-SAMPLE = """\
-cc93d6991c998df32d9a23dd5ef0641af5283a0e7db069a6eb573ee3935b37aa  ax-win32-x64.zip
-01fe8c1e60359c4a9caba355347009dd32ad7a20bd6e499bbe010eef381651d5  ax-win32-arm64.zip
-9cb1ebc4c22a85c3a01da2421a9d92f9682e51732416b36e17ffb37d5defa74d  ax-darwin-arm64.tar.gz
-"""
+SUMS = {
+    "ax-slim-win32-x64.zip": "a" * 64,
+    "ax-slim-win32-arm64.zip": "b" * 64,
+    "ax-admin-win32-x64.zip": "c" * 64,
+    "ax-admin-win32-arm64.zip": "d" * 64,
+}
+SAMPLE = "".join(f"{digest}  {name}\n" for name, digest in SUMS.items())
 
 
 class ChocolateyPrepareTests(unittest.TestCase):
-    def test_parse_and_require_windows_zips(self) -> None:
-        sums = parse_sha256sums(SAMPLE)
-        need = required_checksums(sums)
-        self.assertEqual(
-            need["ax-win32-x64.zip"],
-            "cc93d6991c998df32d9a23dd5ef0641af5283a0e7db069a6eb573ee3935b37aa",
-        )
-        self.assertEqual(
-            need["ax-win32-arm64.zip"],
-            "01fe8c1e60359c4a9caba355347009dd32ad7a20bd6e499bbe010eef381651d5",
-        )
+    def test_parse_sha256sums(self) -> None:
+        self.assertEqual(parse_sha256sums(SAMPLE), SUMS)
+        self.assertEqual(parse_sha256sums(f"{'A' * 64} *x.zip\n"), {"x.zip": "a" * 64})
+        with self.assertRaises(ValueError):
+            parse_sha256sums("not a checksum line\n")
 
     def test_normalize_tag(self) -> None:
-        self.assertEqual(normalize_tag("v8.4.3"), ("v8.4.3", "8.4.3"))
-        self.assertEqual(normalize_tag("8.4.3"), ("v8.4.3", "8.4.3"))
+        self.assertEqual(normalize_tag("v2026.3.0"), ("v2026.3.0", "2026.3.0"))
+        self.assertEqual(normalize_tag("2026.3.0"), ("v2026.3.0", "2026.3.0"))
+        with self.assertRaises(ValueError):
+            normalize_tag("v2026.3")
 
-    def test_stamp_replaces_all_placeholders(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "sample.nuspec"
-            path.write_text(
-                "version=__AX_VERSION__ x64=__AX_SHA256_WIN32_X64__ "
-                "arm=__AX_SHA256_WIN32_ARM64__\n",
-                encoding="utf-8",
-            )
-            stamp_files(
-                "8.4.3",
-                "aa" * 32,
-                "bb" * 32,
-                files=[path],
-            )
-            text = path.read_text(encoding="utf-8")
-            self.assertIn("version=8.4.3", text)
-            self.assertIn("x64=" + "aa" * 32, text)
-            self.assertIn("arm=" + "bb" * 32, text)
-            self.assertNotIn("__AX_", text)
-
-    def test_missing_windows_asset_fails_closed(self) -> None:
+    def test_missing_asset_fails(self) -> None:
         with self.assertRaises(KeyError):
-            required_checksums(
-                parse_sha256sums(
-                    "9cb1ebc4c22a85c3a01da2421a9d92f9682e51732416b36e17ffb37d5defa74d  "
-                    "ax-darwin-arm64.tar.gz\n"
-                )
-            )
+            required_checksums(PACKAGES["ax-admin"], {"ax-admin-win32-x64.zip": "c" * 64})
 
-    def test_stamp_ignores_powershell_ax_wildcard(self) -> None:
+    def test_build_every_package(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "chocolateyInstall.ps1"
-            path.write_text(
-                "$checksum = '__AX_SHA256_WIN32_X64__'\n"
-                "if ($checksum -like '__AX_*') { throw 'unstamped' }\n",
-                encoding="utf-8",
-            )
-            stamp_files("8.4.3", "aa" * 32, "bb" * 32, files=[path])
-            text = path.read_text(encoding="utf-8")
-            self.assertIn("$checksum = '" + "aa" * 32 + "'", text)
-            self.assertIn("__AX_*", text)
-            self.assertNotIn("__AX_SHA256_WIN32_X64__", text)
+            out = Path(tmp)
+            for package in PACKAGES.values():
+                dest = build_package(package, "2026.3.0", SUMS, out)
+                nuspec = (dest / f"{package.id}.nuspec").read_text(encoding="utf-8")
+                install = (dest / "tools" / "chocolateyInstall.ps1").read_text(encoding="utf-8")
+                verification = (dest / "tools" / "VERIFICATION.txt").read_text(encoding="utf-8")
+                self.assertIn(f"<id>{package.id}</id>", nuspec)
+                self.assertIn("<version>2026.3.0</version>", nuspec)
+                x64, arm64 = required_checksums(package, SUMS)
+                for text in (install, verification):
+                    self.assertIn(x64, text)
+                    self.assertIn(arm64, text)
+                self.assertIn(f"$bundle = '{package.bundle}'", install)
+                self.assertIn(f"$exeName = '{package.exe}.exe'", install)
+                for path in dest.rglob("*"):
+                    if path.is_file():
+                        text = path.read_text(encoding="utf-8")
+                        self.assertEqual(PLACEHOLDER.findall(text), [], path)
+                        self.assertFalse(text.startswith("﻿"), path)
 
+    def test_templates_stay_unstamped(self) -> None:
+        root = Path(__file__).resolve().parents[1] / "packaging" / "chocolatey"
+        with tempfile.TemporaryDirectory() as tmp:
+            build_package(PACKAGES["ax-agent"], "2026.3.0", SUMS, Path(tmp))
+        install = (root / "common" / "tools" / "chocolateyInstall.ps1").read_text(encoding="utf-8")
+        self.assertIn("__AX_SHA256_X64__", install)
+
+
+    def test_icon_is_a_file_on_main(self) -> None:
+        # The icon URL serves a file from main. Not jsDelivr: for this repository
+        # it answers @main with "Package size exceeded" now and then.
+        for package_id in PACKAGES:
+            nuspec = (TEMPLATES / package_id / f"{package_id}.nuspec").read_text(encoding="utf-8")
+            m = re.search(r"<iconUrl>https://raw\.githubusercontent\.com/GaryWenneker/ax/main/([^<]+)</iconUrl>", nuspec)
+            self.assertIsNotNone(m, package_id)
+            icon = REPO_ROOT / m.group(1)
+            self.assertTrue(icon.is_file(), f"{package_id}: {icon}")
+            self.assertEqual(icon.read_bytes()[:8], b"\x89PNG\r\n\x1a\n", package_id)
 
 if __name__ == "__main__":
     unittest.main()

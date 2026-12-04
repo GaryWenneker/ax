@@ -57,10 +57,12 @@ impl Fixture {
             .await
             .unwrap();
         for table in ["memories", "policy_rules", "policy_skills"] {
-            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE {table} (id TEXT)")))
-                .execute(&graph)
-                .await
-                .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE TABLE {table} (id TEXT)"
+            )))
+            .execute(&graph)
+            .await
+            .unwrap();
         }
         let access = ax_global_db::open_and_init(&dir.path().join("global.db"))
             .await
@@ -607,4 +609,140 @@ async fn without_the_access_database_status_fails_plainly() {
     .unwrap_err();
     assert_eq!(error, "Access database unavailable");
     let _: &Path = f.dir.path();
+}
+
+// docs/specs/headless-replication/SPEC.md: the same service, now also started
+// by the headless build.
+
+/// B3: looking at a project without replication leaves nothing behind.
+#[tokio::test]
+async fn status_without_setup_writes_nothing() {
+    let f = Fixture::new().await;
+    f.call(&host(), &admin(), json!({})).await.unwrap();
+    f.call(&host(), &nodes_only(), json!({"action": "status"}))
+        .await
+        .unwrap();
+    setup::auto_start_with(&f.root(), Some(&fake()))
+        .await
+        .unwrap();
+    for file in [
+        "command-center-node.json",
+        "command-center-node-runtime.json",
+    ] {
+        assert!(!f.root().join(".ax").join(file).exists(), "{file}");
+    }
+    assert_eq!(f.port(), None);
+}
+
+/// B10: neither credential is in an answer, an audit row or a saved file,
+/// except the replication credential in the answers meant to carry it.
+#[tokio::test]
+async fn no_answer_or_audit_row_holds_a_credential() {
+    let f = Fixture::new().await;
+    let h = host();
+    let mut audit = Vec::new();
+    let mut started = f
+        .audited(&h, &admin(), primary(), &mut audit)
+        .await
+        .unwrap();
+    // The one field that may carry the replication credential. With the
+    // credentials from the environment, as here, a start does not return it.
+    started.as_object_mut().unwrap().remove("credential");
+    let mut seen = vec![started.to_string()];
+    for params in [
+        json!({}),
+        json!({"action": "interfaces"}),
+        json!({"action": "stop"}),
+        primary(),
+        json!({}),
+    ] {
+        let out = f.audited(&h, &admin(), params, &mut audit).await.unwrap();
+        seen.push(out.to_string());
+    }
+    for file in [
+        "command-center-node.json",
+        "command-center-node-runtime.json",
+    ] {
+        seen.push(std::fs::read_to_string(f.root().join(".ax").join(file)).unwrap());
+    }
+    let out = f
+        .audited(&h, &admin(), json!({"action": "remove"}), &mut audit)
+        .await
+        .unwrap();
+    seen.push(out.to_string());
+    seen.push(format!("{audit:?}"));
+    assert!(audit.len() >= 4, "start, stop, start, remove: {audit:?}");
+    for text in &seen {
+        assert!(!text.contains(TOKEN), "{text}");
+        assert!(!text.contains(CONTROL), "{text}");
+    }
+}
+
+/// Failure model: a Primary set up without an advertised address answers on
+/// this computer only.
+#[tokio::test]
+async fn start_without_advertise_binds_loopback_only() {
+    let f = Fixture::new().await;
+    let out = f.call(&host(), &admin(), primary()).await.unwrap();
+    assert_eq!(out["settings"]["advertise"], Value::Null);
+    let port = f.port().unwrap();
+    assert!(control(port, "status").contains("200 OK"));
+    let outside: Vec<std::net::IpAddr> = if_addrs::get_if_addrs()
+        .unwrap()
+        .into_iter()
+        .filter(|interface| !interface.is_loopback())
+        .map(|interface| interface.ip())
+        .filter(std::net::IpAddr::is_ipv4)
+        .collect();
+    for ip in outside {
+        let reached = std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::new(ip, port),
+            std::time::Duration::from_millis(500),
+        );
+        assert!(reached.is_err(), "the service answers on {ip}");
+    }
+    f.call(&host(), &admin(), json!({"action": "remove"}))
+        .await
+        .unwrap();
+}
+
+/// D5: the IDE's MCP server and the remote server both bring a saved service
+/// back at start. Together they leave one service, and neither fails the other.
+#[tokio::test]
+async fn concurrent_auto_starts_leave_one_service() {
+    let f = Fixture::new().await;
+    f.call(&host(), &admin(), primary()).await.unwrap();
+    let port = f.port().unwrap();
+    control(port, "stop");
+    for _ in 0..50 {
+        if control(port, "status").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(control(port, "status").is_empty(), "the service is down");
+
+    let (root, exe) = (f.root(), fake());
+    let (first, second) = tokio::join!(
+        setup::auto_start_with(&root, Some(&exe)),
+        setup::auto_start_with(&root, Some(&exe)),
+    );
+    // One starts it. The other finds it running, or finds the change under way.
+    assert!(first.is_ok() || second.is_ok(), "{first:?} / {second:?}");
+    for result in [&first, &second] {
+        if let Err(error) = result {
+            assert_eq!(
+                error,
+                "Replication is being changed by another Ax process; retry shortly"
+            );
+        }
+    }
+    assert!(control(port, "status").contains("200 OK"));
+    let seen = f.call(&host(), &admin(), json!({})).await.unwrap();
+    assert_eq!(seen["running"], true);
+    assert_eq!(seen["settings"]["port"], port);
+    f.call(&host(), &admin(), json!({"action": "remove"}))
+        .await
+        .unwrap();
+    assert!(control(port, "status").is_empty());
 }

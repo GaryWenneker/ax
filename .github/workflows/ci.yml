@@ -5,10 +5,15 @@ on:
 
 permissions:
   contents: read
+  # The change detection reads earlier CI runs to find the last tested commit.
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # File and line numbers in backtraces, without full debug info: much faster
+  # linking (Windows most of all) and a smaller cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -21,6 +26,7 @@ jobs:
     outputs:
       backend: ${{ steps.paths.outputs.backend }}
       frontend: ${{ steps.paths.outputs.frontend }}
+      installers: ${{ steps.paths.outputs.installers }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,8 +38,13 @@ jobs:
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: python scripts/ci-changes.py
 
+  # Tests the shipped programs: headless ax (with replication, all grammars) and
+  # ax-admin, plus every library crate. The old full ax (ax-web, ax-desktop-client and
+  # ax-cli's web/desktop/self-update code) is frozen; clippy below still compiles it,
+  # tests included, so a shared crate that breaks it fails CI.
   test:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
@@ -48,22 +59,28 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
       - uses: Swatinem/rust-cache@v2
         with:
           # Release builds use a separate cache; CI only compiles dev profile.
-          shared-key: ci-test
+          shared-key: ci-test-slim
 
-      - name: Build workspace
-        run: cargo build --workspace --locked
-
-      - name: Run tests
+      # The default shell (PowerShell on Windows): under Git Bash, Git's own Perl comes
+      # first on PATH and cannot configure the vendored OpenSSL build.
+      - name: Run tests (nextest, test binaries in parallel)
         env:
           AX_TEST_UNIX_SOCKETS: "1"
-        shell: bash
+        run: cargo nextest run --locked --workspace --profile ci --exclude ax-web --exclude ax-desktop-client --no-default-features --features ax-cli/replication
+
+      - name: Doc tests
+        if: matrix.os == 'ubuntu-latest'
         run: |
-          # Cases in one binary share a database file. Parallel runs lock it and return
-          # "Database unavailable", on Windows every time and on Linux often enough to fail CI.
-          cargo test --workspace --locked --no-fail-fast -- --test-threads=1
+          cargo test --doc --locked --workspace \
+            --exclude ax-web --exclude ax-desktop-client \
+            --no-default-features --features ax-cli/replication
 
   lint:
     needs: changes
@@ -75,11 +92,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-lint
+
+      - name: Formatting
+        run: cargo fmt --all --check
 
       - name: Home dir goes through ax_utils
         run: ./scripts/check-home-dir.sh
@@ -88,6 +108,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   installers:
+    needs: changes
+    if: needs.changes.outputs.installers == 'true'
     name: install-slim-${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -104,6 +126,10 @@ jobs:
         run: |
           bash scripts/test-install-slim-ps1.sh
           cmp install-slim.ps1 site/public/install-slim.ps1
+      - name: Installer signature check (cosign, gh attestation, AX_VERIFY), all four installers
+        run: bash scripts/test-install-signature.sh
+      - name: Installers find the release when the GitHub API refuses (all four installers)
+        run: bash scripts/test-install-latest.sh
 
   headless-build:
     needs: changes
@@ -121,6 +147,8 @@ jobs:
         with:
           shared-key: ci-headless
       - name: The headless feature set compiles on this system
+        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication"
+      - name: It also compiles without replication
         run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc"
 
   admin-ui:

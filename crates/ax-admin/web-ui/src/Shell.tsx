@@ -12,6 +12,10 @@ import {
   type Mode, type PageId,
 } from './pages';
 import { PageView } from './pages/index';
+import { MODULES_CHANGED, orchestrationOn, type Modules } from './modulesModel';
+
+/** One stable "no module known" value, so memos keyed on it do not recompute. */
+const NO_MODULES: Modules = {};
 import { rulesFrom, skillsFrom } from './policyModel';
 import {
   ModeContext, NavigationContext, StoreContext, ToastContext, UiNamespaceContext, useStoreBusy,
@@ -116,7 +120,37 @@ export default function Shell(props: Props) {
   // ---------- Pages and route ----------
   const tools = ready?.info.tools ?? NO_TOOLS;
   const names = useMemo(() => tools.map((t) => t.name), [tools]);
-  const pages = useMemo(() => visiblePages(names, mode), [names, mode]);
+  // Optional modules: read once per environment and again after a settings
+  // save that changed one. No polling: an off module costs nothing here.
+  const [modules, setModules] = useState<{ env: string | null; state: Modules }>({ env: null, state: NO_MODULES });
+  const offersOrchestration = names.includes('ax_orchestration');
+  useEffect(() => {
+    if (!connectionId || !offersOrchestration) {
+      setModules({ env: connectionId, state: NO_MODULES });
+      return undefined;
+    }
+    let current = true;
+    // Only the newest read may set the state: an older answer that arrives later is dropped.
+    let latest = 0;
+    const read = () => {
+      const mine = ++latest;
+      const fresh = () => current && mine === latest;
+      callTool(connectionId, 'ax_orchestration', { action: 'module' })
+        .then((result) => {
+          const on = result.isError ? null : orchestrationOn(result.structuredContent);
+          if (fresh()) setModules({ env: connectionId, state: { orchestration: on === true } });
+        })
+        .catch(() => { if (fresh()) setModules({ env: connectionId, state: NO_MODULES }); });
+    };
+    read();
+    window.addEventListener(MODULES_CHANGED, read);
+    return () => {
+      current = false;
+      window.removeEventListener(MODULES_CHANGED, read);
+    };
+  }, [connectionId, offersOrchestration]);
+  const moduleState = modules.env === connectionId ? modules.state : NO_MODULES;
+  const pages = useMemo(() => visiblePages(names, mode, moduleState), [names, mode, moduleState]);
   const pageIds = useMemo(() => pages.map((p) => p.id), [pages]);
   const groups = useMemo(() => visibleGroups(pages), [pages]);
   const routeKey = connectionId ? `ax-admin:${connectionId}:route` : '';
@@ -181,6 +215,14 @@ export default function Shell(props: Props) {
   const go = useCallback((page: PageId, item: string | null = null) => {
     const target = hashFor(page, item);
     if (window.location.hash !== target) window.location.hash = target;
+  }, []);
+
+  // An item the page opens by itself (its first row) replaces the address: no step in the history.
+  const replace = useCallback((page: PageId, item: string | null = null) => {
+    const target = hashFor(page, item);
+    if (window.location.hash === target || routeRef.current.page !== page) return;
+    window.history.replaceState(null, '', target);
+    setHash(target);
   }, []);
 
   // ---------- Keyboard ----------
@@ -341,7 +383,7 @@ export default function Shell(props: Props) {
                   <ActiveConnectionContext.Provider value={active}>
                     <StoreContext.Provider value={store}>
                       {visitedPages.filter((id) => pageIds.includes(id)).map((id) => (
-                        <PageFrame key={`${active.id}:${id}`} id={id} active={id === route.page} item={id === route.page ? route.item : items[id] ?? null} go={go}>
+                        <PageFrame key={`${active.id}:${id}`} id={id} active={id === route.page} item={id === route.page ? route.item : items[id] ?? null} go={go} replace={replace}>
                           <ErrorBoundary fallbackTitle="This view failed to render">
                             <PageView page={id} tools={tools} pages={pageIds} />
                           </ErrorBoundary>
@@ -405,13 +447,15 @@ function BusyDotInner() {
 }
 
 /** One kept-alive page; hidden pages keep their state and scroll position. */
-function PageFrame({ id, active, item, go, children }: { id: PageId; active: boolean; item: string | null; go: Navigation['go']; children: ReactNode }) {
+function PageFrame({ id, active, item, go, replace, children }: { id: PageId; active: boolean; item: string | null; go: Navigation['go']; replace: (page: PageId, item: string | null) => void; children: ReactNode }) {
   const nav = useMemo<Navigation>(() => ({
     page: id,
     item,
     go,
     setItem: (next) => go(id, next),
-  }), [id, item, go]);
+    replaceItem: (next) => replace(id, next),
+    active,
+  }), [id, item, go, replace, active]);
   return (
     <section className={`page-frame${active ? ' page-frame--active' : ''}`} hidden={!active} aria-hidden={!active}>
       <NavigationContext.Provider value={nav}>{children}</NavigationContext.Provider>

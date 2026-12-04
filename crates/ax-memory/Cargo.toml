@@ -1,6 +1,7 @@
 [package]
 name = "ax-memory"
-version = "10.1.4"
+version = "2026.3.0"
+license = "MIT"
 edition = "2021"
 
 [features]
@@ -9,6 +10,7 @@ default = []
 [dependencies]
 ax-utils = { workspace = true }
 ax-db = { workspace = true }
+ax-offline = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sqlx = { workspace = true }
 serde = { workspace = true }

@@ -3,10 +3,10 @@ title: Headless ax
 description: Install or build headless ax, the CLI and MCP server without a built-in interface, on Linux, macOS, Windows and WSL2, and in sandboxes and containers.
 ---
 
-Headless ax is ax going forward: the CLI and the MCP server, without a built-in interface. It runs on Linux, macOS and Windows, in WSL2 and in containers, including places with no screen and no browser: a server, a Vercel Sandbox, an Azure Container Apps job, a CI runner. Its interface is [ax-admin](/guides/remote-admin/), a separate application on your own computer.
+Headless ax is ax: the CLI and the MCP server, without a built-in interface. It runs on Linux, macOS and Windows, in WSL2 and in containers, including places with no screen and no browser: a server, a Vercel Sandbox, an Azure Container Apps job, a CI runner. Its interface is [ax-admin](/guides/remote-admin/), a separate application on your own computer.
 
-:::note[Direction]
-The full ax is being phased out. Headless ax is ax on Linux, macOS, Windows and WSL2 and in containers, with [ax-admin](/guides/remote-admin/) as the only visual interface. See [Headless ax and ax-admin](/guides/phase-out/).
+:::note[The only ax that is released]
+The full ax is no longer released. Headless ax is ax on Linux, macOS, Windows and WSL2 and in containers, with [ax-admin](/guides/remote-admin/) as the only visual interface. See [Headless ax and ax-admin](/guides/phase-out/).
 :::
 
 It keeps the CLI, MCP over stdio (`ax serve --mcp`), `ax mcp remote serve`, indexing, graph queries, policy, specs, sessions and the memory vault. It leaves out `ax web`, `ax share`, `ax desktop`, `ax ship --watch`, `ax upgrade` and `ax server`. The first five still parse and exit with a message that they are not part of this build; `ax server` is removed entirely.
@@ -19,7 +19,8 @@ It keeps the CLI, MCP over stdio (`ax serve --mcp`), `ax mcp remote serve`, inde
 | MCP over stdio (`ax serve --mcp`) and `ax mcp remote serve` (HTTP) | `ax desktop` (native desktop client) |
 | Policy, skills, specs, memory vault, sessions, `preflight` | `ax ship --watch` (dashboard) |
 | `ax ship --evaluate` / `--ci`, `diff`, `affected` (need `git`) | `ax upgrade` and the update notice |
-| Neural ranking (pure-Rust runtime) | `ax server` (standalone knowledge node) |
+| Neural ranking (pure-Rust runtime) | |
+| `ax server` (replication Primary or Replica) and the `ax_replication` tool | |
 | Core tree-sitter languages (see [Languages](#languages)) | Grammars for Kotlin, C#, C++, Swift, Dart, Scala, Luau, Objective-C, R, Razor and Pascal |
 
 ## Size
@@ -35,7 +36,7 @@ The headless binary is about five times smaller than the full ax. Sizes in megab
 | Container image, distroless (`ax-slim:<version>`) | about 41 MB |
 | Container image, Ubuntu 26.04 with `git` (`ax-slim:<version>-ubuntu`) | about 268 MB |
 
-Most of the saving comes from leaving out the built-in web interface, the desktop client and the less common language grammars. Grammar parse tables make up most of a binary's data, so a headless build with every language (`AX_FEATURES=mimalloc slim/build.sh`) is about 71 MB.
+Most of the saving comes from leaving out the built-in web interface, the desktop client and the less common language grammars. Grammar parse tables make up most of a binary's data, so a headless build with every language (`AX_FEATURES="mimalloc replication" slim/build.sh`) is about 71 MB.
 
 Indexing is as fast as with the full ax; see [Speed](#speed).
 
@@ -59,7 +60,7 @@ As root it installs to `/usr/local/bin`, otherwise to `~/.local/bin`. Options: `
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --bin-dir /opt/ax/bin
 ```
 
-The installer does not touch agent configuration or create an `~/.ax` install tree, and headless ax never updates itself: run the installer again to upgrade. It refuses to replace a full ax at the same path unless you pass `--force`. A download that does not run on the machine is not installed, so an existing `ax` keeps working.
+The installer does not touch agent configuration or create an `~/.ax` install tree, and headless ax never updates itself: run the installer again to upgrade. On a machine that still runs the full ax, it replaces that ax, removes its program folders (`~/.ax/current`, `~/.ax/versions`) and runs `ax init --all`; `AX_SKIP_PROJECT_INIT=1` skips that last step. Data in `~/.ax` stays. `--uninstall --force` also removes a full ax. A download that does not run on the machine is not installed, so an existing `ax` keeps working.
 
 | System | Release asset | Released |
 |---|---|---|
@@ -88,9 +89,9 @@ It installs `%LOCALAPPDATA%\ax-slim\bin\ax.exe` and adds that folder to your use
 
 With options, download the script first: `.\install-slim.ps1 -Version vX.Y.Z` pins a release (or set `AX_VERSION`), `-Uninstall` removes the program and its `PATH` entry, and `AX_SLIM_INSTALL_DIR` picks another folder.
 
-A full ax from `install.ps1` is in another folder and stays where it is. When it comes first on `PATH`, the installer names the `ax` your shell will run.
+An older full ax under `%LOCALAPPDATA%\ax` is replaced: the installer stops it, removes its program folders and `PATH` entries, replaces a full ax in `%USERPROFILE%\.cargo\bin`, and runs `ax init --all` (skip with `AX_SKIP_PROJECT_INIT=1`). When another `ax` still comes first on `PATH`, the installer names it.
 
-`ax diff`, `ax affected` and `ax ship` call `git`, so they need Git for Windows on `PATH`. The program is not code-signed.
+`ax diff`, `ax affected` and `ax ship` call `git`, so they need Git for Windows on `PATH`. The program carries no Authenticode signature; `gh attestation verify` checks that a downloaded archive was built by the Release workflow. See [Signatures and privacy](/reference/code-signing/).
 
 ### WSL2 on Windows
 
@@ -128,7 +129,15 @@ To install to `/usr/local/bin` instead, which is on `PATH` already:
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sudo sh
 ```
 
-A full ax from `install.sh` or Homebrew stays where it is. When it comes before the headless one on `PATH`, the installer names the `ax` your shell will run. Put the headless directory first, or remove the full ax (`brew uninstall ax`, or its installer with `--uninstall`).
+With Homebrew instead of the installer:
+
+```bash
+brew install garywenneker/ax/ax
+```
+
+Homebrew puts `ax` on its own `PATH` (`/opt/homebrew/bin` on Apple silicon, `/usr/local/bin` on Intel) and upgrades it with `brew upgrade`. Use Homebrew or the installer on one Mac, not both.
+
+An older full ax in the install directory, in `~/.cargo/bin` or under `~/.ax/current` is replaced. An older full ax installed with Homebrew stays where it is. When it comes before the headless one on `PATH`, the installer names the `ax` your shell will run. Put the headless directory first, or remove the full ax (`brew uninstall ax` for Homebrew; otherwise delete its binary).
 
 The binary is not notarized. The installer downloads it with curl, which macOS does not quarantine. If you download the archive with a browser instead, remove the quarantine mark before the first run: `xattr -d com.apple.quarantine ax`.
 
@@ -142,6 +151,8 @@ Docker Desktop and Podman on macOS and Windows run Linux containers, so the same
 | `ghcr.io/garywenneker/ax-slim:<version>-ubuntu` | Ubuntu 26.04 with `git` and the `ax-index-repo` job entry point |
 | `ghcr.io/garywenneker/ax-slim:<version>-server` | the same, with `ax-serve-repo` as entry point: a hosted remote MCP server ([Deploy to the cloud](#deploy-to-the-cloud)) |
 
+Every image is signed with Sigstore; `cosign verify` checks one ([Signatures and privacy](/reference/code-signing/#check-a-container-image)).
+
 To add ax to your own image, copy the binary from the published image:
 
 ```dockerfile
@@ -153,8 +164,10 @@ COPY --from=ghcr.io/garywenneker/ax-slim:<version> /usr/local/bin/ax /usr/local/
 By default headless ax links only the core tree-sitter grammars: Rust, Python, Go, Java, JavaScript/JSX, TypeScript/TSX, C, PHP, Ruby, Lua, YAML, XML, Vue, Svelte, Astro, Properties, Liquid and Twig. Files in other languages (Kotlin, C#, C++, Swift, Dart, Scala, Luau, Objective-C, R, Razor, Pascal) are listed as files but get no symbols. Those grammars account for most of the binary size. To keep every language:
 
 ```bash
-AX_FEATURES=mimalloc slim/build.sh
+AX_FEATURES="mimalloc replication" slim/build.sh
 ```
+
+`AX_FEATURES` replaces the whole feature list. Leave `replication` out and the build has no `ax server` and no replication in ax-admin.
 
 ## Build it yourself
 
@@ -181,7 +194,7 @@ slim/build.sh linux/amd64
 `slim/build.sh native` runs this cargo command, which you can also run directly; on Windows it is the way to build:
 
 ```bash
-cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc" --profile release-slim
+cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication" --profile release-slim
 ```
 
 `--no-default-features` turns off the `web`, `desktop` and `self-update` features of `ax-cli`; `minimal-grammars` links only the core grammars, and `mimalloc` replaces the platform allocator (musl's malloc is slow under parallel indexing). The `release-slim` profile optimizes for size with fat LTO, one codegen unit, `panic = "abort"` and stripped symbols.
@@ -358,7 +371,7 @@ A web service from `render.yaml` in the repository (plan `starter`). Render gene
 ### Koyeb
 
 <div class="ax-deploy-row">
-<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3A10.1.4-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
+<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3A2026.3.0-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
 </div>
 
 A web service from the image. Replace `AX_REPO_URL` and `AX_API_KEY` in the form before you deploy; the placeholder key is rejected on purpose.

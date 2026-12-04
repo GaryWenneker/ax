@@ -12,7 +12,6 @@ pub async fn run(
     path: Option<String>,
     force: bool,
     quiet: bool,
-    _verbose: bool,
     all_members: bool,
 ) -> Result<(), String> {
     let root = resolve_target_dir(path);

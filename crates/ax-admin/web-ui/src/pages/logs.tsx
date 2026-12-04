@@ -1,17 +1,28 @@
-import { Fragment, useMemo, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import ContextBreakdown from '../components/ContextBreakdown';
 import JsonTree from '../components/JsonTree';
-import { compact, duration, logPageFrom, logStats, savedBy, type LogEntry } from '../logModel';
-import { ago } from '../memoryModel';
-import { useModeAllows, usePersistentState, useQuery, useStore } from '../store/hooks';
+import { arrivedIds, compact, duration, logPageFrom, logStats, savedBy, type LogEntry } from '../logModel';
+import { ago, contextBreakdown, sessionContextFrom } from '../memoryModel';
+import type { PageId } from '../pages';
+import { callsOfSession, clipLabel, sessionsUnknown } from '../sessionLinkModel';
+import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
+import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import CountUp from '../ui/CountUp';
 import Icon from '../ui/Icon';
+import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 
 const LIMIT = 200;
+/** How long a row that just arrived keeps its mark; the sweep in shell.css fits inside it. */
+const ARRIVED_MS = 1800;
+const NONE_ARRIVED: ReadonlySet<number> = new Set();
 
-/** Every MCP call this environment handled for the project: what, when, how long, how big, what it saved. Never the content. */
-export function LogsPage() {
+/**
+ * Every MCP call this environment handled for the project: what, when, how long, how big, what it saved. Never the content.
+ * The address can name a session ("#/activity/logs/<session id>"): the page then shows only that session's calls.
+ */
+export function LogsPage({ pages }: { pages: readonly PageId[] }) {
   const showRaw = useModeAllows('hardcore');
   const store = useStore();
   const [draft, setDraft] = useState('');
@@ -19,28 +30,76 @@ export function LogsPage() {
   const [before, setBefore] = useState<number[]>([]);
   const [state, setState] = useState<'all' | 'errors' | 'saving'>('all');
   const [open, setOpen] = useState<number | null>(null);
+  // The open call lives in this page, not in the address. Leaving the page closes it, so every
+  // arrival opens the newest call and follows it; a call kept from before would never be followed.
+  const nav = useNavigation();
+  const { active } = nav;
+  useEffect(() => { if (!active) setOpen(null); }, [active]);
+  const links = useSessionLinks(pages);
+  /** Only the calls of this session, from the address. */
+  const session = nav.item;
   const [byToolOpen, setByToolOpen] = usePersistentState('logs:by-tool', false);
   const cursor = before[before.length - 1] ?? null;
 
-  const args = useMemo(() => ({ limit: LIMIT, ...(tool ? { tool } : {}), ...(cursor === null ? {} : { before: cursor }) }), [tool, cursor]);
+  const args = useMemo(() => ({ limit: LIMIT, ...(tool ? { tool } : {}), ...(session ? { fromSession: session } : {}), ...(cursor === null ? {} : { before: cursor }) }), [tool, session, cursor]);
   const query = useQuery('ax_logs', args, { maxAgeMs: 10_000, ...(cursor === null ? { refreshMs: 15_000 } : {}) });
   const page = useMemo(() => logPageFrom(query.result?.structuredContent), [query.result]);
+  // An environment that does not know the session filter answers with every call: the rows are checked here too.
+  const scoped = useMemo(() => (session ? callsOfSession(page?.entries ?? [], session) : page?.entries ?? []), [page, session]);
   const entries = useMemo(
-    () => (page?.entries ?? []).filter((e) => (state === 'all' ? true : state === 'errors' ? !e.ok : savedBy(e) > 0)),
-    [page, state],
+    () => scoped.filter((e) => (state === 'all' ? true : state === 'errors' ? !e.ok : savedBy(e) > 0)),
+    [scoped, state],
   );
-  const stats = useMemo(() => logStats(page?.entries ?? []), [page]);
+  /** The environment records no session per call, so a session cannot be followed here. */
+  const noSessions = session !== null && sessionsUnknown(page?.entries ?? []);
+  const showSession = scoped.some((e) => e.sessionId !== null);
+  const columns = showSession ? 11 : 10;
+  // Arriving with no call open shows the newest one, and the page then follows the newest call until
+  // the user opens or closes one. The open call is this page's own state, not the address.
+  const first = useFirstRow(useMemo(() => entries.map((e) => String(e.id)), [entries]), page !== null && !query.loading && !query.refreshing, open === null ? null : String(open), (id) => setOpen(Number(id)), { follow: true });
+  const stats = useMemo(() => logStats(scoped), [scoped]);
   const maxMs = useMemo(() => Math.max(1, ...entries.map((e) => e.durationMs ?? 0)), [entries]);
   const maxCalls = Math.max(1, ...stats.tools.map((t) => t.calls));
+
+  // A call that was not in the previous answer for this same list has arrived:
+  // its row gets a mark for a moment. Another filter or page starts over.
+  const list = `${tool}|${session ?? ''}|${cursor ?? ''}`;
+  const seen = useRef<{ list: string; ids: ReadonlySet<number> } | null>(null);
+  const [arrived, setArrived] = useState(NONE_ARRIVED);
+  useEffect(() => {
+    if (!page) return undefined;
+    const fresh = arrivedIds(seen.current?.list === list ? seen.current.ids : null, page.entries);
+    seen.current = { list, ids: new Set(page.entries.map((e) => e.id)) };
+    setArrived(fresh.size ? fresh : NONE_ARRIVED);
+    if (!fresh.size) return undefined;
+    const timer = window.setTimeout(() => setArrived(NONE_ARRIVED), ARRIVED_MS);
+    return () => window.clearTimeout(timer);
+  }, [page, list]);
 
   const apply = (next: string) => {
     setTool(next);
     setDraft(next);
     setBefore([]);
+    // The filter clears the open call; a page that follows the newest call goes on with the new list.
+    first.refollow();
     setOpen(null);
     // Asking always shows the newest calls, also when a cached answer for this filter is still fresh.
-    void store.fetch('ax_logs', { limit: LIMIT, ...(next ? { tool: next } : {}) }, { force: true }).catch(() => {});
+    void store.fetch('ax_logs', { limit: LIMIT, ...(next ? { tool: next } : {}), ...(session ? { fromSession: session } : {}) }, { force: true }).catch(() => {});
   };
+  // Another session starts at its newest calls, with no call open.
+  const scope = (next: string | null) => {
+    setBefore([]);
+    first.refollow();
+    setOpen(null);
+    nav.setItem(next);
+  };
+  const arrivedWith = useRef(session);
+  useEffect(() => {
+    if (arrivedWith.current === session) return;
+    arrivedWith.current = session;
+    setBefore([]);
+    setOpen(null);
+  }, [session]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     apply(draft.trim());
@@ -63,7 +122,7 @@ export function LogsPage() {
       <PageCard
         className="log-card"
         title="MCP call log"
-        description={tool ? `The latest calls of ${tool}.` : 'The latest calls. Open a row to see everything about it.'}
+        description={session ? `The calls of one session${tool ? `, only ${tool}` : ''}.` : tool ? `The latest calls of ${tool}.` : 'The latest calls. Open a row to see everything about it.'}
         actions={
           <button type="button" className={`btn btn-secondary btn-sm log-bytool-toggle${byToolOpen ? ' is-on' : ''}`} aria-expanded={byToolOpen} aria-controls="log-bytool" onClick={() => setByToolOpen(!byToolOpen)}>
             <Icon name="list-tree" /> By tool <span className="hint num">{stats.tools.length}</span> <Icon name={byToolOpen ? 'chevron-up' : 'chevron-down'} />
@@ -86,6 +145,16 @@ export function LogsPage() {
             {tool && <button type="button" className="btn btn-subtle btn-sm" onClick={() => apply('')}>All tools</button>}
             <Segmented label="Result" value={state} options={['all', 'errors', 'saving'] as const} onChange={setState} render={(v) => (v === 'all' ? 'All calls' : v === 'errors' ? 'Only failed' : 'Only saving')} />
           </form>
+          {session && (
+            <div className="filter-row log-scope" data-testid="call-log-session">
+              <span className="chip log-scope-chip" title={session}>
+                <Icon name="comment-discussion" /> <span className="log-scope-name">{links.label(session)}</span>
+                <button type="button" className="log-scope-clear" aria-label="Show the calls of every session" onClick={() => scope(null)}><Icon name="close" /></button>
+              </span>
+              {links.canSession && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toSession(session)}>Open session <Icon name="arrow-right" /></button>}
+              {links.canVault && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toVault(session)}>Its memories <Icon name="arrow-right" /></button>}
+            </div>
+          )}
         </div>
 
         {byToolOpen && (
@@ -127,8 +196,15 @@ export function LogsPage() {
         <div className="log-body" data-testid="call-log-body" aria-busy={query.loading || query.refreshing}>
           {query.loading ? <Skeleton lines={8} /> : !page ? (
             <PageEmpty title="The call log could not be read"><span className="hint">{query.result?.text || query.error}</span></PageEmpty>
+          ) : noSessions ? (
+            <PageEmpty title="This environment does not record the session of a call.">
+              <span className="hint">A newer ax keeps the session with every call. Calls made before that stay unlinked.</span>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => scope(null)}>Show every call</button>
+            </PageEmpty>
           ) : entries.length === 0 ? (
-            <PageEmpty title={state === 'errors' ? 'No failed calls here.' : state === 'saving' ? 'No call on this page saved tokens.' : 'No calls recorded'} />
+            <PageEmpty title={state === 'errors' ? 'No failed calls here.' : state === 'saving' ? 'No call on this page saved tokens.' : session ? 'No calls recorded for this session.' : 'No calls recorded'}>
+              {session && state === 'all' && <span className="hint">Calls made before ax kept the session with a call are not linked to it.</span>}
+            </PageEmpty>
           ) : (
             <div className={`log-scroll${query.refreshing ? ' log-list--stale' : ''}`}>
               <table className="log-table" data-testid="call-log">
@@ -137,6 +213,7 @@ export function LogsPage() {
                     <th scope="col" className="log-c-state"><span className="sr-only">Result</span></th>
                     <th scope="col">Time</th>
                     <th scope="col">Tool</th>
+                    {showSession && <th scope="col">Session</th>}
                     <th scope="col">Transport</th>
                     <th scope="col" className="log-c-dur">Duration</th>
                     <th scope="col" className="num">Tokens</th>
@@ -153,7 +230,7 @@ export function LogsPage() {
                     return (
                       <Fragment key={e.id}>
                         <tr
-                          className={`log-row${isOpen ? ' is-open' : ''}${e.ok ? '' : ' is-failed'}`}
+                          className={`log-row${isOpen ? ' is-open' : ''}${e.ok ? '' : ' is-failed'}${arrived.has(e.id) ? ' is-arrived' : ''}`}
                           style={{ animationDelay: `${Math.min(index, 16) * 10}ms` }}
                           onClick={() => setOpen(isOpen ? null : e.id)}
                         >
@@ -164,6 +241,15 @@ export function LogsPage() {
                             {!e.ok && <span className="log-flag log-flag--err">failed</span>}
                             {e.replicaOrigin && <span className="log-flag" title={`Copied from ${e.replicaOrigin}`}>replica</span>}
                           </td>
+                          {showSession && (
+                            <td className="log-c-session">
+                              {e.sessionId === null ? <span className="hint">–</span> : e.sessionId === session ? <span className="hint" title={e.sessionId}>{clipLabel(links.label(e.sessionId))}</span> : (
+                                <button type="button" className="log-session" title={`Only the calls of this session (${e.sessionId})`} onClick={(ev) => { ev.stopPropagation(); scope(e.sessionId); }}>
+                                  {clipLabel(links.label(e.sessionId))}
+                                </button>
+                              )}
+                            </td>
+                          )}
                           <td className="hint">{e.transport || 'mcp'}</td>
                           <td className="log-c-dur">
                             <span className="log-duration" title={duration(e.durationMs)}>
@@ -189,8 +275,8 @@ export function LogsPage() {
                         </tr>
                         {isOpen && (
                           <tr className="log-detail-row">
-                            <td colSpan={10}>
-                              <CallDetail entry={e} showRaw={showRaw} onTool={() => apply(e.tool)} />
+                            <td colSpan={columns}>
+                              <CallDetail entry={e} showRaw={showRaw} onTool={() => apply(e.tool)} links={links} scoped={e.sessionId === session} onSession={() => scope(e.sessionId)} />
                             </td>
                           </tr>
                         )}
@@ -207,7 +293,16 @@ export function LogsPage() {
   );
 }
 
-function CallDetail({ entry, showRaw, onTool }: { entry: LogEntry; showRaw: boolean; onTool: () => void }) {
+function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
+  entry: LogEntry;
+  showRaw: boolean;
+  onTool: () => void;
+  links: SessionLinks;
+  /** The list already shows only this call's session. */
+  scoped: boolean;
+  onSession: () => void;
+}) {
+  const session = entry.sessionId;
   return (
     <div className="log-detail">
       <dl className="detail-meta log-detail-meta">
@@ -218,15 +313,45 @@ function CallDetail({ entry, showRaw, onTool }: { entry: LogEntry; showRaw: bool
         <dt>Sent</dt><dd>{entry.responseTokens.toLocaleString()} tokens · {entry.responseChars.toLocaleString()} characters</dd>
         <dt>Transport</dt><dd>{entry.transport || 'mcp'}</dd>
         {entry.replicaOrigin && <><dt>From</dt><dd className="mono">{entry.replicaOrigin}</dd></>}
+        {session && <><dt>Session</dt><dd title={session}>{links.label(session)}</dd></>}
       </dl>
       <Savings entry={entry} />
+      {session && <CallContext entry={entry} session={session} />}
       <div className="log-detail-actions">
         <button type="button" className="btn btn-subtle btn-sm" onClick={onTool}><Icon name="filter" /> Only {entry.tool}</button>
+        {session && !scoped && <button type="button" className="btn btn-subtle btn-sm" onClick={onSession}><Icon name="filter" /> Only this session</button>}
+        {session && links.canSession && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toSession(session)}><Icon name="comment-discussion" /> Open session</button>}
+        {session && links.canVault && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toVault(session)}><Icon name="database" /> Memories of this session</button>}
       </div>
       {showRaw && <details className="admin-json detail-raw"><summary>Raw data</summary><JsonTree value={entry} /></details>}
     </div>
   );
 }
+
+/**
+ * The agent's context at the moment of this call: what ax had put into the call's session up
+ * to and including it, by part, with the part and tool of this call marked.
+ */
+function CallContext({ entry, session }: { entry: LogEntry; session: string }) {
+  const args = useMemo(() => ({ action: 'context', id: session, until: entry.at }), [session, entry.at]);
+  const query = useQuery('ax_sessions', args, { maxAgeMs: 60_000 });
+  const context = useMemo(() => (query.result?.isError ? null : sessionContextFrom(fields(query.result?.structuredContent).context)), [query.result]);
+  if (query.loading) return <Skeleton lines={3} />;
+  // An older environment, or a session that left no index rows: nothing to split.
+  if (!context) return null;
+  return (
+    <ContextBreakdown
+      breakdown={contextBreakdown(context)}
+      title="Context at this call"
+      count={`${context.calls} ${context.calls === 1 ? 'call' : 'calls'} in the session so far`}
+      totalHint="tokens ax had put into the agent's context, this call included"
+      highlight={entry.tool}
+      note={context.shortenedCalls > 0 ? `${context.shortenedCalls === 1 ? '1 reply was shortened' : `${context.shortenedCalls} replies were shortened`}; the full size is counted.` : undefined}
+    />
+  );
+}
+
+const fields = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 /** What this one answer saved compared with an agent reading the files itself. */
 function Savings({ entry }: { entry: LogEntry }) {

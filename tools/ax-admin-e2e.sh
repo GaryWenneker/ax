@@ -41,6 +41,8 @@ cleanup() {
 trap cleanup EXIT
 
 export HOME="$WORK/home"
+# The wiki publish step commits with git; the sandbox home has no git identity.
+export GIT_AUTHOR_NAME="Ax e2e" GIT_AUTHOR_EMAIL="ax-e2e@example.invalid" GIT_COMMITTER_NAME="Ax e2e" GIT_COMMITTER_EMAIL="ax-e2e@example.invalid"
 export AX_USAGE_DB="$WORK/home/usage.db"
 export AX_TELEMETRY=0
 unset AX_MCP_TOOLS
@@ -93,13 +95,14 @@ wait_for() { # file pattern
   echo "timed out waiting for $2 in $1:" >&2; cat "$1" >&2; return 1
 }
 
-# Replication (full build only): its credentials come from the environment, so
+# Replication (a build with the `replication` feature): its credentials come from the environment, so
 # the story never touches the credential store of this computer.
 REPLICATION_TOKEN="e2e-replication-$(uuidgen | tr 'A-Z' 'a-z')"
 REPLICATION_CONTROL="e2e-control-$(uuidgen | tr 'A-Z' 'a-z')"
-FULL_BUILD=0
-# The `ax server` commands exist in the full build only.
-"$AX_BIN" server --help >/dev/null 2>&1 && FULL_BUILD=1
+REPLICATION=0
+# The `ax server` commands exist when the build has replication: the headless
+# build by default, and not one built without that feature.
+"$AX_BIN" server --help >/dev/null 2>&1 && REPLICATION=1
 AX_COMMAND_CENTER_REPLICATION_TOKEN="$REPLICATION_TOKEN" AX_COMMAND_CENTER_NODE_CONTROL="$REPLICATION_CONTROL" \
   "$AX_BIN" mcp remote serve --config "$WORK/remote-mcp.json" --port 0 > "$WORK/remote.log" 2>&1 &
 PIDS+=($!)
@@ -116,7 +119,7 @@ export AX_E2E_BETA_URL="$REMOTE/projects/beta/mcp"
 export AX_E2E_ALPHA_DIR="$WORK/alpha"
 # For the leak checks of the API keys story: a new key must reach none of these.
 export AX_E2E_REMOTE_CONFIG="$WORK/remote-mcp.json" AX_E2E_REMOTE_LOG="$WORK/remote.log" AX_E2E_ADMIN_LOG="$WORK/admin.log"
-export AX_E2E_FULL_BUILD="$FULL_BUILD" AX_E2E_REPLICATION_TOKEN="$REPLICATION_TOKEN" AX_E2E_REPLICATION_CONTROL="$REPLICATION_CONTROL"
+export AX_E2E_REPLICATION="$REPLICATION" AX_E2E_REPLICATION_TOKEN="$REPLICATION_TOKEN" AX_E2E_REPLICATION_CONTROL="$REPLICATION_CONTROL"
 export AX_E2E_CONTEXT_KEY="$CONTEXT_KEY" AX_E2E_ADMIN_KEY="$ADMIN_KEY" AX_E2E_BETA_KEY="$BETA_KEY"
 
 if [[ "$MODE" == "--serve" ]]; then

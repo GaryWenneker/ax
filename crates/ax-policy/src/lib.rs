@@ -1,3 +1,5 @@
+pub mod agent_export;
+pub mod agents;
 pub mod agents_share;
 pub mod audit;
 pub mod bootstrap;
@@ -5,6 +7,7 @@ pub mod builtin_packs;
 pub mod capture;
 pub mod config;
 pub mod format;
+pub mod freshness;
 pub mod global_level;
 pub mod guard;
 pub mod hierarchy;
@@ -22,6 +25,7 @@ pub mod provenance;
 pub mod review;
 pub mod revisions;
 pub mod seed;
+pub mod seeding;
 pub mod skill_groups;
 pub mod stack_catalog;
 pub mod stacks;
@@ -30,6 +34,15 @@ pub mod types;
 mod write_lock;
 pub mod zip_package;
 
+pub use agent_export::{reached_through_link, AgentExport, UnmanagedAgent, IDE_AGENTS_DIR};
+pub use agents::{
+    adopt_export, agent_export_state, agents_folder, delete_agent, earlier_revisions,
+    export_agents, get_agent, import_agent, import_agent_with_history, index_agents,
+    is_valid_agent_name, list_agents, parse_agent, parse_version_conflict, save_agent,
+    save_agent_based_on, serialize_agent, set_agent_enabled, AgentFrontmatter, AgentIndexResult,
+    AgentList, DeletedAgent, ExportItem, ImportedRevision, PolicyAgent, SavedAgent,
+    AGENT_NAME_RULE, ORCHESTRATION_ONLY_KEYS,
+};
 pub use agents_share::{
     agents_dir, agents_share_violations, ensure_ax_share_gitignore, inactive_dir,
     is_git_export_candidate, legacy_policy_dir, link_cursor_skills_to_agents,
@@ -53,6 +66,7 @@ pub use config::{
     PolicyRoot, PolicyStorage, PolicyStorageStatus, DEFAULT_AGENTS_DIR,
 };
 pub use format::{build_preflight_meta, format_inject_block};
+pub use freshness::{ensure_policy_fresh, PolicyFreshness};
 pub use guard::{guard_operation, guard_operation_with_extra_skills, guard_with_context};
 pub use hierarchy::{
     ensure_private_gitignore, ensure_scope_dirs, find_workspace_root, policy_dir_for_scope,
@@ -61,7 +75,8 @@ pub use hierarchy::{
 pub use ide_seed::{
     seed_ide_agent_workflow, seed_ide_agent_workflow_with_force, sync_ide_bootstrap,
     sync_ide_bootstrap_with_force, verify_ide_bootstrap, IdeSeedResult,
-    CONVERSATION_CACHE_SENTENCE, MEMORY_PROCEDURE_SENTENCE, SESSION_ID_SENTENCE,
+    CONVERSATION_CACHE_SENTENCE, MEMORY_PROCEDURE_SENTENCE, OFFLINE_PROCEDURE_SENTENCE,
+    SESSION_ID_SENTENCE,
     WORKING_CONTEXT_SENTENCE,
 };
 pub use index::{
@@ -94,19 +109,21 @@ pub use paths::{
 };
 pub use review::{
     approve_pending, approve_pending_kind, ensure_pending_dirs, list_pending, list_pending_report,
-    pending_diff, reject_pending, reject_pending_kind, show_pending, show_pending_kind,
-    InvalidPending, PendingDiff, PendingItem, PendingQueue, ReviewActionResult,
+    pending_details, pending_diff, reject_pending, reject_pending_kind, show_pending,
+    show_pending_kind, verify_pending_snapshot, InvalidPending, PendingDiff, PendingItem,
+    PendingQueue, ReviewActionResult,
 };
 pub use revisions::{
-    get_revision, list_revisions, record_if_changed, record_restore_writes, PolicyRevision,
-    SOURCE_RESTORE, SOURCE_SAVE,
+    agent_revisions, get_revision, list_revisions, record_agent_revision, record_if_changed,
+    record_restore_writes, AgentRevision, PolicyRevision, SOURCE_RESTORE, SOURCE_SAVE,
 };
 pub use seed::{
-    check_cursor_rule_duplicates, global_db_seed_skills, restore_removed_item, seed_cursor_skills,
-    seed_default_policy, seed_global_cursor_skills, seed_global_policy, seed_global_policy_skills,
-    seed_global_policy_with_force, seed_project_cursor_skills, sync_instructions,
-    sync_instructions_with_force, verify_content, verify_instructions, InstructionCheck,
-    RestoredItem, SeedResult, SyncResult,
+    check_cursor_rule_duplicates, global_db_seed_skills, global_db_seed_skills_disabled,
+    global_db_seed_skills_enabled, restore_removed_item, restore_removed_project_item,
+    seed_cursor_skills, seed_default_policy, seed_global_cursor_skills, seed_global_policy,
+    seed_global_policy_skills, seed_global_policy_with_force, seed_project_cursor_skills,
+    sync_instructions, sync_instructions_with_force, verify_content, verify_instructions,
+    InstructionCheck, RestoredItem, SeedResult, SyncResult,
 };
 pub use skill_groups::{
     catalog as skill_group_catalog, catalog_json as skill_groups_json, resolve_skill_group,

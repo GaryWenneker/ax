@@ -22,6 +22,7 @@ pub mod fusion;
 pub mod history;
 pub mod instruction_like;
 pub mod lexicon;
+pub mod offline;
 pub mod pagerank;
 pub mod pmi;
 pub mod prospective;
@@ -33,6 +34,7 @@ pub mod sync;
 pub mod sync_capture;
 pub mod turns;
 pub mod types;
+pub mod vault_folders;
 
 pub use access::{access_times, record_access, record_feedback};
 pub use act_r::base_level_activation;
@@ -73,9 +75,9 @@ pub use scope::{assert_scope, scope_paths};
 pub use search_text::normalize_search_text;
 pub use store::{
     apply_memory_filter, delete, effective_confidence, find_similar, fts_query_from_text, get,
-    link_catalog, link_memories, list, list_filtered, list_for_session, purge_memories,
-    purge_memory, recall, recall_filtered, reindex_memory_fts, remember, session_ids,
-    set_enabled, turn_rows, update, MemoryListFilter, MEMORY_LINK_KINDS,
+    kind_counts, link_catalog, link_memories, list, list_filtered, list_for_session,
+    purge_memories, purge_memory, recall, recall_filtered, reindex_memory_fts, remember,
+    session_ids, set_enabled, turn_rows, update, MemoryListFilter, MemoryScope, MEMORY_LINK_KINDS,
 };
 pub use sync::{
     default_shared_path, export_shared, import_shared, memory_sync_enabled, MemoryExportResult,

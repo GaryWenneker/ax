@@ -1,15 +1,19 @@
 // Which pages exist, how they are grouped, and which tools each one needs. A
 // page is shown only when the connected server lists at least one of its
 // tools, so an older server or a weaker credential simply shows fewer pages.
+// A page of an optional module is shown only while that module is on.
+
+import type { ModuleId, Modules } from './modulesModel';
 // The groups follow the five things Ax gives every agent (website order).
 
 export type PageId =
   | 'overview'
-  | 'shared-rules' | 'shared-skills' | 'policy-specs' | 'shared-capture'
+  | 'shared-rules' | 'shared-skills' | 'shared-agents' | 'policy-specs' | 'shared-capture'
   | 'code-search' | 'code-symbol' | 'code-explore' | 'code-architecture' | 'code-files'
   | 'memory-vault' | 'memory-sessions'
   | 'activity-logs' | 'activity-stats' | 'activity-usage'
-  | 'system-operations' | 'system-settings' | 'tools';
+  | 'agents' | 'agent-schedules' | 'agent-workflows' | 'agent-runs' | 'agent-workers' | 'agent-vendors'
+  | 'system-operations' | 'system-offline' | 'system-settings' | 'tools';
 
 export type SectionId = 'home' | 'memory' | 'code' | 'specs' | 'shared' | 'independence' | 'environment' | 'system';
 
@@ -35,7 +39,7 @@ export const SECTIONS: readonly SectionDef[] = [
 ];
 
 /** The sidebar groups, in the order of the Command Center: what a person manages first. */
-export type NavGroupId = 'home' | 'policy' | 'code' | 'reference' | 'activity' | 'system';
+export type NavGroupId = 'home' | 'policy' | 'agents' | 'code' | 'reference' | 'activity' | 'system';
 
 export interface NavGroupDef {
   id: NavGroupId;
@@ -45,6 +49,7 @@ export interface NavGroupDef {
 export const NAV_GROUPS: readonly NavGroupDef[] = [
   { id: 'home', label: 'Overview' },
   { id: 'policy', label: 'Policy' },
+  { id: 'agents', label: 'Agents' },
   { id: 'code', label: 'Code' },
   { id: 'reference', label: 'Reference' },
   { id: 'activity', label: 'Activity' },
@@ -99,14 +104,24 @@ export interface PageDef {
   tools: readonly string[];
   /** Short text for the command palette. */
   hint: string;
+  /** The optional module the page belongs to: hidden, with its route, while that module is off. */
+  module?: ModuleId;
 }
 
 export const PAGES: readonly PageDef[] = [
   { id: 'overview', mode: 'novice', label: 'Overview', icon: 'home', section: 'home', group: 'home', path: '/overview', tools: ['ax_status'], hint: 'Health of every pillar' },
   { id: 'shared-rules', mode: 'novice', label: 'Rules', icon: 'law', section: 'shared', group: 'policy', path: '/shared/rules', tools: ['ax_rules'], hint: 'Rules every agent follows' },
   { id: 'shared-skills', mode: 'novice', label: 'Skills', icon: 'book', section: 'shared', group: 'policy', path: '/shared/skills', tools: ['ax_skill'], hint: 'Workflows handed to agents' },
+  // `ax_policy_manage` keeps the page for an admin of an older server; the page then says it needs a newer Ax.
+  { id: 'shared-agents', mode: 'pro', label: 'Agents', icon: 'hubot', section: 'shared', group: 'policy', path: '/shared/agents', tools: ['ax_agents', 'ax_policy_manage'], hint: 'Agent definitions for the IDE' },
   { id: 'policy-specs', mode: 'novice', label: 'Specs & plans', icon: 'checklist', section: 'specs', group: 'policy', path: '/policy/specs', tools: ['ax_specs'], hint: 'Read, change and approve the agreements' },
   { id: 'shared-capture', mode: 'pro', label: 'Capture', icon: 'lightbulb', section: 'shared', group: 'policy', path: '/shared/capture', tools: ['ax_policy_capture'], hint: 'Turn a sentence into a rule' },
+  { id: 'agents', mode: 'pro', label: 'Agents', icon: 'hubot', section: 'independence', group: 'agents', path: '/agents/list', tools: ['ax_orchestration'], hint: 'Agents defined once, for every vendor', module: 'orchestration' },
+  { id: 'agent-schedules', mode: 'pro', label: 'Schedules', icon: 'calendar', section: 'independence', group: 'agents', path: '/agents/schedules', tools: ['ax_orchestration'], hint: 'When agents run', module: 'orchestration' },
+  { id: 'agent-workflows', mode: 'pro', label: 'Workflows', icon: 'type-hierarchy-sub', section: 'independence', group: 'agents', path: '/agents/workflows', tools: ['ax_orchestration'], hint: 'Several agents in a checked graph', module: 'orchestration' },
+  { id: 'agent-runs', mode: 'pro', label: 'Runs', icon: 'play', section: 'independence', group: 'agents', path: '/agents/runs', tools: ['ax_orchestration'], hint: 'What ran, with state, output and cost', module: 'orchestration' },
+  { id: 'agent-workers', mode: 'pro', label: 'Workers', icon: 'server', section: 'independence', group: 'agents', path: '/agents/workers', tools: ['ax_orchestration'], hint: 'What can execute runs', module: 'orchestration' },
+  { id: 'agent-vendors', mode: 'pro', label: 'Vendors', icon: 'plug', section: 'independence', group: 'agents', path: '/agents/vendors', tools: ['ax_orchestration'], hint: 'What ax can do with each vendor', module: 'orchestration' },
   { id: 'code-search', mode: 'novice', label: 'Search', icon: 'search', section: 'code', group: 'code', path: '/code/search', tools: ['ax_search'], hint: 'Find symbols' },
   { id: 'code-symbol', mode: 'pro', label: 'Symbol', icon: 'symbol-class', section: 'code', group: 'code', path: '/code/symbol', tools: ['ax_node', 'ax_callers', 'ax_callees', 'ax_impact'], hint: 'Source, callers, callees, impact' },
   { id: 'code-explore', mode: 'novice', label: 'Explore', icon: 'compass', section: 'code', group: 'code', path: '/code/explore', tools: ['ax_explore'], hint: 'Ask how something works' },
@@ -118,14 +133,20 @@ export const PAGES: readonly PageDef[] = [
   { id: 'activity-stats', mode: 'pro', label: 'Stats', icon: 'pulse', section: 'code', group: 'activity', path: '/activity/stats', tools: ['ax_status', 'ax_cache_status'], hint: 'Index size, languages and caches' },
   { id: 'activity-usage', mode: 'pro', label: 'Usage', icon: 'dashboard', section: 'independence', group: 'activity', path: '/activity/usage', tools: ['ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice'], hint: 'Budget, cost and savings' },
   { id: 'system-operations', mode: 'pro', label: 'Index & sync', icon: 'server-process', section: 'environment', group: 'system', path: '/system/operations', tools: ['ax_sync', 'ax_index', 'ax_policy_index'], hint: 'Re-index and reload policy' },
-  { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings', 'ax_access', 'ax_api_keys'], hint: 'Project settings, people, tokens and keys' },
+  { id: 'system-offline', mode: 'pro', label: 'Offline & recovery', icon: 'debug-disconnect', section: 'memory', group: 'system', path: '/system/offline', tools: ['ax_offline'], hint: 'Offline events: state, inspection, recovery, conflicts and clients' },
+  { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings', 'ax_access', 'ax_api_keys', 'ax_seeding'], hint: 'Project settings, optional skills and rules, people, tokens and keys' },
   { id: 'tools', mode: 'hardcore', label: 'Tools', icon: 'tools', section: 'system', group: 'system', path: '/tools', tools: [], hint: 'Run any tool' },
 ];
 
-/** Pages the server has tools for and the mode shows (all of them without a mode). */
-export function visiblePages(toolNames: readonly string[], mode: Mode = 'hardcore'): PageDef[] {
+/**
+ * Pages the server has tools for and the mode shows (all of them without a
+ * mode). A module page needs its module on in `modules`; unknown is off.
+ */
+export function visiblePages(toolNames: readonly string[], mode: Mode = 'hardcore', modules: Modules = {}): PageDef[] {
   const offered = new Set(toolNames);
-  return PAGES.filter((page) => modeAllows(mode, page.mode) && (page.tools.length === 0 || page.tools.some((tool) => offered.has(tool))));
+  return PAGES.filter((page) => modeAllows(mode, page.mode)
+    && (page.tools.length === 0 || page.tools.some((tool) => offered.has(tool)))
+    && (page.module === undefined || modules[page.module] === true));
 }
 
 /** Sections that have at least one visible page, in order. */

@@ -1,25 +1,38 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Tool } from '../api';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
+import { bulkMessage, confirmList, countOf, needing, runBulk, type BulkOutcome } from '../bulkModel';
 import Badge from '../components/Badge';
+import BulkBar, { type BulkAction } from '../components/BulkBar';
 import { QueryCard } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import JsonTree from '../components/JsonTree';
 import Markdown from '../components/Markdown';
+import ContextBreakdown from '../components/ContextBreakdown';
 import {
-  ago, lastSeen, memoryOf, memoryPageFrom, sessionDetailFrom, sessionListFrom, tierLabel, toolLabel, turnDuration,
-  type Memory, type SessionSummary, type SessionTurn, sessionTitle } from '../memoryModel';
+  ago, contextBreakdown, DEFAULT_FILTER, emptyTitle, filterFrom, formatCount, kindAfterScopeChange, kindCountsFrom, kindInfo,
+  kindOptions, lastSeen, memoryOf, memoryPageFrom, memoryTokensFrom, oneLine, sessionDetailFrom, sessionListFrom, statLabel,
+  tierLabel, toolLabel, turnDuration, type Memory, type MemoryScope, type SessionSummary, type SessionTurn,
+  sessionTitle, tokenLabel, type SessionContext } from '../memoryModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
-import { Segmented, Switch } from '../ui/Controls';
+import type { PageId } from '../pages';
+import { SESSIONS_LIST_ARGS, callsOfSession, takeVaultSession } from '../sessionLinkModel';
+import { compact, duration, logPageFrom, savedBy } from '../logModel';
+import { useFirstRow } from '../useFirstRow';
+import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
+import { useSelection, type SelectionControl } from '../useSelection';
+import { Checkbox, Segmented, Switch } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import { MemoryPage, SessionsPage } from './knowledge';
 
 const PAGE = 50;
-const KIND_ICON: Record<string, string> = { decision: 'milestone', fix: 'tools', convention: 'law', note: 'note', lesson: 'mortar-board', bug: 'bug' };
-const kindIcon = (kind: string) => KIND_ICON[kind] ?? 'note';
+const SCOPES: readonly MemoryScope[] = ['kept', 'automatic', 'all'];
+const SCOPE_LABEL: Record<MemoryScope, string> = { kept: 'Kept', automatic: 'Automatic', all: 'Everything' };
+const kindIcon = (kind: string) => kindInfo(kind).icon;
+const NO_MEMORIES: readonly Memory[] = [];
 
 /** A question asked on the Overview, handed over once. */
 function takeQuestion(): string {
@@ -41,43 +54,48 @@ function useDebounced<T>(value: T, ms: number): T {
   return settled;
 }
 
-interface MemoryFilter {
-  text: string;
-  kind: string;
-  state: 'all' | 'enabled' | 'disabled';
+/** The session the Sessions page or the Call log asked the Vault to show, once. */
+function takeSession(): string {
+  try {
+    return takeVaultSession(window.sessionStorage);
+  } catch {
+    return '';
+  }
 }
-const NO_FILTER: MemoryFilter = { text: '', kind: 'all', state: 'all' };
 
 // ====================================================================
 // Vault
 // ====================================================================
 
-export function VaultPage({ tools }: { tools: readonly Tool[] }) {
+export function VaultPage({ tools, pages }: { tools: readonly Tool[]; pages: readonly PageId[] }) {
   if (!tools.some((t) => t.name === 'ax_memory_manage')) return <MemoryPage tools={tools} />;
-  return <Vault tools={tools} />;
+  return <Vault tools={tools} pages={pages} />;
 }
 
-function Vault({ tools }: { tools: readonly Tool[] }) {
+function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonly PageId[] }) {
   const nav = useNavigation();
+  const links = useSessionLinks(shown);
   const store = useStore();
   const toast = useToast();
   const connection = useActiveConnection();
   const canWrite = tools.some((t) => t.name === 'ax_remember');
   const canEdit = useModeAllows('pro') && canWrite;
   const showRaw = useModeAllows('hardcore');
-  const isAdmin = tools.some((t) => t.name === 'ax_sessions');
 
-  const [filter, setFilter] = usePersistentState<MemoryFilter>('memory:filter', NO_FILTER);
+  // Stored by an earlier build without a scope, so it is read field by field.
+  const [stored, setFilter] = usePersistentState<unknown>('memory:filter', DEFAULT_FILTER);
+  const filter = useMemo(() => filterFrom(stored), [stored]);
   // A question from the Overview becomes the filter, also while this page is kept open.
   useEffect(() => {
-    const apply = () => { const q = takeQuestion(); if (q) setFilter((f) => ({ ...f, text: q })); };
+    const apply = () => { const q = takeQuestion(); if (q) setFilter((f: unknown) => ({ ...filterFrom(f), text: q })); };
     apply();
     window.addEventListener('hashchange', apply);
     return () => window.removeEventListener('hashchange', apply);
   }, [setFilter]);
   const text = useDebounced(filter.text.trim(), 300);
+  const session = filter.session ?? '';
   const [pages, setPages] = useState(1);
-  useEffect(() => setPages(1), [text, filter.kind, filter.state]);
+  useEffect(() => setPages(1), [text, filter.kind, filter.state, filter.scope, session]);
 
   const baseArgs = useMemo(() => ({
     action: 'list',
@@ -85,14 +103,15 @@ function Vault({ tools }: { tools: readonly Tool[] }) {
     ...(text ? { text } : {}),
     ...(filter.kind !== 'all' ? { kind: filter.kind } : {}),
     ...(filter.state !== 'all' ? { enabled: filter.state === 'enabled' } : {}),
-  }), [text, filter.kind, filter.state]);
+    ...(filter.scope !== 'all' ? { scope: filter.scope } : {}),
+    ...(session ? { fromSession: session } : {}),
+  }), [text, filter.kind, filter.state, filter.scope, session]);
   const first = useQuery('ax_memory_manage', { ...baseArgs, offset: 0 }, { maxAgeMs: 20_000 });
   const firstPage = useMemo(() => memoryPageFrom(first.result?.structuredContent), [first.result]);
-  const kinds = useMemo(() => {
-    const seen = new Set(['decision', 'fix', 'convention', 'note']);
-    for (const m of firstPage.memories) seen.add(m.kind);
-    return ['all', ...[...seen].sort()];
-  }, [firstPage]);
+  const kinds = useMemo(
+    () => kindOptions(kindCountsFrom(first.result?.structuredContent), firstPage.memories.map((m) => m.kind), filter.kind),
+    [first.result, firstPage, filter.kind],
+  );
 
   const manage = useCallback(async (args: Record<string, unknown>) => {
     const result = await callTool(connection.id, 'ax_memory_manage', args);
@@ -125,6 +144,94 @@ function Vault({ tools }: { tools: readonly Tool[] }) {
     }
   };
 
+  // The rows loaded so far, page by page, as the chunks report them: what a selection can hold.
+  const [loaded, setLoaded] = useState<readonly (readonly Memory[])[]>([]);
+  const report = useCallback((index: number, list: readonly Memory[]) => {
+    setLoaded((old) => (old[index] === list ? old : Object.assign([...old], { [index]: list })));
+  }, []);
+  const onScreen = useMemo(() => Array.from({ length: pages }, (_, i) => loaded[i] ?? []).flat(), [loaded, pages]);
+  const rows = useMemo(() => onScreen.map((m) => ({ id: m.id, selectable: true })), [onScreen]);
+  // The list does not refresh by itself. Coming back to the page asks for it again, so the first
+  // memory that opens is the newest one and not the top of the list as it was on the last visit.
+  const refetchFirst = first.refetch;
+  const cameBack = useRef(false);
+  useEffect(() => {
+    if (nav.active && cameBack.current) void refetchFirst();
+    if (nav.active) cameBack.current = true;
+  }, [nav.active, refetchFirst]);
+  // Arriving with nothing open shows the first memory of the first page, once that page is fresh.
+  // The page then follows the newest memory until the user opens one or closes the detail.
+  const firstRow = useFirstRow(useMemo(() => firstPage.memories.map((m) => m.id), [firstPage]), first.result !== null && !first.loading && !first.refreshing, nav.item, undefined, { follow: true });
+  // Another session shows its own memories: the open memory closes and the first of the new list opens.
+  const refollow = firstRow.refollow;
+  const setItem = nav.setItem;
+  const scope = useCallback((next: string) => {
+    refollow();
+    setFilter((f: unknown) => ({ ...filterFrom(f), session: next }));
+    setItem(null);
+  }, [refollow, setFilter, setItem]);
+  // A session handed over by the Sessions page or the Call log becomes the filter, also while this page is kept open.
+  useEffect(() => {
+    const apply = () => {
+      const handed = takeSession();
+      if (!handed) return;
+      refollow();
+      setFilter((f: unknown) => ({ ...filterFrom(f), session: handed }));
+    };
+    apply();
+    window.addEventListener('hashchange', apply);
+    window.addEventListener('ax-admin:vault-session', apply);
+    return () => {
+      window.removeEventListener('hashchange', apply);
+      window.removeEventListener('ax-admin:vault-session', apply);
+    };
+  }, [refollow, setFilter]);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const focusRow = (id: string) => listRef.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus();
+  const picking = useSelection(canWrite ? rows : [], progress !== null, nav.item, focusRow);
+  // Arrow keys walk the loaded rows; the address follows, as on Rules and Skills.
+  const move = (from: string, delta: number) => {
+    const at = onScreen.findIndex((m) => m.id === from);
+    const next = onScreen[Math.max(0, Math.min(onScreen.length - 1, at + delta))];
+    if (at < 0 || !next) return;
+    firstRow.stop();
+    nav.setItem(next.id);
+    focusRow(next.id);
+  };
+  const picked = onScreen.filter((m) => picking.selection.has(m.id));
+  const [bulkForgetting, setBulkForgetting] = useState<Memory[] | null>(null);
+
+  // One toast and one refetch for the whole run; rows that failed stay ticked.
+  const finishBulk = (outcome: BulkOutcome<Memory>, words: { all: (n: number) => string; verb: string }) => {
+    setProgress(null);
+    const message = bulkMessage(outcome.done.length, outcome.failed.map((f) => ({ label: `“${f.item.title}”`, error: f.error })), words);
+    toast(message.tone, message.text);
+    picking.keep(outcome.failed.map((f) => f.item.id));
+    refresh();
+  };
+  const bulkToggle = async (enabled: boolean) => {
+    const todo = needing(picked, enabled);
+    setProgress({ done: 0, total: todo.length });
+    const outcome = await runBulk(todo, (m) => manage({ action: 'set_enabled', id: m.id, enabled }), (done, total) => setProgress({ done, total }));
+    finishBulk(outcome, {
+      all: (n) => `${countOf(n, 'memory', 'memories')} ${n === 1 ? 'is' : 'are'} ${enabled ? 'on' : 'off'}. ${enabled ? `Agents can recall ${n === 1 ? 'it' : 'them'} again.` : `Agents no longer recall ${n === 1 ? 'it' : 'them'}.`}`,
+      verb: `switched ${enabled ? 'on' : 'off'}`,
+    });
+  };
+  const bulkForget = async (list: readonly Memory[]) => {
+    setBulkForgetting(null);
+    setProgress({ done: 0, total: list.length });
+    const outcome = await runBulk(list, (m) => manage({ action: 'forget', id: m.id }), (done, total) => setProgress({ done, total }));
+    if (outcome.done.some((m) => m.id === nav.item)) nav.setItem(null);
+    finishBulk(outcome, { all: (n) => `${countOf(n, 'memory', 'memories')} ${n === 1 ? 'is' : 'are'} forgotten.`, verb: 'forgotten' });
+  };
+  const bulkActions: BulkAction[] = [
+    { id: 'on', label: 'Switch on', icon: 'pass', blocked: needing(picked, true).length === 0 ? 'Everything selected is already on' : undefined, onRun: () => void bulkToggle(true) },
+    { id: 'off', label: 'Switch off', icon: 'circle-slash', blocked: needing(picked, false).length === 0 ? 'Everything selected is already off' : undefined, onRun: () => void bulkToggle(false) },
+    ...(canEdit ? [{ id: 'forget', label: 'Forget', icon: 'trash', danger: true, onRun: () => setBulkForgetting(picked) }] : []),
+  ];
+
   return (
     <PageShell className="page--wide page--fill">
       <PageHero
@@ -134,7 +241,7 @@ function Vault({ tools }: { tools: readonly Tool[] }) {
         actions={canWrite ? <button type="button" className="btn" onClick={() => setEditing('new')}><Icon name="add" /> Add memory</button> : undefined}
       />
       <div className="stat-strip">
-        <span className="stat"><span className="stat-value num">{first.result ? firstPage.total : '–'}</span><span className="stat-label">{text || filter.kind !== 'all' || filter.state !== 'all' ? 'matching' : 'memories'}</span></span>
+        <span className="stat"><span className="stat-value num">{first.result ? formatCount(firstPage.total) : '–'}</span><span className="stat-label">{session ? 'from this session' : statLabel(filter)}</span></span>
         {first.refreshing && <span className="stat-refresh"><span className="spinner" /> refreshing</span>}
       </div>
 
@@ -147,26 +254,53 @@ function Vault({ tools }: { tools: readonly Tool[] }) {
             </div>
             <div className="filter-row">
               <select className="settings-input select-compact" aria-label="Kind" value={filter.kind} onChange={(e) => setFilter({ ...filter, kind: e.target.value })}>
-                {kinds.map((k) => <option key={k} value={k}>{k === 'all' ? 'All kinds' : k}</option>)}
+                {kinds.map((k) => <option key={k.kind} value={k.kind}>{k.label}</option>)}
               </select>
+              <Segmented label="Scope" value={filter.scope} options={SCOPES} onChange={(scope) => setFilter({ ...filter, scope, kind: kindAfterScopeChange(filter.kind, scope) })} render={(v) => SCOPE_LABEL[v]} />
               <Segmented label="State" value={filter.state} options={['all', 'enabled', 'disabled'] as const} onChange={(state) => setFilter({ ...filter, state })} render={(v) => (v === 'all' ? 'On & off' : v === 'enabled' ? 'On' : 'Off')} />
             </div>
+            {session && (
+              <div className="filter-row log-scope" data-testid="vault-session">
+                <span className="chip log-scope-chip" title={session}>
+                  <Icon name="comment-discussion" /> <span className="log-scope-name">{links.label(session)}</span>
+                  <button type="button" className="log-scope-clear" aria-label="Show the memories of every session" onClick={() => scope('')}><Icon name="close" /></button>
+                </span>
+                {links.canSession && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toSession(session)}>Open session <Icon name="arrow-right" /></button>}
+                {links.canLog && <button type="button" className="btn btn-subtle btn-sm" onClick={() => links.toLog(session)}>Its calls <Icon name="arrow-right" /></button>}
+              </div>
+            )}
           </div>
           {first.loading ? <Skeleton lines={7} /> : first.result?.isError || (first.error && !first.result) ? (
             <PageEmpty title="Could not load the memories"><span>{first.result?.text || first.error}</span></PageEmpty>
           ) : firstPage.memories.length === 0 ? (
-            <PageEmpty title={text ? `No memory mentions “${text}”.` : 'No memories yet.'}>
-              {text ? <span className="hint">Try fewer words, or ask by meaning on the right.</span> : <span className="hint">Agents add them with ax_remember; you can add one with Add memory.</span>}
+            <PageEmpty title={session && !text ? 'This session left no memories that match.' : emptyTitle(filter.scope, text)}>
+              {text ? <span className="hint">Try fewer words, or ask by meaning on the right.</span>
+                : session ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => scope('')}>Show every session</button>
+                : filter.scope === 'automatic' ? <span className="hint">ax writes these by itself while agents work: turns, graph changes and file changes.</span>
+                : <span className="hint">Agents add them with ax_remember; you can add one with Add memory.</span>}
             </PageEmpty>
           ) : (
-            <ul className="policy-list" role="listbox" aria-label="Memories" key={`${text}|${filter.kind}|${filter.state}`}>
+            <>
+            {canWrite && (
+              <BulkBar
+                what="memories"
+                count={picking.selection.size}
+                state={picking.state}
+                progress={progress}
+                actions={bulkActions}
+                onToggleAll={() => picking.flip()}
+                onClear={picking.clear}
+              />
+            )}
+            <ul ref={listRef} className="policy-list" role="listbox" aria-label="Memories" key={`${text}|${filter.kind}|${filter.state}|${filter.scope}|${session}`} onKeyDown={picking.onKeyDown}>
               {Array.from({ length: pages }, (_, i) => (
-                <MemoryChunk key={i} args={{ ...baseArgs, offset: i * PAGE }} selected={nav.item} onSelect={(id) => nav.setItem(id)} canToggle={canWrite} onToggle={toggle} />
+                <MemoryChunk key={i} index={i} args={{ ...baseArgs, offset: i * PAGE }} selected={nav.item} onSelect={(id) => { firstRow.stop(); nav.setItem(id); }} canToggle={canWrite} onToggle={toggle} onRows={report} onMove={move} reachable={!onScreen.some((m) => m.id === nav.item)} picking={canWrite ? picking : null} busy={progress !== null} session={session} sessionName={links.label} onSession={scope} />
               ))}
               {pages * PAGE < firstPage.total && (
                 <li className="list-more"><button type="button" className="btn btn-secondary btn-sm" onClick={() => setPages((p) => p + 1)}>Show {Math.min(PAGE, firstPage.total - pages * PAGE)} more</button></li>
               )}
             </ul>
+            </>
           )}
         </PageCard>
 
@@ -178,7 +312,9 @@ function Vault({ tools }: { tools: readonly Tool[] }) {
               canEdit={canEdit}
               canToggle={canWrite}
               showRaw={showRaw}
-              isAdmin={isAdmin}
+              links={links}
+              scoped={session}
+              onSession={scope}
               onEdit={(m) => setEditing(m)}
               onForget={(m) => setForgetting(m)}
               onToggle={(m, v) => void toggle(m, v)}
@@ -206,6 +342,15 @@ function Vault({ tools }: { tools: readonly Tool[] }) {
           manage={manage}
         />
       )}
+      {bulkForgetting && (
+        <ConfirmDialog
+          title={`Forget ${countOf(bulkForgetting.length, 'memory', 'memories')}?`}
+          message={`${confirmList(bulkForgetting.map((m) => `“${m.title}”`))}. ${bulkForgetting.length === 1 ? 'The memory is' : 'These memories are'} removed from this project for every agent. This cannot be undone from here; switching ${bulkForgetting.length === 1 ? 'it' : 'them'} off keeps ${bulkForgetting.length === 1 ? 'it' : 'them'} without agents seeing ${bulkForgetting.length === 1 ? 'it' : 'them'}.`}
+          confirmLabel={`Forget ${countOf(bulkForgetting.length, 'memory', 'memories')}`}
+          onCancel={() => setBulkForgetting(null)}
+          onConfirm={() => void bulkForget(bulkForgetting)}
+        />
+      )}
       {forgetting && (
         <ConfirmDialog
           title={`Forget “${forgetting.title}”?`}
@@ -219,7 +364,24 @@ function Vault({ tools }: { tools: readonly Tool[] }) {
   );
 }
 
-function MemoryChunk({ args, selected, onSelect, canToggle, onToggle }: {
+function MemoryChunk({ index: page, args, selected, onSelect, canToggle, onToggle, onRows, onMove, reachable, picking, busy, session, sessionName, onSession }: {
+  /** The session the list is filtered on; empty for none. */
+  session: string;
+  sessionName: (session: string) => string;
+  /** Show only the memories of this session. */
+  onSession: (session: string) => void;
+  /** Arrow Up or Down on a row: open the row before or after it. */
+  onMove: (from: string, delta: number) => void;
+  /** No row of the list is open, so the first row takes the Tab stop. */
+  reachable: boolean;
+  /** Which page of the list this is. */
+  index: number;
+  /** Tells the list which rows this page shows, so they can be selected. */
+  onRows: (page: number, memories: readonly Memory[]) => void;
+  /** The list's selection, or null when rows cannot be ticked. */
+  picking: SelectionControl | null;
+  /** A bulk action runs. */
+  busy: boolean;
   args: Record<string, unknown>;
   selected: string | null;
   onSelect: (id: string) => void;
@@ -228,50 +390,80 @@ function MemoryChunk({ args, selected, onSelect, canToggle, onToggle }: {
 }) {
   const query = useQuery('ax_memory_manage', args, { maxAgeMs: 20_000 });
   const { memories } = useMemo(() => memoryPageFrom(query.result?.structuredContent), [query.result]);
+  useEffect(() => { onRows(page, memories); }, [onRows, page, memories]);
+  // A page that leaves the screen (another filter, an empty answer) takes its rows out of the selection.
+  useEffect(() => () => onRows(page, NO_MEMORIES), [onRows, page]);
   if (query.loading) return <li><Skeleton lines={3} /></li>;
   return (
     <>
-      {memories.map((m, index) => (
+      {memories.map((m, index) => {
+        const kind = kindInfo(m.kind);
+        const summary = oneLine(m.summary);
+        return (
         <li
           key={m.id}
+          data-id={m.id}
           role="option"
           aria-selected={m.id === selected}
-          tabIndex={m.id === selected ? 0 : -1}
-          className={`policy-row memory-row${m.enabled ? '' : ' policy-row--off'}`}
+          tabIndex={m.id === selected || (reachable && page === 0 && index === 0) ? 0 : -1}
+          className={`policy-row memory-row${m.enabled ? '' : ' policy-row--off'}${picking?.selection.has(m.id) ? ' policy-row--picked' : ''}`}
           style={{ animationDelay: `${Math.min(index, 14) * 16}ms` }}
-          onClick={() => onSelect(m.id)}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(m.id); } }}
+          onClick={(e) => { if (!picking?.onRowClick(e, m.id)) onSelect(m.id); }}
+          onMouseDown={picking?.onRowMouseDown}
+          onKeyDown={(e) => {
+            // Space ticks the row and Shift+Arrow stretches the selection, where rows can be ticked.
+            if (picking?.onRowKey(e, m.id)) return;
+            // A key on the tick box or the switch belongs to that control.
+            if (e.target !== e.currentTarget) return;
+            if (e.key === 'ArrowDown') { e.preventDefault(); onMove(m.id, 1); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); onMove(m.id, -1); }
+            else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(m.id); }
+          }}
         >
-          <span className={`memory-kind memory-kind--${m.kind}`} title={m.kind}><Icon name={kindIcon(m.kind)} /></span>
+          {picking && <Checkbox state={picking.selection.has(m.id)} label={`Select ${m.title}`} disabled={busy} onChange={(shift) => picking.pick(m.id, shift)} />}
+          <span className={`memory-kind memory-kind--${kind.tone}`} role="img" aria-label={kind.label} title={kind.label}><Icon name={kind.icon} /></span>
           <span className="policy-row-main">
-            <span className="policy-row-title">{m.title}</span>
-            <span className="policy-row-sub">{m.summary}</span>
+            <span className="policy-row-title">{oneLine(m.title)}</span>
+            <span className="policy-row-sub"><span className="memory-kind-label">{kind.label}</span>{summary && <> · {summary}</>}</span>
           </span>
-          <span className="memory-meta">
-            {m.confidence !== null && <span className="confidence" title={`confidence ${Math.round(m.confidence * 100)}%`}><span style={{ width: `${Math.round(m.confidence * 100)}%` }} /></span>}
-            <span className="memory-age">{ago(m.updatedAt)}</span>
-          </span>
+          {m.sessionId && m.sessionId !== session && (
+            <button
+              type="button"
+              className="icon-btn memory-session"
+              aria-label={`Only the memories of the session ${sessionName(m.sessionId)}`}
+              title={`From the session “${sessionName(m.sessionId)}”. Show only its memories.`}
+              onClick={(e) => { e.stopPropagation(); onSession(m.sessionId as string); }}
+            >
+              <Icon name="comment-discussion" />
+            </button>
+          )}
+          <span className="memory-age">{ago(m.updatedAt)}</span>
           {canToggle && <Switch checked={m.enabled} label={`${m.title} ${m.enabled ? 'on' : 'off'}`} onChange={(v) => void onToggle(m, v)} />}
         </li>
-      ))}
+        );
+      })}
     </>
   );
 }
 
-function MemoryDetail({ id, canEdit, canToggle, showRaw, isAdmin, onEdit, onForget, onToggle, onClose }: {
+function MemoryDetail({ id, canEdit, canToggle, showRaw, links, scoped, onSession, onEdit, onForget, onToggle, onClose }: {
   id: string;
   canEdit: boolean;
   canToggle: boolean;
   showRaw: boolean;
-  isAdmin: boolean;
+  links: SessionLinks;
+  /** The session the list is filtered on; empty for none. */
+  scoped: string;
+  /** Show only the memories of this session. */
+  onSession: (session: string) => void;
   onEdit: (m: Memory) => void;
   onForget: (m: Memory) => void;
   onToggle: (m: Memory, enabled: boolean) => void;
   onClose: () => void;
 }) {
-  const nav = useNavigation();
   const query = useQuery('ax_memory_manage', { action: 'get', id }, { maxAgeMs: 20_000 });
   const memory = memoryOf(query.result?.structuredContent);
+  const tokens = memoryTokensFrom(query.result?.structuredContent);
   if (query.loading) return <PageCard className="detail-card"><Skeleton lines={8} /></PageCard>;
   if (!memory) {
     return (
@@ -291,7 +483,7 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, isAdmin, onEdit, onForg
           <button type="button" className="icon-btn" aria-label="Close details" onClick={onClose}><Icon name="close" /></button>
         </div>
         <div className="detail-badges">
-          <Badge icon={kindIcon(memory.kind)} label={memory.kind} />
+          <Badge icon={kindIcon(memory.kind)} label={kindInfo(memory.kind).label} />
           <Badge icon={memory.enabled ? 'pass' : 'circle-slash'} label={memory.enabled ? 'on' : 'off'} tone={memory.enabled ? 'ok' : undefined} />
           {memory.tier && <Badge icon="layers" label={tierLabel(memory.tier)} />}
           {memory.confidence !== null && <Badge icon="graph-line" label={`${Math.round(memory.confidence * 100)}% confident`} />}
@@ -304,9 +496,13 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, isAdmin, onEdit, onForg
           {memory.sessionId && (
             <>
               <dt>Session</dt>
-              <dd>{isAdmin
-                ? <button type="button" className="chip chip--button mono" onClick={() => nav.go('memory-sessions', memory.sessionId)}>{memory.sessionId}</button>
-                : <span className="chip mono">{memory.sessionId}</span>}</dd>
+              <dd className="memory-session-links">
+                {links.canSession
+                  ? <button type="button" className="chip chip--button" title={`Open the session ${memory.sessionId}`} onClick={() => links.toSession(memory.sessionId as string)}><Icon name="comment-discussion" /> {links.label(memory.sessionId)}</button>
+                  : <span className="chip mono">{memory.sessionId}</span>}
+                {memory.sessionId !== scoped && <button type="button" className="chip chip--button" onClick={() => onSession(memory.sessionId as string)}><Icon name="database" /> Its other memories</button>}
+                {links.canLog && <button type="button" className="chip chip--button" onClick={() => links.toLog(memory.sessionId as string)}><Icon name="output" /> Its calls</button>}
+              </dd>
             </>
           )}
         </dl>
@@ -317,6 +513,17 @@ function MemoryDetail({ id, canEdit, canToggle, showRaw, isAdmin, onEdit, onForg
         </div>
       </div>
       <div className="detail-body">{memory.body ? <Markdown text={memory.body} /> : <p className="hint">No text.</p>}</div>
+      {tokens && (
+        <div className="memory-tokens">
+          <ContextBreakdown
+            breakdown={tokens}
+            title="Context per recall"
+            icon="layers"
+            count="this memory"
+            totalHint="tokens it puts into an agent's context each time it is recalled"
+          />
+        </div>
+      )}
       {showRaw && <details className="admin-json detail-raw"><summary>Raw data</summary><JsonTree value={query.result?.structuredContent} /></details>}
     </PageCard>
   );
@@ -399,15 +606,18 @@ function MemoryEditor({ memory, onClose, onSaved, manage }: {
 // Sessions
 // ====================================================================
 
-const SESSIONS_ARGS = { action: 'list', limit: 50, offset: 0 };
+const SESSIONS_ARGS = SESSIONS_LIST_ARGS;
+/** How many of a session's calls its detail shows; the Call log has the rest. */
+const SESSION_CALLS = 50;
 
-export function AgentSessionsPage({ tools }: { tools: readonly Tool[] }) {
+export function AgentSessionsPage({ tools, pages }: { tools: readonly Tool[]; pages: readonly PageId[] }) {
   if (!tools.some((t) => t.name === 'ax_sessions')) return <SessionsPage tools={tools} />;
-  return <AgentSessions />;
+  return <AgentSessions pages={pages} canLogs={tools.some((t) => t.name === 'ax_logs')} />;
 }
 
-function AgentSessions() {
+function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: boolean }) {
   const nav = useNavigation();
+  const links = useSessionLinks(pages, { titles: false });
   const list = useQuery('ax_sessions', SESSIONS_ARGS, { maxAgeMs: 15_000, refreshMs: 30_000 });
   const { total, activeToday, sessions } = useMemo(() => sessionListFrom(list.result?.structuredContent), [list.result]);
   const [text, setText] = usePersistentState('sessions:text', '');
@@ -415,6 +625,8 @@ function AgentSessions() {
     const words = text.toLowerCase().split(/\s+/).filter(Boolean);
     return sessions.filter((s) => words.every((w) => `${s.objective} ${s.agent} ${s.model} ${s.id}`.toLowerCase().includes(w)));
   }, [sessions, text]);
+  // Arriving with nothing open shows the first session.
+  useFirstRow(useMemo(() => shown.map((s) => s.id), [shown]), list.result !== null && !list.loading && !list.refreshing, nav.item);
   const today = activeToday ?? sessions.filter((s) => (lastSeen(s) ?? 0) > Date.now() - 86_400_000).length;
 
   return (
@@ -446,7 +658,7 @@ function AgentSessions() {
           )}
         </PageCard>
         <div className="detail">
-          {nav.item ? <SessionDetailCard key={nav.item} id={nav.item} onClose={() => nav.setItem(null)} /> : (
+          {nav.item ? <SessionDetailCard key={nav.item} id={nav.item} links={links} canLogs={canLogs} onClose={() => nav.setItem(null)} /> : (
             <PageCard className="detail-empty">
               <div className="detail-placeholder">
                 <Icon name="comment-discussion" />
@@ -483,6 +695,7 @@ function SessionRow({ session, index, selected, onSelect }: { session: SessionSu
         {session.counts.openQuestions > 0 && <Badge icon="question" label={`${session.counts.openQuestions}`} tone="warn" />}
         {(session.turns ?? 0) > 0 && <Badge icon="comment-discussion" label={`${session.turns}`} />}
         {session.memories > 0 && <Badge icon="database" label={`${session.memories}`} tone="ok" />}
+        {session.contextTokens !== null && <span title={CONTEXT_TITLE}><Badge icon="symbol-misc" label={tokenLabel(session.contextTokens)} /></span>}
       </span>
     </li>
   );
@@ -497,6 +710,21 @@ function Section({ title, icon, items, mono }: { title: string; icon: string; it
         {items.map((item, i) => <li key={`${i}:${item}`}>{item}</li>)}
       </ul>
     </section>
+  );
+}
+
+const CONTEXT_TITLE = 'Tokens ax put into the context';
+
+/** What ax put into the session's context: a total, one stacked bar and a row per part. */
+function ContextSection({ context }: { context: SessionContext }) {
+  return (
+    <ContextBreakdown
+      breakdown={contextBreakdown(context)}
+      title="Context from ax"
+      count={`${context.calls} ${context.calls === 1 ? 'call' : 'calls'}`}
+      totalHint="tokens put into the agent's context"
+      note={context.shortenedCalls > 0 ? `${context.shortenedCalls === 1 ? '1 reply was shortened' : `${context.shortenedCalls} replies were shortened`}; the full size is counted.` : undefined}
+    />
   );
 }
 
@@ -534,6 +762,7 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
                   <span className="turn-meta">
                     <span className="num">{turnTime(turn.startedAt)}</span>
                     {duration && <span className="num">{duration}</span>}
+                    {turn.contextTokens !== null && <span title={CONTEXT_TITLE}><Badge icon="symbol-misc" label={tokenLabel(turn.contextTokens)} /></span>}
                     {turn.status === 'active' && <Badge icon="pulse" label="active" tone="ok" />}
                     <Icon name={expanded ? 'chevron-up' : 'chevron-down'} className="turn-caret" />
                   </span>
@@ -587,16 +816,39 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
   );
 }
 
-function SessionDetailCard({ id, onClose }: { id: string; onClose: () => void }) {
-  const nav = useNavigation();
+/** "14:03:27" today, date and time otherwise. */
+function callTime(at: number): string {
+  const date = new Date(at);
+  return new Date().toDateString() === date.toDateString()
+    ? date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links: SessionLinks; canLogs: boolean; onClose: () => void }) {
   const showRaw = useModeAllows('hardcore');
   const query = useQuery('ax_sessions', { action: 'get', id }, { maxAgeMs: 15_000 });
+  // The session's own rows of the call log: the same rows the Call log shows, newest first.
+  const log = useQuery('ax_logs', canLogs ? { limit: SESSION_CALLS, fromSession: id } : null, { maxAgeMs: 15_000 });
+  const logPage = useMemo(() => logPageFrom(log.result?.structuredContent), [log.result]);
+  const logged = useMemo(() => callsOfSession(logPage?.entries ?? [], id), [logPage, id]);
   const detail = sessionDetailFrom(query.result?.structuredContent);
   if (query.loading) return <PageCard className="detail-card"><Skeleton lines={8} /></PageCard>;
   if (!detail) {
-    return <PageCard className="detail-card"><PageEmpty title="This session is not there (any more)."><span className="hint">{query.result?.text}</span></PageEmpty></PageCard>;
+    return (
+      <PageCard className="detail-card">
+        <PageEmpty title="This session is not there (any more).">
+          <span className="hint">{query.result?.text}</span>
+          {(links.canVault || (links.canLog && logged.length > 0)) && (
+            <div className="detail-actions">
+              {links.canVault && <button type="button" className="btn btn-secondary btn-sm" onClick={() => links.toVault(id)}><Icon name="database" /> Its memories</button>}
+              {links.canLog && logged.length > 0 && <button type="button" className="btn btn-secondary btn-sm" onClick={() => links.toLog(id)}><Icon name="output" /> Its calls</button>}
+            </div>
+          )}
+        </PageEmpty>
+      </PageCard>
+    );
   }
-  const { session, memories, calls, turns } = detail;
+  const { session, memories, calls, turns, context } = detail;
   const empty = !session.objective && session.decisions.length + session.openQuestions.length + session.facts.length + session.files.length + session.symbols.length === 0;
   return (
     <PageCard className="detail-card">
@@ -611,24 +863,68 @@ function SessionDetailCard({ id, onClose }: { id: string; onClose: () => void })
           {session.updatedAt && <Badge icon="history" label={ago(session.updatedAt)} />}
           <span className="chip mono">{session.id}</span>
         </div>
+        {((links.canLog && logged.length > 0) || (links.canVault && memories.length > 0)) && (
+          <div className="detail-actions">
+            {links.canLog && logged.length > 0 && <button type="button" className="btn btn-secondary btn-sm" onClick={() => links.toLog(id)}><Icon name="output" /> Call log</button>}
+            {links.canVault && memories.length > 0 && <button type="button" className="btn btn-secondary btn-sm" onClick={() => links.toVault(id)}><Icon name="database" /> Memories in the Vault</button>}
+          </div>
+        )}
       </div>
       <div className="detail-body session-body">
+        {context && <ContextSection context={context} />}
         {empty && <p className="hint">The agent kept no working context in this session.</p>}
         <Section title="Decisions" icon="milestone" items={session.decisions} />
         <Section title="Open questions" icon="question" items={session.openQuestions} />
         <Section title="Facts" icon="info" items={session.facts} />
         <Section title="Files" icon="file" items={session.files} mono />
         <Section title="Symbols" icon="symbol-method" items={session.symbols} mono />
-        <TurnsSection turns={turns} onMemory={(memoryId) => nav.go('memory-vault', memoryId)} />
+        <TurnsSection turns={turns} onMemory={(memoryId) => links.toMemory(memoryId)} />
         {memories.length > 0 && (
           <section className="session-section">
-            <h3 className="session-section-title"><Icon name="database" /> Memories left behind <span className="hint">{memories.length}</span></h3>
+            <h3 className="session-section-title">
+              <Icon name="database" /> Memories left behind <span className="hint">{memories.length}</span>
+              {links.canVault && <button type="button" className="btn btn-subtle btn-sm session-section-link" onClick={() => links.toVault(id)}>Show in the Vault <Icon name="arrow-right" /></button>}
+            </h3>
             <ul className="chip-list">
-              {memories.map((m) => <li key={m.id}><button type="button" className="chip chip--button" onClick={() => nav.go('memory-vault', m.id)}><Icon name={kindIcon(m.kind)} /> {m.title}</button></li>)}
+              {memories.map((m) => <li key={m.id}><button type="button" className="chip chip--button" onClick={() => links.toMemory(m.id)}><Icon name={kindIcon(m.kind)} /> {m.title}</button></li>)}
             </ul>
           </section>
         )}
-        {calls.length > 0 && (
+        {logged.length > 0 ? (
+          <section className="session-section" data-testid="session-call-log">
+            <h3 className="session-section-title">
+              <Icon name="output" /> Call log <span className="hint">{logged.length === SESSION_CALLS && logPage?.nextBefore != null ? `latest ${logged.length}` : logged.length}</span>
+              {links.canLog && <button type="button" className="btn btn-subtle btn-sm session-section-link" onClick={() => links.toLog(id)}>Open in the Call log <Icon name="arrow-right" /></button>}
+            </h3>
+            <table className="session-calls">
+              <thead>
+                <tr>
+                  <th scope="col"><span className="sr-only">Result</span></th>
+                  <th scope="col">Time</th>
+                  <th scope="col">Tool</th>
+                  <th scope="col" className="num">Duration</th>
+                  <th scope="col" className="num">Tokens</th>
+                  <th scope="col" className="num">Saved</th>
+                </tr>
+              </thead>
+              <tbody>
+                {logged.map((c) => {
+                  const saved = savedBy(c);
+                  return (
+                    <tr key={c.id} className={c.ok ? '' : 'is-failed'}>
+                      <td><span className="log-dot" data-ok={c.ok} aria-label={c.ok ? 'ok' : 'failed'} /></td>
+                      <td className="mono hint" title={new Date(c.at).toLocaleString()}>{callTime(c.at)}</td>
+                      <td className="mono">{c.tool}</td>
+                      <td className="num">{duration(c.durationMs)}</td>
+                      <td className="num">{compact(c.responseTokens)}</td>
+                      <td className="num ok-text">{saved > 0 ? compact(saved) : <span className="hint">–</span>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </section>
+        ) : calls.length > 0 && (
           <section className="session-section">
             <h3 className="session-section-title"><Icon name="pulse" /> Recent calls <span className="hint">{calls.length}</span></h3>
             <ul className="calm-list log-list">

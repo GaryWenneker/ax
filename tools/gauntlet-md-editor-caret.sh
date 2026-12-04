@@ -8,6 +8,8 @@ WEB_UI="$ROOT/crates/ax-web/web-ui"
 PORT="${AX_WEB_PORT:-7070}"
 URL="http://127.0.0.1:${PORT}"
 export AX_WEB_URL="$URL"
+# The caret specs run against a live server (e2e/backends.ts tags them live).
+export AX_E2E_BACKEND=live
 
 echo "== tsc =="
 (cd "$WEB_UI" && npx tsc --noEmit)

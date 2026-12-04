@@ -33,4 +33,4 @@ Every synthesized edge is marked `provenance: 'heuristic'` with the site that wi
 
 A reference that cannot be resolved to a target in the graph stays in the index as an unresolved reference. `ax status` and `ax_status` report how many there are, and `ax report` includes an unresolved-refs summary. `ax lsp enrich` asks a language server for the definition of unresolved references and writes the edges it finds; see [`ax lsp status` / `ax lsp enrich`](/reference/cli/#ax-lsp-status--ax-lsp-enrich).
 
-The full ax, which is being phased out, also has an **Unresolved references** page in its Command Center to browse and reconcile them; see [Command Center](/guides/command-center/). `ax-admin` has no such list.
+The full ax, which is no longer released, also has an **Unresolved references** page in its Command Center to browse and reconcile them; see [Command Center](/guides/command-center/). `ax-admin` has no such list.
