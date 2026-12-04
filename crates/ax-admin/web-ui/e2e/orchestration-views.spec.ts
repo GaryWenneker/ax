@@ -503,6 +503,31 @@ test('08 scenario 7: source mode keeps an unknown key, a parse error names its l
   expect(file).not.toContain('colour');
 });
 
+// Review 08-1: the Preview section is left, with its button, when the module goes off elsewhere,
+// and no orchestration call is made from the editor after that.
+test('review 08-1: an editor on Preview goes back to General when the module goes off, and previews nothing', async ({ page }) => {
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-reviewer');
+  await sectionOf(editor, 'Preview').click();
+  await expect(editor.getByRole('button', { name: 'Preview the draft' })).toBeVisible();
+  const calls: string[] = [];
+  ax('settings', 'set', 'orchestration.enabled=false');
+  try {
+    await expect(editor.getByRole('note').filter({ hasText: 'Agent orchestration is off' }).first()).toBeVisible({ timeout: 25_000 });
+    page.on('request', (request) => {
+      if (TOOL.test(request.url())) calls.push(String((request.postDataJSON() as { arguments?: { action?: unknown } } | null)?.arguments?.action ?? ''));
+    });
+    await expect(sectionOf(editor, 'Preview')).toHaveCount(0);
+    await expect(editor.getByRole('button', { name: /^Preview (the draft|again)$/ })).toHaveCount(0);
+    await expect(editor.getByRole('region', { name: 'General' })).toBeVisible();
+    // Only the module read goes on; no preview, readiness or picker call.
+    await page.waitForTimeout(1_500);
+    expect(calls.filter((action) => action !== 'module')).toEqual([]);
+  } finally {
+    ax('settings', 'set', 'orchestration.enabled=true');
+  }
+});
+
 // SPEC-08 U1: one write path; with the module off the orchestration sections are stored fields.
 test('08 U1: an open editor keeps its draft when the module goes off elsewhere, says nothing runs, and still saves', async ({ page }) => {
   await connect(page);

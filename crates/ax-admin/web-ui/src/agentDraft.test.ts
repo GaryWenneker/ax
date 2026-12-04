@@ -110,6 +110,19 @@ test('source and back returns the same frontmatter, unknown keys and their order
   }
 });
 
+// U8 exception (review 08-1): a key that is a whole number, such as `2024`, is ordered first by
+// every JavaScript object, also the agent read from the server. Its value is kept; its place is not.
+test('a key that is a whole number keeps its value, and is ordered first', () => {
+  const fm = { name: 'a', description: 'b', '2024': { owner: 'x' }, 'x-note': 'kept' };
+  for (const format of ['yaml', 'json'] as const) {
+    const back = fromSource(toSource(fm, format), format);
+    assert.ok(back.ok);
+    assert.deepEqual(back.frontmatter, fm);
+    assert.equal(Object.keys(back.frontmatter)[0], '2024');
+    assert.deepEqual(unknownKeys(back.frontmatter), unknownKeys(fm));
+  }
+});
+
 test('a parse error names the line and keeps nothing half-read', () => {
   // A key written twice is named on its line.
   const broken = fromSource('name: a\ndescription: b\nname: c\n', 'yaml');

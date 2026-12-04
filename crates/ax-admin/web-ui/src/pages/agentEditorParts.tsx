@@ -11,6 +11,7 @@ import {
 } from '../agentEditorModel';
 import { QueryView } from '../components/QueryView';
 import type { Query } from '../store/hooks';
+import { failureOf } from '../viewState';
 
 type OnChange = (path: string, value: unknown) => void;
 
@@ -98,31 +99,38 @@ export function ContextPicker({ draft, path, field, kind, label, options, previe
   );
 }
 
-/** The vendor: a choice among the vendors ax knows, each with its readiness (U5). */
+/** The vendor: a choice among the vendors ax knows, each with its readiness (U5). When the
+ * vendors cannot be read, the vendor can still be typed: a failed read does not block Save. */
 export function VendorChoice({ draft, readiness, onChange }: { draft: Draft; readiness: Query; onChange: OnChange }) {
   const value = typeof draft.frontmatter.vendor === 'string' ? draft.frontmatter.vendor : '';
+  const failed = failureOf(readiness);
+  const rows = failed ? null : readinessFrom(readiness.result?.structuredContent);
+  const chosen: VendorReadiness | undefined = rows?.find((row) => row.vendor === value);
   return (
     <div className="admin-field">
       <label htmlFor="agent-vendor">Vendor</label>
-      <QueryView query={readiness} what="the vendors" empty="" lines={1}>
-        {(answer) => {
-          const rows = readinessFrom(answer);
-          if (!rows) return <p className="orch-error" role="alert">The answer holds no readiness per vendor.</p>;
-          const chosen: VendorReadiness | undefined = rows.find((row) => row.vendor === value);
-          return (
-            <>
-              <select id="agent-vendor" className="settings-input" value={value} onChange={(e) => onChange('vendor', e.target.value || undefined)}>
-                <option value="">Inherited or the machine default</option>
-                {rows.map((row) => <option key={row.vendor} value={row.vendor}>{row.name}{row.runnable ? '' : ' (not runnable here)'}</option>)}
-                {value && !chosen && <option value={value}>{value} (unknown here)</option>}
-              </select>
-              <span className="admin-field-hint" data-testid="vendor-readiness">
-                {chosen ? readinessText(chosen) : value ? 'ax knows no vendor by this name.' : 'A vendor that is not runnable here can be stored; it cannot run here.'}
-              </span>
-            </>
-          );
-        }}
-      </QueryView>
+      {rows ? (
+        <>
+          <select id="agent-vendor" className="settings-input" value={value} onChange={(e) => onChange('vendor', e.target.value || undefined)}>
+            <option value="">Inherited or the machine default</option>
+            {rows.map((row) => <option key={row.vendor} value={row.vendor}>{row.name}{row.runnable ? '' : ' (not runnable here)'}</option>)}
+            {value && !chosen && <option value={value}>{value} (unknown here)</option>}
+          </select>
+          <span className="admin-field-hint" data-testid="vendor-readiness">
+            {chosen ? readinessText(chosen) : value ? 'ax knows no vendor by this name.' : 'A vendor that is not runnable here can be stored; it cannot run here.'}
+          </span>
+        </>
+      ) : (
+        <>
+          <input id="agent-vendor" className="settings-input settings-input--mono" value={value} placeholder="empty: inherited or the machine default"
+            onChange={(e) => onChange('vendor', e.target.value.trim() || undefined)} />
+          <span className="admin-field-hint" data-testid="vendor-readiness" role={failed || readiness.result ? 'alert' : undefined}>
+            {failed ? `The vendors could not be read: ${failed}. The vendor can still be typed and saved.`
+              : readiness.result ? 'The answer holds no readiness per vendor. The vendor can still be typed and saved.'
+                : 'Reading the vendors and their readiness…'}
+          </span>
+        </>
+      )}
     </div>
   );
 }

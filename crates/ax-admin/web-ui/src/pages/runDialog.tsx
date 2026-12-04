@@ -51,6 +51,8 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
   const [refusal, setRefusal] = useState<string | null>(null);
   const [run, setRun] = useState<{ id: string; state: string; over: boolean } | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  // Each read of the started run, so a failed read schedules the next one (review 08-1).
+  const [reads, setReads] = useState(0);
   const starting = useOnce();
   const key = `${vendor ?? ''}\n${prompt}`;
   const latestKey = useRef(key);
@@ -94,15 +96,22 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
   // The started run, read until it is over or the dialog closes.
   useEffect(() => {
     if (!run || run.over) return;
+    let live = true;
     const timer = setTimeout(() => {
       read({ action: 'run', id: run.id }).then((answer) => {
+        if (!live) return;
         const next = runStateText(isObject(answer) ? answer.run : null);
         if (next) { setRun(next); setRunError(null); } else setRunError('the answer holds no run');
-      }, (e) => setRunError(message(e)));
+        setReads((n) => n + 1);
+      }, (e) => {
+        if (!live) return;
+        setRunError(message(e));
+        setReads((n) => n + 1);
+      });
     }, 1000);
-    return () => clearTimeout(timer);
+    return () => { live = false; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [run]);
+  }, [run, reads]);
 
   const problem = run ? null : startProblem({ validation, vendor, preview, key, accepted });
   const unaccepted = preview && preview.key === key && 'value' in preview ? unacceptedLabels(preview.value) ?? [] : [];
@@ -146,7 +155,9 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
               <span className="admin-field-hint">What this run is asked to do, after the agent's instructions. Empty is allowed.</span>
             </label>
             <div className="admin-field">
-              <label htmlFor="run-vendor">Vendor</label>
+              {vendors !== null && !('error' in vendors) && vendors.options.length > 0
+                ? <label htmlFor="run-vendor">Vendor</label>
+                : <span className="admin-field-label">Vendor</span>}
               {vendors === null ? <Skeleton lines={1} />
                 : 'error' in vendors ? <p className="orch-error" role="alert">The vendors could not be read: {vendors.error}</p>
                 : vendors.options.length === 0 ? <p className="orch-error" role="alert">No vendor can run on this machine.</p>
@@ -162,8 +173,9 @@ export function RunDialog({ id, agentVendor, definition, onClose }: {
             )}
             <section aria-label="Preview for this prompt" className="run-dialog-preview">
               <h3>Preview for this prompt</h3>
+              {/* Only the preview of this prompt and vendor is shown (review 08-1). */}
               {preview === null || preview.key !== key
-                ? <><p className="hint" role="status">Reading the preview…</p>{preview && 'value' in preview && isObject(preview.value) && <PreviewView preview={preview.value} />}</>
+                ? <p className="hint" role="status">Reading the preview for this prompt…</p>
                 : 'error' in preview
                   ? <p className="orch-error" role="alert">The preview could not be read: {preview.error}</p>
                   : isObject(preview.value) ? <PreviewView preview={preview.value} /> : <p className="orch-error" role="alert">The answer holds no preview.</p>}

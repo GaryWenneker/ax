@@ -111,6 +111,9 @@ function NumberInput({ draft, path, label, hint, onChange, disabled, rule, onPro
   }
   const read = numberField(text, rule);
   const id = fieldId(path);
+  // A field that is no longer shown, or whose value was replaced, holds no problem (review 08-1).
+  useEffect(() => { onProblem(path, null); }, [path, storedText, onProblem]);
+  useEffect(() => () => onProblem(path, null), [path, onProblem]);
   return (
     <Field id={id} label={label} hint={hint ?? 'empty: inherited or no limit'} error={read.error}>
       <input id={id} className="settings-input num" inputMode="decimal" disabled={disabled} value={text} aria-invalid={read.error !== null} aria-describedby={read.error ? `${id}-error` : undefined}
@@ -230,10 +233,16 @@ function History({ name, live, opened, onRestored }: { name: string | null; live
   if (!live) return <p className="hint">The version history is read through agent orchestration, which is off or not offered to this key.</p>;
   const restore = (version: number) => void restoring.run(async () => {
     if (opened === null) return;
-    const result = await callTool(connection.id, 'ax_orchestration', restoreArgs(name, version, opened));
-    setConfirming(null);
-    if (result.isError) setRefusal(result.text || 'The restore was refused');
-    else onRestored(version, result.structuredContent);
+    try {
+      const result = await callTool(connection.id, 'ax_orchestration', restoreArgs(name, version, opened));
+      setConfirming(null);
+      if (result.isError) setRefusal(result.text || 'The restore was refused');
+      else onRestored(version, result.structuredContent);
+    } catch (e) {
+      // A request that failed is said, never left as a dialog that does nothing (review 08-1).
+      setConfirming(null);
+      setRefusal(`The restore could not be sent: ${e instanceof Error ? e.message : String(e)}. Nothing was changed.`);
+    }
   });
   return (
     <QueryView query={query} what={`the history of ${name}`} empty="No stored versions." lines={4}>
@@ -332,7 +341,9 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   const previewing = useOnce();
   const [draft, setDraft] = useState<Draft | null>(name ? null : newAgentDraft('', defaultMaxCostUsd));
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [section, setSection] = useState<SectionId | 'preview'>('general');
+  const [chosenSection, setSection] = useState<SectionId | 'preview'>('general');
+  // The Preview section exists only while the module is on; switched off elsewhere, General is shown.
+  const section: SectionId | 'preview' = chosenSection === 'preview' && !live ? 'general' : chosenSection;
   const [mode, setMode] = useState<'Form' | 'Source'>('Form');
   const [format, setFormat] = useState<SourceFormat>('yaml');
   const [source, setSource] = useState('');
@@ -430,7 +441,8 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
   // The preview of the draft as it would be saved (U4). Asked for, not sent on each key.
   const previewKey = current ? JSON.stringify(previewArgs(current, previewVendor, prompt)) : '';
   const runPreview = () => void previewing.run(async () => {
-    if (!current) return;
+    // No orchestration call while the module is off (SPEC-02 B21; review 08-1).
+    if (!current || !live) return;
     const args = previewArgs(current, previewVendor, prompt);
     const key = JSON.stringify(args);
     try {
@@ -497,7 +509,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
         return (
           <div className="drawer-meta">
             {live
-              ? <ContextPicker draft={d} path="memory.tags" field={null} kind="memoryTags" label="Memory tags" options={contextOptions} preview={shownPreview} onChange={change} />
+              ? <ContextPicker draft={d} path="memory.tags" field={null} kind="memoryTags" label="Memory tags" options={contextOptions} preview={stale ? null : shownPreview} onChange={change} />
               : <ListField {...p} path="memory.tags" label="Memories with these tags" />}
             <NumberInput {...p} path="memory.maxItems" label="At most this many memories" rule={{ integer: true, min: 1 }} onProblem={problem} />
             <MemoryScopes draft={d} onChange={change} />
@@ -514,8 +526,8 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
           <div className="drawer-meta">
             {live ? (
               <>
-                <ContextPicker draft={d} path="skills" field="skills" kind="skills" label="Skills" options={contextOptions} preview={shownPreview} onChange={change} />
-                <ContextPicker draft={d} path="rules" field="rules" kind="rules" label="Rules" options={contextOptions} preview={shownPreview} onChange={change} />
+                <ContextPicker draft={d} path="skills" field="skills" kind="skills" label="Skills" options={contextOptions} preview={stale ? null : shownPreview} onChange={change} />
+                <ContextPicker draft={d} path="rules" field="rules" kind="rules" label="Rules" options={contextOptions} preview={stale ? null : shownPreview} onChange={change} />
                 <p className="hint drawer-wide">Inherited items are shown after a preview. Team rules that always apply are added to every run.</p>
               </>
             ) : (
@@ -531,8 +543,8 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
           <div className="drawer-meta">
             {live ? (
               <>
-                <ContextPicker draft={d} path="specs" field="specs" kind="specs" label="Specs" options={contextOptions} preview={shownPreview} onChange={change} />
-                <ContextPicker draft={d} path="plans" field="plans" kind="plans" label="Plans" options={contextOptions} preview={shownPreview} onChange={change} />
+                <ContextPicker draft={d} path="specs" field="specs" kind="specs" label="Specs" options={contextOptions} preview={stale ? null : shownPreview} onChange={change} />
+                <ContextPicker draft={d} path="plans" field="plans" kind="plans" label="Plans" options={contextOptions} preview={stale ? null : shownPreview} onChange={change} />
               </>
             ) : (
               <>
