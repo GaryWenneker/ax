@@ -12,6 +12,7 @@ import {
 import { QueryView } from '../components/QueryView';
 import type { Query } from '../store/hooks';
 import { failureOf } from '../viewState';
+import { limitText } from '../runDialogModel';
 
 type OnChange = (path: string, value: unknown) => void;
 
@@ -176,8 +177,8 @@ export function PreviewView({ preview }: { preview: Record<string, unknown> }) {
       <dl className="orch-dl">
         <dt>Cost bound</dt>
         <dd>{typeof cost.boundUsd === 'number' ? `$${cost.boundUsd} (${String(cost.from)})` : 'None: no cap on the agent and no machine default'}</dd>
-        <dt>Turns</dt><dd>{typeof limits.maxTurns === 'number' ? limits.maxTurns : 'No limit set'}</dd>
-        <dt>Timeout</dt><dd>{typeof limits.timeoutSecs === 'number' ? `${limits.timeoutSecs} s` : 'No limit set'}</dd>
+        <dt>Turns</dt><dd>{limitText(limits, 'maxTurns', '')}</dd>
+        <dt>Timeout</dt><dd>{limitText(limits, 'timeoutSecs', ' s')}</dd>
         <dt>Approval</dt><dd>{limits.requiresApproval === true ? 'Needed before it runs' : 'Not needed'}</dd>
       </dl>
       <h4>Context a run gets</h4>

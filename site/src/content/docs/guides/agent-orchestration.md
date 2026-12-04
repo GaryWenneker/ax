@@ -385,7 +385,7 @@ Every ignored event is written to the audit trail with the reason. When an agent
 
 ## What a run is given
 
-When ax starts a run it builds project context for the task with the same engine as `ax preflight` and `ax_preflight`, and adds it to the prompt as reference material. A run gets what the agent names: its `rules` and `skills`, the bodies of its `specs` and `plans`, and the memories its `memory` selector names by tag (`tags`, `maxItems`). The team's rules that always apply (`alwaysApply`, and every CRITICAL rule) come with it. Nothing is added because the task text matches it, unless the agent turns matching on. The context has a token budget:
+When ax starts a run it builds project context for the task with the same engine as `ax preflight` and `ax_preflight`, and adds it to the prompt as reference material. A run gets what the agent names: its `rules` and `skills`, the bodies of its `specs` and `plans`, and the memories its `memory` selector names by tag (`tags`, `maxItems`). The team's rules and skills that always apply (`alwaysApply`) come with it. Nothing is added because the task text matches it, unless the agent turns matching on: with matching off, a CRITICAL rule that the task text, a glob or a recalled memory would have pulled in is left out too, and an empty task still gets the named context. The context has a token budget:
 
 ```yaml
 context:

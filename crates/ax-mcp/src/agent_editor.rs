@@ -11,6 +11,7 @@ use ax_orchestrator::{AgentDefinition, Registry, ResolvedAgent, Scope};
 use serde_json::{json, Value};
 
 /// What a preview is of: a stored agent, or a definition that is not stored.
+#[derive(Clone, Copy)]
 pub enum Subject<'a> {
     Stored(&'a str),
     Draft(&'a AgentDefinition),
@@ -75,21 +76,23 @@ fn controls(agent: &ResolvedAgent, vendor: Option<&str>) -> Value {
     Value::Array(rows)
 }
 
-/// The preview of an agent or a draft for one vendor and prompt (SPEC-08 U4):
-/// the merged agent and the layers that set each field; the context built by
-/// the provider a run uses; each control with its enforcement for the vendor;
-/// the cost bound the queue would reserve; and what keeps a run from starting.
-pub async fn preview(
+/// The agent resolved for `vendor`, the stored record of its id, and whether
+/// a draft differs from that record.
+async fn resolve(
     registry: &Registry,
-    root: &Path,
     subject: Subject<'_>,
     vendor: Option<&str>,
-    prompt: &str,
-) -> Result<Value, String> {
-    let module = registry.module();
+) -> Result<
+    (
+        ax_orchestrator::Preview,
+        Option<ax_orchestrator::AgentRecord>,
+        bool,
+    ),
+    String,
+> {
     // `unsaved`: a draft that differs from the stored agent of its id; a run
     // uses the stored version, not the draft.
-    let (preview, stored, unsaved) = match subject {
+    Ok(match subject {
         Subject::Stored(id) => (
             registry.preview(id, vendor).await.map_err(err)?,
             Some(registry.get(id).await.map_err(err)?),
@@ -125,13 +128,34 @@ pub async fn preview(
                 unsaved,
             )
         }
-    };
-    let resolved = &preview.resolved;
-    // The vendor a run would get, chosen as the queue chooses it.
+    })
+}
+
+/// The preview of an agent or a draft for one vendor and prompt (SPEC-08 U4):
+/// the merged agent and the layers that set each field; the context built by
+/// the provider a run uses; each control with its enforcement for the vendor;
+/// the cost bound the queue would reserve; and what keeps a run from starting.
+pub async fn preview(
+    registry: &Registry,
+    root: &Path,
+    subject: Subject<'_>,
+    vendor: Option<&str>,
+    prompt: &str,
+) -> Result<Value, String> {
+    let module = registry.module();
+    let (first, stored, unsaved) = resolve(registry, subject, vendor).await?;
+    // The vendor a run would get, chosen as the queue chooses it; the agent
+    // is resolved for it, as a run resolves it, so that vendor's overrides
+    // are in the preview also when no vendor was asked for (review 08-1).
     let runtime = vendor
         .map(str::to_string)
-        .or_else(|| resolved.merged.vendor.clone())
+        .or_else(|| first.resolved.merged.vendor.clone())
         .or_else(|| module.machine.default_runtime.clone());
+    let preview = match (vendor, runtime.as_deref()) {
+        (None, Some(runtime)) => resolve(registry, subject, Some(runtime)).await?.0,
+        _ => first,
+    };
+    let resolved = &preview.resolved;
     // The same provider a run's context comes from (SPEC-05 F), not a copy.
     let context = ax_mcp_context(root, resolved, prompt).await;
     let budget = &resolved.merged.budget;
@@ -193,8 +217,24 @@ pub async fn preview(
         "controls": shown_controls,
         "cost": { "boundUsd": bound, "from": bound_from },
         "limits": {
-            "maxTurns": budget.max_turns,
-            "timeoutSecs": resolved.merged.execution_policy.timeout_secs,
+            // The run's limits: the machine's defaults fill what the agent
+            // leaves open, as a run fills them (review 08-1).
+            "maxTurns": budget.max_turns.or(module.machine.default_max_turns.map(u64::from)),
+            "maxTurnsFrom": match (budget.max_turns, module.machine.default_max_turns) {
+                (Some(_), _) => Some("agent"),
+                (None, Some(_)) => Some("machine default"),
+                (None, None) => None,
+            },
+            "timeoutSecs": resolved
+                .merged
+                .execution_policy
+                .timeout_secs
+                .unwrap_or(module.machine.default_timeout_secs),
+            "timeoutFrom": if resolved.merged.execution_policy.timeout_secs.is_some() {
+                "agent"
+            } else {
+                "machine default"
+            },
             "requiresApproval": resolved.merged.execution_policy.requires_approval,
         },
         "readiness": {

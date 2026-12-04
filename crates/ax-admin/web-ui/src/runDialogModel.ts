@@ -65,3 +65,11 @@ export function runStateText(run: unknown): { id: string; state: string; over: b
   if (!isObject(run) || typeof run.id !== 'string' || typeof run.state !== 'string') return null;
   return { id: run.id, state: run.state.replace(/_/g, ' '), over: OVER.has(run.state) };
 }
+
+/** A turn or timeout limit of a preview with its source ("agent" or "machine default"), as a run gets it (review 08-1). */
+export function limitText(limits: Record<string, unknown>, key: 'maxTurns' | 'timeoutSecs', unit: string): string {
+  const value = limits[key];
+  if (typeof value !== 'number') return 'No limit set';
+  const from = limits[key === 'maxTurns' ? 'maxTurnsFrom' : 'timeoutFrom'];
+  return typeof from === 'string' && from ? `${value}${unit} (${from})` : `${value}${unit}`;
+}

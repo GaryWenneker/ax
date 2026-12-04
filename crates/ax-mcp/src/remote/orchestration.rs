@@ -260,6 +260,22 @@ pub async fn tool(root: &Path, args: &Value, actor: &str) -> Result<Value, Strin
     tool_as(root, args, &Identity::Owner, actor).await
 }
 
+/// The actions that read each argument that only some actions take
+/// (SPEC-08 U10). Any other action refuses it; the admin's contract
+/// fixture is generated from this list.
+pub const ARGUMENT_TAKERS: &[(&str, &[&str])] = &[
+    ("create", &["agentSave", "scheduleSave", "workflowSave"]),
+    (
+        "basedOn",
+        &["agentSave", "scheduleSave", "workflowSave", "agentRestore"],
+    ),
+    ("afterSeq", &["run"]),
+    ("newId", &["agentClone", "templateInstall"]),
+    ("version", &["agentRestore"]),
+    ("acceptUnenforced", &["runStart"]),
+    ("item", &["agentPreview", "agentValidate"]),
+];
+
 /// Runs one `ax_orchestration` action for a remote credential: the gate
 /// checks its operation class, global agents are refused (SPEC-05 X18), and
 /// the credential's id is the audit actor.
@@ -303,18 +319,7 @@ async fn tool_as(
     }
     // An argument the action does not read is refused, not ignored: a
     // caller must not believe a create or a version check was applied.
-    for (argument, takers) in [
-        ("create", &["agentSave", "scheduleSave", "workflowSave"][..]),
-        (
-            "basedOn",
-            &["agentSave", "scheduleSave", "workflowSave", "agentRestore"][..],
-        ),
-        ("afterSeq", &["run"][..]),
-        ("newId", &["agentClone", "templateInstall"][..]),
-        ("version", &["agentRestore"][..]),
-        ("acceptUnenforced", &["runStart"][..]),
-        ("item", &["agentPreview", "agentValidate"][..]),
-    ] {
+    for (argument, takers) in ARGUMENT_TAKERS.iter().copied() {
         if arguments.contains_key(argument) && !takers.contains(&action) {
             return Err(format!(
                 "{argument} is not an argument of {action}; {} take it",
@@ -619,16 +624,26 @@ async fn tool_as(
                     crate::orchestration_host::check_policy_item(&registry, &frontmatter, &body)
                         .await
                 }
+                // The checks of the agentSave this interface would make
+                // (review 08-1): a remote credential cannot save a global
+                // agent, and a store that cannot be read is not a new agent.
                 None => match ax_orchestrator::parse_definition(&body()?.to_string()) {
-                Err(error) => Err(error),
-                Ok(definition) => {
-                    let scope = registry
-                        .get(&definition.id)
-                        .await
-                        .map(|record| record.scope)
-                        .unwrap_or(ax_orchestrator::Scope::Project);
-                    registry.check_definition(scope, &definition).await
-                }
+                    Err(error) => Err(error),
+                    Ok(definition) => match registry.get(&definition.id).await {
+                        Ok(record) if remote && record.scope == ax_orchestrator::Scope::Global => {
+                            Err(ax_orchestrator::Error::Invalid(format!(
+                                "{}: global agents are changed on the machine (ax agent …)",
+                                definition.id
+                            )))
+                        }
+                        Ok(record) => registry.check_definition(record.scope, &definition).await,
+                        Err(ax_orchestrator::Error::NotFound(_)) => {
+                            registry
+                                .check_definition(ax_orchestrator::Scope::Project, &definition)
+                                .await
+                        }
+                        Err(error) => Err(error),
+                    },
                 },
             };
             match checked {
@@ -854,7 +869,7 @@ async fn tool_as(
             .await
             .map_err(err)?;
             if accept_unenforced {
-                runs::audit(&pool, actor, "run.accept_unenforced", &run.id, "")
+                runs::audit_acceptance(&pool, actor, &run.id)
                     .await
                     .map_err(err)?;
             }
@@ -1136,7 +1151,7 @@ async fn tool_as(
 
 #[cfg(test)]
 mod contract {
-    use super::ACTIONS;
+    use super::{ACTIONS, ARGUMENT_TAKERS};
     use ax_orchestrator::runs::RunState;
     use serde_json::{json, Value};
 
@@ -1151,8 +1166,13 @@ mod contract {
                 .map(RunState::as_str)
                 .collect()
         };
+        let takers: serde_json::Map<String, Value> = ARGUMENT_TAKERS
+            .iter()
+            .map(|(argument, actions)| (argument.to_string(), json!(actions)))
+            .collect();
         json!({
             "actions": ACTIONS,
+            "argumentTakers": takers,
             "runStates": names(|_| true),
             "finishedRunStates": names(RunState::is_finished),
             // A person can cancel a run that may still move to cancelled or

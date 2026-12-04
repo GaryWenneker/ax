@@ -356,6 +356,13 @@ async fn the_preview_returns_the_context_the_run_sealed() {
     use ax_orchestrator::runs::{self, NewRun};
 
     let (dir, ax) = matching_project().await;
+    // A CRITICAL rule the task text triggers, not always-apply: with matching
+    // off it is not part of the context (SPEC-08 C1; review 08-1).
+    std::fs::write(
+        dir.path().join(".agents/rules/leak-guard.mdc"),
+        "---\nid: leak-guard\nlevel: CRITICAL\ndescription: leak guard\ntriggers: [credential leak]\n---\nNever print a credential.\n",
+    )
+    .unwrap();
     for name in ["first-skill", "second-skill", "third-skill"] {
         let folder = dir.path().join(".agents/skills").join(name);
         std::fs::create_dir_all(&folder).unwrap();
@@ -432,9 +439,9 @@ async fn the_preview_returns_the_context_the_run_sealed() {
     );
     assert_eq!(context["matchedRules"], sealed["matchedRules"]);
     assert_eq!(context["matchedSkills"], sealed["matchedSkills"]);
-    // Exactly the selection and the rules that always apply (the team's
-    // and the CRITICAL ones `ax init` seeds): matching is off, so the third
-    // skill, whose description the task matches, is not there.
+    // Exactly the selection and the rules that always apply: matching is
+    // off, so the third skill, whose description the task matches, and the
+    // CRITICAL rule the task triggers are not there.
     let mut skills: Vec<String> = serde_json::from_value(context["matchedSkills"].clone()).unwrap();
     skills.sort();
     assert_eq!(skills, ["first-skill", "second-skill"], "{context}");
@@ -442,12 +449,58 @@ async fn the_preview_returns_the_context_the_run_sealed() {
     assert!(rules.contains(&"no-secrets".to_string()), "{context}");
     assert!(rules.contains(&"team-base".to_string()), "{context}");
     let listed = ax_policy::list_rules(ax.db_pool()).await.unwrap();
+    assert!(
+        listed.iter().any(|row| row.id == "leak-guard"),
+        "the CRITICAL rule is indexed"
+    );
+    assert!(!rules.contains(&"leak-guard".to_string()), "{context}");
     for rule in &rules {
         let row = listed.iter().find(|row| &row.id == rule).unwrap();
         assert!(
-            rule == "no-secrets" || row.always_apply || row.level.eq_ignore_ascii_case("CRITICAL"),
+            rule == "no-secrets" || row.always_apply,
             "{rule} was matched by the task text"
         );
     }
     assert_eq!(shown["readiness"]["runnable"], json!(true), "{shown}");
+}
+
+/// Review 08-1: with matching off the context does not depend on the task
+/// text, so an agent with no description, previewed with no prompt, still
+/// gets the skills it names and the always-apply rules.
+#[tokio::test]
+async fn an_empty_task_still_gets_the_named_context_when_matching_is_off() {
+    use ax_mcp::agent_editor::{preview, Subject};
+
+    let (dir, ax) = matching_project().await;
+    let folder = dir.path().join(".agents/skills/named-skill");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: named-skill\ndescription: a named skill\n---\nBody.\n",
+    )
+    .unwrap();
+    ax_policy::index_policy(ax.db_pool(), dir.path(), true)
+        .await
+        .unwrap();
+    let global = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("global.db").display()
+    ))
+    .await
+    .unwrap();
+    let registry = Registry::new(global, Some(ax.db_pool().clone()))
+        .with_module(Arc::new(ModuleStatus::on()))
+        .with_runtime("mock");
+    let draft: AgentDefinition = serde_json::from_value(json!({
+        "id": "quiet", "name": "quiet", "vendor": "mock", "skills": ["named-skill"] }))
+    .unwrap();
+    let shown = preview(&registry, dir.path(), Subject::Draft(&draft), None, "")
+        .await
+        .unwrap();
+    let context = &shown["context"];
+    assert_eq!(context["built"], json!(true), "{context}");
+    let skills: Vec<String> = serde_json::from_value(context["matchedSkills"].clone()).unwrap();
+    assert_eq!(skills, ["named-skill"], "{context}");
+    let rules: Vec<String> = serde_json::from_value(context["matchedRules"].clone()).unwrap();
+    assert!(rules.contains(&"team-base".to_string()), "{context}");
 }

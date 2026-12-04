@@ -57,10 +57,9 @@ impl ContextProvider for AxContext {
         >,
     > {
         Box::pin(async move {
+            // An empty task still gets what the agent names and the rules
+            // that always apply: they do not depend on the text (review 08-1).
             let task = format!("{}\n{}", agent.description, prompt);
-            if task.trim().is_empty() {
-                return Ok(None);
-            }
             let mut ax = ax_core::Ax::open(&self.root)
                 .await
                 .map_err(|e| format!("the project index cannot be opened: {e}"))?;

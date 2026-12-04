@@ -48,6 +48,36 @@
     "agentClone",
     "agentRestore"
   ],
+  "argumentTakers": {
+    "acceptUnenforced": [
+      "runStart"
+    ],
+    "afterSeq": [
+      "run"
+    ],
+    "basedOn": [
+      "agentSave",
+      "scheduleSave",
+      "workflowSave",
+      "agentRestore"
+    ],
+    "create": [
+      "agentSave",
+      "scheduleSave",
+      "workflowSave"
+    ],
+    "item": [
+      "agentPreview",
+      "agentValidate"
+    ],
+    "newId": [
+      "agentClone",
+      "templateInstall"
+    ],
+    "version": [
+      "agentRestore"
+    ]
+  },
   "cancellableRunStates": [
     "pending",
     "queued",

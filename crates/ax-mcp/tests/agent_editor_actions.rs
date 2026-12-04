@@ -77,7 +77,7 @@ fn isolate() {
         std::fs::create_dir_all(home.path().join(".ax")).unwrap();
         std::fs::write(
             home.path().join(".ax").join("config.json"),
-            r#"{"orchestration":{"enabled":true}}"#,
+            r#"{"orchestration":{"enabled":true,"defaultMaxTurns":17}}"#,
         )
         .unwrap();
         home
@@ -548,4 +548,103 @@ async fn a_preview_names_the_unenforced_controls_a_run_would_be_refused_on() {
     // claude does not enforce that, so a run is refused on them unless accepted.
     assert!(unaccepted.contains(&json!("git")), "{trusted}");
     assert!(unaccepted.contains(&json!("deploy")), "{trusted}");
+}
+
+/// Review 08-1: the preview resolves the agent for the vendor a run would
+/// use, so that vendor's overrides are in it even when no vendor is asked for.
+#[tokio::test]
+async fn a_preview_without_a_vendor_applies_the_overrides_of_the_vendor_a_run_uses() {
+    let p = Project::new().await;
+    p.ok(json!({"action": "agentSave", "body": {
+        "id": "wide", "name": "wide", "vendor": "claude",
+        "permissions": {"network": "any", "filesystem": "write", "gitCommit": true, "gitPush": true, "deploy": true},
+        "grants": {"git": "unenforced-accepted", "deploy": "unenforced-accepted"},
+        "vendorOverrides": {"claude": {"permissions": {"network": "none"}}}}}))
+        .await;
+    let shown = p.ok(json!({"action": "agentPreview", "id": "wide"})).await;
+    let network = shown["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == json!("network"))
+        .cloned()
+        .unwrap();
+    assert_eq!(network["restricted"], json!(true), "{shown}");
+    assert_eq!(
+        shown["resolved"]["permissions"]["network"],
+        json!("none"),
+        "{shown}"
+    );
+    assert!(
+        shown["readiness"]["unaccepted"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("network")),
+        "{shown}"
+    );
+}
+
+/// Review 08-1: the limits are the run's: an agent that sets no turn limit or
+/// timeout gets the machine's defaults, and the preview says so.
+#[tokio::test]
+async fn the_preview_limits_are_the_ones_a_run_gets() {
+    let p = Project::new().await;
+    p.ok(json!({"action": "agentSave", "body": {"id": "plain", "name": "plain", "vendor": "claude"}}))
+        .await;
+    p.ok(json!({"action": "agentSave", "body": {
+        "id": "capped", "name": "capped", "vendor": "claude",
+        "budget": {"maxTurns": 4}, "executionPolicy": {"timeoutSecs": 120}}}))
+        .await;
+    let plain = p.ok(json!({"action": "agentPreview", "id": "plain"})).await;
+    assert_eq!(plain["limits"]["maxTurns"], json!(17), "{plain}");
+    assert_eq!(
+        plain["limits"]["maxTurnsFrom"],
+        json!("machine default"),
+        "{plain}"
+    );
+    assert_eq!(plain["limits"]["timeoutSecs"], json!(900), "{plain}");
+    assert_eq!(
+        plain["limits"]["timeoutFrom"],
+        json!("machine default"),
+        "{plain}"
+    );
+    let capped = p
+        .ok(json!({"action": "agentPreview", "id": "capped"}))
+        .await;
+    assert_eq!(capped["limits"]["maxTurns"], json!(4), "{capped}");
+    assert_eq!(capped["limits"]["maxTurnsFrom"], json!("agent"), "{capped}");
+    assert_eq!(capped["limits"]["timeoutSecs"], json!(120), "{capped}");
+    assert_eq!(capped["limits"]["timeoutFrom"], json!("agent"), "{capped}");
+}
+
+/// Review 08-1: an acceptance of unenforced controls that cannot be audited
+/// leaves no run behind: the run is cancelled and the refusal says so, so a
+/// retry does not start a second run next to an unaudited one.
+#[tokio::test]
+async fn an_acceptance_that_cannot_be_audited_cancels_its_run() {
+    let p = Project::new().await;
+    p.ok(json!({"action": "agentSave", "body": {"id": "audited", "name": "audited", "vendor": "claude"}}))
+        .await;
+    p.ok(json!({"action": "agentEnable", "id": "audited"}))
+        .await;
+    p.sql(
+        "CREATE TRIGGER no_acceptance BEFORE INSERT ON orch_audit
+         WHEN NEW.action = 'run.accept_unenforced'
+         BEGIN SELECT RAISE(ABORT, 'e2e: the audit trail is full'); END",
+    )
+    .await;
+    let refused = p
+        .refused(json!({"action": "runStart", "id": "audited", "vendor": "claude", "prompt": "x", "acceptUnenforced": true}))
+        .await;
+    assert!(refused.contains("could not be audited"), "{refused}");
+    assert!(refused.contains("cancelled"), "{refused}");
+    let runs = p.ok(json!({"action": "runs"})).await;
+    let states: Vec<String> = runs["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|run| run["agentId"] == json!("audited"))
+        .map(|run| run["state"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(states, ["cancelled"], "{runs}");
 }

@@ -1540,7 +1540,7 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             .await
             .map_err(err)?;
             if accept_unenforced {
-                runs::audit(pool, &who, "run.accept_unenforced", &run.id, "")
+                runs::audit_acceptance(pool, &who, &run.id)
                     .await
                     .map_err(err)?;
             }

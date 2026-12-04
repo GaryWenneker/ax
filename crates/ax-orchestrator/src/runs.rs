@@ -275,6 +275,23 @@ pub async fn audit(
     Ok(())
 }
 
+/// Audit an operator's acceptance of unenforced controls for a run that was
+/// just created. When the audit row cannot be written the run is cancelled, so
+/// no queued run exists without its audit and a retry does not leave a second
+/// run behind (review 08-1). The error names whether the cancel succeeded.
+pub async fn audit_acceptance(pool: &SqlitePool, actor: &str, run_id: &str) -> Result<()> {
+    let Err(failure) = audit(pool, actor, "run.accept_unenforced", run_id, "").await else {
+        return Ok(());
+    };
+    let outcome = match cancel(pool, run_id, actor).await {
+        Ok(_) => format!("run {run_id} was cancelled"),
+        Err(cancel) => format!("run {run_id} could not be cancelled either ({cancel})"),
+    };
+    Err(Error::Refused(format!(
+        "the acceptance of unenforced controls could not be audited ({failure}); {outcome}"
+    )))
+}
+
 /// Read a stored flag.
 pub async fn flag(pool: &SqlitePool, key: &str) -> Result<Option<String>> {
     ensure_schema(pool).await?;

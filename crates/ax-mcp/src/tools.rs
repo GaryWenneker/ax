@@ -1253,12 +1253,12 @@ async fn preflight_as(
         }
     }
     if let Some(run) = run.filter(|run| !run.matching) {
-        // Matching off (SPEC-08 C1): nothing found by the task text. The
-        // team's required policy stays (always-apply and CRITICAL rules,
-        // always-apply skills); memories come from the agent's tags only.
-        result
-            .rules
-            .retain(|r| r.always_apply || r.level.eq_ignore_ascii_case("CRITICAL"));
+        // Matching off (SPEC-08 C1): nothing found by the task text. Only
+        // the team's always-apply rules and skills stay; a CRITICAL rule is
+        // here only because its trigger, glob or a link from a recalled
+        // memory matched, so it goes too. Memories come from the agent's
+        // tags only.
+        result.rules.retain(|r| r.always_apply);
         result.skills.retain(|s| s.always_apply);
         memories = if run.memory_tags.is_empty() {
             Vec::new()

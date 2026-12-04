@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runStartArgs, runStateText, startProblem, unacceptedLabels, vendorChoice } from './runDialogModel.ts';
+import { limitText, runStartArgs, runStateText, startProblem, unacceptedLabels, vendorChoice } from './runDialogModel.ts';
 import type { VendorReadiness } from './agentEditorModel.ts';
 
 const vendor = (name: string, runnable: boolean): VendorReadiness => ({
@@ -57,4 +57,14 @@ test('the state of a started run is said, and whether it is over', () => {
   assert.deepEqual(runStateText({ id: 'r1', state: 'completed' }), { id: 'r1', state: 'completed', over: true });
   assert.deepEqual(runStateText({ id: 'r1', state: 'waiting_for_approval' }), { id: 'r1', state: 'waiting for approval', over: false });
   assert.equal(runStateText({ state: 'queued' }), null, 'an answer without a run id is not a run');
+});
+
+// Review 08-1: the preview names where a turn or timeout limit comes from, so a
+// machine default is not mistaken for the agent's own limit.
+test('a limit names its source', () => {
+  assert.equal(limitText({ maxTurns: 17, maxTurnsFrom: 'machine default' }, 'maxTurns', ''), '17 (machine default)');
+  assert.equal(limitText({ timeoutSecs: 60, timeoutFrom: 'agent' }, 'timeoutSecs', ' s'), '60 s (agent)');
+  assert.equal(limitText({ maxTurns: 5 }, 'maxTurns', ''), '5', 'an older server without the source still shows the value');
+  assert.equal(limitText({ maxTurns: null, maxTurnsFrom: null }, 'maxTurns', ''), 'No limit set');
+  assert.equal(limitText({}, 'timeoutSecs', ' s'), 'No limit set');
 });

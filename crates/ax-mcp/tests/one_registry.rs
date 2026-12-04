@@ -1075,6 +1075,22 @@ async fn a_remote_credential_changes_project_agents_only_as_itself() {
             "{args}: {refused}"
         );
     }
+    // Review 08-1: agentValidate gives the verdict agentSave gives (U9).
+    let verdict = ax_mcp::remote::orchestration::remote_tool(
+        root,
+        &json!({"action": "agentValidate", "body": {"id": global_id, "name": "x", "vendor": "claude"}}),
+        &admin,
+    )
+    .await
+    .unwrap();
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    assert!(
+        verdict["problem"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("global agents are changed on the machine"),
+        "{verdict}"
+    );
     // The machine's own interface still changes it.
     ax_mcp::remote::orchestration::tool(
         root,
