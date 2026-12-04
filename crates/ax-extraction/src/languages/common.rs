@@ -170,7 +170,7 @@ fn declaration_name(node: TsNode, source: &[u8], node_type: &str) -> String {
     // method_definition: name field on child identifier
     if node_type == "method_definition" {
         for i in 0..node.named_child_count() {
-            let child = node.named_child(i).unwrap();
+            let child = node.named_child(i as u32).unwrap();
             if child.kind() == "property_identifier" || child.kind() == "identifier" {
                 let t = child.utf8_text(source).unwrap_or("").trim();
                 if !t.is_empty() {
@@ -197,14 +197,14 @@ fn declaration_name(node: TsNode, source: &[u8], node_type: &str) -> String {
     // XML element: the Name inside its start tag or empty-element tag.
     if node_type == "element" {
         for i in 0..node.named_child_count() {
-            let Some(tag) = node.named_child(i) else {
+            let Some(tag) = node.named_child(i as u32) else {
                 continue;
             };
             if !matches!(tag.kind(), "STag" | "EmptyElemTag") {
                 continue;
             }
             for j in 0..tag.named_child_count() {
-                if let Some(name) = tag.named_child(j).filter(|c| c.kind() == "Name") {
+                if let Some(name) = tag.named_child(j as u32).filter(|c| c.kind() == "Name") {
                     if let Some(t) = short_text(name, source) {
                         return t;
                     }

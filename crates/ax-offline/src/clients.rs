@@ -96,7 +96,9 @@ pub fn client_id(spool: &Spool) -> String {
 }
 
 fn epoch(t: SystemTime) -> u64 {
-    t.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn read(spool: &Spool) -> Vec<Stored> {
@@ -109,7 +111,10 @@ fn read(spool: &Spool) -> Vec<Stored> {
 /// Keep `report` as the last word of its client.
 pub fn record(spool: &Spool, report: ClientReport, now: SystemTime) -> Result<(), SpoolError> {
     let mut all = read(spool);
-    let uploads = match all.iter().position(|s| s.report.client_id == report.client_id) {
+    let uploads = match all
+        .iter()
+        .position(|s| s.report.client_id == report.client_id)
+    {
         Some(i) => all.remove(i).uploads + 1,
         None => 1,
     };
@@ -118,7 +123,7 @@ pub fn record(spool: &Spool, report: ClientReport, now: SystemTime) -> Result<()
         received_at: epoch(now),
         uploads,
     });
-    all.sort_by(|a, b| b.received_at.cmp(&a.received_at));
+    all.sort_by_key(|s| std::cmp::Reverse(s.received_at));
     all.truncate(MAX_CLIENTS);
     let bytes = serde_json::to_vec_pretty(&all).map_err(SpoolError::Json)?;
     spool.write_atomic(&spool.root().join(CLIENTS_FILE), &bytes)
@@ -128,14 +133,18 @@ pub fn record(spool: &Spool, report: ClientReport, now: SystemTime) -> Result<()
 pub fn list(spool: &Spool, now: SystemTime) -> Vec<ClientView> {
     let now_s = epoch(now);
     let mut all = read(spool);
-    all.sort_by(|a, b| b.received_at.cmp(&a.received_at));
+    all.sort_by_key(|s| std::cmp::Reverse(s.received_at));
     all.into_iter()
         .map(|s| {
             let age = now_s.saturating_sub(s.received_at);
             let at = SystemTime::UNIX_EPOCH + Duration::from_secs(s.received_at);
             ClientView {
                 report: s.report,
-                state: if age <= RECENT.as_secs() { "RECENT" } else { "LAST_KNOWN" },
+                state: if age <= RECENT.as_secs() {
+                    "RECENT"
+                } else {
+                    "LAST_KNOWN"
+                },
                 reported_at: chrono::DateTime::<chrono::Utc>::from(at)
                     .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                 age_seconds: age,
@@ -170,10 +179,21 @@ mod tests {
 
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         record(&spool, report.clone(), t0).unwrap();
-        record(&spool, ClientReport { pending: Some(0), ..report }, t0 + Duration::from_secs(60)).unwrap();
+        record(
+            &spool,
+            ClientReport {
+                pending: Some(0),
+                ..report
+            },
+            t0 + Duration::from_secs(60),
+        )
+        .unwrap();
         let later = list(&spool, t0 + Duration::from_secs(120));
         assert_eq!(later.len(), 1);
-        assert_eq!((later[0].state, later[0].uploads, later[0].report.pending), ("RECENT", 2, Some(0)));
+        assert_eq!(
+            (later[0].state, later[0].uploads, later[0].report.pending),
+            ("RECENT", 2, Some(0))
+        );
         let much_later = list(&spool, t0 + Duration::from_secs(86_400));
         assert_eq!(much_later[0].state, "LAST_KNOWN");
         assert_eq!(much_later[0].age_seconds, 86_400 - 60);
@@ -198,6 +218,8 @@ mod tests {
         let all = list(&spool, t0 + Duration::from_secs(10_000));
         assert_eq!(all.len(), MAX_CLIENTS);
         // The oldest ones went.
-        assert!(all.iter().all(|c| c.report.client_id != format!("{:016x}", 0)));
+        assert!(all
+            .iter()
+            .all(|c| c.report.client_id != format!("{:016x}", 0)));
     }
 }

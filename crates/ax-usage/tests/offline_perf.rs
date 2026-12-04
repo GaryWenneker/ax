@@ -56,12 +56,19 @@ fn report(id: &str, what: &str, mut samples: Vec<Duration>, extra: serde_json::V
     println!("PERF {line}");
 }
 
-async fn setup() -> (tempfile::TempDir, std::path::PathBuf, ax_db::Database, String) {
+async fn setup() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    ax_db::Database,
+    String,
+) {
     usage_db_once();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     std::fs::create_dir_all(root.join(".ax")).unwrap();
-    let db = ax_db::Database::open(&root.join(".ax/ax.db")).await.unwrap();
+    let db = ax_db::Database::open(&root.join(".ax/ax.db"))
+        .await
+        .unwrap();
     let project = project_identity(db.pool()).await.unwrap();
     (tmp, root, db, project)
 }
@@ -72,7 +79,7 @@ fn publish(spool: &Spool, project: &str, n: u64) -> Vec<Duration> {
             let mut e = Event::new(
                 EventType::DecisionRecorded,
                 project,
-                &format!("offline:agent-{}", i % 4),
+                format!("offline:agent-{}", i % 4),
                 i / 4,
                 "agent",
                 json!({"title": format!("Decision {i}"), "body": format!("Offline decision number {i}")}),
@@ -92,13 +99,18 @@ async fn offline_benchmarks() {
     let pool = db.pool();
 
     // PERF-001: preflight's check on a project whose spool is empty.
-    let spool = Spool::init(&root, Some(&project), Limits::default()).unwrap().0;
+    let spool = Spool::init(&root, Some(&project), Limits::default())
+        .unwrap()
+        .0;
     let mut empty = Vec::new();
     for _ in 0..500 {
         let t = Instant::now();
         let r = ax_usage::offline::sync_for(&root, pool, Trigger::Preflight).await;
         empty.push(t.elapsed());
-        assert!(matches!(r.map(|r| r.outcome), Some(SyncOutcome::Idle) | None));
+        assert!(matches!(
+            r.map(|r| r.outcome),
+            Some(SyncOutcome::Idle) | None
+        ));
     }
     report("PERF-001", "preflight sync, empty spool", empty, json!({}));
 
@@ -114,7 +126,12 @@ async fn offline_benchmarks() {
     // PERF-003: publishing (what an agent without ax pays per event).
     const QUEUE: u64 = 2000;
     let pub_times = publish(&spool, &project, QUEUE);
-    report("PERF-003", "publish one event", pub_times, json!({"queue_after": QUEUE}));
+    report(
+        "PERF-003",
+        "publish one event",
+        pub_times,
+        json!({"queue_after": QUEUE}),
+    );
     let disk = spool.storage_bytes().unwrap();
 
     // PERF-004: status and PERF-005: a filtered listing with a large queue.
@@ -124,7 +141,12 @@ async fn offline_benchmarks() {
         let _ = ax_usage::offline::status_json(&root, Some(pool)).await;
         status.push(t.elapsed());
     }
-    report("PERF-004", "status, large queue", status, json!({"queue": QUEUE, "spool_bytes": disk}));
+    report(
+        "PERF-004",
+        "status, large queue",
+        status,
+        json!({"queue": QUEUE, "spool_bytes": disk}),
+    );
     let filter = ListFilter {
         session_id: Some("sess-3".into()),
         ..ListFilter::default()
@@ -132,17 +154,33 @@ async fn offline_benchmarks() {
     let mut listing = Vec::new();
     for _ in 0..20 {
         let t = Instant::now();
-        let l = ax_offline::ops::list_filtered(&spool, SpoolDir::Pending, 50, SystemTime::now(), &filter).unwrap();
+        let l = ax_offline::ops::list_filtered(
+            &spool,
+            SpoolDir::Pending,
+            50,
+            SystemTime::now(),
+            &filter,
+        )
+        .unwrap();
         listing.push(t.elapsed());
         assert_eq!(l.matched, (QUEUE / 10) as usize);
     }
-    report("PERF-005", "filtered listing, large queue", listing, json!({"queue": QUEUE}));
+    report(
+        "PERF-005",
+        "filtered listing, large queue",
+        listing,
+        json!({"queue": QUEUE}),
+    );
 
     // PERF-006: one preflight with a large queue stays within its budget.
     let t = Instant::now();
-    let r = ax_usage::offline::sync_for(&root, pool, Trigger::Preflight).await.unwrap();
+    let r = ax_usage::offline::sync_for(&root, pool, Trigger::Preflight)
+        .await
+        .unwrap();
     let pre = t.elapsed();
-    let SyncOutcome::Ran(run) = r.outcome else { panic!("{:?}", r.outcome) };
+    let SyncOutcome::Ran(run) = r.outcome else {
+        panic!("{:?}", r.outcome)
+    };
     report(
         "PERF-006",
         "preflight sync, large queue (budgeted)",
@@ -155,7 +193,9 @@ async fn offline_benchmarks() {
     let t = Instant::now();
     loop {
         let r = ax_usage::offline::sync(&root, pool, "bench", SyncBudget::FULL).await;
-        if !matches!(r.outcome, SyncOutcome::Ran(_)) || spool.status(SystemTime::now()).unwrap().pending == 0 {
+        if !matches!(r.outcome, SyncOutcome::Ran(_))
+            || spool.status(SystemTime::now()).unwrap().pending == 0
+        {
             break;
         }
     }
@@ -175,5 +215,10 @@ async fn offline_benchmarks() {
         let _ = ax_usage::offline::sync_for(&root, pool, Trigger::Preflight).await;
         after.push(t.elapsed());
     }
-    report("PERF-008", "preflight sync, drained spool with 2000 synced", after, json!({}));
+    report(
+        "PERF-008",
+        "preflight sync, drained spool with 2000 synced",
+        after,
+        json!({}),
+    );
 }

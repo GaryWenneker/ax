@@ -32,7 +32,9 @@ async fn project(ax_json: Option<&str>) -> Project {
     if let Some(text) = ax_json {
         std::fs::write(root.join("ax.json"), text).unwrap();
     }
-    let db = ax_db::Database::open(&root.join(".ax/ax.db")).await.unwrap();
+    let db = ax_db::Database::open(&root.join(".ax/ax.db"))
+        .await
+        .unwrap();
     let project = project_identity(db.pool()).await.unwrap();
     Project {
         _tmp: tmp,
@@ -44,11 +46,20 @@ async fn project(ax_json: Option<&str>) -> Project {
 
 impl Project {
     fn spool(&self) -> Spool {
-        Spool::init(&self.root, Some(&self.project), Limits::default()).unwrap().0
+        Spool::init(&self.root, Some(&self.project), Limits::default())
+            .unwrap()
+            .0
     }
 
     fn event(&self, kind: EventType, sequence: u64, payload: serde_json::Value) -> Event {
-        Event::new(kind, &self.project, "offline:agent-1", sequence, "agent", payload)
+        Event::new(
+            kind,
+            &self.project,
+            "offline:agent-1",
+            sequence,
+            "agent",
+            payload,
+        )
     }
 }
 
@@ -72,22 +83,48 @@ async fn remember(p: &Project, title: &str) -> String {
 #[tokio::test]
 async fn a_disabled_project_imports_nothing_and_creates_no_spool() {
     let p = project(Some(r#"{"offline":{"enabled":false}}"#)).await;
-    let result = ax_usage::offline::sync(&p.root, p.db.pool(), "t", ax_memory::offline::SyncBudget::FULL).await;
+    let result = ax_usage::offline::sync(
+        &p.root,
+        p.db.pool(),
+        "t",
+        ax_memory::offline::SyncBudget::FULL,
+    )
+    .await;
     assert_eq!(result.outcome, SyncOutcome::Disabled);
     assert!(!Spool::root_for(&p.root).exists());
-    assert!(ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual).await.is_none());
+    assert!(
+        ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual)
+            .await
+            .is_none()
+    );
 }
 
 #[tokio::test]
 async fn auto_sync_off_leaves_events_for_a_manual_sync() {
     let p = project(Some(r#"{"offline":{"auto_sync":false}}"#)).await;
     let spool = p.spool();
-    spool.publish(&p.event(EventType::DecisionRecorded, 0, json!({"body": "b"}))).unwrap();
-    assert!(ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Preflight).await.is_none());
-    assert!(ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Periodic).await.is_none());
+    spool
+        .publish(&p.event(EventType::DecisionRecorded, 0, json!({"body": "b"})))
+        .unwrap();
+    assert!(
+        ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Preflight)
+            .await
+            .is_none()
+    );
+    assert!(
+        ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Periodic)
+            .await
+            .is_none()
+    );
     assert_eq!(spool.status(SystemTime::now()).unwrap().pending, 1);
-    let result = ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual).await.unwrap();
-    assert!(matches!(result.outcome, SyncOutcome::Ran(ref r) if r.accepted == 1), "{:?}", result.outcome);
+    let result = ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual)
+        .await
+        .unwrap();
+    assert!(
+        matches!(result.outcome, SyncOutcome::Ran(ref r) if r.accepted == 1),
+        "{:?}",
+        result.outcome
+    );
 }
 
 #[tokio::test]
@@ -96,11 +133,16 @@ async fn without_archiving_an_explicit_sync_prunes_what_it_imported() {
     let spool = p.spool();
     let e = p.event(EventType::DecisionRecorded, 0, json!({"body": "b"}));
     spool.publish(&e).unwrap();
-    ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual).await.unwrap();
+    ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual)
+        .await
+        .unwrap();
     let s = spool.status(SystemTime::now()).unwrap();
     assert_eq!((s.pending, s.synced), (0, 0));
     // The receipt stays: the event is known to be imported.
-    assert_eq!(spool.receipt(&e.event_id).unwrap().unwrap().status, ReceiptStatus::Accepted);
+    assert_eq!(
+        spool.receipt(&e.event_id).unwrap().unwrap().status,
+        ReceiptStatus::Accepted
+    );
 }
 
 #[tokio::test]
@@ -110,18 +152,37 @@ async fn a_delete_waits_until_a_person_authorizes_exactly_that_event() {
     let memory = remember(&p, "Old decision").await;
     let delete = p.event(EventType::MemoryDeleted, 0, json!({"memory_id": memory}));
     spool.publish(&delete).unwrap();
-    ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual).await.unwrap();
-    assert_eq!(spool.status(SystemTime::now()).unwrap().conflicts, 1);
-    assert!(ax_memory::get(p.db.pool(), &memory).await.unwrap().is_some());
-
-    // A person authorizes this event's exact bytes; the next sync applies it.
-    let resolved = ax_usage::offline::authorize_destructive(&p.root, p.db.pool(), &delete.event_id, "test", Some("cleanup"))
+    ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual)
         .await
         .unwrap();
+    assert_eq!(spool.status(SystemTime::now()).unwrap().conflicts, 1);
+    assert!(ax_memory::get(p.db.pool(), &memory)
+        .await
+        .unwrap()
+        .is_some());
+
+    // A person authorizes this event's exact bytes; the next sync applies it.
+    let resolved = ax_usage::offline::authorize_destructive(
+        &p.root,
+        p.db.pool(),
+        &delete.event_id,
+        "test",
+        Some("cleanup"),
+    )
+    .await
+    .unwrap();
     assert_eq!((resolved.from, resolved.to), ("conflicts", "pending"));
-    ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual).await.unwrap();
-    assert!(ax_memory::get(p.db.pool(), &memory).await.unwrap().is_none());
-    assert_eq!(spool.receipt(&delete.event_id).unwrap().unwrap().status, ReceiptStatus::Accepted);
+    ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual)
+        .await
+        .unwrap();
+    assert!(ax_memory::get(p.db.pool(), &memory)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        spool.receipt(&delete.event_id).unwrap().unwrap().status,
+        ReceiptStatus::Accepted
+    );
     let trail = ops::audit_trail(&spool, 10);
     assert_eq!(trail.last().unwrap()["action"], "apply");
 }
@@ -136,14 +197,29 @@ async fn only_destructive_conflicts_can_be_applied() {
         json!({"memory_id": "nope", "body": "x"}),
     );
     spool.publish(&update).unwrap();
-    ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual).await.unwrap();
-    assert_eq!(spool.status(SystemTime::now()).unwrap().conflicts, 1);
-    let err = ax_usage::offline::authorize_destructive(&p.root, p.db.pool(), &update.event_id, "test", None)
+    ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual)
         .await
-        .unwrap_err();
+        .unwrap();
+    assert_eq!(spool.status(SystemTime::now()).unwrap().conflicts, 1);
+    let err = ax_usage::offline::authorize_destructive(
+        &p.root,
+        p.db.pool(),
+        &update.event_id,
+        "test",
+        None,
+    )
+    .await
+    .unwrap_err();
     assert!(err.contains("not destructive"), "{err}");
     // Dismissing keeps the file and records why.
-    let r = ops::resolve(&spool, &update.event_id, Resolution::Dismiss, "test", Some("memory is gone")).unwrap();
+    let r = ops::resolve(
+        &spool,
+        &update.event_id,
+        Resolution::Dismiss,
+        "test",
+        Some("memory is gone"),
+    )
+    .unwrap();
     assert_eq!(r.to, "rejected");
     assert!(ops::inspect(&spool, &update.event_id).unwrap().is_some());
 }
@@ -159,7 +235,11 @@ async fn a_client_uploads_to_a_remote_project_and_a_lost_answer_is_safe() {
     client.set_project_id(&server.project).unwrap();
     let mut ids = Vec::new();
     for n in 0..3 {
-        let e = server.event(EventType::DecisionRecorded, n, json!({"body": format!("remote {n}")}));
+        let e = server.event(
+            EventType::DecisionRecorded,
+            n,
+            json!({"body": format!("remote {n}")}),
+        );
         ids.push(e.event_id.clone());
         client.publish(&e).unwrap();
     }
@@ -198,7 +278,14 @@ async fn a_client_uploads_to_a_remote_project_and_a_lost_answer_is_safe() {
 #[tokio::test]
 async fn the_server_refuses_events_of_another_project_and_oversized_batches() {
     let server = project(None).await;
-    let foreign = Event::new(EventType::DecisionRecorded, "someone-else", "offline:x", 0, "a", json!({"body": "b"}));
+    let foreign = Event::new(
+        EventType::DecisionRecorded,
+        "someone-else",
+        "offline:x",
+        0,
+        "a",
+        json!({"body": "b"}),
+    );
     let body = serde_json::to_string(&foreign).unwrap();
     let receipts = ax_usage::offline::import_submitted(
         &server.root,
@@ -210,13 +297,21 @@ async fn the_server_refuses_events_of_another_project_and_oversized_batches() {
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].status, ReceiptStatus::InvalidProject);
     assert_eq!(
-        Spool::open(&server.root, Limits::default()).unwrap().status(SystemTime::now()).unwrap().rejected,
+        Spool::open(&server.root, Limits::default())
+            .unwrap()
+            .status(SystemTime::now())
+            .unwrap()
+            .rejected,
         1
     );
-    let too_many: Vec<(String, String)> = (0..101).map(|n| (format!("e{n}"), "{}".to_string())).collect();
-    assert!(ax_usage::offline::import_submitted(&server.root, server.db.pool(), &too_many)
-        .await
-        .is_err());
+    let too_many: Vec<(String, String)> = (0..101)
+        .map(|n| (format!("e{n}"), "{}".to_string()))
+        .collect();
+    assert!(
+        ax_usage::offline::import_submitted(&server.root, server.db.pool(), &too_many)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -226,7 +321,11 @@ async fn status_reports_counts_project_and_config_warnings() {
     let status = ax_usage::offline::status_json(&p.root, Some(p.db.pool())).await;
     assert_eq!(status["databaseProject"], p.project);
     assert_eq!(status["status"]["pending"], 0);
-    assert_eq!(status["configWarnings"].as_array().unwrap().len(), 2, "{status}");
+    assert_eq!(
+        status["configWarnings"].as_array().unwrap().len(),
+        2,
+        "{status}"
+    );
     let doctor = ops::doctor(&p.spool(), Some(&p.project), SystemTime::now());
     assert!(doctor.iter().all(|f| f.level != "error"), "{doctor:?}");
 }

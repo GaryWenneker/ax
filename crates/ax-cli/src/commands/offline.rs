@@ -3,7 +3,7 @@
 //! `ax_offline` MCP tool. Output names event ids, types and reason codes;
 //! payload text only through `inspect`, and never when it holds a credential.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 
 use ax_offline::ops::{self, Resolution};
@@ -151,7 +151,10 @@ pub enum OfflineCommand {
 
 fn print(json: bool, value: &Value, text: impl FnOnce() -> String) {
     if json {
-        println!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(value).unwrap_or_default()
+        );
     } else {
         println!("{}", text());
     }
@@ -160,8 +163,13 @@ fn print(json: bool, value: &Value, text: impl FnOnce() -> String) {
 fn open_spool(root: &Path) -> Result<Spool, String> {
     let config = ax_offline::config::load(root).config;
     Spool::open(root, config.limits()).map_err(|e| match e {
-        ax_offline::SpoolError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
-            format!("no offline spool in {} (it is created on the next preflight)", root.display())
+        ax_offline::SpoolError::Io { source, .. }
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            format!(
+                "no offline spool in {} (it is created on the next preflight)",
+                root.display()
+            )
         }
         other => other.to_string(),
     })
@@ -182,7 +190,8 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
     match command {
         OfflineCommand::Status { json } => {
             let ax = open_ax(&root).await.ok();
-            let value = ax_usage::offline::status_json(&root, ax.as_ref().map(|a| a.db_pool())).await;
+            let value =
+                ax_usage::offline::status_json(&root, ax.as_ref().map(|a| a.db_pool())).await;
             print(json, &value, || status_text(&value));
         }
         OfflineCommand::List {
@@ -211,8 +220,9 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                 event_type,
                 receipt_status: status,
             };
-            let listing = ops::list_filtered(&spool, folder(&name)?, limit, SystemTime::now(), &filter)
-                .map_err(|e| e.to_string())?;
+            let listing =
+                ops::list_filtered(&spool, folder(&name)?, limit, SystemTime::now(), &filter)
+                    .map_err(|e| e.to_string())?;
             let value = serde_json::to_value(&listing).unwrap_or_default();
             print(json, &value, || {
                 let mut out = if filter.is_empty() {
@@ -223,7 +233,11 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                         listing.folder,
                         listing.matched,
                         listing.total,
-                        if listing.scan_truncated { " (only the oldest 5000 were read)" } else { "" }
+                        if listing.scan_truncated {
+                            " (only the oldest 5000 were read)"
+                        } else {
+                            ""
+                        }
                     )
                 };
                 for e in &listing.events {
@@ -232,7 +246,10 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                         e.event_id,
                         e.event_type.as_deref().unwrap_or("(unreadable)"),
                         e.age_seconds,
-                        e.reason.as_deref().map(|r| format!("  {r}")).unwrap_or_default()
+                        e.reason
+                            .as_deref()
+                            .map(|r| format!("  {r}"))
+                            .unwrap_or_default()
                     ));
                 }
                 out
@@ -244,7 +261,9 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("no event {event_id}"))?;
             let value = serde_json::to_value(&found).unwrap_or_default();
-            print(json, &value, || serde_json::to_string_pretty(&value).unwrap_or_default());
+            print(json, &value, || {
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            });
         }
         OfflineCommand::Validate { limit, json } => {
             let spool = open_spool(&root)?;
@@ -267,31 +286,49 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                 super::exit_with_status(1);
             }
         }
-        OfflineCommand::Sync { remote, key_env, max, json } => match remote {
-            None => {
-                let ax = open_ax(&root).await?;
-                let result = ax_usage::offline::sync_for(&root, ax.db_pool(), Trigger::Manual)
+        OfflineCommand::Sync {
+            remote,
+            key_env,
+            max,
+            json,
+        } => {
+            match remote {
+                None => {
+                    let ax = open_ax(&root).await?;
+                    let result = ax_usage::offline::sync_for(&root, ax.db_pool(), Trigger::Manual)
                     .await
                     .ok_or("offline import is disabled in ax.json (\"offline\": {\"enabled\": false})")?;
-                let value = ax_usage::offline::result_json(&result);
-                print(json, &value, || serde_json::to_string_pretty(&value).unwrap_or_default());
-            }
-            Some(url) => {
-                let key = std::env::var(&key_env)
-                    .map_err(|_| format!("set the remote API key in ${key_env}"))?;
-                let report = upload(&root, &url, &key, max).await?;
-                let value = serde_json::to_value(&report).unwrap_or_default();
-                print(json, &value, || serde_json::to_string_pretty(&value).unwrap_or_default());
-                if report.failed.is_some() {
-                    super::exit_with_status(1);
+                    let value = ax_usage::offline::result_json(&result);
+                    print(json, &value, || {
+                        serde_json::to_string_pretty(&value).unwrap_or_default()
+                    });
+                }
+                Some(url) => {
+                    let key = std::env::var(&key_env)
+                        .map_err(|_| format!("set the remote API key in ${key_env}"))?;
+                    let report = upload(&root, &url, &key, max).await?;
+                    let value = serde_json::to_value(&report).unwrap_or_default();
+                    print(json, &value, || {
+                        serde_json::to_string_pretty(&value).unwrap_or_default()
+                    });
+                    if report.failed.is_some() {
+                        super::exit_with_status(1);
+                    }
                 }
             }
-        },
-        OfflineCommand::Retry { event_id, all, from, json } => {
+        }
+        OfflineCommand::Retry {
+            event_id,
+            all,
+            from,
+            json,
+        } => {
             let spool = open_spool(&root)?;
             let resolved = match (event_id, all) {
-                (Some(id), false) => vec![ops::resolve(&spool, &id, Resolution::Retry, "cli", None)
-                    .map_err(|e| e.to_string())?],
+                (Some(id), false) => {
+                    vec![ops::resolve(&spool, &id, Resolution::Retry, "cli", None)
+                        .map_err(|e| e.to_string())?]
+                }
                 (None, true) => {
                     let from = folder(&from)?;
                     if !matches!(from, SpoolDir::Rejected | SpoolDir::Conflicts) {
@@ -302,12 +339,16 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                 _ => return Err("give one event id, or --all".into()),
             };
             let value = json!({ "retried": resolved });
-            print(json, &value, || format!("{} events back in pending/", resolved.len()));
+            print(json, &value, || {
+                format!("{} events back in pending/", resolved.len())
+            });
         }
         OfflineCommand::Doctor { json } => {
             let spool = open_spool(&root)?;
             let database = match open_ax(&root).await {
-                Ok(ax) => ax_memory::offline::project_identity(ax.db_pool()).await.ok(),
+                Ok(ax) => ax_memory::offline::project_identity(ax.db_pool())
+                    .await
+                    .ok(),
                 Err(_) => None,
             };
             let mut findings = ops::doctor(&spool, database.as_deref(), SystemTime::now());
@@ -353,7 +394,15 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                 out
             });
         }
-        OfflineCommand::Resolve { event_id, retry, dismiss, apply, note, yes, json } => {
+        OfflineCommand::Resolve {
+            event_id,
+            retry,
+            dismiss,
+            apply,
+            note,
+            yes,
+            json,
+        } => {
             let resolved = if apply {
                 if !yes {
                     return Err(format!(
@@ -361,8 +410,14 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                     ));
                 }
                 let ax = open_ax(&root).await?;
-                ax_usage::offline::authorize_destructive(&root, ax.db_pool(), &event_id, "cli", note.as_deref())
-                    .await?
+                ax_usage::offline::authorize_destructive(
+                    &root,
+                    ax.db_pool(),
+                    &event_id,
+                    "cli",
+                    note.as_deref(),
+                )
+                .await?
             } else {
                 let resolution = match (retry, dismiss) {
                     (true, false) => Resolution::Retry,
@@ -374,7 +429,12 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                     .map_err(|e| e.to_string())?
             };
             let value = serde_json::to_value(&resolved).unwrap_or_default();
-            print(json, &value, || format!("{}: {} -> {}", resolved.event_id, resolved.from, resolved.to));
+            print(json, &value, || {
+                format!(
+                    "{}: {} -> {}",
+                    resolved.event_id, resolved.from, resolved.to
+                )
+            });
         }
         OfflineCommand::Clients { json } => {
             // No spool yet means no client ever uploaded: an empty list, not an error.
@@ -389,7 +449,10 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                     return "No client has uploaded to this project. Clients that never uploaded are UNKNOWN, not empty.".into();
                 }
                 let shown = |n: Option<u64>| n.map_or("UNKNOWN".to_string(), |n| n.to_string());
-                let mut out = format!("{} clients (last known state; others are UNKNOWN)", clients.len());
+                let mut out = format!(
+                    "{} clients (last known state; others are UNKNOWN)",
+                    clients.len()
+                );
                 for c in &clients {
                     out.push_str(&format!(
                         "\n  {}  {}  {}  {}s ago  pending {}  conflicts {}  rejected {}",
@@ -412,7 +475,8 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                     .split_once('=')
                     .ok_or_else(|| format!("--set {pair}: use KEY=VALUE"))?;
                 // true, false and numbers as JSON; anything else as text.
-                let value = serde_json::from_str::<Value>(raw.trim()).unwrap_or_else(|_| Value::String(raw.trim().into()));
+                let value = serde_json::from_str::<Value>(raw.trim())
+                    .unwrap_or_else(|_| Value::String(raw.trim().into()));
                 changes.insert(key.trim().to_string(), value);
             }
             for key in &unset {
@@ -422,7 +486,9 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
                 ax_offline::config::save_project(&root, &changes)?;
             }
             let value = ax_usage::offline::settings_json(&root);
-            print(json, &value, || serde_json::to_string_pretty(&value).unwrap_or_default());
+            print(json, &value, || {
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            });
         }
         OfflineCommand::Prune { dry_run, json } => {
             let spool = open_spool(&root)?;
@@ -526,7 +592,10 @@ impl Remote {
         if let Some(id) = &self.session {
             request = request.header("mcp-session-id", id);
         }
-        let response = request.send().await.map_err(|e| format!("remote unreachable: {e}"))?;
+        let response = request
+            .send()
+            .await
+            .map_err(|e| format!("remote unreachable: {e}"))?;
         if let Some(id) = response
             .headers()
             .get("mcp-session-id")
@@ -544,7 +613,10 @@ impl Remote {
         if !status.is_success() {
             return Err(format!("remote answered {status}"));
         }
-        let bytes = response.bytes().await.map_err(|e| format!("remote unreachable: {e}"))?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| format!("remote unreachable: {e}"))?;
         if bytes.len() > 16 * 1024 * 1024 {
             return Err("remote answer too large".into());
         }
@@ -577,7 +649,10 @@ impl Remote {
             }))
             .await?
             .ok_or("remote did not answer initialize")?;
-        if let Some(v) = init.pointer("/result/protocolVersion").and_then(Value::as_str) {
+        if let Some(v) = init
+            .pointer("/result/protocolVersion")
+            .and_then(Value::as_str)
+        {
             remote.version = v.to_string();
         } else {
             return Err(format!("remote initialize failed: {}", init["error"]));
@@ -598,7 +673,10 @@ impl Remote {
             .ok_or("remote gave no answer")?;
         if let Some(error) = reply.get("error") {
             // An older ax has no ax_offline tool: nothing is lost, events stay pending.
-            return Err(format!("remote error: {}", error["message"].as_str().unwrap_or("unknown")));
+            return Err(format!(
+                "remote error: {}",
+                error["message"].as_str().unwrap_or("unknown")
+            ));
         }
         let result = &reply["result"];
         let structured = result
@@ -613,7 +691,9 @@ impl Remote {
         if result["isError"] == true {
             return Err(format!(
                 "remote refused: {}",
-                result["content"][0]["text"].as_str().unwrap_or("no reason given")
+                result["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("no reason given")
             ));
         }
         Ok(structured)
@@ -625,7 +705,9 @@ impl Remote {
 /// `AX_CLIENT_NAME` sets one. No host name or path leaves the machine.
 fn client_report(spool: &Spool) -> Value {
     let status = spool.status(SystemTime::now()).ok();
-    let label = std::env::var("AX_CLIENT_NAME").ok().filter(|l| !l.trim().is_empty());
+    let label = std::env::var("AX_CLIENT_NAME")
+        .ok()
+        .filter(|l| !l.trim().is_empty());
     json!({
         "client_id": ax_offline::clients::client_id(spool),
         "label": label,
@@ -637,7 +719,12 @@ fn client_report(spool: &Spool) -> Value {
     })
 }
 
-async fn upload(root: &PathBuf, url: &str, key: &str, max: usize) -> Result<ops::UploadReport, String> {
+async fn upload(
+    root: &Path,
+    url: &str,
+    key: &str,
+    max: usize,
+) -> Result<ops::UploadReport, String> {
     let spool = open_spool(root)?;
     let mut remote = Remote::connect(url, key).await?;
     let status = remote.call(json!({"action": "status"})).await?;
@@ -651,12 +738,14 @@ async fn upload(root: &PathBuf, url: &str, key: &str, max: usize) -> Result<ops:
     // existing file, and stamps the remote's project on it.
     let limits = spool.limits().clone();
     drop(spool);
-    let spool = Spool::init(root, Some(&project), limits).map(|(s, _)| s).map_err(|e| match e {
-        ax_offline::SpoolError::ProjectMismatch => format!(
+    let spool = Spool::init(root, Some(&project), limits)
+        .map(|(s, _)| s)
+        .map_err(|e| match e {
+            ax_offline::SpoolError::ProjectMismatch => format!(
             "this spool belongs to another project than the remote ({project}); nothing was sent"
         ),
-        other => other.to_string(),
-    })?;
+            other => other.to_string(),
+        })?;
     let remote = std::sync::Arc::new(tokio::sync::Mutex::new(remote));
     let client = client_report(&spool);
     ops::upload(&spool, "cli-upload", max, |batch| {

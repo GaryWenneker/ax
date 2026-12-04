@@ -164,14 +164,23 @@ pub fn list(spool: &Spool, dir: SpoolDir, limit: usize, now: SystemTime) -> Resu
     list_filtered(spool, dir, limit, now, &ListFilter::default())
 }
 
-fn listed(spool: &Spool, dir: SpoolDir, id: String, meta: &fs::Metadata, now: SystemTime) -> ListedEvent {
+fn listed(
+    spool: &Spool,
+    dir: SpoolDir,
+    id: String,
+    meta: &fs::Metadata,
+    now: SystemTime,
+) -> ListedEvent {
     let event = read_event(spool, dir, &id).and_then(|(_, e)| e);
     let receipt = spool.receipt(&id).ok().flatten();
     let reason = spool
         .reason(&id, dir)
         .map(|(code, _)| code)
         .or_else(|| receipt.as_ref().and_then(|r| r.reason.clone()));
-    let refs = event.as_ref().and_then(|e| e.references.clone()).unwrap_or_default();
+    let refs = event
+        .as_ref()
+        .and_then(|e| e.references.clone())
+        .unwrap_or_default();
     ListedEvent {
         event_id: id,
         folder: dir.name(),
@@ -205,7 +214,11 @@ pub fn list_filtered(
 ) -> Result<Listing> {
     let mut files = event_files(spool, dir);
     let total = files.len();
-    files.sort_by(|a, b| age_of(&b.1, now).cmp(&age_of(&a.1, now)).then(a.0.cmp(&b.0)));
+    files.sort_by(|a, b| {
+        age_of(&b.1, now)
+            .cmp(&age_of(&a.1, now))
+            .then(a.0.cmp(&b.0))
+    });
     if filter.is_empty() {
         files.truncate(limit);
         let events = files
@@ -408,7 +421,14 @@ pub fn resolve(
             path: spool.root().join(event_id),
             source: std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("no event {event_id} in {}", among.iter().map(|d| d.name()).collect::<Vec<_>>().join(" or ")),
+                format!(
+                    "no event {event_id} in {}",
+                    among
+                        .iter()
+                        .map(|d| d.name())
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                ),
             ),
         });
     };
@@ -440,8 +460,16 @@ pub fn resolve(
 }
 
 /// Retry every event of `from` (`rejected` or `conflicts`), at most `limit`.
-pub fn retry_all(spool: &Spool, from: SpoolDir, limit: usize, actor: &str) -> Result<Vec<Resolved>> {
-    let mut ids: Vec<String> = event_files(spool, from).into_iter().map(|(id, _)| id).collect();
+pub fn retry_all(
+    spool: &Spool,
+    from: SpoolDir,
+    limit: usize,
+    actor: &str,
+) -> Result<Vec<Resolved>> {
+    let mut ids: Vec<String> = event_files(spool, from)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
     ids.sort();
     ids.truncate(limit);
     ids.iter()
@@ -474,15 +502,27 @@ pub fn doctor(spool: &Spool, database_project: Option<&str>, now: SystemTime) ->
         let path = spool.dir(dir);
         match fs::symlink_metadata(&path) {
             Ok(m) if m.file_type().is_dir() => {}
-            Ok(_) => out.push(finding("error", "unsafe_path", format!("{}/ is not a real folder", dir.name()))),
-            Err(_) => out.push(finding("warn", "missing_folder", format!("{}/ is missing; the next sync creates it", dir.name()))),
+            Ok(_) => out.push(finding(
+                "error",
+                "unsafe_path",
+                format!("{}/ is not a real folder", dir.name()),
+            )),
+            Err(_) => out.push(finding(
+                "warn",
+                "missing_folder",
+                format!("{}/ is missing; the next sync creates it", dir.name()),
+            )),
         }
     }
     match spool.manifest() {
         Ok(None) => out.push(finding("warn", "no_manifest", "manifest.json is missing")),
         Ok(Some(m)) => {
             if !m.enabled {
-                out.push(finding("warn", "disabled", "the manifest disables offline persistence"));
+                out.push(finding(
+                    "warn",
+                    "disabled",
+                    "the manifest disables offline persistence",
+                ));
             }
             match (m.project_id.as_deref(), database_project) {
                 (None, _) => out.push(finding(
@@ -493,7 +533,9 @@ pub fn doctor(spool: &Spool, database_project: Option<&str>, now: SystemTime) ->
                 (Some(a), Some(b)) if a != b => out.push(finding(
                     "error",
                     "project_mismatch",
-                    format!("the manifest names project {a}, this database is {b}; nothing is imported"),
+                    format!(
+                        "the manifest names project {a}, this database is {b}; nothing is imported"
+                    ),
                 )),
                 _ => {}
             }
@@ -505,28 +547,64 @@ pub fn doctor(spool: &Spool, database_project: Option<&str>, now: SystemTime) ->
             let limit = s.storage_limit_bytes.max(1);
             let pct = s.storage_bytes.saturating_mul(100) / limit;
             if pct >= 100 {
-                out.push(finding("error", "storage_full", format!("{} of {} bytes used; publishing fails", s.storage_bytes, limit)));
+                out.push(finding(
+                    "error",
+                    "storage_full",
+                    format!(
+                        "{} of {} bytes used; publishing fails",
+                        s.storage_bytes, limit
+                    ),
+                ));
             } else if pct >= 80 {
-                out.push(finding("warn", "storage_pressure", format!("{pct}% of the spool limit used")));
+                out.push(finding(
+                    "warn",
+                    "storage_pressure",
+                    format!("{pct}% of the spool limit used"),
+                ));
             }
             if s.oldest_pending_age_seconds.is_some_and(|a| a > 86_400) {
                 out.push(finding(
                     "warn",
                     "old_pending",
-                    format!("the oldest pending event waits {} hours", s.oldest_pending_age_seconds.unwrap_or(0) / 3600),
+                    format!(
+                        "the oldest pending event waits {} hours",
+                        s.oldest_pending_age_seconds.unwrap_or(0) / 3600
+                    ),
                 ));
             }
             if s.pending_incomplete > 0 {
-                out.push(finding("info", "incomplete_pending", format!("{} pending events are not complete yet", s.pending_incomplete)));
+                out.push(finding(
+                    "info",
+                    "incomplete_pending",
+                    format!(
+                        "{} pending events are not complete yet",
+                        s.pending_incomplete
+                    ),
+                ));
             }
             if s.conflicts > 0 {
-                out.push(finding("warn", "conflicts", format!("{} conflicts wait for a person: ax offline conflicts", s.conflicts)));
+                out.push(finding(
+                    "warn",
+                    "conflicts",
+                    format!(
+                        "{} conflicts wait for a person: ax offline conflicts",
+                        s.conflicts
+                    ),
+                ));
             }
             if s.rejected > 0 {
-                out.push(finding("warn", "rejected", format!("{} rejected events: ax offline list rejected", s.rejected)));
+                out.push(finding(
+                    "warn",
+                    "rejected",
+                    format!("{} rejected events: ax offline list rejected", s.rejected),
+                ));
             }
             if s.ignored > 0 {
-                out.push(finding("info", "ignored_files", format!("{} files in pending/ are not events", s.ignored)));
+                out.push(finding(
+                    "info",
+                    "ignored_files",
+                    format!("{} files in pending/ are not events", s.ignored),
+                ));
             }
         }
         Err(e) => out.push(finding("error", "status_unreadable", e.to_string())),
@@ -540,8 +618,16 @@ pub fn doctor(spool: &Spool, database_project: Option<&str>, now: SystemTime) ->
         out.push(finding("warn", "stale_claims", format!("{stale} events in processing/ are past the claim timeout; the next sync returns them")));
     }
     match reconstruct(spool, now) {
-        Ok(r) if r.snapshot.is_none() => out.push(finding("info", "no_snapshot", format!("no context/{SNAPSHOT_FILE} yet"))),
-        Ok(r) if r.stale => out.push(finding("warn", "stale_snapshot", "the context snapshot is past valid_until")),
+        Ok(r) if r.snapshot.is_none() => out.push(finding(
+            "info",
+            "no_snapshot",
+            format!("no context/{SNAPSHOT_FILE} yet"),
+        )),
+        Ok(r) if r.stale => out.push(finding(
+            "warn",
+            "stale_snapshot",
+            "the context snapshot is past valid_until",
+        )),
         Ok(_) => {}
         Err(e) => out.push(finding("warn", "snapshot_unreadable", e.to_string())),
     }
@@ -625,9 +711,15 @@ where
         let mut waiting = Vec::new();
         for claimed in batch {
             let hash = content_hash(&claimed.bytes);
-            match validate_event(&claimed.bytes, &claimed.event_id, manifest_project.as_deref(), spool.limits()) {
+            match validate_event(
+                &claimed.bytes,
+                &claimed.event_id,
+                manifest_project.as_deref(),
+                spool.limits(),
+            ) {
                 Err(r) if r.code == RejectionCode::ProjectIdentityUnresolved => {
-                    let mut receipt = Receipt::new(&claimed.event_id, "", ReceiptStatus::Deferred, &hash);
+                    let mut receipt =
+                        Receipt::new(&claimed.event_id, "", ReceiptStatus::Deferred, &hash);
                     receipt.reason = Some(r.code.as_str().into());
                     spool.defer(claimed, &receipt)?;
                     report.deferred += 1;
@@ -640,7 +732,12 @@ where
                         &hash,
                     );
                     receipt.reason = Some(r.code.as_str().into());
-                    spool.complete(claimed, &receipt, SpoolDir::Rejected, Some((r.code, &r.detail)))?;
+                    spool.complete(
+                        claimed,
+                        &receipt,
+                        SpoolDir::Rejected,
+                        Some((r.code, &r.detail)),
+                    )?;
                     report.rejected += 1;
                 }
                 Ok(_) => match String::from_utf8(claimed.bytes.clone()) {
@@ -661,7 +758,8 @@ where
             Ok(r) => r,
             Err(e) => {
                 for (claimed, hash) in waiting {
-                    let mut receipt = Receipt::new(&claimed.event_id, "", ReceiptStatus::Deferred, &hash);
+                    let mut receipt =
+                        Receipt::new(&claimed.event_id, "", ReceiptStatus::Deferred, &hash);
                     receipt.reason = Some("remote_unreachable".into());
                     spool.defer(claimed, &receipt)?;
                 }
@@ -669,8 +767,10 @@ where
                 break;
             }
         };
-        let mut by_id: BTreeMap<String, Receipt> =
-            receipts.into_iter().map(|r| (r.event_id.clone(), r)).collect();
+        let mut by_id: BTreeMap<String, Receipt> = receipts
+            .into_iter()
+            .map(|r| (r.event_id.clone(), r))
+            .collect();
         for (claimed, hash) in waiting {
             match by_id.remove(&claimed.event_id) {
                 Some(receipt) if receipt.content_hash == hash => {
@@ -705,7 +805,8 @@ where
                     }
                 }
                 _ => {
-                    let mut receipt = Receipt::new(&claimed.event_id, "", ReceiptStatus::Deferred, &hash);
+                    let mut receipt =
+                        Receipt::new(&claimed.event_id, "", ReceiptStatus::Deferred, &hash);
                     receipt.reason = Some("no_remote_receipt".into());
                     spool.defer(claimed, &receipt)?;
                     report.unanswered += 1;
@@ -721,7 +822,10 @@ pub fn audit_trail(spool: &Spool, limit: usize) -> Vec<Value> {
     let Ok(text) = fs::read_to_string(spool.root().join(AUDIT_FILE)) else {
         return Vec::new();
     };
-    let lines: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let lines: Vec<Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
     let skip = lines.len().saturating_sub(limit);
     lines.into_iter().skip(skip).collect()
 }
@@ -739,7 +843,14 @@ mod tests {
     }
 
     fn event(n: u64, payload: Value) -> Event {
-        Event::new(EventType::DecisionRecorded, "p", "offline:s", n, "agent", payload)
+        Event::new(
+            EventType::DecisionRecorded,
+            "p",
+            "offline:s",
+            n,
+            "agent",
+            payload,
+        )
     }
 
     /// Move an event from pending to `dir` the way the engine does.
@@ -754,14 +865,19 @@ mod tests {
     fn list_shows_metadata_without_payload_and_is_bounded() {
         let (_d, spool) = spool();
         for n in 0..5 {
-            spool.publish(&event(n, json!({"body": "secret plan"}))).unwrap();
+            spool
+                .publish(&event(n, json!({"body": "secret plan"})))
+                .unwrap();
         }
         let listing = list(&spool, SpoolDir::Pending, 2, SystemTime::now()).unwrap();
         assert_eq!(listing.total, 5);
         assert_eq!(listing.events.len(), 2);
         let text = serde_json::to_string(&listing).unwrap();
         assert!(!text.contains("secret plan"));
-        assert_eq!(listing.events[0].event_type.as_deref(), Some("decision.recorded"));
+        assert_eq!(
+            listing.events[0].event_type.as_deref(),
+            Some("decision.recorded")
+        );
     }
 
     #[test]
@@ -781,15 +897,24 @@ mod tests {
             plan_id: Some("plan-1".into()),
             ..Default::default()
         };
-        let listing = list_filtered(&spool, SpoolDir::Pending, 1, SystemTime::now(), &filter).unwrap();
-        assert_eq!((listing.total, listing.matched, listing.events.len()), (4, 2, 1));
+        let listing =
+            list_filtered(&spool, SpoolDir::Pending, 1, SystemTime::now(), &filter).unwrap();
+        assert_eq!(
+            (listing.total, listing.matched, listing.events.len()),
+            (4, 2, 1)
+        );
         assert_eq!(listing.events[0].session_id.as_deref(), Some("s-even"));
         assert_eq!(listing.events[0].agent.as_deref(), Some("agent"));
         let none = ListFilter {
             event_type: Some("memory.deleted".into()),
             ..Default::default()
         };
-        assert_eq!(list_filtered(&spool, SpoolDir::Pending, 10, SystemTime::now(), &none).unwrap().matched, 0);
+        assert_eq!(
+            list_filtered(&spool, SpoolDir::Pending, 10, SystemTime::now(), &none)
+                .unwrap()
+                .matched,
+            0
+        );
     }
 
     #[test]
@@ -801,16 +926,28 @@ mod tests {
         assert_eq!(found.folder, "pending");
         assert_eq!(found.payload.unwrap()["body"], "use the cache");
         // A rejected event that carried a credential: shown by keys only.
-        let leaky = event(1, json!({"body": "x", "api_key": "sk-live-1234567890abcdef"}));
+        let leaky = event(
+            1,
+            json!({"body": "x", "api_key": "sk-live-1234567890abcdef"}),
+        );
         std::fs::write(
-            spool.dir(SpoolDir::Rejected).join(format!("{}.json", leaky.event_id)),
+            spool
+                .dir(SpoolDir::Rejected)
+                .join(format!("{}.json", leaky.event_id)),
             serde_json::to_vec(&leaky).unwrap(),
         )
         .unwrap();
         let found = inspect(&spool, &leaky.event_id).unwrap().unwrap();
         assert!(found.payload.is_none() && found.envelope.is_none());
-        assert!(found.payload_withheld.as_deref().unwrap().contains("api_key"));
-        assert_eq!(found.payload_keys, vec!["api_key".to_string(), "body".to_string()]);
+        assert!(found
+            .payload_withheld
+            .as_deref()
+            .unwrap()
+            .contains("api_key"));
+        assert_eq!(
+            found.payload_keys,
+            vec!["api_key".to_string(), "body".to_string()]
+        );
         assert!(!serde_json::to_string(&found).unwrap().contains("sk-live"));
         assert!(inspect(&spool, "missing").unwrap().is_none());
         assert!(inspect(&spool, "../x").is_err());
@@ -838,14 +975,36 @@ mod tests {
         let b = event(1, json!({"body": "b"}));
         spool.publish(&a).unwrap();
         spool.publish(&b).unwrap();
-        decide(&spool, &a, SpoolDir::Conflicts, ReceiptStatus::Conflict, "stale_revision");
-        decide(&spool, &b, SpoolDir::Conflicts, ReceiptStatus::Conflict, "memory_id_taken");
+        decide(
+            &spool,
+            &a,
+            SpoolDir::Conflicts,
+            ReceiptStatus::Conflict,
+            "stale_revision",
+        );
+        decide(
+            &spool,
+            &b,
+            SpoolDir::Conflicts,
+            ReceiptStatus::Conflict,
+            "memory_id_taken",
+        );
 
         let r = resolve(&spool, &a.event_id, Resolution::Retry, "cli", None).unwrap();
         assert_eq!((r.from, r.to), ("conflicts", "pending"));
-        assert!(spool.dir(SpoolDir::Pending).join(format!("{}.json", a.event_id)).is_file());
+        assert!(spool
+            .dir(SpoolDir::Pending)
+            .join(format!("{}.json", a.event_id))
+            .is_file());
 
-        let r = resolve(&spool, &b.event_id, Resolution::Dismiss, "cli", Some("kept the newer memory")).unwrap();
+        let r = resolve(
+            &spool,
+            &b.event_id,
+            Resolution::Dismiss,
+            "cli",
+            Some("kept the newer memory"),
+        )
+        .unwrap();
         assert_eq!(r.to, "rejected");
         assert_eq!(
             spool.reason(&b.event_id, SpoolDir::Rejected).unwrap().0,
@@ -873,10 +1032,19 @@ mod tests {
         let now = SystemTime::now() + Duration::from_secs(10);
         let would = spool.prune_with(now, Duration::ZERO, true).unwrap();
         assert_eq!(would, vec![a.event_id.clone()]);
-        assert!(spool.dir(SpoolDir::Synced).join(format!("{}.json", a.event_id)).is_file());
+        assert!(spool
+            .dir(SpoolDir::Synced)
+            .join(format!("{}.json", a.event_id))
+            .is_file());
         assert_eq!(spool.prune_with(now, Duration::ZERO, false).unwrap(), would);
-        assert!(!spool.dir(SpoolDir::Synced).join(format!("{}.json", a.event_id)).exists());
-        assert!(spool.dir(SpoolDir::Synced).join(format!("{}.json", b.event_id)).is_file());
+        assert!(!spool
+            .dir(SpoolDir::Synced)
+            .join(format!("{}.json", a.event_id))
+            .exists());
+        assert!(spool
+            .dir(SpoolDir::Synced)
+            .join(format!("{}.json", b.event_id))
+            .is_file());
     }
 
     #[test]
@@ -885,10 +1053,18 @@ mod tests {
         let findings = doctor(&spool, Some("p"), SystemTime::now());
         assert_eq!(findings[0].code, "healthy", "{findings:?}");
         let findings = doctor(&spool, Some("other"), SystemTime::now());
-        assert!(findings.iter().any(|f| f.code == "project_mismatch" && f.level == "error"));
+        assert!(findings
+            .iter()
+            .any(|f| f.code == "project_mismatch" && f.level == "error"));
         let e = event(0, json!({"body": "a"}));
         spool.publish(&e).unwrap();
-        decide(&spool, &e, SpoolDir::Conflicts, ReceiptStatus::Conflict, "x");
+        decide(
+            &spool,
+            &e,
+            SpoolDir::Conflicts,
+            ReceiptStatus::Conflict,
+            "x",
+        );
         let findings = doctor(&spool, Some("p"), SystemTime::now());
         assert!(findings.iter().any(|f| f.code == "conflicts"));
     }
@@ -919,7 +1095,9 @@ mod tests {
         };
         let (spool, _) = Spool::init(dir.path(), Some("p"), limits).unwrap();
         for n in 0..5 {
-            spool.publish(&event(n, json!({"body": format!("d{n}")}))).unwrap();
+            spool
+                .publish(&event(n, json!({"body": format!("d{n}")})))
+                .unwrap();
         }
         let mut sizes = Vec::new();
         let report = block_on(upload(&spool, "client", usize::MAX, |batch| {
@@ -945,7 +1123,12 @@ mod tests {
         assert_eq!(report.failed.as_deref(), Some("connection reset"));
         assert_eq!(spool.status(SystemTime::now()).unwrap().pending, 1);
         assert_eq!(
-            spool.receipt(&e.event_id).unwrap().unwrap().reason.as_deref(),
+            spool
+                .receipt(&e.event_id)
+                .unwrap()
+                .unwrap()
+                .reason
+                .as_deref(),
             Some("remote_unreachable")
         );
         // The server had imported it before the answer was lost.
@@ -963,7 +1146,12 @@ mod tests {
         let e = event(0, json!({"body": "a"}));
         spool.publish(&e).unwrap();
         let report = block_on(upload(&spool, "client", 10, |batch| {
-            std::future::ready(Ok(vec![Receipt::new(&batch[0].0, "p", ReceiptStatus::Accepted, "not-the-hash")]))
+            std::future::ready(Ok(vec![Receipt::new(
+                &batch[0].0,
+                "p",
+                ReceiptStatus::Accepted,
+                "not-the-hash",
+            )]))
         }))
         .unwrap();
         assert_eq!(report.unanswered, 1);

@@ -102,8 +102,11 @@ pub fn reconstruct(spool: &Spool, now: SystemTime) -> Result<Reconstruction, Spo
         }
     }
     out.pending.sort_by(|a, b| {
-        (a.stream_id.as_str(), a.sequence, a.event_id.as_str())
-            .cmp(&(b.stream_id.as_str(), b.sequence, b.event_id.as_str()))
+        (a.stream_id.as_str(), a.sequence, a.event_id.as_str()).cmp(&(
+            b.stream_id.as_str(),
+            b.sequence,
+            b.event_id.as_str(),
+        ))
     });
     out.conflicts = event_files(&spool.dir(SpoolDir::Conflicts)).len();
     out.rejected = event_files(&spool.dir(SpoolDir::Rejected)).len();
@@ -123,7 +126,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (spool, _) = Spool::init(dir.path(), Some("p"), Limits::default()).unwrap();
         let now = SystemTime::now();
-        let until = chrono::DateTime::<chrono::Utc>::from(now + Duration::from_secs(3600)).to_rfc3339();
+        let until =
+            chrono::DateTime::<chrono::Utc>::from(now + Duration::from_secs(3600)).to_rfc3339();
         let snapshot = Snapshot::new("context", "p", "local", json!({ "valid_until": until }));
         spool
             .write_atomic(
@@ -132,10 +136,21 @@ mod tests {
             )
             .unwrap();
         for n in [2u64, 0, 1] {
-            let e = Event::new(EventType::DecisionRecorded, "p", "offline:s", n, "a", json!({"body": "x"}));
+            let e = Event::new(
+                EventType::DecisionRecorded,
+                "p",
+                "offline:s",
+                n,
+                "a",
+                json!({"body": "x"}),
+            );
             spool.publish(&e).unwrap();
         }
-        std::fs::write(spool.dir(SpoolDir::Pending).join("half-written.json"), b"{\"protocol\":").unwrap();
+        std::fs::write(
+            spool.dir(SpoolDir::Pending).join("half-written.json"),
+            b"{\"protocol\":",
+        )
+        .unwrap();
         let r = reconstruct(&spool, now).unwrap();
         assert!(!r.stale);
         assert_eq!(r.snapshot.unwrap().snapshot_id, snapshot.snapshot_id);
