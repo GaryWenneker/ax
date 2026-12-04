@@ -99,3 +99,33 @@ async fn unknown_keys_stay_and_an_unknown_key_in_a_section_is_named() {
     let file = std::fs::read_to_string(dir.path().join(".agents/agents/keeper.md")).unwrap();
     assert!(!file.contains("colour"), "{file}");
 }
+
+/// Review 08-3: `create` and `basedOn` are checks of an agent save; on a rule
+/// or skill save they are refused, never ignored (a caller must not believe a
+/// create or a version check was applied).
+#[tokio::test]
+async fn create_and_based_on_are_refused_where_they_are_not_checked() {
+    let (_dir, mut ax) = project().await;
+    for (key, value) in [("create", json!(true)), ("basedOn", json!(1))] {
+        for (kind, frontmatter) in [
+            (
+                "rule",
+                json!({ "id": "x-rule", "level": "INFO", "triggers": ["xword"], "scope": "project" }),
+            ),
+            ("skill", json!({ "name": "x-skill", "description": "x" })),
+        ] {
+            let mut args = json!({ "action": "save", "kind": kind,
+                "item": { "frontmatter": frontmatter, "body": "# X\n\nx" } });
+            args[key] = value.clone();
+            let refused = manage(&mut ax, args).await.unwrap_err();
+            assert!(refused.contains(key), "{kind} {key}: {refused}");
+        }
+        let refused = manage(
+            &mut ax,
+            json!({ "action": "get", "kind": "agent", "id": "x", key: value }),
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.contains(key), "agent get {key}: {refused}");
+    }
+}

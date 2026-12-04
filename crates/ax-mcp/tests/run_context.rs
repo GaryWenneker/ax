@@ -368,7 +368,9 @@ async fn the_preview_returns_the_context_the_run_sealed() {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
             folder.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: the {name} for credential leak work\n---\nBody of {name}.\n"),
+            // A secret in a selected skill (review 08-3): the run redacts it,
+            // so the preview must too.
+            format!("---\nname: {name}\ndescription: the {name} for credential leak work\n---\nBody of {name}.\naws AKIAIOSFODNN7EXAMPLE\n"),
         )
         .unwrap();
     }
@@ -436,6 +438,13 @@ async fn the_preview_returns_the_context_the_run_sealed() {
     assert_eq!(
         context["text"], sealed["context"],
         "the preview's context is the run's"
+    );
+    assert!(
+        !context["text"]
+            .as_str()
+            .unwrap()
+            .contains("AKIAIOSFODNN7EXAMPLE"),
+        "the preview shows no secret the run would not get"
     );
     assert_eq!(context["matchedRules"], sealed["matchedRules"]);
     assert_eq!(context["matchedSkills"], sealed["matchedSkills"]);

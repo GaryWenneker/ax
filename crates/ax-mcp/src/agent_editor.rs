@@ -309,15 +309,17 @@ async fn ax_mcp_context(root: &Path, agent: &ResolvedAgent, prompt: &str) -> Val
     let provider = crate::orchestration_host::AxContext {
         root: root.to_path_buf(),
     };
+    // As a run takes it: empty text adds nothing, and the text is redacted
+    // before anyone sees it (review 08-3; exec.rs does the same).
     match provider.context(agent, prompt).await {
-        Ok(Some(built)) => json!({
+        Ok(Some(built)) if !built.text.trim().is_empty() => json!({
             "built": true,
-            "text": built.text,
+            "text": ax_orchestrator::redact(&built.text),
             "matchedRules": built.matched_rules,
             "matchedSkills": built.matched_skills,
             "budget": built.budget,
         }),
-        Ok(None) => json!({
+        Ok(_) => json!({
             "built": true,
             "text": "",
             "matchedRules": [],
@@ -341,20 +343,14 @@ pub async fn context_options(pool: &sqlx::SqlitePool, root: &Path) -> Result<Val
     let specs = ax_usage::list_specs(pool)
         .await
         .map_err(|error| format!("specs: {error}"))?;
-    let filter = ax_memory::store::MemoryListFilter {
-        enabled: Some(true),
-        scope: ax_memory::store::MemoryScope::Kept,
-        ..Default::default()
-    };
-    let (memories, _) = ax_memory::store::list_filtered(pool, &filter, 10_000, 0)
-        .await
-        .map_err(|error| format!("memories: {error}"))?;
+    // Every kept memory, as a run's tag selection reads them (review 08-3).
     let mut tags: std::collections::BTreeMap<String, usize> = Default::default();
-    for memory in &memories {
-        for tag in &memory.tags {
-            *tags.entry(tag.clone()).or_default() += 1;
+    crate::tools::each_kept_memory(pool, |memory| {
+        for tag in memory.tags {
+            *tags.entry(tag).or_default() += 1;
         }
-    }
+    })
+    .await?;
     let plans: Vec<Value> = specs
         .iter()
         .flat_map(|spec| {

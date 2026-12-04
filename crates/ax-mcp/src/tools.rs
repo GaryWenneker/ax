@@ -1138,15 +1138,33 @@ async fn tagged_memories(
     pool: &sqlx::SqlitePool,
     tags: &[String],
 ) -> Result<Vec<ax_memory::MemoryMatch>, String> {
+    let mut found = Vec::new();
+    each_kept_memory(pool, |row| {
+        if row.tags.iter().any(|tag| tags.contains(tag)) {
+            found.push(ax_memory::MemoryMatch {
+                memory: row,
+                score: 0.0,
+                why: None,
+            });
+        }
+    })
+    .await?;
+    Ok(found)
+}
+
+/// Every enabled, kept memory, newest first, read page by page so none is
+/// lost behind the newest page (review 08-2, 08-3). The run's tag selection
+/// and the editor's tag picker both read them this way.
+pub(crate) async fn each_kept_memory(
+    pool: &sqlx::SqlitePool,
+    mut visit: impl FnMut(ax_memory::MemoryRow),
+) -> Result<(), String> {
     let filter = ax_memory::store::MemoryListFilter {
         enabled: Some(true),
         scope: ax_memory::store::MemoryScope::Kept,
         ..Default::default()
     };
-    // Every kept memory is looked at, page by page: a tagged memory behind
-    // the newest page is not lost (review 08-2).
     const PAGE: usize = 1000;
-    let mut found = Vec::new();
     let mut offset = 0;
     loop {
         let (rows, _) = ax_memory::store::list_filtered(pool, &filter, PAGE, offset)
@@ -1154,22 +1172,11 @@ async fn tagged_memories(
             .map_err(|e| format!("memories: {e}"))?;
         let last = rows.len() < PAGE;
         offset += rows.len();
-        found.extend(
-            rows.into_iter()
-                .filter(|row| row.tags.iter().any(|tag| tags.contains(tag))),
-        );
+        rows.into_iter().for_each(&mut visit);
         if last {
-            break;
+            return Ok(());
         }
     }
-    Ok(found
-        .into_iter()
-        .map(|memory| ax_memory::MemoryMatch {
-            memory,
-            score: 0.0,
-            why: None,
-        })
-        .collect())
 }
 
 /// The latest body of a spec or a plan the agent names.
@@ -3398,6 +3405,20 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
         || params.get("root_id").is_some_and(|v| !v.is_null())
     {
         return Err("rootId is not accepted; only project scope can be managed".into());
+    }
+    // `create` and `basedOn` are checks of an agent save only: anywhere else
+    // they are refused, so a caller never believes one was applied (review 08-3).
+    let agent_save = kind.is_none() && action == "save";
+    for key in ["create", "basedOn"] {
+        if !agent_save && params.get(key).is_some_and(|v| !v.is_null()) {
+            return Err(format!(
+                "{key} is not an argument of {action} for kind {}; only an agent save takes it",
+                params
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            ));
+        }
     }
     // An agent has its own store; a rule and a skill share the one below.
     let Some(kind) = kind else {
