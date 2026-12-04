@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  SECTIONS, getPath, jsonErrorOffset, newAgentDraft, sectionKeys, setPath, fromSource, toSource, unknownKeys, draftSaveArgs, draftFrom,
+  SECTIONS, LIST_MODE_FIELDS, fallbacksText, fallbacksValue, getPath, jsonErrorOffset, listText, listValue, numberField, networkForm, networkValue, newAgentDraft, sectionKeys, setPath, fromSource, toSource, unknownKeys, draftSaveArgs, draftFrom,
   type Frontmatter,
 } from './agentDraft.ts';
 
@@ -10,7 +10,7 @@ test('a new agent starts with the restrictive defaults', () => {
   const draft = newAgentDraft('reviewer', 2.5);
   const fm = draft.frontmatter;
   assert.equal(fm.name, 'reviewer');
-  assert.equal(fm.enabled, false);
+  assert.equal(fm.enabled, true, 'U6 does not switch a new agent off');
   assert.equal(fm.maxTurns, 20);
   assert.deepEqual(fm.executionPolicy, { requiresApproval: true, timeoutSecs: 1800 });
   assert.deepEqual(fm.budget, { maxCostUsd: 2.5 });
@@ -157,4 +157,49 @@ test('the JSON scanner accepts exactly what JSON.parse accepts', () => {
   }
   for (const literal of ['1', '-0.5e3', '"a\\u00e9"', '[]', '{}', ' [1, {"a": null}] ']) assert.equal(jsonErrorOffset(literal), null, literal);
   for (const broken of ['', '01', '[1,]', '{"a":1,}', '"\\x"', 'nul', '{"a" 1}']) assert.notEqual(jsonErrorOffset(broken), null, broken);
+});
+
+test('list, number and network fields read and write the stored shapes', () => {
+  assert.equal(listText(['Read', 'Grep']), 'Read, Grep');
+  assert.equal(listText('Read, Grep'), 'Read, Grep', 'policy also writes tools as text');
+  assert.equal(listText(undefined), '');
+  assert.deepEqual(listValue(' Read,, Grep ,'), ['Read', 'Grep']);
+  assert.equal(listValue('  '), undefined, 'empty clears');
+  assert.deepEqual(numberField('20', { integer: true, min: 1 }), { value: 20, error: null });
+  assert.deepEqual(numberField('', { integer: true, min: 1 }), { value: undefined, error: null });
+  assert.equal(numberField('2.5', { integer: true, min: 1 }).error, 'A whole number');
+  assert.equal(numberField('0', { integer: true, min: 1 }).error, 'At least 1');
+  assert.equal(numberField('abc', {}).error, 'A number');
+  assert.deepEqual(numberField('0.25', { min: 0 }), { value: 0.25, error: null });
+  assert.deepEqual(networkForm('none'), { mode: 'none', hosts: '' });
+  assert.deepEqual(networkForm({ allowlist: ['a.dev', 'b.dev'] }), { mode: 'allowlist', hosts: 'a.dev, b.dev' });
+  assert.deepEqual(networkForm(undefined), { mode: 'inherit', hosts: '' });
+  assert.equal(networkValue({ mode: 'any', hosts: '' }), 'any');
+  assert.deepEqual(networkValue({ mode: 'allowlist', hosts: 'a.dev ,b.dev' }), { allowlist: ['a.dev', 'b.dev'] });
+  assert.equal(networkValue({ mode: 'inherit', hosts: '' }), undefined);
+});
+
+// SPEC-08 U2: the sections, in the order the spec names them.
+test('the sections are the ones SPEC-08 U2 names, and each edits its own keys', () => {
+  assert.deepEqual(SECTIONS.map((section) => section.title), [
+    'General', 'Instructions', 'Context', 'Skills and rules', 'Specifications and plans', 'Vendor and model',
+    'Permissions', 'Execution', 'Scheduling', 'Budget', 'Version history', 'Advanced',
+  ]);
+  assert.deepEqual(sectionKeys('general'), ['name', 'displayName', 'description', 'kind', 'parent', 'tags', 'owner', 'enabled']);
+  assert.deepEqual(sectionKeys('skills'), ['skills', 'rules']);
+  assert.deepEqual(sectionKeys('specs'), ['specs', 'plans']);
+  assert.ok(sectionKeys('permissions').includes('tools') && sectionKeys('permissions').includes('disallowedTools'));
+  assert.ok(sectionKeys('budget').includes('maxTurns'));
+  assert.deepEqual(sectionKeys('advanced'), ['listMode']);
+  // The orchestration sections are stored fields while the module is off (U1).
+  assert.deepEqual(SECTIONS.filter((section) => section.orchestration).map((section) => section.id), ['vendor', 'permissions', 'execution', 'scheduling', 'budget']);
+});
+
+test('fallbacks read and write as vendor or vendor:model', () => {
+  assert.equal(fallbacksText([{ vendor: 'codex', model: 'gpt-5' }, { vendor: 'gemini' }]), 'codex:gpt-5, gemini');
+  assert.deepEqual(fallbacksValue(' codex:gpt-5 , gemini ,'), [{ vendor: 'codex', model: 'gpt-5' }, { vendor: 'gemini' }]);
+  assert.equal(fallbacksValue(''), undefined, 'empty clears');
+  assert.equal(fallbacksText(undefined), '');
+  // listMode names only the list fields the server accepts.
+  assert.deepEqual([...LIST_MODE_FIELDS], ['fallbacks', 'skills', 'rules', 'specs', 'plans']);
 });

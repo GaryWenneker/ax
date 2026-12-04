@@ -6,7 +6,7 @@ import { cost, runRows, scheduleRows, when, type Row } from '../orchestrationMod
 import { useQuery } from '../store/hooks';
 import { PageEmpty } from '../ui/Layout';
 import { NextTimes, RunDetail, ScheduleActions, short, State, time, useAction, useTruthfulSchedules } from './orchestration';
-import { AgentEditor, Facts, ScheduleEditor, StartDialog } from './orchestrationEditors';
+import { Facts, ScheduleEditor, StartDialog } from './orchestrationEditors';
 
 // The run tabs of the one Agents page (SPEC-07 U6). They read and change
 // through `ax_orchestration`; with the module off they show the off panel and
@@ -30,19 +30,15 @@ export interface RunTabsProps {
 
 export function AgentRunTabs({ id, tab, tool, module, global }: RunTabsProps) {
   const state = runTabsState({ tool, module });
-  // The run settings editor lives here, above the tab, so a refresh, the module going off
-  // (here or elsewhere) or another tab does not throw an open draft away.
-  const [editing, setEditing] = useState(false);
-  const editor = editing && !global && state !== 'no-grant' ? <AgentEditor id={id} off={state === 'off'} onClose={() => setEditing(false)} /> : null;
-  if (tab === 'Definition') return editor;
+  // The definition is edited in the structured editor on the Definition tab (SPEC-08 U1).
+  if (tab === 'Definition') return null;
   if (state === 'no-grant') {
     return <PageEmpty title="Runs need the admin grant"><span>This connection cannot read or start runs. Connect with a key that has the admin grant.</span></PageEmpty>;
   }
-  if (state === 'off') return <>{editor}<OffPanel message="Agent orchestration is off, so this agent has no runs or schedules here." /></>;
+  if (state === 'off') return <><OffPanel message="Agent orchestration is off, so this agent has no runs or schedules here." /></>;
   return (
     <>
-      {editor}
-      {tab === 'Run' ? <RunTab id={id} global={global} editing={editing} onEdit={() => setEditing(true)} />
+      {tab === 'Run' ? <RunTab id={id} global={global} />
         : tab === 'Schedules' ? <SchedulesTab id={id} />
         : tab === 'History' ? <HistoryTab id={id} />
         : <LogsTab id={id} />}
@@ -51,7 +47,7 @@ export function AgentRunTabs({ id, tab, tool, module, global }: RunTabsProps) {
 }
 
 /** How the agent runs (what it resolves to), Run, and its latest run as it goes. */
-function RunTab({ id, global, editing, onEdit }: { id: string; global: boolean; editing: boolean; onEdit: () => void }) {
+function RunTab({ id, global }: { id: string; global: boolean }) {
   const query = useQuery(TOOL, { action: 'agent', id }, { refreshMs: 10_000 });
   const act = useAction();
   const [starting, setStarting] = useState(false);
@@ -83,7 +79,6 @@ function RunTab({ id, global, editing, onEdit }: { id: string; global: boolean; 
               {enabled
                 ? <button type="button" className="btn btn-subtle btn-sm" aria-label={`Run ${id}`} onClick={() => setStarting(true)}>Run</button>
                 : <span className="hint">Switch the agent on to run it.</span>}
-              {!global && !editing && <button type="button" className="btn btn-subtle btn-sm" onClick={onEdit}>Edit run settings</button>}
             </div>
             {global && <p className="hint" role="note">Global agents are changed on the machine (ax agent …). From here they can be read and run.</p>}
             <h3>What it runs with</h3>

@@ -273,12 +273,6 @@ test('review 2: an agent Run tab that is open when the module is switched off el
   await page.goto('/#/shared/agents/e2e-writer');
   await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
   await expect(page.getByRole('button', { name: 'Run e2e-writer' })).toBeVisible();
-  // Review 3: an open editor keeps its draft when the module goes off.
-  await page.getByRole('button', { name: 'Edit run settings' }).click();
-  const source = page.getByRole('textbox', { name: 'Definition' });
-  await expect(source).toHaveValue(/"id": "e2e-writer"/);
-  await source.fill(`${await source.inputValue()} `);
-  const draft = await source.inputValue();
   ax('settings', 'set', 'orchestration.enabled=false');
   try {
     // The tab refreshes every 10 seconds.
@@ -287,101 +281,265 @@ test('review 2: an agent Run tab that is open when the module is switched off el
     await expect(off).toContainText('Agent orchestration is off on this machine.', { timeout: 25_000 });
     await expect(off).not.toContainText('has no runs or schedules');
     await expect(page.getByRole('button', { name: 'Run e2e-writer' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Edit run settings' })).toHaveCount(0);
     await expect(page.getByLabel('Output')).toHaveCount(0);
-    // Review 4: the draft stays, but nothing can be saved while off, and it says so.
-    await expect(source).toHaveValue(draft);
-    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
-    await expect(page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.')).toBeVisible();
-    await page.getByRole('button', { name: 'Close', exact: true }).click();
-    await expect(source).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Edit run settings' })).toHaveCount(0);
   } finally {
     ax('settings', 'set', 'orchestration.enabled=true');
   }
 });
 
-test('review 4: a draft open in Edit run settings is kept when the module is switched off in this window', async ({ page }) => {
+/** The agent's policy file, as the editor saved it. */
+const agentFile = (id: string) => fs.readFileSync(path.join(ALPHA_DIR, '.agents', 'agents', `${id}.md`), 'utf8');
+
+/** Opens the structured editor of a project agent from its Definition tab. */
+async function openEditor(page: Page, id: string) {
+  await page.goto(`/#/shared/agents/${id}`);
+  await page.locator('.page-frame:not([hidden]) .detail-card').getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: `Edit ${id}` });
+  // The agent is read in full before the form is shown.
+  await expect(editor.getByRole('navigation', { name: 'Sections' })).toBeVisible();
+  return editor;
+}
+
+const sectionOf = (editor: ReturnType<Page['getByRole']>, title: string) => editor.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: title, exact: true });
+
+// SPEC-08 scenario 1: each section edits its fields and saves; reopening shows the saved values.
+test('08 scenario 1: each section of the agent editor edits its fields, saves, and shows them when opened again', async ({ page }) => {
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-sections.yaml'), 'id: e2e-sections\nname: e2e-sections\ndescription: Edited section by section\n');
+  ax('agent', 'create', 'e2e-sections.yaml');
+  // The server refuses a name that does not exist, so real ones are picked: the same read the pickers use.
+  const options = JSON.parse(ax('agent', 'context-options', '--json')) as { skills: { name: string }[]; rules: { id: string }[]; specs: { id: string }[]; plans: { id: string }[] };
+  const [skill, rule, spec, plan] = [options.skills[0]?.name, options.rules[0]?.id, options.specs[0]?.id, options.plans[0]?.id];
+  expect([skill, rule, spec, plan].every(Boolean), JSON.stringify(options)).toBe(true);
   await connect(page);
-  await page.goto('/#/shared/agents/e2e-writer');
-  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
-  await page.getByRole('button', { name: 'Edit run settings' }).click();
-  const source = page.getByRole('textbox', { name: 'Definition' });
-  // The editor takes the focus where it opens.
-  await expect(source).toBeFocused();
-  await source.fill(`${await source.inputValue()} `);
-  const draft = await source.inputValue();
-  try {
-    await page.goto('/#/system/settings');
-    await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Optional modules' }).click();
-    await page.locator('[data-setting="orchestration.enabled"]').getByRole('switch', { name: 'Agent orchestration' }).click();
-    await page.getByRole('region', { name: 'Unsaved changes' }).getByRole('button', { name: 'Save changes' }).click();
-    await page.getByRole('dialog', { name: /Switch Agent orchestration off/ }).getByRole('button', { name: 'Switch off' }).click();
-    await expect(page.getByTestId('module-orchestration')).toContainText('Agent orchestration is off');
-    await page.goto('/#/shared/agents/e2e-writer');
-    await expect(source).toHaveValue(draft);
-    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
-  } finally {
-    ax('settings', 'set', 'orchestration.enabled=true');
+  let editor = await openEditor(page, 'e2e-sections');
+  // [section, edit, check after reopening]
+  const steps: [string, () => Promise<void>, () => Promise<void>][] = [
+    ['General', async () => {
+      await editor.getByLabel(/^Display name/).fill('Sections story');
+      await editor.getByLabel(/^Tags/).fill('e2e, sections');
+      await editor.getByLabel(/^Owner/).fill('e2e-team');
+    }, async () => {
+      await expect(editor.getByLabel(/^Display name/)).toHaveValue('Sections story');
+      await expect(editor.getByLabel(/^Tags/)).toHaveValue('e2e, sections');
+      await expect(editor.getByLabel(/^Owner/)).toHaveValue('e2e-team');
+    }],
+    ['Instructions', async () => {
+      await editor.getByRole('textbox', { name: /^Instructions/ }).fill('You edit every section.');
+    }, async () => {
+      await expect(editor.getByRole('textbox', { name: /^Instructions/ })).toHaveValue('You edit every section.');
+    }],
+    ['Context', async () => {
+      await editor.getByLabel(/^Context tokens/).fill('4000');
+      await editor.getByRole('switch', { name: 'Add what the task text matches' }).click();
+      await editor.getByRole('checkbox', { name: 'This project' }).check();
+    }, async () => {
+      await expect(editor.getByLabel(/^Context tokens/)).toHaveValue('4000');
+      await expect(editor.getByRole('switch', { name: 'Add what the task text matches' })).toBeChecked();
+      await expect(editor.getByRole('checkbox', { name: 'This project' })).toBeChecked();
+    }],
+    ['Skills and rules', async () => {
+      await editor.getByLabel(/^Skills \(/).fill(skill!);
+      await editor.getByLabel(/^Rules/).fill(rule!);
+    }, async () => {
+      await expect(editor.getByLabel(/^Skills \(/)).toHaveValue(skill!);
+      await expect(editor.getByLabel(/^Rules/)).toHaveValue(rule!);
+    }],
+    ['Specifications and plans', async () => {
+      await editor.getByLabel(/^Specs/).fill(spec!);
+      await editor.getByLabel(/^Plans/).fill(plan!);
+    }, async () => {
+      await expect(editor.getByLabel(/^Specs/)).toHaveValue(spec!);
+      await expect(editor.getByLabel(/^Plans/)).toHaveValue(plan!);
+    }],
+    ['Vendor and model', async () => {
+      await editor.getByLabel(/^Vendor \(/).fill('claude');
+      await editor.getByLabel(/^Model/).fill('e2e-model');
+      await editor.getByLabel(/^Fallbacks/).fill('codex:e2e-fallback');
+    }, async () => {
+      await expect(editor.getByLabel(/^Vendor \(/)).toHaveValue('claude');
+      await expect(editor.getByLabel(/^Model/)).toHaveValue('e2e-model');
+      await expect(editor.getByLabel(/^Fallbacks/)).toHaveValue('codex:e2e-fallback');
+    }],
+    ['Permissions', async () => {
+      await editor.getByLabel('Files').selectOption('write');
+      await editor.getByLabel('Network').selectOption('allowlist');
+      await editor.getByLabel(/^Hosts/).fill('example.org');
+      await editor.getByLabel('Git commit').selectOption('on');
+      await editor.getByLabel(/^Allowed tools/).fill('Read, Grep');
+    }, async () => {
+      await expect(editor.getByLabel('Files')).toHaveValue('write');
+      await expect(editor.getByLabel(/^Hosts/)).toHaveValue('example.org');
+      await expect(editor.getByLabel('Git commit')).toHaveValue('on');
+      await expect(editor.getByLabel(/^Allowed tools/)).toHaveValue('Read, Grep');
+    }],
+    ['Execution', async () => {
+      await editor.getByLabel('Needs approval before it runs').selectOption('off');
+      await editor.getByLabel(/^Timeout/).fill('900');
+      await editor.getByLabel(/^Retries/).fill('1');
+    }, async () => {
+      await expect(editor.getByLabel('Needs approval before it runs')).toHaveValue('off');
+      await expect(editor.getByLabel(/^Timeout/)).toHaveValue('900');
+      await expect(editor.getByLabel(/^Retries/)).toHaveValue('1');
+    }],
+    ['Scheduling', async () => {
+      await expect(editor.getByText('No schedule runs this agent. Add one on its Schedules tab.')).toBeVisible();
+    }, async () => {
+      await expect(editor.getByText('No schedule runs this agent. Add one on its Schedules tab.')).toBeVisible();
+    }],
+    ['Budget', async () => {
+      await editor.getByLabel(/^Max cost per run/).fill('0.5');
+      await editor.getByLabel(/^Max turns/).fill('12');
+    }, async () => {
+      await expect(editor.getByLabel(/^Max cost per run/)).toHaveValue('0.5');
+      await expect(editor.getByLabel(/^Max turns/)).toHaveValue('12');
+    }],
+    ['Version history', async () => {
+      await expect(editor.getByText('v1', { exact: true })).toBeVisible();
+    }, async () => {
+      await expect(editor.getByText('v2', { exact: true })).toBeVisible();
+    }],
+    ['Advanced', async () => {
+      await editor.getByLabel('skills: with the parent\'s list').selectOption('append');
+    }, async () => {
+      await expect(editor.getByLabel('skills: with the parent\'s list')).toHaveValue('append');
+    }],
+  ];
+  for (const [title, edit] of steps) {
+    await sectionOf(editor, title).click();
+    await expect(sectionOf(editor, title)).toHaveAttribute('aria-current', 'true');
+    await expect(editor.getByRole('heading', { name: title, level: 3 })).toBeVisible();
+    await edit();
+  }
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  const saved = page.getByText('e2e-sections is saved.');
+  // A refusal is named in the failure, not only a missing message.
+  await expect(saved.or(editor.getByRole('alert'))).toBeVisible();
+  expect(await editor.getByRole('alert').allTextContents()).toEqual([]);
+  await expect(saved).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  const file = agentFile('e2e-sections');
+  for (const text of ['displayName: Sections story', 'owner: e2e-team', 'maxTokens: 4000', 'matching: true', skill!, rule!, spec!, plan!, 'vendor: claude', 'model: e2e-model', 'e2e-fallback', 'filesystem: write', 'example.org', 'gitCommit: true', 'requiresApproval: false', 'timeoutSecs: 900', 'maxCostUsd: 0.5', 'maxTurns: 12', 'skills: append', 'You edit every section.']) {
+    expect(file, text).toContain(text);
+  }
+  editor = await openEditor(page, 'e2e-sections');
+  for (const [title, , check] of steps) {
+    await sectionOf(editor, title).click();
+    await check();
   }
 });
 
-test('review 5: an editor kept above another tab sees the module go off elsewhere and disables Save', async ({ page }) => {
+// SPEC-08 U6: a new agent starts restrictive; nothing has to be typed to get that.
+test('08 U6: a new agent starts with approval, a timeout, 20 turns, read-only files, no network, git and deploy off', async ({ page }) => {
   await connect(page);
-  await page.goto('/#/shared/agents/e2e-writer');
-  const tabs = page.getByRole('radiogroup', { name: 'Agent' });
-  await tabs.getByRole('radio', { name: 'Run' }).click();
-  await page.getByRole('button', { name: 'Edit run settings' }).click();
-  await expect(page.getByRole('textbox', { name: 'Definition' })).toBeVisible();
-  await tabs.getByRole('radio', { name: 'Schedules' }).click();
+  await page.goto('/#/shared/agents');
+  await page.getByRole('button', { name: 'New agent' }).click();
+  const editor = page.getByRole('dialog', { name: 'New agent' });
+  await sectionOf(editor, 'Permissions').click();
+  await expect(editor.getByLabel('Files')).toHaveValue('read');
+  await expect(editor.getByLabel('Network')).toHaveValue('none');
+  for (const flag of ['Git commit', 'Git push', 'Deploy']) await expect(editor.getByLabel(flag)).toHaveValue('off');
+  await expect(editor.getByLabel(/^Allowed tools/)).toHaveValue('');
+  await expect(editor.getByText('empty: all tools of the runtime')).toBeVisible();
+  await sectionOf(editor, 'Execution').click();
+  await expect(editor.getByLabel('Needs approval before it runs')).toHaveValue('on');
+  await expect(editor.getByLabel(/^Timeout/)).toHaveValue('1800');
+  await sectionOf(editor, 'Budget').click();
+  await expect(editor.getByLabel(/^Max turns/)).toHaveValue('20');
+  await sectionOf(editor, 'Context').click();
+  await expect(editor.getByRole('switch', { name: 'Add what the task text matches' })).not.toBeChecked();
+  // Save says what is missing.
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await expect(editor.getByRole('status').filter({ hasText: 'A name of a-z, 0-9 and - is needed' })).toBeVisible();
+});
+
+// SPEC-08 scenario 7 and U8: source mode keeps keys ax does not know; a nested one is refused at save.
+test('08 scenario 7: source mode keeps an unknown key, a parse error names its line, and an unknown key in permissions is refused by name', async ({ page }) => {
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-source.yaml'), 'id: e2e-source\nname: e2e-source\ndescription: Edited as source\npermissions: { filesystem: read }\n');
+  ax('agent', 'create', 'e2e-source.yaml');
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-source');
+  const modes = editor.getByRole('radiogroup', { name: 'Edit as' });
+  await modes.getByRole('radio', { name: 'Source' }).click();
+  const source = editor.getByRole('textbox', { name: /^Frontmatter/ });
+  await expect(source).toHaveValue(/name: e2e-source/);
+  const yaml = await source.inputValue();
+  // A key written twice does not read: the line is named, Save is blocked, the text stays.
+  await source.fill(`${yaml}name: twice\n`);
+  const line = yaml.split('\n').length;
+  await expect(editor.getByRole('alert').filter({ hasText: `Line ${line}:` })).toBeVisible();
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await modes.getByRole('radio', { name: 'Form' }).click();
+  await expect(source).toBeVisible();
+  // A key ax does not know is kept, through the form and back.
+  await source.fill(`x-team: blue\n${yaml}`);
+  await modes.getByRole('radio', { name: 'Form' }).click();
+  await expect(editor.getByText('Kept as written:')).toContainText('x-team');
+  await sectionOf(editor, 'General').click();
+  await editor.getByLabel(/^Description/).fill('Edited as source, then as a form');
+  await modes.getByRole('radio', { name: 'Source' }).click();
+  await expect(source).toHaveValue(/^x-team: blue\n/);
+  await editor.getByRole('radiogroup', { name: 'Source format' }).getByRole('radio', { name: 'JSON' }).click();
+  await expect(source).toHaveValue(/^\{\n {2}"x-team": "blue",/);
+  // An unknown key inside permissions is refused by the server, with its name; the draft stays.
+  const json = JSON.parse(await source.inputValue()) as Record<string, Record<string, unknown>>;
+  json.permissions = { ...json.permissions, colour: 'red' };
+  await source.fill(JSON.stringify(json, null, 2));
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  const refused = editor.getByRole('alert').filter({ hasText: 'The change was refused' });
+  await expect(refused).toContainText('colour');
+  await expect(source).toHaveValue(/"colour": "red"/);
+  delete json.permissions!.colour;
+  await source.fill(JSON.stringify(json, null, 2));
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('e2e-source is saved.')).toBeVisible();
+  const file = agentFile('e2e-source');
+  expect(file).toContain('x-team: blue');
+  expect(file).toContain('Edited as source, then as a form');
+  expect(file).not.toContain('colour');
+});
+
+// SPEC-08 U1: one write path; with the module off the orchestration sections are stored fields.
+test('08 U1: an open editor keeps its draft when the module goes off elsewhere, says nothing runs, and still saves', async ({ page }) => {
+  await connect(page);
+  const editor = await openEditor(page, 'e2e-reviewer');
+  await sectionOf(editor, 'Budget').click();
+  await editor.getByLabel(/^Max turns/).fill('7');
   ax('settings', 'set', 'orchestration.enabled=false');
   try {
-    // The editor refreshes its own read (every 10 seconds); the Run tab is not mounted.
-    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled({ timeout: 25_000 });
-    await expect(page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.')).toBeVisible();
+    const note = editor.getByRole('note').filter({ hasText: 'Agent orchestration is off' });
+    await expect(note).toContainText('stored; nothing runs', { timeout: 25_000 });
+    await expect(editor.getByLabel(/^Max turns/)).toHaveValue('7');
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('e2e-reviewer is saved.')).toBeVisible();
+    expect(agentFile('e2e-reviewer')).toContain('maxTurns: 7');
   } finally {
     ax('settings', 'set', 'orchestration.enabled=true');
   }
 });
 
-test('review 5: a refused refresh keeps the draft, Save and Close, and says what failed', async ({ page }) => {
+// SPEC-08 scenario 8: a save over a newer version is refused; the editor offers reload and compare.
+test('08 scenario 8: a save over a newer version offers reload and compare, and keeping the draft saves it', async ({ page, context }) => {
   await connect(page);
-  await page.goto('/#/shared/agents/e2e-writer');
-  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
-  await page.getByRole('button', { name: 'Edit run settings' }).click();
-  const source = page.getByRole('textbox', { name: 'Definition' });
-  await source.fill(`${await source.inputValue()} `);
-  const draft = await source.inputValue();
-  await page.route(TOOL, async (route) => {
-    if (actionOf(route) === 'agent') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the agent read', structuredContent: null, isError: true } });
-    else await route.continue();
-  });
-  // The editor's own line, not the Run tab's error panel below it.
-  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' }).filter({ hasText: 'The draft is kept' })).toContainText('e2e refusal of the agent read', { timeout: 25_000 });
-  await expect(source).toHaveValue(draft);
-  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
-});
-
-test('review 6: while the module is off a failed refresh does not enable Save', async ({ page }) => {
-  await connect(page);
-  await page.goto('/#/shared/agents/e2e-writer');
-  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
-  await page.getByRole('button', { name: 'Edit run settings' }).click();
-  const save = page.getByRole('button', { name: 'Save', exact: true });
-  ax('settings', 'set', 'orchestration.enabled=false');
-  try {
-    await expect(save).toBeDisabled({ timeout: 25_000 });
-    await page.route(TOOL, async (route) => {
-      if (actionOf(route) === 'agent') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the agent read', structuredContent: null, isError: true } });
-      else await route.continue();
-    });
-    await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toBeVisible({ timeout: 25_000 });
-    await expect(save).toBeDisabled();
-    await expect(page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.')).toBeVisible();
-  } finally {
-    ax('settings', 'set', 'orchestration.enabled=true');
-  }
+  const editor = await openEditor(page, 'e2e-writer');
+  await editor.getByLabel(/^Description/).fill('Changed in the first window');
+  // Another window saves first.
+  const other = await context.newPage();
+  const second = await openEditor(other, 'e2e-writer');
+  await second.getByLabel(/^Owner/).fill('second-window');
+  await second.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(other.getByText('e2e-writer is saved.')).toBeVisible();
+  await other.close();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  const refused = editor.getByRole('alert').filter({ hasText: 'A newer version is stored' });
+  await expect(refused).toBeVisible();
+  await expect(editor.getByLabel(/^Description/)).toHaveValue('Changed in the first window');
+  await refused.getByRole('button', { name: 'Reload and compare' }).click();
+  const stored = editor.getByRole('region', { name: 'Stored version' });
+  await expect(stored).toContainText('owner: second-window');
+  await stored.getByRole('button', { name: 'Keep my changes' }).click();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('e2e-writer is saved.')).toBeVisible();
+  expect(agentFile('e2e-writer')).toContain('Changed in the first window');
 });
 
 test('review 10: a schedule editor open when the module is switched off elsewhere disables Save and says why', async ({ page }) => {
@@ -457,20 +615,6 @@ test('review 11: a new schedule whose refresh fails after the module went off sa
   // The read fails from now on: that is said, and the off state is said as the last one read.
   await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the schedules', { timeout: 25_000 });
   await expect(note).toContainText('Orchestration was off at the last good read.');
-});
-
-test('review 13: an open run settings draft stays when the Definition tab is opened and closed', async ({ page }) => {
-  await connect(page);
-  await page.goto('/#/shared/agents/e2e-writer');
-  const tabs = page.getByRole('radiogroup', { name: 'Agent' });
-  await tabs.getByRole('radio', { name: 'Run' }).click();
-  await page.getByRole('button', { name: 'Edit run settings' }).click();
-  const source = page.getByRole('textbox', { name: 'Definition' });
-  await source.fill(`${await source.inputValue()} `);
-  const draft = await source.inputValue();
-  await tabs.getByRole('radio', { name: 'Definition' }).click();
-  await tabs.getByRole('radio', { name: 'Run' }).click();
-  await expect(source).toHaveValue(draft);
 });
 
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {

@@ -14,7 +14,7 @@ export interface Draft {
   version: number | null;
 }
 
-export type SectionId = 'identity' | 'instructions' | 'vendor' | 'context' | 'tools' | 'permissions' | 'execution' | 'budget' | 'scheduling' | 'history';
+export type SectionId = 'general' | 'instructions' | 'context' | 'skills' | 'specs' | 'vendor' | 'permissions' | 'execution' | 'scheduling' | 'budget' | 'history' | 'advanced';
 
 export interface Section {
   id: SectionId;
@@ -25,18 +25,24 @@ export interface Section {
   orchestration: boolean;
 }
 
+/** The sections of SPEC-08 U2, in its order. */
 export const SECTIONS: readonly Section[] = [
-  { id: 'identity', title: 'Identity', keys: ['name', 'displayName', 'description', 'kind', 'parent', 'tags', 'owner', 'enabled'], orchestration: false },
+  { id: 'general', title: 'General', keys: ['name', 'displayName', 'description', 'kind', 'parent', 'tags', 'owner', 'enabled'], orchestration: false },
   { id: 'instructions', title: 'Instructions', keys: [], orchestration: false },
+  { id: 'context', title: 'Context', keys: ['context', 'memory'], orchestration: false },
+  { id: 'skills', title: 'Skills and rules', keys: ['skills', 'rules'], orchestration: false },
+  { id: 'specs', title: 'Specifications and plans', keys: ['specs', 'plans'], orchestration: false },
   { id: 'vendor', title: 'Vendor and model', keys: ['vendor', 'model', 'fallbacks', 'vendorOverrides'], orchestration: true },
-  { id: 'context', title: 'Context', keys: ['skills', 'rules', 'specs', 'plans', 'memory', 'context', 'listMode'], orchestration: false },
-  { id: 'tools', title: 'Tools', keys: ['tools', 'disallowedTools'], orchestration: false },
-  { id: 'permissions', title: 'Permissions', keys: ['permissions', 'grants'], orchestration: true },
-  { id: 'execution', title: 'Execution', keys: ['executionPolicy', 'maxTurns'], orchestration: true },
-  { id: 'budget', title: 'Budget', keys: ['budget'], orchestration: true },
+  { id: 'permissions', title: 'Permissions', keys: ['permissions', 'grants', 'tools', 'disallowedTools'], orchestration: true },
+  { id: 'execution', title: 'Execution', keys: ['executionPolicy'], orchestration: true },
   { id: 'scheduling', title: 'Scheduling', keys: [], orchestration: true },
+  { id: 'budget', title: 'Budget', keys: ['budget', 'maxTurns'], orchestration: true },
   { id: 'history', title: 'Version history', keys: [], orchestration: false },
+  { id: 'advanced', title: 'Advanced', keys: ['listMode'], orchestration: false },
 ];
+
+/** The list fields `listMode` may name; the server refuses any other. */
+export const LIST_MODE_FIELDS = ['fallbacks', 'skills', 'rules', 'specs', 'plans'] as const;
 
 /** Keys the server reads that no section edits: shown in source mode only. */
 const READ_ONLY_KEYS = ['status', 'scope', 'extra', 'importedFrom', 'overrides'];
@@ -57,7 +63,7 @@ export function newAgentDraft(name: string, defaultMaxCostUsd?: number | null): 
   const frontmatter: Frontmatter = {
     name,
     description: '',
-    enabled: false,
+    enabled: true,
     maxTurns: 20,
     executionPolicy: { requiresApproval: true, timeoutSecs: 1800 },
     permissions: { filesystem: 'read', network: 'none', gitCommit: false, gitPush: false, deploy: false },
@@ -217,6 +223,64 @@ export function draftSaveArgs(draft: Draft): Record<string, unknown> {
   return draft.version === null
     ? { kind: 'agent', action: 'save', create: true, item }
     : { kind: 'agent', action: 'save', basedOn: draft.version, item };
+}
+
+/** A list as the form shows it: names separated by commas. Policy writes tools as a list or as text. */
+export function listText(value: unknown): string {
+  if (Array.isArray(value)) return value.map(String).join(', ');
+  return typeof value === 'string' ? value : '';
+}
+
+/** Comma-separated names as a list; nothing written clears the field. */
+export function listValue(text: string): string[] | undefined {
+  const names = text.split(',').map((name) => name.trim()).filter((name) => name.length > 0);
+  return names.length > 0 ? names : undefined;
+}
+
+/** A number typed in the form; empty clears it. The error is said beside the field and blocks Save. */
+export function numberField(text: string, rule: { integer?: boolean; min?: number }): { value: number | undefined; error: string | null } {
+  const trimmed = text.trim();
+  if (trimmed === '') return { value: undefined, error: null };
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) return { value: undefined, error: 'A number' };
+  if (rule.integer && !Number.isInteger(value)) return { value: undefined, error: 'A whole number' };
+  if (rule.min !== undefined && value < rule.min) return { value: undefined, error: `At least ${rule.min}` };
+  return { value, error: null };
+}
+
+export type NetworkMode = 'inherit' | 'none' | 'allowlist' | 'any';
+
+/** `permissions.network` for the form: none, any, or an allowlist of hosts; unset inherits. */
+export function networkForm(value: unknown): { mode: NetworkMode; hosts: string } {
+  if (value === 'none' || value === 'any') return { mode: value, hosts: '' };
+  if (isObject(value) && Array.isArray(value.allowlist)) return { mode: 'allowlist', hosts: listText(value.allowlist) };
+  return { mode: 'inherit', hosts: '' };
+}
+
+export function networkValue(form: { mode: NetworkMode; hosts: string }): unknown {
+  if (form.mode === 'inherit') return undefined;
+  if (form.mode === 'allowlist') return { allowlist: listValue(form.hosts) ?? [] };
+  return form.mode;
+}
+
+/** Fallbacks as the form shows them: `vendor` or `vendor:model`, comma-separated. */
+export function fallbacksText(value: unknown): string {
+  if (!Array.isArray(value)) return '';
+  return value
+    .filter(isObject)
+    .map((entry) => (typeof entry.model === 'string' && entry.model !== '' ? `${String(entry.vendor)}:${entry.model}` : String(entry.vendor)))
+    .join(', ');
+}
+
+export function fallbacksValue(text: string): { vendor: string; model?: string }[] | undefined {
+  const entries = listValue(text)?.map((entry) => {
+    const at = entry.indexOf(':');
+    if (at < 0) return { vendor: entry };
+    const vendor = entry.slice(0, at).trim();
+    const model = entry.slice(at + 1).trim();
+    return model === '' ? { vendor } : { vendor, model };
+  });
+  return entries && entries.length > 0 ? entries : undefined;
 }
 
 // Used by source mode to say which keys a text holds before it is applied.

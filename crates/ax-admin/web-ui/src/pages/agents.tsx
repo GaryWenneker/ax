@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Tool } from '../api';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
@@ -6,8 +6,8 @@ import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Markdown from '../components/Markdown';
 import {
-  agentArgument, agentDraftFrom, agentDraftProblem, agentsFrom, countAgents, exportNote, filterAgents,
-  type AgentDraft, type AgentItem, type AgentStateFilter, type UnmanagedAgent,
+  agentsFrom, countAgents, exportNote, filterAgents,
+  type AgentItem, type AgentStateFilter, type UnmanagedAgent,
 } from '../policyModel';
 import { AGENT_PAGE_TABS, agentSource, globalAgents, runTabsState, type AgentPageTab } from '../agentPageModel';
 import { PAGES, type PageId } from '../pages';
@@ -20,12 +20,12 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import { QueryView } from '../components/QueryView';
 import { AgentRunTabs } from './agentTabs';
+import { StructuredAgentEditor } from './agentEditor';
 import { AgentEditor } from './orchestrationEditors';
 
 const LIST_ARGS = {};
 const STATES: readonly AgentStateFilter[] = ['all', 'enabled', 'disabled'];
 const GLOBAL = 'global:';
-const NEW_BODY = 'You are ...\n\n## When you are used\n\n## What you do\n\n1. \n';
 
 function ExportBadge({ agent }: { agent: AgentItem }) {
   if (agent.exportState === 'conflict') return <Badge icon="warning" label="IDE file conflict" tone="warn" />;
@@ -47,6 +47,13 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
   const globals = useQuery('ax_orchestration', orchTool && orchOn ? { action: 'agents' } : null, { maxAgeMs: 20_000 });
   const globalList = useMemo(() => globalAgents(globals.result?.isError ? null : globals.result?.structuredContent), [globals.result]);
   const [fromTemplate, setFromTemplate] = useState(false);
+  // The machine's default cost cap is copied into a new agent (SPEC-08 U6). `module` opens no database.
+  const moduleRead = useQuery('ax_orchestration', orchTool ? { action: 'module' } : null, { maxAgeMs: 60_000 });
+  const defaultMaxCostUsd = useMemo(() => {
+    const module = moduleRead.result && !moduleRead.result.isError ? (moduleRead.result.structuredContent as { module?: { machine?: { defaultMaxCostUsd?: unknown } } } | null)?.module : null;
+    const cost = module?.machine?.defaultMaxCostUsd;
+    return typeof cost === 'number' ? cost : null;
+  }, [moduleRead.result]);
   const [switchingOff, setSwitchingOff] = useState<AgentItem | null>(null);
   const switchOnce = useOnce();
   const editBlocked = canList && !canManage ? 'Changing agents needs a key with the admin grant. This connection can read them.' : null;
@@ -347,19 +354,21 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
       )}
 
       {editing && (
-        <EditDialog
-          agent={editing.agent}
+        <StructuredAgentEditor
+          name={editing.agent?.name ?? null}
           taken={agents.map((agent) => agent.name)}
+          defaultMaxCostUsd={defaultMaxCostUsd}
+          orchTool={orchTool}
+          orchOn={orchOn}
           onClose={() => setEditing(null)}
-          onSaved={(name, conflict) => {
+          onSaved={(name, answer) => {
             setEditing(null);
+            const conflict = conflictOf(answer);
             if (conflict) toast('err', `${name} is saved, but the IDE file was not changed: ${conflict}`);
             else toast('ok', `${name} is saved.`);
-            store.invalidate(['ax_agents']);
+            store.invalidate(['ax_agents', 'ax_orchestration', 'ax_policy_manage']);
             nav.setItem(name);
           }}
-          manage={manage}
-          conflictOf={conflictOf}
         />
       )}
       {switchingOff && (
@@ -509,107 +518,3 @@ function GlobalDetail({ id, orchTool, orchOn, onClose }: { id: string; orchTool:
   );
 }
 
-function EditDialog({ agent, taken, onClose, onSaved, manage, conflictOf }: {
-  agent: AgentItem | null;
-  /** Names in use, so a new agent never replaces one without saying so. */
-  taken: readonly string[];
-  onClose: () => void;
-  onSaved: (name: string, conflict: string) => void;
-  manage: (args: Record<string, unknown>) => Promise<{ structuredContent: unknown }>;
-  conflictOf: (structured: unknown) => string;
-}) {
-  const [draft, setDraft] = useState<AgentDraft | null>(agent ? null : agentDraftFrom(null, NEW_BODY));
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  // An existing agent is loaded in full (text and every key) before editing.
-  useEffect(() => {
-    if (!agent) return;
-    let live = true;
-    void manage({ action: 'get', id: agent.name }).then(
-      (result) => {
-        if (!live) return;
-        const got = (result.structuredContent ?? {}) as Record<string, unknown>;
-        const full = (got.item ?? {}) as Record<string, unknown>;
-        setDraft(agentDraftFrom(full.frontmatter, typeof full.body === 'string' ? full.body : ''));
-      },
-      (e: unknown) => { if (live) setError(e instanceof Error ? e.message : 'Could not load it'); },
-    );
-    return () => { live = false; };
-  }, [agent, manage]);
-
-  const set = (patch: Partial<AgentDraft>) => { setDraft((d) => (d ? { ...d, ...patch } : d)); setError(null); };
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!draft) return;
-    const problem = agentDraftProblem(draft);
-    if (problem) { setError(problem); return; }
-    const name = draft.name.trim();
-    if (!agent && taken.includes(name)) { setError(`An agent named ${name} already exists. Open it to change it.`); return; }
-    setBusy(true);
-    try {
-      const result = await manage({ action: 'save', item: agentArgument(draft) });
-      onSaved(name, conflictOf(result.structuredContent));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Saving failed');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Dialog
-      variant="drawer"
-      title={agent ? `Edit ${agent.name}` : 'New agent'}
-      subtitle="Project scope. An agent that is on is written to .claude/agents when that file is absent or was written by Ax."
-      onClose={onClose}
-      footer={
-        <div className="admin-actions admin-actions--end">
-          {error && <span className="drawer-error" role="alert">{error}</span>}
-          <button type="button" className="btn btn-subtle" onClick={onClose}>Cancel</button>
-          <button type="submit" form="agent-editor" className="btn" disabled={busy || !draft}>{busy ? 'Saving…' : 'Save'}</button>
-        </div>
-      }
-    >
-      {!draft ? (error ? null : <Skeleton lines={10} />) : (
-        <form id="agent-editor" className="drawer-editor" onSubmit={(e) => void save(e)} noValidate>
-          <section className="drawer-meta" aria-label="Settings">
-            <div className="admin-field">
-              <label htmlFor="agent-name">Name <span className="admin-field-hint">(a-z, 0-9 and -)</span></label>
-              <input id="agent-name" className="settings-input settings-input--mono" value={draft.name} disabled={agent !== null} onChange={(e) => set({ name: e.target.value })} autoFocus={!agent} />
-            </div>
-            <div className="admin-field">
-              <label htmlFor="agent-model">Model <span className="admin-field-hint">(empty: the IDE's default)</span></label>
-              <input id="agent-model" className="settings-input settings-input--mono" value={draft.model} onChange={(e) => set({ model: e.target.value })} />
-            </div>
-            <div className="admin-field drawer-wide">
-              <label htmlFor="agent-description">Description <span className="admin-field-hint">(when to use this agent)</span></label>
-              <input id="agent-description" className="settings-input" value={draft.description} onChange={(e) => set({ description: e.target.value })} />
-            </div>
-            <div className="admin-field">
-              <label htmlFor="agent-tools">Tools <span className="admin-field-hint">(comma-separated; empty: all)</span></label>
-              <input id="agent-tools" className="settings-input settings-input--mono" value={draft.tools} onChange={(e) => set({ tools: e.target.value })} />
-            </div>
-            <div className="admin-field">
-              <label htmlFor="agent-turns">Max turns <span className="admin-field-hint">(empty: no limit)</span></label>
-              <input id="agent-turns" className="settings-input num" inputMode="numeric" value={draft.maxTurns} onChange={(e) => set({ maxTurns: e.target.value })} />
-            </div>
-            <div className="admin-field drawer-toggles">
-              <label className="toggle-line"><Switch checked={draft.enabled} label="On" onChange={(enabled) => set({ enabled })} /> On</label>
-            </div>
-          </section>
-          <section className="drawer-body" aria-label="Instructions">
-            <div className="drawer-pane">
-              <label htmlFor="agent-body" className="drawer-pane-label">Instructions <span className="admin-field-hint">Markdown</span></label>
-              <textarea id="agent-body" className="drawer-textarea" value={draft.body} onChange={(e) => set({ body: e.target.value })} spellCheck />
-            </div>
-            <div className="drawer-pane drawer-preview" aria-label="Preview">
-              <span className="drawer-pane-label">Preview</span>
-              <div className="drawer-preview-body"><Markdown text={draft.body} /></div>
-            </div>
-          </section>
-        </form>
-      )}
-    </Dialog>
-  );
-}

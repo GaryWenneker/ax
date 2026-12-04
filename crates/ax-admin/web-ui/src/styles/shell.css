@@ -589,6 +589,27 @@ button.tool-bar:hover { background: var(--bg-hover); }
 }
 .drawer-editor.admin-form { padding-top: 4px; }
 .drawer-editor .admin-field:has(.drawer-textarea) { flex: 1; min-height: 0; }
+/* Structured agent editor (SPEC-08 U1): sections beside a form. */
+.agent-editor-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 18px; }
+.agent-editor-nav { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; border-right: 1px solid var(--border); padding-right: 10px; }
+.agent-editor-tab {
+  text-align: left; padding: 7px 10px; border: 0; border-left: 2px solid transparent; border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: transparent; color: var(--text-dim); font: inherit; font-size: var(--fs-sm); cursor: pointer;
+}
+.agent-editor-tab:hover { color: var(--text-hi); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.agent-editor-tab:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.agent-editor-tab[aria-current="true"] { color: var(--text-hi); border-left-color: var(--accent-text); background: color-mix(in srgb, var(--accent) 12%, transparent); font-weight: 600; }
+.agent-editor-section { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 4px; }
+.agent-editor-heading { margin: 0; font-size: var(--fs-base); color: var(--text-hi); }
+.agent-field-error { color: var(--danger); }
+.agent-scopes { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.agent-scopes legend { padding: 0; margin-bottom: 6px; }
+@media (max-width: 900px) {
+  .agent-editor-layout { grid-template-columns: 1fr; }
+  .agent-editor-nav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 8px; }
+  .agent-editor-tab { border-left: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+  .agent-editor-tab[aria-current="true"] { border-bottom-color: var(--accent-text); }
+}
 .log-list--stale { opacity: 0.55; transition: opacity var(--t-med); }
 
 /* ---------- Specs & plans ---------- */

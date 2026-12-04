@@ -1,0 +1,552 @@
+// The structured agent editor (agent-orchestration-overhaul SPEC-08 U1, U6, U8):
+// one editor for a project agent, in sections, with a source mode over the same
+// draft. It saves through `ax_policy_manage`, the one write path, which works
+// with the module off and keeps unknown frontmatter keys.
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { callTool } from '../api';
+import { useActiveConnection } from '../activeConnection';
+import Markdown from '../components/Markdown';
+import { QueryView } from '../components/QueryView';
+import {
+  LIST_MODE_FIELDS, SECTIONS, draftFrom, fallbacksText, fallbacksValue, draftSaveArgs, fromSource, getPath, listText, listValue, networkForm, networkValue, newAgentDraft, numberField,
+  setPath, toSource, unknownKeys, type Draft, type NetworkMode, type SectionId, type SourceFormat,
+} from '../agentDraft';
+import { orchestrationOn } from '../modulesModel';
+import { saveRefusal } from '../orchestrationModel';
+import { useQuery } from '../store/hooks';
+import { useOnce } from '../useOnce';
+import { Segmented, Switch } from '../ui/Controls';
+import Dialog from '../ui/Dialog';
+import { Skeleton } from '../ui/Layout';
+
+type Answer = { structuredContent: unknown };
+type Refusal = ReturnType<typeof saveRefusal>;
+
+/** Calls `ax_policy_manage` for agents; a refusal is thrown with the server's words. */
+function useManage() {
+  const connection = useActiveConnection();
+  return useCallback(async (args: Record<string, unknown>): Promise<Answer> => {
+    const result = await callTool(connection.id, 'ax_policy_manage', { kind: 'agent', ...args });
+    if (result.isError) throw new Error(result.text || 'The environment refused the change');
+    return result;
+  }, [connection.id]);
+}
+
+interface FieldProps {
+  draft: Draft;
+  path: string;
+  label: string;
+  hint?: string;
+  onChange: (path: string, value: unknown) => void;
+  disabled?: boolean;
+}
+
+const fieldId = (path: string) => `agent-${path.replace(/\./g, '-')}`;
+
+function Field({ id, label, hint, error, wide, children }: { id: string; label: string; hint?: string | undefined; error?: string | null | undefined; wide?: boolean; children: ReactNode }) {
+  return (
+    <div className={`admin-field${wide ? ' drawer-wide' : ''}`}>
+      <label htmlFor={id}>{label}{hint && <span className="admin-field-hint"> ({hint})</span>}</label>
+      {children}
+      {error && <span className="admin-field-hint agent-field-error" id={`${id}-error`} role="alert">{error}</span>}
+    </div>
+  );
+}
+
+function TextField({ draft, path, label, hint, onChange, disabled, mono, wide }: FieldProps & { mono?: boolean; wide?: boolean }) {
+  const value = getPath(draft.frontmatter, path);
+  const id = fieldId(path);
+  return (
+    <Field id={id} label={label} hint={hint} wide={wide ?? false}>
+      <input id={id} className={`settings-input${mono ? ' settings-input--mono' : ''}`} disabled={disabled} value={typeof value === 'string' ? value : value === undefined ? '' : String(value)} onChange={(e) => onChange(path, e.target.value)} />
+    </Field>
+  );
+}
+
+function ListField({ draft, path, label, hint, onChange, disabled }: FieldProps) {
+  const stored = listText(getPath(draft.frontmatter, path));
+  // The text is kept while typing ("a, "), and written as a list.
+  const [text, setText] = useState(stored);
+  const [seen, setSeen] = useState(stored);
+  if (stored !== seen && listText(listValue(text)) !== stored) {
+    setSeen(stored);
+    setText(stored);
+  }
+  const id = fieldId(path);
+  return (
+    <Field id={id} label={label} hint={hint ?? 'comma-separated'}>
+      <input id={id} className="settings-input settings-input--mono" disabled={disabled} value={text} onChange={(e) => { setText(e.target.value); setSeen(listText(listValue(e.target.value))); onChange(path, listValue(e.target.value)); }} />
+    </Field>
+  );
+}
+
+/** Fallback vendors, tried in order when the first cannot run: `vendor` or `vendor:model`. */
+function FallbacksField({ draft, onChange }: { draft: Draft; onChange: (path: string, value: unknown) => void }) {
+  const stored = fallbacksText(getPath(draft.frontmatter, 'fallbacks'));
+  const [text, setText] = useState(stored);
+  const [seen, setSeen] = useState(stored);
+  if (stored !== seen && fallbacksText(fallbacksValue(text)) !== stored) {
+    setSeen(stored);
+    setText(stored);
+  }
+  return (
+    <Field id="agent-fallbacks" label="Fallbacks" hint="vendor or vendor:model, comma-separated" wide>
+      <input id="agent-fallbacks" className="settings-input settings-input--mono" value={text} onChange={(e) => { setText(e.target.value); setSeen(fallbacksText(fallbacksValue(e.target.value))); onChange('fallbacks', fallbacksValue(e.target.value)); }} />
+    </Field>
+  );
+}
+
+function NumberInput({ draft, path, label, hint, onChange, disabled, rule, onProblem }: FieldProps & { rule: { integer?: boolean; min?: number }; onProblem: (path: string, error: string | null) => void }) {
+  const stored = getPath(draft.frontmatter, path);
+  const storedText = typeof stored === 'number' ? String(stored) : '';
+  const [text, setText] = useState(storedText);
+  const [seen, setSeen] = useState(storedText);
+  if (storedText !== seen) {
+    setSeen(storedText);
+    setText(storedText);
+  }
+  const read = numberField(text, rule);
+  const id = fieldId(path);
+  return (
+    <Field id={id} label={label} hint={hint ?? 'empty: inherited or no limit'} error={read.error}>
+      <input id={id} className="settings-input num" inputMode="decimal" disabled={disabled} value={text} aria-invalid={read.error !== null} aria-describedby={read.error ? `${id}-error` : undefined}
+        onChange={(e) => {
+          const next = numberField(e.target.value, rule);
+          setText(e.target.value);
+          onProblem(path, next.error);
+          if (next.error === null) {
+            setSeen(next.value === undefined ? '' : String(next.value));
+            onChange(path, next.value);
+          }
+        }} />
+    </Field>
+  );
+}
+
+/** A choice where an unset value inherits from the parent agent. */
+function ChoiceField({ draft, path, label, hint, onChange, disabled, options, unset = 'Inherited' }: FieldProps & { options: readonly (readonly [string, string])[]; unset?: string }) {
+  const value = getPath(draft.frontmatter, path);
+  const id = fieldId(path);
+  const current = value === undefined ? '' : String(value);
+  return (
+    <Field id={id} label={label} hint={hint}>
+      <select id={id} className="settings-input" disabled={disabled} value={current} onChange={(e) => onChange(path, e.target.value === '' ? undefined : e.target.value)}>
+        <option value="">{unset}</option>
+        {options.map(([option, text]) => <option key={option} value={option}>{text}</option>)}
+        {current !== '' && !options.some(([option]) => option === current) && <option value={current}>{current}</option>}
+      </select>
+    </Field>
+  );
+}
+
+/** On, off or inherited. */
+function FlagField(props: FieldProps) {
+  const value = getPath(props.draft.frontmatter, props.path);
+  const id = fieldId(props.path);
+  return (
+    <Field id={id} label={props.label} hint={props.hint}>
+      <select id={id} className="settings-input" disabled={props.disabled} value={value === true ? 'on' : value === false ? 'off' : ''} onChange={(e) => props.onChange(props.path, e.target.value === '' ? undefined : e.target.value === 'on')}>
+        <option value="">Inherited</option>
+        <option value="on">On</option>
+        <option value="off">Off</option>
+      </select>
+    </Field>
+  );
+}
+
+function NetworkField({ draft, onChange, disabled }: { draft: Draft; onChange: (path: string, value: unknown) => void; disabled?: boolean }) {
+  const form = networkForm(getPath(draft.frontmatter, 'permissions.network'));
+  const set = (next: { mode: NetworkMode; hosts: string }) => onChange('permissions.network', networkValue(next));
+  return (
+    <>
+      <Field id="agent-permissions-network" label="Network">
+        <select id="agent-permissions-network" className="settings-input" disabled={disabled} value={form.mode === 'inherit' ? '' : form.mode} onChange={(e) => set({ mode: (e.target.value || 'inherit') as NetworkMode, hosts: form.hosts })}>
+          <option value="">Inherited</option>
+          <option value="none">None</option>
+          <option value="allowlist">These hosts only</option>
+          <option value="any">Any host</option>
+        </select>
+      </Field>
+      {form.mode === 'allowlist' && (
+        <Field id="agent-permissions-hosts" label="Hosts" hint="comma-separated">
+          <input id="agent-permissions-hosts" className="settings-input settings-input--mono" disabled={disabled} value={form.hosts} onChange={(e) => set({ mode: 'allowlist', hosts: e.target.value })} />
+        </Field>
+      )}
+    </>
+  );
+}
+
+function MemoryScopes({ draft, onChange, disabled }: { draft: Draft; onChange: (path: string, value: unknown) => void; disabled?: boolean }) {
+  const scopes = getPath(draft.frontmatter, 'memory.scopes');
+  const list = Array.isArray(scopes) ? scopes.map(String) : [];
+  const toggle = (scope: string, on: boolean) => onChange('memory.scopes', on ? [...list.filter((s) => s !== scope), scope] : list.filter((s) => s !== scope));
+  return (
+    <fieldset className="admin-field agent-scopes">
+      <legend>Memory read <span className="admin-field-hint">(none chosen: both)</span></legend>
+      {(['project', 'global'] as const).map((scope) => (
+        <label key={scope} className="toggle-line">
+          <input type="checkbox" disabled={disabled} checked={list.includes(scope)} onChange={(e) => toggle(scope, e.target.checked)} /> {scope === 'project' ? 'This project' : 'The machine (global)'}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** What one agent's schedules are; they are their own records (SPEC-08 C2). */
+function Scheduling({ name, orchOn }: { name: string | null; orchOn: boolean }) {
+  const query = useQuery('ax_orchestration', orchOn && name ? { action: 'schedules' } : null, { maxAgeMs: 20_000 });
+  if (!name) return <p className="hint">Save the agent first; then add a schedule on its Schedules tab.</p>;
+  if (!orchOn) return <p className="hint">Schedules belong to agent orchestration, which is off. Nothing runs.</p>;
+  return (
+    <QueryView query={query} what="the schedules" empty="" lines={3}>
+      {(value) => {
+        const all = ((value ?? {}) as { schedules?: { schedule?: { id?: string; agent?: string }; enabled?: boolean }[] }).schedules ?? [];
+        const mine = all.filter((record) => record.schedule?.agent === name);
+        return mine.length === 0
+          ? <p className="hint">No schedule runs this agent. Add one on its Schedules tab.</p>
+          : <ul className="orch-caps">{mine.map((record) => <li key={record.schedule?.id}><span className="mono">{record.schedule?.id}</span> <span className="hint">{record.enabled ? 'active' : 'paused'}</span></li>)}</ul>;
+      }}
+    </QueryView>
+  );
+}
+
+/** The stored revisions, newest first. Restoring one comes with 08-E. */
+function History({ name, orchTool }: { name: string | null; orchTool: boolean }) {
+  const query = useQuery('ax_orchestration', orchTool && name ? { action: 'agentHistory', id: name } : null);
+  if (!name) return <p className="hint">A new agent has no history yet.</p>;
+  if (!orchTool) return <p className="hint">The version history needs a key with the admin grant.</p>;
+  return (
+    <QueryView query={query} what={`the history of ${name}`} empty="No stored versions." lines={4}>
+      {(value) => {
+        const revisions = ((value ?? {}) as { revisions?: { version?: number; actor?: string; createdAt?: number }[] }).revisions ?? [];
+        return (
+          <ul className="orch-caps">
+            {revisions.map((revision) => (
+              <li key={revision.version}><span className="num">v{revision.version}</span> <span className="hint">{revision.actor || 'unknown'}{revision.createdAt ? `, ${new Date(revision.createdAt).toLocaleString()}` : ''}</span></li>
+            ))}
+          </ul>
+        );
+      }}
+    </QueryView>
+  );
+}
+
+const NAME_RULE = /^[a-z0-9][a-z0-9-]*$/;
+
+export interface StructuredAgentEditorProps {
+  /** The agent to edit; null for a new one. */
+  name: string | null;
+  /** Names in use, so a new agent never replaces one without saying so. */
+  taken: readonly string[];
+  /** The machine's default cost cap, copied into a new agent (Q8-3). */
+  defaultMaxCostUsd?: number | null | undefined;
+  /** The orchestration tool is offered to this key. */
+  orchTool: boolean;
+  /** The module is on: the orchestration sections run, not only store. */
+  orchOn: boolean;
+  onClose: () => void;
+  onSaved: (name: string, answer: unknown) => void;
+}
+
+/** One agent in sections, or as source; saved with `create` or `basedOn`. */
+export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool, orchOn: pageOn, onClose, onSaved }: StructuredAgentEditorProps) {
+  const manage = useManage();
+  // While open, the editor follows the module itself: it can be switched off elsewhere (U1).
+  // A failed read keeps the page's state; it never turns the module on or off by itself.
+  const moduleQuery = useQuery('ax_orchestration', orchTool ? { action: 'module' } : null, { refreshMs: 10_000 });
+  const read = moduleQuery.result && !moduleQuery.result.isError ? orchestrationOn(moduleQuery.result.structuredContent) : null;
+  const orchOn = read ?? pageOn;
+  const [draft, setDraft] = useState<Draft | null>(name ? null : newAgentDraft('', defaultMaxCostUsd));
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [section, setSection] = useState<SectionId>('general');
+  const [mode, setMode] = useState<'Form' | 'Source'>('Form');
+  const [format, setFormat] = useState<SourceFormat>('yaml');
+  const [source, setSource] = useState('');
+  const [problems, setProblems] = useState<Record<string, string>>({});
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const [stored, setStored] = useState<Draft | null>(null);
+  const saving = useOnce();
+  const reloading = useOnce();
+
+  const load = useCallback(async (): Promise<Draft | null> => {
+    if (!name) return null;
+    const answer = await manage({ action: 'get', id: name });
+    const read = draftFrom(answer.structuredContent);
+    if (!read) throw new Error(`The answer for ${name} holds no frontmatter and body`);
+    return read;
+  }, [manage, name]);
+
+  // An existing agent is read once, in full, before it is edited; a refresh never replaces the draft.
+  useEffect(() => {
+    if (!name) return;
+    let live = true;
+    load().then((read) => { if (live) setDraft(read); }, (e: unknown) => { if (live) setLoadError(e instanceof Error ? e.message : 'It could not be read'); });
+    return () => { live = false; };
+  }, [name, load]);
+
+  const sourceRead = useMemo(() => (mode === 'Source' ? fromSource(source, format) : null), [mode, source, format]);
+
+  const change = useCallback((path: string, value: unknown) => {
+    setDraft((current) => (current ? { ...current, frontmatter: setPath(current.frontmatter, path, value) } : current));
+    setRefusal(null);
+  }, []);
+  const problem = useCallback((path: string, error: string | null) => {
+    setProblems((current) => {
+      const next = { ...current };
+      if (error) next[path] = error; else delete next[path];
+      return next;
+    });
+  }, []);
+
+  const toSourceMode = () => {
+    if (!draft) return;
+    setSource(toSource(draft.frontmatter, format));
+    setMode('Source');
+  };
+  /** Back to the form only from text that reads; otherwise the line is named and the text stays. */
+  const toFormMode = () => {
+    if (!draft || !sourceRead) return;
+    if (!sourceRead.ok) return;
+    setDraft({ ...draft, frontmatter: sourceRead.frontmatter });
+    setMode('Form');
+  };
+  const switchFormat = (next: SourceFormat) => {
+    if (!sourceRead?.ok) return;
+    setFormat(next);
+    setSource(toSource(sourceRead.frontmatter, next));
+  };
+
+  // The frontmatter that would be saved now.
+  const current: Draft | null = draft && sourceRead?.ok ? { ...draft, frontmatter: sourceRead.frontmatter } : draft;
+  const agentName = typeof current?.frontmatter.name === 'string' ? current.frontmatter.name.trim() : '';
+  const description = typeof current?.frontmatter.description === 'string' ? current.frontmatter.description.trim() : '';
+  const blocker = !current ? 'Loading'
+    : sourceRead && !sourceRead.ok ? `The source does not read${sourceRead.line ? ` at line ${sourceRead.line}` : ''}: ${sourceRead.error}`
+      : Object.keys(problems).length > 0 ? `Fix ${Object.keys(problems).join(', ')}`
+        : !NAME_RULE.test(agentName) ? 'A name of a-z, 0-9 and - is needed'
+          : description === '' ? 'A description is needed: it says when the agent is used'
+            : !name && taken.includes(agentName) ? `An agent named ${agentName} exists already. Open it to change it.`
+              : null;
+
+  const save = () => void saving.run(async () => {
+    if (!current || blocker) return;
+    setRefusal(null);
+    try {
+      const answer = await manage(draftSaveArgs(current));
+      onSaved(agentName, answer.structuredContent);
+    } catch (e) {
+      const found = saveRefusal(e instanceof Error ? e.message : 'The change was refused');
+      setRefusal(found);
+    }
+  });
+
+  // A conflict: read the stored version and show it beside the draft.
+  const reload = () => void reloading.run(async () => {
+    try {
+      setStored(await load());
+    } catch (e) {
+      setRefusal({ kind: 'other', message: `It could not be read again: ${e instanceof Error ? e.message : String(e)}. The draft is kept.`, advice: '' });
+    }
+  });
+
+  const unknown = current ? unknownKeys(current.frontmatter) : [];
+  const sectionInfo = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0]!;
+  const shared = { onChange: change } as const;
+
+  const body = (d: Draft) => {
+    const p = { draft: d, ...shared };
+    switch (section) {
+      case 'general':
+        return (
+          <div className="drawer-meta">
+            <TextField {...p} path="name" label="Name" hint="a-z, 0-9 and -; the file name" mono disabled={name !== null} />
+            <TextField {...p} path="displayName" label="Display name" hint="empty: the name" />
+            <ChoiceField {...p} path="kind" label="Kind" options={[['template', 'Template: only a parent']]} unset="Agent: runs" />
+            <TextField {...p} path="parent" label="Parent agent" hint="inherits its settings; may only narrow them" mono />
+            <TextField {...p} path="description" label="Description" hint="when to use this agent" wide />
+            <ListField {...p} path="tags" label="Tags" />
+            <TextField {...p} path="owner" label="Owner" />
+            <div className="admin-field drawer-toggles">
+              <label className="toggle-line"><Switch checked={d.frontmatter.enabled !== false} label="On" onChange={(on) => change('enabled', on)} /> On</label>
+            </div>
+          </div>
+        );
+      case 'instructions':
+        return (
+          <div className="drawer-body">
+            <div className="drawer-pane">
+              <label htmlFor="agent-body" className="drawer-pane-label">Instructions <span className="admin-field-hint">Markdown</span></label>
+              <textarea id="agent-body" className="drawer-textarea" value={d.body} onChange={(e) => { setDraft({ ...d, body: e.target.value }); setRefusal(null); }} spellCheck />
+            </div>
+            <div className="drawer-pane drawer-preview" aria-label="Preview">
+              <span className="drawer-pane-label">Preview</span>
+              <div className="drawer-preview-body"><Markdown text={d.body} /></div>
+            </div>
+          </div>
+        );
+      case 'vendor':
+        return (
+          <div className="drawer-meta">
+            <TextField {...p} path="vendor" label="Vendor" hint="for example claude" mono />
+            <TextField {...p} path="model" label="Model" hint="empty: the vendor's default" mono />
+            <FallbacksField draft={d} onChange={change} />
+            <div className="admin-field drawer-wide">
+              <span className="admin-field-label">Vendor overrides</span>
+              <p className="hint">{Object.keys((getPath(d.frontmatter, 'vendorOverrides') as Record<string, unknown> | undefined) ?? {}).join(', ') || 'None.'} An override changes the model, tools, permissions, budget or execution for one vendor; change them in source mode.</p>
+            </div>
+          </div>
+        );
+      case 'context':
+        return (
+          <div className="drawer-meta">
+            <ListField {...p} path="memory.tags" label="Memories with these tags" />
+            <NumberInput {...p} path="memory.maxItems" label="At most this many memories" rule={{ integer: true, min: 1 }} onProblem={problem} />
+            <MemoryScopes draft={d} onChange={change} />
+            <NumberInput {...p} path="context.maxTokens" label="Context tokens" hint="empty: 8,000" rule={{ integer: true, min: 1 }} onProblem={problem} />
+            <div className="admin-field drawer-toggles">
+              <label className="toggle-line"><Switch checked={getPath(d.frontmatter, 'context.matching') === true} label="Add what the task text matches" onChange={(on) => change('context.matching', on)} /> Add what the task text matches</label>
+              <label className="toggle-line"><Switch checked={getPath(d.frontmatter, 'context.required') === true} label="A run fails without its context" onChange={(on) => change('context.required', on || undefined)} /> A run fails without its context</label>
+            </div>
+            <p className="hint drawer-wide">With matching off, a run gets what is named here and the team rules that always apply.</p>
+          </div>
+        );
+      case 'skills':
+        return (
+          <div className="drawer-meta">
+            <ListField {...p} path="skills" label="Skills" hint="comma-separated names" />
+            <ListField {...p} path="rules" label="Rules" hint="comma-separated ids" />
+          </div>
+        );
+      case 'specs':
+        return (
+          <div className="drawer-meta">
+            <ListField {...p} path="specs" label="Specs" hint="comma-separated ids" />
+            <ListField {...p} path="plans" label="Plans" hint="comma-separated ids" />
+          </div>
+        );
+      case 'permissions':
+        return (
+          <div className="drawer-meta">
+            <ChoiceField {...p} path="permissions.filesystem" label="Files" options={[['none', 'None'], ['read', 'Read'], ['write', 'Read and write']]} />
+            <NetworkField draft={d} onChange={change} />
+            <FlagField {...p} path="permissions.gitCommit" label="Git commit" />
+            <FlagField {...p} path="permissions.gitPush" label="Git push" />
+            <ListField {...p} path="permissions.gitBranches" label="Git branches" hint="comma-separated; empty: any" />
+            <FlagField {...p} path="permissions.deploy" label="Deploy" />
+            <ListField {...p} path="tools" label="Allowed tools" hint="comma-separated; empty: all tools of the runtime" />
+            <ListField {...p} path="disallowedTools" label="Denied tools" />
+            <div className="admin-field drawer-wide">
+              <span className="admin-field-label">Grants</span>
+              <p className="hint">{Object.keys((getPath(d.frontmatter, 'grants') as Record<string, unknown> | undefined) ?? {}).join(', ') || 'None.'} Grants are an operator's decision: change them in source mode; the environment checks the role.</p>
+            </div>
+          </div>
+        );
+      case 'execution':
+        return (
+          <div className="drawer-meta">
+            <FlagField {...p} path="executionPolicy.requiresApproval" label="Needs approval before it runs" />
+            <NumberInput {...p} path="executionPolicy.timeoutSecs" label="Timeout (seconds)" rule={{ integer: true, min: 1 }} onProblem={problem} />
+            <NumberInput {...p} path="executionPolicy.maxRetries" label="Retries" rule={{ integer: true, min: 0 }} onProblem={problem} />
+            <FlagField {...p} path="executionPolicy.keepWorktree" label="Keep the run's worktree" />
+            <ListField {...p} path="executionPolicy.env" label="Environment variables" hint="names; each needs the grant env:NAME" />
+          </div>
+        );
+      case 'budget':
+        return (
+          <div className="drawer-meta">
+            <NumberInput {...p} path="budget.maxCostUsd" label="Max cost per run (USD)" rule={{ min: 0 }} onProblem={problem} />
+            <NumberInput {...p} path="budget.maxInputTokens" label="Max input tokens" rule={{ integer: true, min: 1 }} onProblem={problem} />
+            <NumberInput {...p} path="budget.maxOutputTokens" label="Max output tokens" rule={{ integer: true, min: 1 }} onProblem={problem} />
+            <NumberInput {...p} path="budget.maxDurationSecs" label="Max duration (seconds)" rule={{ integer: true, min: 1 }} onProblem={problem} />
+            <NumberInput {...p} path="maxTurns" label="Max turns" rule={{ integer: true, min: 1 }} onProblem={problem} />
+          </div>
+        );
+      case 'scheduling':
+        return <Scheduling name={name} orchOn={orchOn} />;
+      case 'history':
+        return <History name={name} orchTool={orchTool} />;
+      case 'advanced':
+        return (
+          <div className="drawer-meta">
+            {LIST_MODE_FIELDS.map((field) => (
+              <ChoiceField key={field} {...p} path={`listMode.${field}`} label={`${field}: with the parent's list`} options={[['append', 'Append']]} unset="Replace" />
+            ))}
+            <p className="hint drawer-wide">Metadata, grants, vendor overrides and keys ax does not know are edited as source: switch Edit as to Source.{unknown.length > 0 ? ` Kept as written: ${unknown.join(', ')}.` : ''}</p>
+          </div>
+        );
+    }
+  };
+
+  return (
+    <Dialog
+      variant="drawer"
+      title={name ? `Edit ${name}` : 'New agent'}
+      subtitle="Project scope. Saved as .agents/agents/<name>.md; keys ax does not know are kept."
+      onClose={onClose}
+      footer={
+        <div className="admin-actions admin-actions--end">
+          {blocker && current && <span className="drawer-error" role="status">{blocker}</span>}
+          <button type="button" className="btn btn-subtle" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn" disabled={blocker !== null || saving.busy} aria-busy={saving.busy} onClick={save}>{saving.busy ? 'Saving…' : 'Save'}</button>
+        </div>
+      }
+    >
+      {!draft ? (loadError ? <div className="orch-error" role="alert"><strong>{name} could not be read</strong><p>{loadError}</p></div> : <Skeleton lines={10} />) : (
+        <div className="drawer-editor agent-editor">
+          <div className="orch-facts">
+            <Segmented label="Edit as" value={mode} options={['Form', 'Source'] as const} onChange={(next) => (next === 'Source' ? toSourceMode() : toFormMode())} />
+            {mode === 'Source' && <Segmented label="Source format" value={format} options={['yaml', 'json'] as const} render={(f) => f.toUpperCase()} onChange={switchFormat} />}
+            {unknown.length > 0 && <span className="hint">Kept as written: <span className="mono">{unknown.join(', ')}</span></span>}
+          </div>
+          {!orchOn && <p className="orch-degraded" role="note">Agent orchestration is off: Vendor and model, Permissions, Execution, Budget and Scheduling are stored; nothing runs.</p>}
+          {refusal && (
+            <div className="orch-error" role="alert">
+              <strong>{refusal.kind === 'exists' ? 'That name is taken' : refusal.kind === 'conflict' ? 'A newer version is stored' : 'The change was refused'}</strong>
+              <p>{refusal.message}</p>
+              {refusal.advice && <p>{refusal.advice} The draft is kept.</p>}
+              {refusal.kind === 'conflict' && name && <button type="button" className="btn btn-secondary btn-sm" disabled={reloading.busy} aria-busy={reloading.busy} onClick={reload}>{reloading.busy ? 'Reloading…' : 'Reload and compare'}</button>}
+            </div>
+          )}
+          {stored && (
+            <section className="orch-compare" aria-label="Stored version">
+              <h3>Stored now{stored.version !== null ? ` (v${stored.version})` : ''}</h3>
+              <pre className="orch-log">{`${toSource(stored.frontmatter, 'yaml')}---\n${stored.body}`}</pre>
+              <div className="orch-facts">
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(stored); setStored(null); setRefusal(null); setMode('Form'); }}>Take the stored version</button>
+                <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft((d) => (d ? { ...d, version: stored.version } : d)); setStored(null); setRefusal(null); }}>Keep my changes</button>
+              </div>
+              <p className="hint">Keeping your changes saves them over v{stored.version ?? '?'}.</p>
+            </section>
+          )}
+          {mode === 'Source' ? (
+            <div className="drawer-body">
+              <div className="drawer-pane">
+                <label htmlFor="agent-source" className="drawer-pane-label">Frontmatter <span className="admin-field-hint">{format.toUpperCase()}</span></label>
+                <textarea id="agent-source" className="drawer-textarea orch-source" spellCheck={false} value={source} aria-invalid={sourceRead !== null && !sourceRead.ok} onChange={(e) => { setSource(e.target.value); setRefusal(null); }} />
+                <span className="admin-field-hint" role={sourceRead && !sourceRead.ok ? 'alert' : undefined}>
+                  {sourceRead && !sourceRead.ok ? `Line ${sourceRead.line ?? '?'}: ${sourceRead.error}. The form stays as it was until this reads.` : 'Every key is kept, also keys ax does not know.'}
+                </span>
+              </div>
+              <div className="drawer-pane">
+                <label htmlFor="agent-source-body" className="drawer-pane-label">Instructions <span className="admin-field-hint">Markdown</span></label>
+                <textarea id="agent-source-body" className="drawer-textarea" value={draft.body} onChange={(e) => { setDraft({ ...draft, body: e.target.value }); setRefusal(null); }} />
+              </div>
+            </div>
+          ) : (
+            <div className="agent-editor-layout">
+              <nav className="agent-editor-nav" aria-label="Sections">
+                {SECTIONS.map((s) => (
+                  <button key={s.id} type="button" className="agent-editor-tab" aria-current={s.id === section ? 'true' : undefined} onClick={() => setSection(s.id)}>{s.title}</button>
+                ))}
+              </nav>
+              <section className="agent-editor-section" aria-label={sectionInfo.title}>
+                <h3 className="agent-editor-heading">{sectionInfo.title}</h3>
+                {body(draft)}
+              </section>
+            </div>
+          )}
+        </div>
+      )}
+    </Dialog>
+  );
+}

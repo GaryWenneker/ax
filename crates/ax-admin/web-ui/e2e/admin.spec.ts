@@ -613,9 +613,13 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   // Create: the policy file and the IDE file are both written.
   await page.getByRole('button', { name: 'New agent' }).click();
   const create = page.getByRole('dialog', { name: 'New agent' });
+  // The structured editor (SPEC-08 U1, U2): one section at a time.
+  const section = (dialog: typeof create, title: string) => dialog.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: title, exact: true }).click();
   await create.getByLabel(/^Name/).fill('e2e-agent');
   await create.getByLabel(/^Description/).fill('Checks things in the browser story.');
-  await create.getByLabel(/^Tools/).fill('Read, Grep');
+  await section(create, 'Permissions');
+  await create.getByLabel(/^Allowed tools/).fill('Read, Grep');
+  await section(create, 'Instructions');
   await create.getByRole('textbox', { name: /^Instructions/ }).fill('You check things.');
   await create.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('e2e-agent is saved.')).toBeVisible();
@@ -647,7 +651,9 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   writeFileSync(join(ide, 'e2e-agent.md'), 'edited by hand');
   await detail.getByRole('button', { name: 'Edit' }).click();
   const edit = page.getByRole('dialog', { name: 'Edit e2e-agent' });
-  await expect(edit.getByLabel(/^Tools/)).toHaveValue('Read, Grep');
+  await section(edit, 'Permissions');
+  await expect(edit.getByLabel(/^Allowed tools/)).toHaveValue('Read, Grep');
+  await section(edit, 'General');
   await edit.getByLabel(/^Description/).fill('Checks more things.');
   await edit.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText(/e2e-agent is saved, but the IDE file was not changed/)).toBeVisible();

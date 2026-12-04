@@ -170,7 +170,8 @@ test('07-02: one Agents page under Policy with Definition, Run, Schedules, Histo
   // Run: what it runs with.
   await tabs.getByRole('radio', { name: 'Run' }).click();
   await expect(page.getByRole('heading', { name: 'What it runs with' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Edit run settings' })).toBeVisible();
+  // One editor (SPEC-08 U1): the run settings are edited with the rest, from Definition.
+  await expect(page.getByRole('button', { name: 'Edit run settings' })).toHaveCount(0);
   // Schedules: none yet, and a new one is offered for this agent.
   await tabs.getByRole('radio', { name: 'Schedules' }).click();
   await expect(page.getByText('No schedules for e2e-runner. New schedules are paused.')).toBeVisible();
@@ -210,7 +211,6 @@ test('07-02: a global agent is listed, can be read, and offers no change', async
   await expect(page.getByLabel('Source')).toContainText('"id": "e2e-global"');
   await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
   await expect(page.getByText('Global agents are changed on the machine (ax agent …). From here they can be read and run.').first()).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Edit run settings' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^(Edit|Delete)$/ })).toHaveCount(0);
 });
 
@@ -349,7 +349,7 @@ test('07-03: with the module off the run tabs show the off panel and call nothin
     for (const tab of ['Run', 'Schedules', 'History', 'Logs']) {
       await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: tab }).click();
       await expect(page.getByRole('status').filter({ hasText: 'Orchestration is off' })).toBeVisible();
-      await expect(page.getByRole('button', { name: /^(Run|New schedule|Edit run settings)/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^(Run|New schedule)/ })).toHaveCount(0);
     }
     await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Definition' }).click();
     await page.getByRole('button', { name: 'Show source' }).click();
@@ -570,23 +570,29 @@ test('07-06: a vendor capability names its source, as a link or as the recorded 
 
 // ---- Review round 1 of phase 07 ----
 
-test('review 1: Edit run settings keeps the version it opened, so a save elsewhere is a conflict, not lost', async ({ page }) => {
+/** Opens the structured agent editor (SPEC-08 U1) from the agent's Definition tab. */
+async function openEditor(page: Page, id: string) {
+  await page.goto(`/#/shared/agents/${id}`);
+  await page.locator('.page-frame:not([hidden]) .detail-card').getByRole('button', { name: 'Edit', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: `Edit ${id}` });
+  await expect(editor.getByRole('navigation', { name: 'Sections' })).toBeVisible();
+  return editor;
+}
+
+const POLICY_TOOL = /\/remote\/tools\/ax_policy_manage$/;
+
+test('review 1: the agent editor keeps the version it opened, so a save elsewhere is a conflict, not lost', async ({ page }) => {
   await connectAdmin(page);
-  await page.goto('/#/shared/agents/e2e-runner');
-  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
-  await page.getByRole('button', { name: 'Edit run settings' }).click();
-  const source = page.getByRole('textbox', { name: 'Definition' });
-  await expect(source).toHaveValue(/"id": "e2e-runner"/);
+  const editor = await openEditor(page, 'e2e-runner');
   // Someone else saves a new version while the editor is open.
   const yaml = ax('agent', 'export', 'e2e-runner').replace(/^description:.*$/m, 'description: from elsewhere');
   fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-runner-elsewhere.yaml'), yaml);
   ax('agent', 'update', 'e2e-runner', path.join(ALPHA_DIR, 'e2e-runner-elsewhere.yaml'));
-  // The Run tab refreshes every 10 s; the editor must not follow it.
+  // The page refreshes its reads; the editor must not follow them.
   await page.waitForTimeout(12_000);
-  const draft = JSON.parse(await source.inputValue()) as Record<string, unknown>;
-  await source.fill(JSON.stringify({ ...draft, description: 'from the browser' }, null, 2));
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByRole('alert').filter({ hasText: 'A newer version is stored' })).toBeVisible();
+  await editor.getByLabel(/^Description/).fill('from the browser');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(editor.getByRole('alert').filter({ hasText: 'A newer version is stored' })).toBeVisible();
   expect(ax('agent', 'export', 'e2e-runner')).toContain('description: from elsewhere');
 });
 
@@ -653,26 +659,22 @@ test('review 1 (U2): with no service the lists say they are degraded, and still 
 
 test('review 7: a refused reload does not open the comparison with the old version as stored', async ({ page }) => {
   await connectAdmin(page);
-  await page.goto('/#/shared/agents/e2e-runner');
-  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
-  await page.getByRole('button', { name: 'Edit run settings' }).click();
-  const source = page.getByRole('textbox', { name: 'Definition' });
-  await expect(source).toHaveValue(/"id": "e2e-runner"/);
+  const editor = await openEditor(page, 'e2e-runner');
   const yaml = ax('agent', 'export', 'e2e-runner').replace(/^description:.*$/m, 'description: from elsewhere again');
   fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-runner-elsewhere-2.yaml'), yaml);
   ax('agent', 'update', 'e2e-runner', path.join(ALPHA_DIR, 'e2e-runner-elsewhere-2.yaml'));
-  const draft = JSON.parse(await source.inputValue()) as Record<string, unknown>;
-  await source.fill(JSON.stringify({ ...draft, description: 'from the browser again' }, null, 2));
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByRole('alert').filter({ hasText: 'A newer version is stored' })).toBeVisible();
-  await page.route(TOOL, async (route) => {
-    if (actionOf(route) === 'agent') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the reload', structuredContent: null, isError: true } });
+  const description = editor.getByLabel(/^Description/);
+  await description.fill('from the browser again');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(editor.getByRole('alert').filter({ hasText: 'A newer version is stored' })).toBeVisible();
+  await page.route(POLICY_TOOL, async (route) => {
+    if (actionOf(route) === 'get') await route.fulfill({ json: { text: 'policy: e2e refusal of the reload', structuredContent: null, isError: true } });
     else await route.continue();
   });
-  await page.getByRole('button', { name: 'Reload and compare' }).click();
-  await expect(page.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the reload');
-  await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
-  expect(await source.inputValue()).toContain('from the browser again');
+  await editor.getByRole('button', { name: 'Reload and compare' }).click();
+  await expect(editor.getByRole('alert').filter({ hasText: 'could not be read again' })).toContainText('e2e refusal of the reload');
+  await expect(editor.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
+  await expect(description).toHaveValue('from the browser again');
 });
 
 test('review 8: a save while the schedules read is refused keeps the fields the form does not show', async ({ page }) => {
