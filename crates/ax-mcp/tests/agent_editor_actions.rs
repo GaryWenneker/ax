@@ -719,3 +719,30 @@ async fn concurrent_copies_to_one_id_are_refused_with_exists() {
         assert!(refused.contains("exists"), "{refused}");
     }
 }
+
+/// Review 08-4: a stored agent that cannot be read (a hand-edited file with an
+/// unknown key) can be previewed from a draft that fixes it; the preview says
+/// the stored agent cannot be read instead of answering with its error.
+#[tokio::test]
+async fn a_draft_that_fixes_an_unreadable_agent_is_previewed() {
+    let p = Project::new().await;
+    let folder = p.dir.path().join(".agents/agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("broken.md"),
+        "---\nname: broken\ndescription: d\nvendor: claude\npermissions:\n  colour: 1\n---\n\nBody.\n",
+    )
+    .unwrap();
+    let shown = p
+        .ok(json!({"action": "agentPreview", "item": {
+            "frontmatter": {"name": "broken", "description": "d", "vendor": "claude"},
+            "body": "Body."}}))
+        .await;
+    assert!(
+        shown["readiness"]["blockers"]
+            .to_string()
+            .contains("cannot be read"),
+        "{shown}"
+    );
+    assert_eq!(shown["resolved"]["id"], json!("broken"), "{shown}");
+}

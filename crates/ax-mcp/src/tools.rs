@@ -3281,6 +3281,11 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             if create && based_on.is_some() {
                 return Err("create and basedOn cannot be used together: create makes a new id, basedOn changes a stored one".into());
             }
+            if create && crate::orchestration_host::project_agent_stored(&pool, &root, &id).await? {
+                return Err(format!(
+                    "exists: agent {id} is stored already; choose another id"
+                ));
+            }
             let saved = match (create, based_on) {
                 (true, _) => ax_policy::save_agent_based_on(&pool, &root, frontmatter, body, 0)
                     .await

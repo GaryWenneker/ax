@@ -174,6 +174,21 @@ fn agents_are_previewed_validated_and_their_context_options_listed() {
     assert_eq!(shown["origins"]["vendor"][0]["id"], "base", "{shown}");
     assert_eq!(shown["cost"]["boundUsd"], 2.5, "{shown}");
     assert_eq!(shown["readiness"]["runnable"], false, "{shown}");
+    // Review 08-4: a JSON or YAML definition on stdin (`-`) is read once.
+    for input in [
+        r#"{"id": "piped", "name": "piped", "vendor": "claude"}"#,
+        "id: piped\nname: piped\nvendor: claude\n",
+    ] {
+        let (code, out, err) = run_ax_env(root, &["agent", "validate", "-"], Some(input), &[]);
+        assert_eq!(code, 0, "validate -: {out}{err}");
+        let (code, out, err) = run_ax_env(
+            root,
+            &["agent", "preview", "--file", "-", "--json"],
+            Some(input),
+            &[],
+        );
+        assert_eq!(code, 0, "preview --file -: {out}{err}");
+    }
     // Review 08-2: a vendor whose command is not found is not ready, as the
     // vendors readiness says (a PATH without it).
     let empty = tempfile::tempdir().unwrap();

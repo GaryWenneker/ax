@@ -321,6 +321,22 @@ pub fn save_shape_problem(frontmatter: &serde_json::Value) -> Option<String> {
     None
 }
 
+/// Whether a project agent with this id is stored outside policy, in the
+/// orchestrator's own tables (not yet migrated): a `create` of that id is
+/// refused with `exists`, as `agentSave {create}` refuses it (review 08-4).
+pub async fn project_agent_stored(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    id: &str,
+) -> Result<bool, String> {
+    let registry = registry_over(pool, root).await?;
+    match registry.get(id).await {
+        Ok(record) => Ok(record.scope == ax_orchestrator::Scope::Project),
+        Err(ax_orchestrator::Error::NotFound(_)) => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Before policy saves an agent: its orchestration keys must map, its
 /// references must exist, and it must not widen what its parent or the
 /// global agent allows (SPEC-04 R3). The same check the orchestration
@@ -347,6 +363,27 @@ pub async fn check_policy_item(
 ) -> ax_orchestrator::Result<()> {
     let definition = definition_of(frontmatter, body)?;
     if frontmatter.properties.get("overrides") == Some(&serde_json::json!("global")) {
+        // A key the patch cannot hold would be saved and then ignored: it is
+        // refused by name (review 08-4). These come from the global agent.
+        let mut dropped = Vec::new();
+        if definition.context.is_some() {
+            dropped.push("context");
+        }
+        if !definition.grants.is_empty() {
+            dropped.push("grants");
+        }
+        if !definition.vendor_overrides.is_empty() {
+            dropped.push("vendorOverrides");
+        }
+        if definition.parent.is_some() {
+            dropped.push("parent");
+        }
+        if !dropped.is_empty() {
+            return Err(ax_orchestrator::Error::Invalid(format!(
+                "an override of a global agent cannot set {}: they come from the global agent (change it with ax agent update --global)",
+                dropped.join(", ")
+            )));
+        }
         // This project's override of a global agent: a patch over it (R4).
         return registry
             .check_override(&definition.id, &definition.patch())

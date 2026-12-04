@@ -596,7 +596,12 @@ fn parse<T: serde::de::DeserializeOwned>(file: &str) -> Result<T, String> {
 /// An agent definition from a JSON or YAML file. An unknown key is named
 /// with the section it is in (`permissions.colour`), as a save names it.
 fn parse_agent(file: &str) -> Result<AgentDefinition, String> {
-    let text = read_input(file)?;
+    parse_agent_text(read_input(file)?, file)
+}
+
+/// [`parse_agent`] on text already read: stdin (`-`) can be read only once
+/// (review 08-4).
+fn parse_agent_text(text: String, file: &str) -> Result<AgentDefinition, String> {
     let json = if text.trim_start().starts_with('{') {
         text
     } else {
@@ -623,7 +628,7 @@ impl AgentFile {
                 ax_policy::parse_agent(&text).map_err(|error| format!("{file}: {error}"))?;
             return Ok(AgentFile::Policy(frontmatter, body));
         }
-        parse_agent(file).map(AgentFile::Definition)
+        parse_agent_text(text, file).map(AgentFile::Definition)
     }
 
     /// The definition a save of this file would store.

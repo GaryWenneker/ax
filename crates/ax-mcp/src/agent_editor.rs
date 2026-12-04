@@ -142,7 +142,19 @@ async fn stored_record(
     match registry.get(id).await {
         Ok(record) => Ok(Some(record)),
         Err(ax_orchestrator::Error::NotFound(_)) => Ok(None),
+        // A stored agent that cannot be read (a file that does not map) is
+        // no readable record: a draft that fixes it is previewed, and the
+        // preview says why it cannot run yet (review 08-4).
+        Err(ax_orchestrator::Error::Invalid(_)) => Ok(None),
         Err(error) => Err(err(error)),
+    }
+}
+
+/// Why the stored agent `id` cannot be read, when it cannot.
+async fn unreadable(registry: &Registry, id: &str) -> Option<String> {
+    match registry.get(id).await {
+        Err(ax_orchestrator::Error::Invalid(problem)) => Some(problem),
+        _ => None,
     }
 }
 
@@ -229,7 +241,12 @@ pub async fn preview(
             blockers.push(format!("agent {} is archived", record.definition.id))
         }
         Some(_) => {}
-        None => blockers.push("this definition is not saved".to_string()),
+        None => match unreadable(registry, &resolved.id).await {
+            Some(problem) => blockers.push(format!(
+                "the stored agent cannot be read ({problem}); a run starts once a fixed version is saved"
+            )),
+            None => blockers.push("this definition is not saved".to_string()),
+        },
     }
     if let (Some(record), true) = (&stored, unsaved) {
         blockers.push(format!(

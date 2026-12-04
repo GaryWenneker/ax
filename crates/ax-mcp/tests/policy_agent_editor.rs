@@ -129,3 +129,25 @@ async fn create_and_based_on_are_refused_where_they_are_not_checked() {
         assert!(refused.contains(key), "agent get {key}: {refused}");
     }
 }
+
+/// Review 08-4: `create` is refused with `exists` when the id is taken by a
+/// project agent that is still in the orchestrator's own tables (not yet
+/// migrated), as `agentSave {create}` refuses it.
+#[tokio::test]
+async fn create_is_refused_for_an_agent_not_yet_migrated() {
+    let (_dir, mut ax) = project().await;
+    let global = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
+    let old = ax_orchestrator::Registry::new(global, Some(ax.db_pool().clone()))
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+    let legacy: ax_orchestrator::AgentDefinition =
+        serde_json::from_value(json!({"id": "legacy", "name": "legacy"})).unwrap();
+    old.create(ax_orchestrator::Scope::Project, legacy, "gary")
+        .await
+        .unwrap();
+    let mut args = save(json!({ "name": "legacy", "description": "New." }));
+    args["create"] = json!(true);
+    let refused = manage(&mut ax, args).await.unwrap_err();
+    assert!(refused.contains("exists:"), "{refused}");
+}

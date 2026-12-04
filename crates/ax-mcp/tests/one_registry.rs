@@ -1279,3 +1279,59 @@ async fn the_preview_of_an_override_is_the_global_agent_with_the_draft_patch() {
     .unwrap_err();
     assert!(plain.contains("overrides: global"), "{plain}");
 }
+
+/// Review 08-4: an override of a global agent is a patch; a key the patch
+/// cannot hold (context, grants, vendor overrides, parent) is refused by name,
+/// not saved and then ignored.
+#[tokio::test]
+async fn an_override_refuses_keys_it_cannot_apply() {
+    isolate();
+    let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
+    std::fs::create_dir_all(&machine).unwrap();
+    std::fs::write(
+        machine.join("config.json"),
+        r#"{"orchestration":{"enabled":true}}"#,
+    )
+    .unwrap();
+    let p = Project::new().await;
+    let root = p.dir.path();
+    let registry = p.registry().await;
+    let id = format!("ovk-{}", uuid::Uuid::new_v4().simple());
+    registry
+        .create(
+            Scope::Global,
+            definition(json!({"id": id, "name": "Global", "vendor": "claude"})),
+            "gary",
+        )
+        .await
+        .unwrap();
+    // A plain patch key is fine.
+    let fine = ax_mcp::remote::orchestration::tool(
+        root,
+        &json!({"action": "agentValidate", "item": {
+            "frontmatter": {"name": id, "description": "x", "overrides": "global", "model": "m"},
+            "body": ""}}),
+        "gary",
+    )
+    .await
+    .unwrap();
+    assert_eq!(fine["valid"], json!(true), "{fine}");
+    let verdict = ax_mcp::remote::orchestration::tool(
+        root,
+        &json!({"action": "agentValidate", "item": {
+            "frontmatter": {"name": id, "description": "x", "overrides": "global",
+                            "context": {"matching": true}},
+            "body": ""}}),
+        "gary",
+    )
+    .await
+    .unwrap();
+    assert_eq!(verdict["valid"], json!(false), "{verdict}");
+    assert!(
+        verdict["problem"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("context"),
+        "{verdict}"
+    );
+}
