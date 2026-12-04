@@ -18,11 +18,6 @@ on:
       tag:
         type: string
         required: true
-      ref:
-        description: "Commit whose scripts/homebrew_formula.py is used"
-        type: string
-        required: false
-        default: ""
       push:
         type: boolean
         required: false
@@ -55,9 +50,8 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
     steps:
+      # The workflow's own commit: the release tag when Release calls it.
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

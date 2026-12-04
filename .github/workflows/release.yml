@@ -506,7 +506,6 @@ jobs:
     uses: ./.github/workflows/homebrew.yml
     with:
       tag: ${{ needs.prepare.outputs.tag }}
-      ref: ${{ needs.prepare.outputs.sha }}
       push: true
     secrets: inherit
 
