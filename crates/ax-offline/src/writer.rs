@@ -60,7 +60,10 @@ impl Identity {
             &self.references.plan_id,
             &self.references.step_id,
         ];
-        if ids.iter().any(|id| id.as_deref().is_some_and(|v| !is_valid_id(v))) {
+        if ids
+            .iter()
+            .any(|id| id.as_deref().is_some_and(|v| !is_valid_id(v)))
+        {
             return Err(SpoolError::InvalidEventId);
         }
         Ok(())
@@ -78,7 +81,11 @@ pub struct Writer {
 
 impl Writer {
     /// Open (or create) the spool of `project_root` and start a new stream.
-    pub fn open(project_root: &Path, identity: Identity, limits: Limits) -> Result<Self, SpoolError> {
+    pub fn open(
+        project_root: &Path,
+        identity: Identity,
+        limits: Limits,
+    ) -> Result<Self, SpoolError> {
         identity.check()?;
         let spool = match Spool::open(project_root, limits.clone()) {
             Ok(spool) => spool,
@@ -126,7 +133,12 @@ impl Writer {
 
     /// Build the next event of this stream. Its `event_id` is the operation
     /// id for every transport that may carry it.
-    pub fn prepare(&mut self, event_type: EventType, payload: Value, depends_on: Vec<String>) -> Event {
+    pub fn prepare(
+        &mut self,
+        event_type: EventType,
+        payload: Value,
+        depends_on: Vec<String>,
+    ) -> Event {
         let mut event = Event::new(
             event_type,
             self.project_id.clone(),
@@ -197,7 +209,10 @@ impl Writer {
         if event.source.reason.is_none() {
             event.source.reason = Some("mcp_and_cli_unavailable".into());
         }
-        self.spool.publish(&event).map(|_| ()).map_err(spool_failure)
+        self.spool
+            .publish(&event)
+            .map(|_| ())
+            .map_err(spool_failure)
     }
 }
 
@@ -238,12 +253,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut w = writer(dir.path());
         let a = w.prepare(EventType::PlanStepStarted, json!({}), vec![]);
-        let b = w.prepare(EventType::PlanStepCompleted, json!({"evidence": ["x"]}), vec![a.event_id.clone()]);
+        let b = w.prepare(
+            EventType::PlanStepCompleted,
+            json!({"evidence": ["x"]}),
+            vec![a.event_id.clone()],
+        );
         assert_eq!((a.sequence, b.sequence), (0, 1));
         assert_eq!(a.stream_id, b.stream_id);
         assert_eq!(b.session_id.as_deref(), Some("axs_3f59fbb525654661"));
         assert_eq!(b.turn_id.as_deref(), Some("turn-7"));
-        assert_eq!(b.references.as_ref().unwrap().step_id.as_deref(), Some("C.4"));
+        assert_eq!(
+            b.references.as_ref().unwrap().step_id.as_deref(),
+            Some("C.4")
+        );
         assert_eq!(b.depends_on, vec![a.event_id.clone()]);
         assert_eq!(b.project_id, "proj");
     }
@@ -268,14 +290,21 @@ mod tests {
             },
         );
         assert_eq!(outcome.mode, Mode::Offline);
-        assert_eq!(seen.into_inner(), vec![event.event_id.clone(), event.event_id.clone()]);
+        assert_eq!(
+            seen.into_inner(),
+            vec![event.event_id.clone(), event.event_id.clone()]
+        );
         let path = w
             .spool()
             .dir(crate::SpoolDir::Pending)
             .join(format!("{}.json", event.event_id));
         let bytes = std::fs::read(path).unwrap();
-        let valid = validate_event(&bytes, &event.event_id, Some("proj"), &Limits::default()).unwrap();
-        assert_eq!(valid.event.source.reason.as_deref(), Some("mcp_and_cli_unavailable"));
+        let valid =
+            validate_event(&bytes, &event.event_id, Some("proj"), &Limits::default()).unwrap();
+        assert_eq!(
+            valid.event.source.reason.as_deref(),
+            Some("mcp_and_cli_unavailable")
+        );
         // A retry of the same operation is idempotent.
         let again = w.persist(
             &event,
@@ -344,7 +373,8 @@ mod tests {
         let bytes = serde_json::to_vec_pretty(&event).unwrap();
         // Even once the manifest knows its project, a provisional project id
         // is not imported into it automatically.
-        let err = validate_event(&bytes, &event.event_id, Some("proj"), &Limits::default()).unwrap_err();
+        let err =
+            validate_event(&bytes, &event.event_id, Some("proj"), &Limits::default()).unwrap_err();
         assert_eq!(err.code, RejectionCode::ProjectIdentityUnresolved);
         assert!(!err.code.is_permanent());
     }

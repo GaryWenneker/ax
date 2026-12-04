@@ -170,11 +170,54 @@ pub async fn run_forget(id: String, yes: bool, json_out: bool) -> Result<(), Str
     .await
 }
 
-pub async fn run_sessions_list(
+/// `ax sessions list` filters; each maps to the `ax_sessions` argument of the same meaning.
+#[derive(Debug, Clone, Default)]
+pub struct SessionListFilter {
+    pub status: Option<String>,
+    pub agent: Option<String>,
+    pub source: Option<String>,
+    pub spec: Option<String>,
+    pub plan: Option<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+}
+
+/// `YYYY-MM-DD` (start of that day, UTC) or Unix milliseconds, as Unix milliseconds.
+fn parse_time_arg(flag: &str, raw: &str) -> Result<i64, String> {
+    let raw = raw.trim();
+    if let Ok(ms) = raw.parse::<i64>() {
+        return Ok(ms);
+    }
+    let parts: Vec<&str> = raw.split('-').collect();
+    if let [y, m, d] = parts.as_slice() {
+        if let (Ok(y), Ok(m), Ok(d)) = (y.parse::<i64>(), m.parse::<u32>(), d.parse::<u32>()) {
+            if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                return Ok(days_from_civil(y, m, d) * 86_400_000);
+            }
+        }
+    }
+    Err(format!(
+        "--{flag} takes a date (YYYY-MM-DD) or Unix milliseconds, not {raw}"
+    ))
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe = y - era * 400;
+    let m = i64::from(m);
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn session_list_params(
     limit: Option<u32>,
     offset: Option<u32>,
-    json_out: bool,
-) -> Result<(), String> {
+    filter: SessionListFilter,
+) -> Result<Value, String> {
     let mut p = Map::new();
     p.insert("action".into(), json!("list"));
     if let Some(v) = limit {
@@ -183,11 +226,92 @@ pub async fn run_sessions_list(
     if let Some(v) = offset {
         p.insert("offset".into(), json!(v));
     }
-    call("ax_sessions", Value::Object(p), json_out).await
+    for (key, value) in [
+        ("status", filter.status),
+        ("agent", filter.agent),
+        ("source", filter.source),
+        ("spec", filter.spec),
+        ("plan", filter.plan),
+    ] {
+        if let Some(v) = value.filter(|v| !v.trim().is_empty()) {
+            p.insert(key.into(), json!(v));
+        }
+    }
+    if let Some(v) = filter.since {
+        p.insert("since".into(), json!(parse_time_arg("since", &v)?));
+    }
+    if let Some(v) = filter.until {
+        // End of the given day when a date is given, so `--until 2026-12-02` includes that day.
+        let ms = parse_time_arg("until", &v)?;
+        let ms = if v.trim().parse::<i64>().is_ok() {
+            ms
+        } else {
+            ms + 86_400_000 - 1
+        };
+        p.insert("createdBefore".into(), json!(ms));
+    }
+    Ok(Value::Object(p))
+}
+
+pub async fn run_sessions_list(
+    limit: Option<u32>,
+    offset: Option<u32>,
+    filter: SessionListFilter,
+    json_out: bool,
+) -> Result<(), String> {
+    call(
+        "ax_sessions",
+        session_list_params(limit, offset, filter)?,
+        json_out,
+    )
+    .await
 }
 
 pub async fn run_sessions_get(id: String, json_out: bool) -> Result<(), String> {
     call("ax_sessions", json!({"action": "get", "id": id}), json_out).await
+}
+
+/// `ax sessions doctor` and `ax sessions repair [--dry-run]`.
+pub async fn run_sessions_recovery(
+    action: &str,
+    dry_run: bool,
+    json_out: bool,
+) -> Result<(), String> {
+    call(
+        "ax_sessions",
+        json!({"action": action, "dryRun": dry_run}),
+        json_out,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod session_list_tests {
+    use super::*;
+
+    #[test]
+    fn dates_and_milliseconds_become_filter_times() {
+        assert_eq!(parse_time_arg("since", "0").unwrap(), 0);
+        assert_eq!(parse_time_arg("since", "1970-01-02").unwrap(), 86_400_000);
+        assert_eq!(
+            parse_time_arg("since", "2026-12-02").unwrap(),
+            1_796_169_600_000
+        );
+        assert!(parse_time_arg("since", "yesterday").is_err());
+        let p = session_list_params(
+            Some(5),
+            None,
+            SessionListFilter {
+                status: Some("completed".into()),
+                until: Some("1970-01-01".into()),
+                ..SessionListFilter::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(p["status"], json!("completed"));
+        assert_eq!(p["createdBefore"], json!(86_399_999));
+        assert_eq!(p["limit"], json!(5));
+    }
 }
 
 /// `ax specs …`: the `ax_specs` tool in-process.

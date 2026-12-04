@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ago, lastSeen, memoryOf, memoryPageFrom, sessionDetailFrom, sessionListFrom, tierLabel, toMs, toolLabel, turnDuration, sessionTitle } from './memoryModel.ts';
+import { ago, lastSeen, memoryOf, memoryPageFrom, sessionDetailFrom, sessionListFrom, tierLabel, toMs, toolLabel, turnDuration, sessionTitle, statusTone } from './memoryModel.ts';
 
 test('memory lists are read defensively, with seconds or milliseconds as times', () => {
   const page = memoryPageFrom({
@@ -368,4 +368,37 @@ test('the kind menu keeps the selected kind when no row has it any more', () => 
   assert.deepEqual(kindOptions([{ kind: 'decision', count: 2 }], [], 'decision').length, 2);
   assert.deepEqual(kindOptions([{ kind: 'decision', count: 2 }], [], 'all').length, 2);
   assert.deepEqual(kindOptions(null, [], 'lesson').map((o) => o.kind), ['all', 'convention', 'decision', 'fix', 'lesson', 'note']);
+});
+
+test('sessions carry registry status, title, links and warnings', () => {
+  const { sessions } = sessionListFrom({
+    total: 2,
+    sessions: [
+      { id: 'a', status: 'completed', source: 'cli', origin: 'registered', title: 'Fix the login', createdAt: 1_700_000_000_000, completedAt: 1_700_000_100_000, registered: true, specIds: ['spec-1'], planIds: ['plan-1'], counts: {}, notes: false, turns: 0 },
+      { id: 'b', status: 'weird', registered: false, warnings: ['Not in the session registry yet'], counts: {} },
+    ],
+  });
+  assert.equal(sessions[0].status, 'completed');
+  assert.equal(sessions[0].source, 'cli');
+  assert.equal(sessions[0].completedAt, 1_700_000_100_000);
+  assert.deepEqual(sessions[0].specIds, ['spec-1']);
+  assert.equal(sessionTitle(sessions[0]), 'Fix the login');
+  assert.equal(sessions[1].status, null);
+  assert.equal(sessions[1].registered, false);
+  assert.deepEqual(sessions[1].warnings, ['Not in the session registry yet']);
+  assert.equal(statusTone('interrupted'), 'warn');
+  assert.equal(statusTone(null), undefined);
+});
+
+test('a session detail keeps registry fields and failed turns', () => {
+  const detail = sessionDetailFrom({
+    session: { id: 's', status: 'interrupted', title: 'Started from the CLI', parentSessionId: 'p', warnings: ['A turn has been open'] },
+    turns: [{ id: 'turn-2', number: 2, state: 'failed', failed: true, status: 'finished' }, { id: 'turn-1', number: 1, status: 'active' }],
+  });
+  assert.ok(detail);
+  assert.equal(detail.session.status, 'interrupted');
+  assert.equal(detail.session.parentSessionId, 'p');
+  assert.deepEqual(detail.session.warnings, ['A turn has been open']);
+  assert.equal(detail.turns[0].status, 'failed');
+  assert.equal(detail.turns[1].status, 'active');
 });

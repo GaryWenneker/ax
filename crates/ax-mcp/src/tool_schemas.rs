@@ -324,15 +324,23 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_sessions",
-            "description": "The agents' sessions in this project: list (newest first: objective, last update, note counts, memories, agent and activity when known), get one session's working context with its memories and recent activity, or context: the tokens ax put into one session's context, by part and tool, up to a moment (until). Only sessions of this project are shown.",
+            "description": "The agents' sessions in this project, from the session registry: list (newest first: status, source, title, objective, turn count, memories, agent; completed sessions and sessions without an objective included), get one session with its turns, memories, notes and integrity warnings, context (the tokens ax put into one session's context, by part and tool, up to a moment), end or resume a session (notes, turns and memories are kept), doctor (find sessions and turns that are on disk or in older stores but not registered; read only) and repair (register them, with a backup; dryRun to preview; running it twice changes nothing). Only sessions of this project are shown.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "get", "context"], "description": "Default list" },
-                    "id": { "type": "string", "description": "get, context: the session id" },
+                    "action": { "type": "string", "enum": ["list", "get", "context", "end", "resume", "doctor", "repair"], "description": "Default list" },
+                    "id": { "type": "string", "description": "get, context, end, resume: the session id" },
                     "until": { "type": "number", "description": "context: count only calls up to this time (Unix milliseconds), for example a call's time from ax_logs" },
                     "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
-                    "offset": { "type": "number", "description": "list: rows to skip" }
+                    "offset": { "type": "number", "description": "list: rows to skip" },
+                    "status": { "type": "string", "enum": ["active", "completed", "interrupted", "abandoned"], "description": "list: only sessions in this lifecycle state" },
+                    "agent": { "type": "string", "description": "list: only sessions of this agent" },
+                    "source": { "type": "string", "description": "list: only sessions registered from cli, mcp, api, hook or recovered" },
+                    "spec": { "type": "string", "description": "list: only sessions linked to this spec id" },
+                    "plan": { "type": "string", "description": "list: only sessions linked to this plan id" },
+                    "since": { "type": "number", "description": "list: only sessions active at or after this time (Unix milliseconds)" },
+                    "createdBefore": { "type": "number", "description": "list: only sessions created at or before this time (Unix milliseconds)" },
+                    "dryRun": { "type": "boolean", "description": "repair: report what would change without writing" }
                 }
             }
         }),
@@ -426,11 +434,11 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_session",
-            "description": "Read or update this conversation's working context: the small snapshot of objective, facts, files, symbols, decisions, and open questions. Facts for this chat stay here; they do not go into the vault. CLI: ax session. Preflight shows it every turn, or one unchanged line when you pass its hash as known_context. Raw tool results stay in the conversation cache. Actions: get (default), add, update, compact, clear, fork, handoff. fork copies the notes to a new session. handoff stores the note you send as a new session. The old session stays readable and the graph cache is not copied.",
+            "description": "Read or update this conversation's working context: the small snapshot of objective, facts, files, symbols, decisions, and open questions. Facts for this chat stay here; they do not go into the vault. CLI: ax session. Preflight shows it every turn, or one unchanged line when you pass its hash as known_context. Raw tool results stay in the conversation cache. Actions: get (default), add, update, compact, clear, fork, handoff, end, resume. fork copies the notes to a new session. handoff stores the note you send as a new session. The old session stays readable and the graph cache is not copied. end marks the session completed and keeps its notes, turns and memories; resume makes it active again; clear only drops the notes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["get", "add", "update", "compact", "clear", "fork", "handoff"], "description": "Default get. compact replaces the whole snapshot and requires every section. add appends. update replaces the sections you send. fork copies the notes. handoff starts a new session from the note you send." },
+                    "action": { "type": "string", "enum": ["get", "add", "update", "compact", "clear", "fork", "handoff", "end", "resume"], "description": "Default get. compact replaces the whole snapshot and requires every section. add appends. update replaces the sections you send. fork copies the notes. handoff starts a new session from the note you send. end completes the session without deleting anything; resume reopens it." },
                     "objective": { "type": "string" },
                     "facts": { "type": "array", "items": { "type": "string" } },
                     "files": { "type": "array", "items": { "type": "string" } },

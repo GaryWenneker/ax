@@ -277,13 +277,13 @@ fn emit_ts_js_import_refs(
     }
 
     // Named/default bindings from import_clause
-    for i in 0..node.named_child_count() as u32 {
-        let child = node.named_child(i).unwrap();
+    for i in 0..node.named_child_count() {
+        let child = node.named_child(i as u32).unwrap();
         if child.kind() != "import_clause" {
             continue;
         }
-        for j in 0..child.named_child_count() as u32 {
-            let clause_child = child.named_child(j).unwrap();
+        for j in 0..child.named_child_count() {
+            let clause_child = child.named_child(j as u32).unwrap();
             match clause_child.kind() {
                 "identifier" => push_import_binding(
                     file_id,
@@ -295,8 +295,8 @@ fn emit_ts_js_import_refs(
                     result,
                 ),
                 "named_imports" => {
-                    for k in 0..clause_child.named_child_count() as u32 {
-                        let spec = clause_child.named_child(k).unwrap();
+                    for k in 0..clause_child.named_child_count() {
+                        let spec = clause_child.named_child(k as u32).unwrap();
                         if spec.kind() == "import_specifier" {
                             let name = field_text(spec, source, "alias")
                                 .or_else(|| field_text(spec, source, "name"))
@@ -318,8 +318,8 @@ fn emit_ts_js_import_refs(
                     }
                 }
                 "namespace_import" => {
-                    for k in 0..clause_child.named_child_count() as u32 {
-                        let id = clause_child.named_child(k).unwrap();
+                    for k in 0..clause_child.named_child_count() {
+                        let id = clause_child.named_child(k as u32).unwrap();
                         if id.kind() == "identifier" {
                             push_import_binding(
                                 file_id,
@@ -346,13 +346,13 @@ fn emit_ts_js_reexport_refs(
     file_id: &str,
     result: &mut ax_types::ExtractionResult,
 ) {
-    for i in 0..node.named_child_count() as u32 {
-        let child = node.named_child(i).unwrap();
+    for i in 0..node.named_child_count() {
+        let child = node.named_child(i as u32).unwrap();
         if child.kind() != "export_clause" {
             continue;
         }
-        for j in 0..child.named_child_count() as u32 {
-            let spec = child.named_child(j).unwrap();
+        for j in 0..child.named_child_count() {
+            let spec = child.named_child(j as u32).unwrap();
             if spec.kind() != "export_specifier" {
                 continue;
             }
@@ -464,8 +464,8 @@ fn ts_js_callee(node: TsNode, source: &[u8], depth: usize) -> Option<String> {
             ts_js_callee(func, source, depth + 1)
         }
         "parenthesized_expression" | "await_expression" => {
-            for i in 0..func.named_child_count() as u32 {
-                let child = func.named_child(i).unwrap();
+            for i in 0..func.named_child_count() {
+                let child = func.named_child(i as u32).unwrap();
                 if let Some(c) = ts_js_callee_from_expr(child, source, depth + 1) {
                     return Some(c);
                 }
@@ -521,8 +521,8 @@ fn callee_from_expression(node: TsNode, source: &[u8]) -> Option<String> {
             if let Some(name) = node.child_by_field_name("name") {
                 return Some(node_text(name, source));
             }
-            for i in 0..node.named_child_count() as u32 {
-                let child = node.named_child(i)?;
+            for i in 0..node.named_child_count() {
+                let child = node.named_child(i as u32)?;
                 if child.kind() == "identifier" {
                     return Some(node_text(child, source));
                 }
@@ -532,14 +532,14 @@ fn callee_from_expression(node: TsNode, source: &[u8]) -> Option<String> {
         "member_access_expression" => field_text(node, source, "name"),
         // Kotlin `a.b`: the last identifier is the member.
         "navigation_expression" => node
-            .named_child((node.named_child_count() as u32).saturating_sub(1))
+            .named_child(node.named_child_count().saturating_sub(1) as u32)
             .filter(|n| n.kind() == "identifier")
             .map(|n| node_text(n, source)),
         "field_expression" | "selector_expression" => node
             .child_by_field_name("field")
             .map(|f| node_text(f, source)),
         "qualified_name" => node
-            .named_child((node.named_child_count() as u32).saturating_sub(1))
+            .named_child(node.named_child_count().saturating_sub(1) as u32)
             .map(|n| node_text(n, source)),
         _ => node
             .child_by_field_name("path")
@@ -690,8 +690,8 @@ fn collect_fn_ref_from_args(
     gate: &HashSet<String>,
     result: &mut ax_types::ExtractionResult,
 ) {
-    for i in 0..node.named_child_count() as u32 {
-        let child = node.named_child(i).unwrap();
+    for i in 0..node.named_child_count() {
+        let child = node.named_child(i as u32).unwrap();
         maybe_emit_fn_ref(child, node, ctx, gate, result);
     }
 }
@@ -744,8 +744,8 @@ fn fn_ref_name(node: TsNode, source: &[u8], depth: usize) -> Option<String> {
             }
         }
         "parenthesized_expression" | "await_expression" => {
-            for i in 0..node.named_child_count() as u32 {
-                let child = node.named_child(i).unwrap();
+            for i in 0..node.named_child_count() {
+                let child = node.named_child(i as u32).unwrap();
                 if let Some(n) = fn_ref_name(child, source, depth + 1) {
                     return Some(n);
                 }

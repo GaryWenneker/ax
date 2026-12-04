@@ -58,7 +58,9 @@ mod tests {
 
     #[test]
     fn traversal_and_separators_are_not_ids() {
-        for bad in ["", "..", "../x", "a/b", "a\\b", ".hidden", "a..b", "a b", "ä"] {
+        for bad in [
+            "", "..", "../x", "a/b", "a\\b", ".hidden", "a..b", "a b", "ä",
+        ] {
             assert!(!is_valid_id(bad), "{bad:?} must be rejected");
         }
         assert!(!is_valid_id(&"a".repeat(MAX_ID_LEN + 1)));

@@ -201,6 +201,58 @@ CREATE INDEX IF NOT EXISTS idx_ax_activity_session
   ON ax_activity_event(session_id, timestamp_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_ax_activity_source
   ON ax_activity_event(source, timestamp_ms DESC);
+
+-- The session registry (session_registry.rs). Retention never prunes these tables.
+CREATE TABLE IF NOT EXISTS ax_session (
+  project_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  source TEXT NOT NULL DEFAULT 'cli',
+  agent TEXT,
+  external_chat_id TEXT,
+  title TEXT,
+  spec_id TEXT,
+  plan_id TEXT,
+  parent_session_id TEXT,
+  origin TEXT NOT NULL DEFAULT 'registered',
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  completed_at_ms INTEGER,
+  PRIMARY KEY (project_id, session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ax_session_updated
+  ON ax_session(project_id, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS ax_session_turn (
+  project_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  prompt_summary TEXT NOT NULL DEFAULT '',
+  agent_turn_id TEXT,
+  memory_id TEXT,
+  source TEXT NOT NULL DEFAULT 'cli',
+  origin TEXT NOT NULL DEFAULT 'registered',
+  started_at_ms INTEGER NOT NULL,
+  ended_at_ms INTEGER,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (project_id, session_id, turn_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ax_session_turn_seq
+  ON ax_session_turn(project_id, session_id, seq);
+
+-- One row per `ax sessions repair` run that changed something.
+CREATE TABLE IF NOT EXISTS ax_session_migration (
+  project_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  started_at_ms INTEGER NOT NULL,
+  finished_at_ms INTEGER NOT NULL,
+  backup_path TEXT,
+  report_json TEXT NOT NULL,
+  PRIMARY KEY (project_id, run_id)
+);
 ";
 
 const MIGRATION_DROP_TOKEN_USAGE: &str = "DROP TABLE IF EXISTS token_usage";

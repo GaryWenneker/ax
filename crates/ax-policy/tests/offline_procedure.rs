@@ -33,7 +33,11 @@ fn a_file_only_agent_following_the_instructions_is_accepted() {
     let (spool, _) = Spool::init(project.path(), Some("proj-9"), Limits::default()).unwrap();
     let pending = spool.dir(SpoolDir::Pending);
     let id = "0d9c8b7a-6f5e-4d3c-8b2a-1f0e9d8c7b6a";
-    std::fs::write(pending.join(format!("{id}.json")), event_from_the_instructions(id, "proj-9")).unwrap();
+    std::fs::write(
+        pending.join(format!("{id}.json")),
+        event_from_the_instructions(id, "proj-9"),
+    )
+    .unwrap();
     std::fs::write(
         pending.join(format!("{id}.ready.json")),
         format!(r#"{{"protocol": "ax.offline.ready", "schema_version": 1, "event_id": "{id}"}}"#),
@@ -53,5 +57,8 @@ fn without_a_manifest_the_agent_writes_an_unresolved_project_that_waits() {
     let bytes = event_from_the_instructions(id, "offline:unresolved-project");
     let err = validate_event(bytes.as_bytes(), id, Some("proj-9"), &Limits::default()).unwrap_err();
     assert_eq!(err.code, RejectionCode::ProjectIdentityUnresolved);
-    assert!(!err.code.is_permanent(), "the event must wait, not be rejected");
+    assert!(
+        !err.code.is_permanent(),
+        "the event must wait, not be rejected"
+    );
 }

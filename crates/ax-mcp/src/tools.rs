@@ -58,6 +58,9 @@ impl ToolHandler {
 
     pub async fn call_tool(ax: &mut Ax, name: &str, params: Value) -> Result<Value, String> {
         crate::request_context::validate(ax.project_root(), &params)?;
+        if matches!(name, "ax_preflight" | "ax_session") {
+            register_chat_session(ax.project_root(), &params).await;
+        }
         match name {
             "ax_explore" => explore(ax, params).await,
             "ax_preflight" => preflight(ax, params).await,
@@ -128,6 +131,27 @@ impl ToolHandler {
                         .await?
                     };
                     return Ok(json!({ "text": text, "session": child }));
+                }
+                // Lifecycle: ending keeps notes, turns and memories; `clear` is the
+                // separate, explicit way to drop the notes.
+                if matches!(action, "end" | "resume") {
+                    let (record, changed) = if action == "end" {
+                        ax_usage::end_session(ax.project_root(), &conversation).await?
+                    } else {
+                        ax_usage::resume_session(ax.project_root(), &conversation).await?
+                    };
+                    let text = format!(
+                        "Session {} is {}{}. Notes, turns and memories are kept.",
+                        record.session_id,
+                        record.status.as_str(),
+                        if changed { "" } else { " (no change)" }
+                    );
+                    return Ok(json!({
+                        "text": text,
+                        "session": record.session_id,
+                        "changed": changed,
+                        "record": ax_usage::session_json(&record),
+                    }));
                 }
                 let text = ax_usage::working_context_apply(
                     ax.project_root(),
@@ -1942,6 +1966,42 @@ fn push_once(
 pub(crate) const CHAT_ARG: &str = "__axChat";
 /// Private args key: preflight calls in this chat since its last `ax_session` write.
 pub(crate) const TURNS_ARG: &str = "__axTurns";
+
+/// Register the chat a preflight or session call names in the session registry, so a
+/// session is listed from its first call on. Only a chat the caller named (the
+/// connection's chat or an explicit `session`) is registered; a failure is logged and
+/// never fails the call (`ax sessions repair` finds the session later).
+async fn register_chat_session(root: &Path, params: &Value) {
+    let named = params
+        .get(CHAT_ARG)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| ax_usage::session_from_args(params));
+    let Some(id) = named.filter(|id| ax_usage::checked_session_id(id).is_ok()) else {
+        return;
+    };
+    let text = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            params
+                .get(*k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+    };
+    let input = ax_usage::RegisterSession {
+        session_id: id.clone(),
+        source: "mcp".into(),
+        agent: text(&["agent", "agentProvider"]),
+        external_chat_id: text(&["externalChatId", "external_chat_id"]),
+        title: text(&["title"]),
+        ..ax_usage::RegisterSession::default()
+    };
+    if let Err(error) = ax_usage::register_session(root, input).await {
+        tracing::warn!("session registry: {id} not registered ({error})");
+    }
+}
 
 fn chat_of(params: &Value) -> String {
     match params.get(CHAT_ARG).and_then(Value::as_str) {
@@ -4003,6 +4063,290 @@ fn cli_turns_json(turns: &[ax_usage::CliTurn]) -> Vec<Value> {
         .collect()
 }
 
+/// `merged` plus every registered session, most recently active first. The registry is
+/// the authority: a session it holds is listed even without notes, turns or activity.
+fn with_registry_sessions<'a>(
+    mut merged: Vec<MergedSession<'a>>,
+    registry: &[ax_usage::SessionRecord],
+) -> Vec<MergedSession<'a>> {
+    for r in registry {
+        let last = r.last_activity_ms();
+        match merged.iter_mut().find(|m| m.id == r.session_id) {
+            Some(found) => found.last_ms = found.last_ms.max(last),
+            None => merged.push(MergedSession {
+                id: r.session_id.clone(),
+                stored: None,
+                last_ms: last,
+                events: 0,
+            }),
+        }
+    }
+    merged.sort_by(|a, b| b.last_ms.cmp(&a.last_ms).then_with(|| a.id.cmp(&b.id)));
+    merged
+}
+
+/// A session found only in older stores (not yet registered), shaped as a registry
+/// record so list filters treat it the same way. `ax sessions repair` registers it.
+fn unregistered_record(project: &str, id: &str, last_ms: i64) -> ax_usage::SessionRecord {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    ax_usage::SessionRecord {
+        session_id: id.into(),
+        project_id: project.into(),
+        status: ax_usage::derive_status("active", None, last_ms, now),
+        stored_status: "active".into(),
+        source: "unregistered".into(),
+        agent: None,
+        external_chat_id: None,
+        title: None,
+        spec_id: None,
+        plan_id: None,
+        parent_session_id: None,
+        origin: "unregistered".into(),
+        created_at_ms: last_ms,
+        updated_at_ms: last_ms,
+        completed_at_ms: None,
+        turn_count: 0,
+        open_turns: 0,
+        failed_turns: 0,
+        last_turn_at_ms: None,
+    }
+}
+
+/// List filters from `ax_sessions` arguments (CLI flags map to the same names).
+fn session_filter(params: &Value) -> Result<ax_usage::SessionFilter, String> {
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let time = |key: &str| match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be a time in Unix milliseconds")),
+    };
+    Ok(ax_usage::SessionFilter {
+        status: text("status")
+            .map(|s| ax_usage::SessionStatus::parse(&s))
+            .transpose()?,
+        agent: text("agent"),
+        source: text("source"),
+        spec_id: text("spec"),
+        plan_id: text("plan"),
+        since_ms: time("since")?,
+        until_ms: time("createdBefore")?,
+    })
+}
+
+/// Specs and plans each session is linked to in the project database: explicit links,
+/// bindings, and revisions written in the session. Tables an older database lacks count
+/// as empty.
+async fn session_spec_links(
+    pool: &sqlx::SqlitePool,
+) -> std::collections::HashMap<String, (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)> {
+    let mut out: std::collections::HashMap<String, (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)> =
+        std::collections::HashMap::new();
+    for (sql, is_plan) in [
+        ("SELECT session_id, spec_id FROM spec_session_links", false),
+        ("SELECT session_id, spec_id FROM spec_bindings", false),
+        (
+            "SELECT session_id, spec_id FROM spec_revisions WHERE session_id IS NOT NULL",
+            false,
+        ),
+        ("SELECT session_id, plan_id FROM plan_revisions", true),
+    ] {
+        let Ok(rows) = sqlx::query_as::<_, (String, String)>(sql).fetch_all(pool).await else {
+            continue;
+        };
+        for (session, id) in rows {
+            let entry = out.entry(session).or_default();
+            if is_plan {
+                entry.1.insert(id);
+            } else {
+                entry.0.insert(id);
+            }
+        }
+    }
+    out
+}
+
+/// `filter` applied to `record`, with spec and plan matched against the registry link
+/// and the project's spec links alike.
+fn session_passes(
+    record: &ax_usage::SessionRecord,
+    filter: &ax_usage::SessionFilter,
+    links: Option<&(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)>,
+) -> bool {
+    let rest = ax_usage::SessionFilter {
+        spec_id: None,
+        plan_id: None,
+        ..filter.clone()
+    };
+    if !ax_usage::matches_filter(record, &rest) {
+        return false;
+    }
+    let linked = |wanted: &Option<String>, own: &Option<String>, set: Option<&std::collections::BTreeSet<String>>| {
+        let Some(wanted) = wanted else {
+            return true;
+        };
+        own.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(wanted))
+            || set.is_some_and(|s| s.iter().any(|x| x.eq_ignore_ascii_case(wanted)))
+    };
+    linked(&filter.spec_id, &record.spec_id, links.map(|l| &l.0))
+        && linked(&filter.plan_id, &record.plan_id, links.map(|l| &l.1))
+}
+
+/// Registry turns as `ax_sessions get` returns them, newest first.
+fn registry_turns_json(turns: &[ax_usage::TurnRecord]) -> Vec<Value> {
+    turns
+        .iter()
+        .rev()
+        .take(SESSION_TURNS_MAX)
+        .map(|turn| {
+            let status = if turn.state == "open" { "active" } else { "finished" };
+            let mut item = json!({
+                "id": format!("turn-{}", turn.seq),
+                "turnId": turn.turn_id,
+                "number": turn.seq,
+                "state": turn.state,
+                "startedAt": turn.started_at_ms,
+                "status": status,
+                "calls": 0,
+                "tools": [],
+                "memories": [],
+                "source": turn.source,
+                "origin": turn.origin,
+            });
+            if let Some(ended) = turn.ended_at_ms {
+                item["endedAt"] = json!(ended);
+            }
+            if turn.state == "failed" {
+                item["failed"] = json!(true);
+            }
+            if !turn.prompt_summary.is_empty() {
+                item["summary"] = json!(turn.prompt_summary);
+            }
+            if let Some(memory) = &turn.memory_id {
+                item["memoryId"] = json!(memory);
+                item["memories"] = json!([{ "id": memory, "kind": "turn", "title": "Turn memory" }]);
+            }
+            if let Some(agent_turn) = &turn.agent_turn_id {
+                item["agentTurnId"] = json!(agent_turn);
+            }
+            item
+        })
+        .collect()
+}
+
+/// Registry fields shared by a list row and `get`.
+fn put_registry_fields(
+    item: &mut Value,
+    record: &ax_usage::SessionRecord,
+    registered: bool,
+    links: Option<&(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)>,
+) {
+    item["status"] = json!(record.status.as_str());
+    item["source"] = json!(record.source);
+    item["origin"] = json!(record.origin);
+    item["registered"] = json!(registered);
+    item["createdAt"] = json!(record.created_at_ms);
+    if let Some(done) = record.completed_at_ms {
+        item["completedAt"] = json!(done);
+    }
+    if let Some(title) = &record.title {
+        item["title"] = json!(title);
+    }
+    if let Some(chat) = &record.external_chat_id {
+        item["externalChatId"] = json!(chat);
+    }
+    if let Some(parent) = &record.parent_session_id {
+        item["parentSessionId"] = json!(parent);
+    }
+    if record.agent.is_some() && item.get("agent").is_none() {
+        item["agent"] = json!(record.agent);
+    }
+    let mut specs: std::collections::BTreeSet<String> = links.map(|l| l.0.clone()).unwrap_or_default();
+    let mut plans: std::collections::BTreeSet<String> = links.map(|l| l.1.clone()).unwrap_or_default();
+    specs.extend(record.spec_id.clone());
+    plans.extend(record.plan_id.clone());
+    if !specs.is_empty() {
+        item["specIds"] = json!(specs);
+    }
+    if !plans.is_empty() {
+        item["planIds"] = json!(plans);
+    }
+}
+
+/// Integrity warnings a session view shows.
+fn session_warnings(record: &ax_usage::SessionRecord, registered: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if !registered {
+        out.push(
+            "Not in the session registry yet: run ax sessions repair to register it.".to_string(),
+        );
+    }
+    if record.status == ax_usage::SessionStatus::Interrupted {
+        out.push(
+            "A turn has been open for more than 6 hours: finish or fail it (ax turn finish|fail)."
+                .to_string(),
+        );
+    }
+    if record.origin == "recovered" {
+        out.push("Recovered by ax sessions repair from older records.".to_string());
+    }
+    out
+}
+
+fn recovery_json(report: &ax_usage::RecoveryReport) -> Result<Value, String> {
+    let mut text = format!(
+        "{} sessions and {} turns registered; {} turn snapshots scanned.\n",
+        report.registered_sessions, report.registered_turns, report.snapshots_scanned
+    );
+    if report.findings.is_empty() {
+        text.push_str("No problems found.\n");
+    }
+    for f in &report.findings {
+        let turn = f
+            .turn_id
+            .as_deref()
+            .map(|t| format!(" turn {t}"))
+            .unwrap_or_default();
+        let fix = if f.action.is_some() {
+            " [repairable]"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            "- {} {}: session {}{turn}: {}{fix}\n",
+            f.severity, f.kind, f.session_id, f.detail
+        ));
+    }
+    if report.dry_run {
+        text.push_str(&format!(
+            "{} change(s) planned. Nothing was written.\n",
+            report.actions
+        ));
+    } else {
+        text.push_str(&format!("{} change(s) applied.\n", report.applied));
+        if let Some(path) = &report.backup_path {
+            text.push_str(&format!("Backup: {path}\n"));
+        }
+    }
+    if let Some(left) = report.remaining {
+        text.push_str(&format!("{left} finding(s) left after this run.\n"));
+    }
+    let mut value = serde_json::to_value(report).map_err(|e| e.to_string())?;
+    value["text"] = json!(text);
+    Ok(value)
+}
+
 /// Sessions with notes and sessions with activity, once each, most recently active first.
 fn merge_sessions<'a>(
     stored: &'a [ax_usage::StoredWorkingContext],
@@ -4059,11 +4403,38 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             // The asking connection itself (ax-admin, say) is not an agent session,
             // unless it wrote notes; it would always be the most recent one.
             let own = params.get(CHAT_ARG).and_then(Value::as_str);
-            let merged: Vec<MergedSession> =
-                with_cli_sessions(merge_sessions(&stored, &active), &cli)
-                    .into_iter()
-                    .filter(|m| m.stored.is_some() || Some(m.id.as_str()) != own)
-                    .collect();
+            // The registry holds every session from its creation on, completed ones too;
+            // the older stores are merged in so nothing listed before disappears.
+            let filter = session_filter(&params)?;
+            let registry = ax_usage::list_sessions(&root, &ax_usage::SessionFilter::default()).await?;
+            let records: std::collections::HashMap<&str, &ax_usage::SessionRecord> = registry
+                .iter()
+                .map(|r| (r.session_id.as_str(), r))
+                .collect();
+            let links = session_spec_links(pool).await;
+            let project_id = ax_usage::project_scope(&root);
+            let merged: Vec<MergedSession> = with_registry_sessions(
+                with_cli_sessions(merge_sessions(&stored, &active), &cli),
+                &registry,
+            )
+            .into_iter()
+            .filter(|m| {
+                m.stored.is_some()
+                    || records.contains_key(m.id.as_str())
+                    || Some(m.id.as_str()) != own
+            })
+            .filter(|m| {
+                let fallback;
+                let record = match records.get(m.id.as_str()) {
+                    Some(r) => *r,
+                    None => {
+                        fallback = unregistered_record(&project_id, &m.id, m.last_ms);
+                        &fallback
+                    }
+                };
+                session_passes(record, &filter, links.get(&m.id))
+            })
+            .collect();
             let total = merged.len();
             let day_ago = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -4129,23 +4500,54 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     item["lastActivityAt"] = json!(last);
                 }
                 let index_rows = call_lists.get(&entry.id).map_or(&[][..], Vec::as_slice);
-                let turn_count = ax_usage::group_session_calls(index_rows)
-                    .len()
-                    .max(cli_turns.get(entry.id.as_str()).copied().unwrap_or(0));
-                if turn_count > 0 {
-                    item["turns"] = json!(turn_count);
-                }
+                let mcp_turns = ax_usage::group_session_calls(index_rows);
+                let registered = records.get(entry.id.as_str()).copied();
+                // Registered turns are counted rows; a session without any (MCP-only
+                // chats) keeps the count derived from its calls.
+                let (turn_count, turn_source) = match registered {
+                    Some(r) if r.turn_count > 0 => (r.turn_count as usize, "registry"),
+                    _ => (
+                        mcp_turns
+                            .len()
+                            .max(cli_turns.get(entry.id.as_str()).copied().unwrap_or(0)),
+                        "derived",
+                    ),
+                };
+                item["turns"] = json!(turn_count);
+                item["turnSource"] = json!(turn_source);
                 if let Some(tokens) = list_context_tokens(index_rows) {
                     item["contextTokens"] = json!(tokens);
                 }
-                let objective = if ctx.objective.is_empty() {
-                    "(no objective)"
-                } else {
+                let fallback;
+                let record = match registered {
+                    Some(r) => r,
+                    None => {
+                        fallback = unregistered_record(&project_id, &entry.id, entry.last_ms);
+                        &fallback
+                    }
+                };
+                put_registry_fields(&mut item, record, registered.is_some(), links.get(&entry.id));
+                // A provisional title: the first prompt the MCP hook recorded.
+                if item.get("title").is_none() {
+                    if let Some(title) = mcp_turns.last().and_then(|t| t.title.clone()) {
+                        item["title"] = json!(title);
+                    }
+                }
+                let warnings = session_warnings(record, registered.is_some());
+                if !warnings.is_empty() {
+                    item["warnings"] = json!(warnings);
+                }
+                let objective = if !ctx.objective.is_empty() {
                     ctx.objective.as_str()
+                } else {
+                    item.get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("(no objective)")
                 };
                 text.push_str(&format!(
-                    "- {} {objective} ({} decisions, {} open questions, {memories} memories)\n",
+                    "- {} [{}] {objective} ({turn_count} turns, {} decisions, {} open questions, {memories} memories)\n",
                     entry.id,
+                    record.status.as_str(),
                     ctx.decisions.len(),
                     ctx.open_questions.len()
                 ));
@@ -4187,8 +4589,23 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     .first()
                     .map(|t| t.ended_at_ms.unwrap_or(t.started_at_ms)),
             );
-            if row.is_none() && last_active.is_none() && rows.is_empty() && cli_turns.is_empty() {
-                return Err(format!("session not found in this project: {id}"));
+            // The registry knows every session from its creation on, turns or not.
+            let registered = ax_usage::get_session(&root, &id).await?;
+            let registry_turns = if registered.is_some() {
+                ax_usage::session_turn_records(&root, &id).await?
+            } else {
+                Vec::new()
+            };
+            let last_active = last_active.max(registered.as_ref().map(|r| r.last_activity_ms()));
+            if registered.is_none()
+                && row.is_none()
+                && last_active.is_none()
+                && rows.is_empty()
+                && cli_turns.is_empty()
+            {
+                return Err(format!(
+                    "session not found in this project: {id}. If it ran here before, ax sessions doctor shows whether older records hold it."
+                ));
             }
             let empty = ax_usage::WorkingContext::default();
             let ctx = row.as_ref().map(|r| &r.context).unwrap_or(&empty);
@@ -4266,21 +4683,66 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
-            // MCP turns come from the call log; a CLI session has turn events instead.
-            let turns = if all_turns.is_empty() {
-                cli_turns_json(&cli_turns)
+            // Registered turns are the record (with their memory ids). Without them, MCP
+            // turns come from the call log and older CLI turns from turn events.
+            let (turns, turn_count, turn_source) = if !registry_turns.is_empty() {
+                (
+                    registry_turns_json(&registry_turns),
+                    registry_turns.len(),
+                    "registry",
+                )
+            } else if all_turns.is_empty() {
+                (cli_turns_json(&cli_turns), cli_turns.len(), "derived")
             } else {
-                session_turns_json(&all_turns, &rows, now_ms)
+                (
+                    session_turns_json(&all_turns, &rows, now_ms),
+                    all_turns.len().max(cli_turns.len()),
+                    "derived",
+                )
             };
-            let turn_count = all_turns.len().max(cli_turns.len());
-            if turn_count > 0 {
-                session["turnCount"] = json!(turn_count);
+            session["turnCount"] = json!(turn_count);
+            session["turnSource"] = json!(turn_source);
+            let project_id = ax_usage::project_scope(&root);
+            let fallback = unregistered_record(&project_id, &id, updated);
+            let record = registered.as_ref().unwrap_or(&fallback);
+            let links = session_spec_links(pool).await;
+            put_registry_fields(&mut session, record, registered.is_some(), links.get(&id));
+            if session.get("title").is_none() {
+                if let Some(title) = all_turns.last().and_then(|t| t.title.clone()) {
+                    session["title"] = json!(title);
+                }
+            }
+            let mut warnings = session_warnings(record, registered.is_some());
+            for turn in &registry_turns {
+                if turn.state == "finished" && turn.memory_id.is_none() {
+                    warnings.push(format!(
+                        "Turn {} finished without a memory id: run ax sessions doctor.",
+                        turn.turn_id
+                    ));
+                }
+            }
+            session["warnings"] = json!(warnings);
+            text.push_str(&format!(
+                "Status: {} (source {}{})\n",
+                record.status.as_str(),
+                record.source,
+                if registered.is_some() {
+                    ""
+                } else {
+                    ", not registered"
+                }
+            ));
+            if let Some(title) = session.get("title").and_then(Value::as_str) {
+                text.push_str(&format!("Title: {title}\n"));
             }
             text.push_str(&format!(
                 "{} memories, {} recent activity events, {turn_count} turns.\n",
                 rows.len(),
                 calls.len(),
             ));
+            for warning in &warnings {
+                text.push_str(&format!("Warning: {warning}\n"));
+            }
             text.push_str(&session_context_line(&context));
             Ok(json!({
                 "text": text,
@@ -4290,6 +4752,36 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 "turns": turns,
                 "context": session_context_json(&context),
             }))
+        }
+        "end" | "resume" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("id is required")?;
+            let id = session_id_checked(id)?.to_string();
+            let (record, changed) = if action == "end" {
+                ax_usage::end_session(&root, &id).await?
+            } else {
+                ax_usage::resume_session(&root, &id).await?
+            };
+            Ok(json!({
+                "text": format!(
+                    "Session {id} is {}{}. Notes, turns and memories are kept.",
+                    record.status.as_str(),
+                    if changed { "" } else { " (no change)" }
+                ),
+                "changed": changed,
+                "session": ax_usage::session_json(&record),
+            }))
+        }
+        "doctor" => recovery_json(&ax_usage::session_doctor(&root, Some(pool)).await?),
+        "repair" => {
+            let dry_run = params
+                .get("dryRun")
+                .or_else(|| params.get("dry_run"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            recovery_json(&ax_usage::session_repair(&root, Some(pool), dry_run).await?)
         }
         "context" => {
             let id = params
@@ -4322,7 +4814,7 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let calls = ax_usage::session_calls(&id).await?;
             Ok(session_context_until_json(&calls, until))
         }
-        other => Err(format!("unknown action {other}: use list, get or context")),
+        other => Err(format!("unknown action {other}: use list, get, context, end, resume, doctor or repair")),
     }
 }
 
@@ -4935,7 +5427,7 @@ pub fn server_instructions(has_policy: bool) -> String {
          - ax_lsp action=status|enrich for language-server Exact edges\n\
          - ax_ship mode=evaluate|ci for the quality gate (never process::exit)\n\
          - ax_policy_index to refresh rules/skills from .ax/policy/\n\
-         Shell CLI only when MCP is unreachable (DEGRADED) or for install/upgrade/web/share/ship --watch.\n\n\
+         Shell CLI when MCP is unreachable (state Mode: CLI: a transport change with full functionality, not DEGRADED) or for install/upgrade/web/share/ship --watch. State Mode: DEGRADED only when an ax capability fails through the CLI too (the ax executable cannot be found or the command errors); `ax doctor --capabilities` shows which.\n\n\
          projectPath must identify this MCP server's project; connect a separate server for another monorepo project. Prefer ax over grep/read for code structure.",
     );
     s

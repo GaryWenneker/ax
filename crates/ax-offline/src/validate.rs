@@ -130,7 +130,11 @@ pub fn validate_event(
     let raw: Value = serde_json::from_str(text).map_err(|e| {
         Rejection::new(
             RejectionCode::MalformedJson,
-            format!("JSON does not parse (line {}, column {})", e.line(), e.column()),
+            format!(
+                "JSON does not parse (line {}, column {})",
+                e.line(),
+                e.column()
+            ),
         )
     })?;
     let Some(object) = raw.as_object() else {
@@ -163,7 +167,10 @@ pub fn validate_event(
     }
 
     let event: Event = serde_json::from_value(raw.clone()).map_err(|e| {
-        Rejection::new(RejectionCode::InvalidEnvelope, envelope_error(&e.to_string()))
+        Rejection::new(
+            RejectionCode::InvalidEnvelope,
+            envelope_error(&e.to_string()),
+        )
     })?;
 
     check_envelope(&event, file_stem, limits)?;
@@ -264,9 +271,11 @@ fn check_envelope(event: &Event, file_stem: &str, limits: &Limits) -> Result<(),
     if event.source.reason.as_ref().is_some_and(|r| r.len() > 256) {
         return invalid("source.reason is longer than 256 characters".into());
     }
-    if event.created_at.as_ref().is_some_and(|t| {
-        t.len() > 64 || chrono::DateTime::parse_from_rfc3339(t).is_err()
-    }) {
+    if event
+        .created_at
+        .as_ref()
+        .is_some_and(|t| t.len() > 64 || chrono::DateTime::parse_from_rfc3339(t).is_err())
+    {
         return invalid("created_at is not an RFC 3339 timestamp".into());
     }
     Ok(())
@@ -299,7 +308,12 @@ fn check_shape(value: &Value, path: &str, depth: usize, limits: &Limits) -> Resu
                 if key.len() > 128 {
                     return bad(format!("{path} has a key longer than 128 bytes"));
                 }
-                check_shape(item, &format!("{path}.{}", safe_key(key)), depth + 1, limits)?;
+                check_shape(
+                    item,
+                    &format!("{path}.{}", safe_key(key)),
+                    depth + 1,
+                    limits,
+                )?;
             }
             Ok(())
         }
@@ -314,7 +328,11 @@ fn safe_key(key: &str) -> String {
         .collect()
 }
 
-fn check_payload(t: EventType, payload: &Map<String, Value>, event: &Event) -> Result<(), Rejection> {
+fn check_payload(
+    t: EventType,
+    payload: &Map<String, Value>,
+    event: &Event,
+) -> Result<(), Rejection> {
     use EventType::*;
     let refs = event.references.clone().unwrap_or_default();
     match t {
@@ -521,7 +539,20 @@ fn credential_token(raw: &str) -> bool {
     let token = raw.trim_matches(|c: char| {
         matches!(
             c,
-            '`' | '"' | '\'' | ',' | '.' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>'
+            '`' | '"'
+                | '\''
+                | ','
+                | '.'
+                | ';'
+                | ':'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '<'
+                | '>'
         )
     });
     if !looks_like_secret(token) {
@@ -531,7 +562,9 @@ fn credential_token(raw: &str) -> bool {
     if lower.contains("password=") || lower.contains("token=") || lower.contains("api_key=") {
         return true;
     }
-    token.bytes().any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+    token
+        .bytes()
+        .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
 }
 
 #[cfg(test)]
@@ -558,7 +591,11 @@ mod tests {
 
     #[test]
     fn a_decision_passes_and_is_hashed() {
-        let ok = check(&base("decision.recorded", json!({"body": "Use one spool."}))).unwrap();
+        let ok = check(&base(
+            "decision.recorded",
+            json!({"body": "Use one spool."}),
+        ))
+        .unwrap();
         assert_eq!(ok.event_type, EventType::DecisionRecorded);
         assert_eq!(ok.content_hash.len(), 64);
     }
@@ -589,7 +626,10 @@ mod tests {
             ("plan.completed", json!({})),
             ("context.updated", json!({"facts": ["f"]})),
             ("context.checkpoint", json!({"summary": "s"})),
-            ("test.result", json!({"command": "cargo test", "status": "passed"})),
+            (
+                "test.result",
+                json!({"command": "cargo test", "status": "passed"}),
+            ),
             ("error.recorded", json!({"message": "m"})),
         ];
         assert_eq!(cases.len(), EventType::ALL.len());
@@ -602,14 +642,29 @@ mod tests {
 
     #[test]
     fn required_payload_fields_are_enforced() {
-        assert_eq!(code(&base("decision.recorded", json!({}))), RejectionCode::InvalidPayload);
-        assert_eq!(code(&base("plan.step.completed", json!({}))), RejectionCode::InvalidPayload);
         assert_eq!(
-            code(&base("test.result", json!({"command": "x", "status": "green"}))),
+            code(&base("decision.recorded", json!({}))),
             RejectionCode::InvalidPayload
         );
-        assert_eq!(code(&base("context.updated", json!({"facts": []}))), RejectionCode::InvalidPayload);
-        assert_eq!(code(&base("decision.recorded", json!("text"))), RejectionCode::InvalidPayload);
+        assert_eq!(
+            code(&base("plan.step.completed", json!({}))),
+            RejectionCode::InvalidPayload
+        );
+        assert_eq!(
+            code(&base(
+                "test.result",
+                json!({"command": "x", "status": "green"})
+            )),
+            RejectionCode::InvalidPayload
+        );
+        assert_eq!(
+            code(&base("context.updated", json!({"facts": []}))),
+            RejectionCode::InvalidPayload
+        );
+        assert_eq!(
+            code(&base("decision.recorded", json!("text"))),
+            RejectionCode::InvalidPayload
+        );
     }
 
     #[test]
@@ -625,7 +680,12 @@ mod tests {
     #[test]
     fn incomplete_and_odd_json_is_malformed() {
         let limits = Limits::default();
-        for bytes in [&b"{\"protocol\": \"ax.off"[..], b"[1,2]", b"\xff\xfe", "\u{feff}{}".as_bytes()] {
+        for bytes in [
+            &b"{\"protocol\": \"ax.off"[..],
+            b"[1,2]",
+            b"\xff\xfe",
+            "\u{feff}{}".as_bytes(),
+        ] {
             let err = validate_event(bytes, "e1", Some("proj"), &limits).unwrap_err();
             assert_eq!(err.code, RejectionCode::MalformedJson);
         }
@@ -673,7 +733,10 @@ mod tests {
     #[test]
     fn credentials_are_detected_without_echoing_them() {
         let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
-        let v = base("decision.recorded", json!({"body": format!("use token {secret} here")}));
+        let v = base(
+            "decision.recorded",
+            json!({"body": format!("use token {secret} here")}),
+        );
         let err = check(&v).unwrap_err();
         assert_eq!(err.code, RejectionCode::CredentialDetected);
         assert!(!err.detail.contains(secret));
@@ -700,7 +763,9 @@ mod tests {
         let v = base("decision.recorded", json!({"body": "b".repeat(100)}));
         let bytes = serde_json::to_vec(&v).unwrap();
         assert_eq!(
-            validate_event(&bytes, "e1", Some("proj"), &limits).unwrap_err().code,
+            validate_event(&bytes, "e1", Some("proj"), &limits)
+                .unwrap_err()
+                .code,
             RejectionCode::TooLarge
         );
         let mut deep = json!("x");

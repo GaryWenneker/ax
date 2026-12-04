@@ -60,7 +60,11 @@ pub enum LogLine {
     /// Nothing: a success after successes, or a repeat of a logged failure.
     Quiet,
     /// A failure worth a line; `repeats` earlier identical ones were held back.
-    Failure { error: String, consecutive: u64, repeats: u64 },
+    Failure {
+        error: String,
+        consecutive: u64,
+        repeats: u64,
+    },
     /// The first success after `failures` failures.
     Recovered { failures: u64 },
 }
@@ -93,7 +97,11 @@ pub fn fold(state: &mut SyncState, run: &SyncRun, at: &str) -> LogLine {
             let error = short(error);
             let changed = state.last_error.as_deref() != Some(error.as_str());
             state.failures += 1;
-            state.consecutive_failures = if changed { 1 } else { state.consecutive_failures + 1 };
+            state.consecutive_failures = if changed {
+                1
+            } else {
+                state.consecutive_failures + 1
+            };
             state.last_failure_at = Some(at.to_string());
             state.last_error = Some(error.clone());
             if worth_logging(state.consecutive_failures, changed) {
@@ -149,10 +157,18 @@ mod tests {
     fn run(error: Option<&str>) -> SyncRun {
         SyncRun {
             trigger: "periodic".into(),
-            outcome: if error.is_some() { "store_unavailable" } else { "done" }.into(),
+            outcome: if error.is_some() {
+                "store_unavailable"
+            } else {
+                "done"
+            }
+            .into(),
             duration_ms: 7,
             error: error.map(str::to_string),
-            counts: Some(RunCounts { accepted: 1, ..Default::default() }),
+            counts: Some(RunCounts {
+                accepted: 1,
+                ..Default::default()
+            }),
         }
     }
 
@@ -161,7 +177,12 @@ mod tests {
         let mut state = SyncState::default();
         let mut logged = Vec::new();
         for n in 1..=9 {
-            if let LogLine::Failure { consecutive, repeats, .. } = fold(&mut state, &run(Some("database is locked")), "t") {
+            if let LogLine::Failure {
+                consecutive,
+                repeats,
+                ..
+            } = fold(&mut state, &run(Some("database is locked")), "t")
+            {
                 logged.push((n, consecutive, repeats));
             }
         }
@@ -169,12 +190,25 @@ mod tests {
         assert_eq!(logged, vec![(1, 1, 0), (2, 2, 0), (4, 4, 1), (8, 8, 3)]);
         assert_eq!(state.failures, 9);
         // A different error is logged at once.
-        assert!(matches!(fold(&mut state, &run(Some("disk full")), "t"), LogLine::Failure { consecutive: 1, .. }));
-        assert_eq!(fold(&mut state, &run(None), "t2"), LogLine::Recovered { failures: 1 });
+        assert!(matches!(
+            fold(&mut state, &run(Some("disk full")), "t"),
+            LogLine::Failure { consecutive: 1, .. }
+        ));
+        assert_eq!(
+            fold(&mut state, &run(None), "t2"),
+            LogLine::Recovered { failures: 1 }
+        );
         assert_eq!(fold(&mut state, &run(None), "t3"), LogLine::Quiet);
         assert_eq!(state.last_success_at.as_deref(), Some("t3"));
         assert_eq!(state.last_failure_at.as_deref(), Some("t"));
-        assert_eq!((state.runs, state.consecutive_failures, state.last_error.clone()), (12, 0, None));
+        assert_eq!(
+            (
+                state.runs,
+                state.consecutive_failures,
+                state.last_error.clone()
+            ),
+            (12, 0, None)
+        );
     }
 
     #[test]

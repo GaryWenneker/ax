@@ -85,7 +85,12 @@ impl<'a> FullImporter<'a> {
         Ok(Decision::Accepted { canonical_ids: ids })
     }
 
-    async fn resolve(&self, kind: IdKind, id: &str, event: &Validated) -> Result<String, ImportError> {
+    async fn resolve(
+        &self,
+        kind: IdKind,
+        id: &str,
+        event: &Validated,
+    ) -> Result<String, ImportError> {
         resolve_offline_id(self.pool, kind, id, &event.event.event_id)
             .await
             .map_err(store_error)
@@ -114,19 +119,25 @@ impl<'a> FullImporter<'a> {
                 .fetch_optional(self.pool)
                 .await
                 .map_err(store_error)?,
-            None => sqlx::query_scalar(
-                "SELECT project_id FROM specs ORDER BY created_at DESC LIMIT 1",
-            )
-            .fetch_optional(self.pool)
-            .await
-            .map_err(store_error)?,
+            None => {
+                sqlx::query_scalar("SELECT project_id FROM specs ORDER BY created_at DESC LIMIT 1")
+                    .fetch_optional(self.pool)
+                    .await
+                    .map_err(store_error)?
+            }
         };
         Ok(project.unwrap_or_else(|| DEFAULT_SPEC_PROJECT.into()))
     }
 
     /// Latest body of a spec or plan, to recognise a replay.
-    async fn latest_body(&self, table: &str, key: &str, id: &str) -> Result<Option<String>, ImportError> {
-        let sql = format!("SELECT body FROM {table} WHERE {key} = ?1 ORDER BY version DESC LIMIT 1");
+    async fn latest_body(
+        &self,
+        table: &str,
+        key: &str,
+        id: &str,
+    ) -> Result<Option<String>, ImportError> {
+        let sql =
+            format!("SELECT body FROM {table} WHERE {key} = ?1 ORDER BY version DESC LIMIT 1");
         sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(self.pool)
@@ -149,8 +160,13 @@ impl<'a> FullImporter<'a> {
         let (session, turn) = self.session_and_turn(event).await?;
         let project = self.spec_project(None).await?;
         let ids = BTreeMap::from([("spec_id".to_string(), spec_id.clone())]);
-        match self.latest_body("spec_revisions", "spec_id", &spec_id).await? {
-            Some(existing) if existing.trim() == body.trim() => return self.record(event, ids).await,
+        match self
+            .latest_body("spec_revisions", "spec_id", &spec_id)
+            .await?
+        {
+            Some(existing) if existing.trim() == body.trim() => {
+                return self.record(event, ids).await
+            }
             Some(_) => return Ok(conflict("spec_exists")),
             None => {}
         }
@@ -188,8 +204,13 @@ impl<'a> FullImporter<'a> {
             ("spec_id".to_string(), spec_id.clone()),
             ("plan_id".to_string(), plan_id.clone()),
         ]);
-        match self.latest_body("plan_revisions", "plan_id", &plan_id).await? {
-            Some(existing) if existing.trim() == body.trim() => return self.record(event, ids).await,
+        match self
+            .latest_body("plan_revisions", "plan_id", &plan_id)
+            .await?
+        {
+            Some(existing) if existing.trim() == body.trim() => {
+                return self.record(event, ids).await
+            }
             Some(_) => return Ok(conflict("plan_exists")),
             None => {}
         }
@@ -232,7 +253,11 @@ impl<'a> FullImporter<'a> {
             (IdKind::Plan, refs.plan_id, "plan_revisions", "plan_id")
         };
         let Some(wanted) = wanted else {
-            return Ok(conflict(if spec { "missing_spec_id" } else { "missing_plan_id" }));
+            return Ok(conflict(if spec {
+                "missing_spec_id"
+            } else {
+                "missing_plan_id"
+            }));
         };
         let id = self.resolve(kind, &wanted, event).await?;
         let (session, turn) = self.session_and_turn(event).await?;
@@ -270,7 +295,12 @@ impl<'a> FullImporter<'a> {
                 self.record(event, ids).await
             }
             // A replay after a crash finds its own revision on top.
-            Err(_) if self.latest_body(table, key, &id).await?.is_some_and(|b| b.trim() == body.trim()) => {
+            Err(_)
+                if self
+                    .latest_body(table, key, &id)
+                    .await?
+                    .is_some_and(|b| b.trim() == body.trim()) =>
+            {
                 self.record(event, ids).await
             }
             Err(e) if e == crate::spec_hierarchy::CONFLICT => Ok(conflict("stale_revision")),
@@ -296,12 +326,21 @@ impl<'a> FullImporter<'a> {
         };
         let payload = &event.event.payload;
         let mut request = json!({ "action": "add" });
-        for key in ["facts", "decisions", "files", "symbols", "open_questions", "objective"] {
+        for key in [
+            "facts",
+            "decisions",
+            "files",
+            "symbols",
+            "open_questions",
+            "objective",
+        ] {
             if let Some(value) = payload.get(key) {
                 request[key] = value.clone();
             }
         }
-        match crate::working_context_apply(&self.root, &session, &request, index.fingerprint()).await {
+        match crate::working_context_apply(&self.root, &session, &request, index.fingerprint())
+            .await
+        {
             Ok(_) => {
                 self.record(event, BTreeMap::from([("session_id".to_string(), session)]))
                     .await
@@ -356,7 +395,13 @@ pub async fn sync(root: &Path, pool: &SqlitePool, worker: &str, budget: SyncBudg
 /// Keep the metrics of a run that reached a spool and log what is worth a
 /// line: a failure the first time, when it changes and at 2, 4, 8, …
 /// repeats, and the recovery after failures (Phase G).
-fn record_run(root: &Path, trigger: &str, result: &SyncResult, engine_error: Option<String>, took: Duration) {
+fn record_run(
+    root: &Path,
+    trigger: &str,
+    result: &SyncResult,
+    engine_error: Option<String>,
+    took: Duration,
+) {
     use ax_offline::metrics::{LogLine, RunCounts, SyncRun};
     let (outcome, error, counts) = match (&result.outcome, engine_error) {
         (SyncOutcome::Disabled | SyncOutcome::NoSpool, _) => return,
@@ -364,7 +409,9 @@ fn record_run(root: &Path, trigger: &str, result: &SyncResult, engine_error: Opt
         (SyncOutcome::Idle, None) => ("idle".to_string(), None, None),
         (SyncOutcome::ProjectMismatch { manifest, database }, None) => (
             "project_mismatch".to_string(),
-            Some(format!("the spool belongs to project {manifest}, the database is {database}")),
+            Some(format!(
+                "the spool belongs to project {manifest}, the database is {database}"
+            )),
             None,
         ),
         (SyncOutcome::Ran(r), None) => {
@@ -391,7 +438,10 @@ fn record_run(root: &Path, trigger: &str, result: &SyncResult, engine_error: Opt
     // An idle check is preflight's common case; writing the state file each
     // time would put an fsync on every turn (Phase H, PERF-001). It is
     // recorded only when it ends a failure streak, so the recovery is logged.
-    if outcome == "idle" && error.is_none() && ax_offline::metrics::load(&spool).consecutive_failures == 0 {
+    if outcome == "idle"
+        && error.is_none()
+        && ax_offline::metrics::load(&spool).consecutive_failures == 0
+    {
         return;
     }
     let run = SyncRun {
@@ -402,7 +452,11 @@ fn record_run(root: &Path, trigger: &str, result: &SyncResult, engine_error: Opt
         counts,
     };
     match ax_offline::metrics::record(&spool, &run, SystemTime::now()) {
-        Ok(LogLine::Failure { error, consecutive, repeats }) => tracing::warn!(
+        Ok(LogLine::Failure {
+            error,
+            consecutive,
+            repeats,
+        }) => tracing::warn!(
             target: "ax::offline",
             trigger, consecutive, held_back = repeats,
             "offline import failed: {error}"
@@ -458,7 +512,10 @@ async fn sync_inner(
     let mut snapshot = None;
     if config.export_context_snapshots
         && snapshot_due(root)
-        && !matches!(outcome, SyncOutcome::ProjectMismatch { .. } | SyncOutcome::Disabled)
+        && !matches!(
+            outcome,
+            SyncOutcome::ProjectMismatch { .. } | SyncOutcome::Disabled
+        )
     {
         match export_snapshot(root, pool).await {
             Ok(path) => snapshot = Some(path),
@@ -518,7 +575,10 @@ pub async fn authorize_destructive(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no event {event_id}"))?;
     if found.folder != SpoolDir::Conflicts.name() {
-        return Err(format!("event {event_id} is in {}/, not in conflicts/", found.folder));
+        return Err(format!(
+            "event {event_id} is in {}/, not in conflicts/",
+            found.folder
+        ));
     }
     let event_type = found
         .envelope
@@ -620,13 +680,22 @@ pub async fn import_submitted_from(
                 queued.push(event_id.clone())
             }
             Err(SpoolError::InvalidEventId) => {
-                receipts.insert(event_id.clone(), refuse(ReceiptStatus::Rejected, "invalid_envelope"));
+                receipts.insert(
+                    event_id.clone(),
+                    refuse(ReceiptStatus::Rejected, "invalid_envelope"),
+                );
             }
             Err(SpoolError::TooLarge { .. }) => {
-                receipts.insert(event_id.clone(), refuse(ReceiptStatus::Rejected, "too_large"));
+                receipts.insert(
+                    event_id.clone(),
+                    refuse(ReceiptStatus::Rejected, "too_large"),
+                );
             }
             Err(SpoolError::Collision { .. }) => {
-                receipts.insert(event_id.clone(), refuse(ReceiptStatus::Conflict, "event_id_reused"));
+                receipts.insert(
+                    event_id.clone(),
+                    refuse(ReceiptStatus::Conflict, "event_id_reused"),
+                );
             }
             Err(e) => return Err(e.to_string()),
         }
@@ -733,8 +802,15 @@ pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
 
 /// Seconds since the context snapshot was written; `None` without one.
 fn snapshot_age_seconds(root: &Path) -> Option<u64> {
-    let modified = std::fs::metadata(snapshot_path(root)).and_then(|m| m.modified()).ok()?;
-    Some(SystemTime::now().duration_since(modified).unwrap_or_default().as_secs())
+    let modified = std::fs::metadata(snapshot_path(root))
+        .and_then(|m| m.modified())
+        .ok()?;
+    Some(
+        SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default()
+            .as_secs(),
+    )
 }
 
 /// `ax_offline settings`: the settings in force, what the project file
@@ -797,12 +873,14 @@ pub async fn export_snapshot(root: &Path, pool: &SqlitePool) -> Result<PathBuf, 
     });
     let mut session_items = Vec::new();
     for (id, updated_at) in sessions {
-        let turns: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_turns WHERE session_id = ?")
-            .bind(&id)
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-        session_items.push(json!({ "session_id": id, "updated_at_ms": updated_at, "turns": turns }));
+        let turns: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_turns WHERE session_id = ?")
+                .bind(&id)
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0);
+        session_items
+            .push(json!({ "session_id": id, "updated_at_ms": updated_at, "turns": turns }));
     }
     let contexts = match crate::list_project_working_contexts(root, 5, 0).await {
         Ok((list, _total)) => list
@@ -888,10 +966,14 @@ pub async fn export_snapshot(root: &Path, pool: &SqlitePool) -> Result<PathBuf, 
     snapshot.classification = "internal".into();
     snapshot.limitations = limitations;
     let bytes = serde_json::to_vec_pretty(&snapshot).map_err(|e| e.to_string())?;
-    if let Some(field) = ax_offline::validate::find_credential(&serde_json::to_value(&snapshot).unwrap_or(Value::Null)) {
+    if let Some(field) = ax_offline::validate::find_credential(
+        &serde_json::to_value(&snapshot).unwrap_or(Value::Null),
+    ) {
         return Err(format!("snapshot not written: {field}"));
     }
     let path = snapshot_path(root);
-    spool.write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+    spool
+        .write_atomic(&path, &bytes)
+        .map_err(|e| e.to_string())?;
     Ok(path)
 }
