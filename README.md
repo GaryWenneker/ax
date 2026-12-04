@@ -223,6 +223,7 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax spec-plan` | Adds another plan under an existing specification. |
 | `ax spec-import` | Stores a specification that has no plan yet. |
 | `ax spec-classify` | Records an owner decision that documents are specifications or plans; older decisions stay as history. |
+| `ax offline status/list/inspect/validate/sync/retry/doctor/conflicts/resolve/prune/clients/config` | The offline event spool agents write to when MCP and the CLI are unreachable: inspect and filter it, import or upload it, decide conflicts, see what uploading clients last reported, and change its settings. ax-admin shows the same on its Offline & recovery page. Guide: [Offline memory](https://getax.wenneker.io/guides/offline-memory/). |
 | `ax settings get`, `ax settings set KEY=VALUE` | Project settings and the optional modules; `ax settings set orchestration.enabled=true` switches agent orchestration on (it is off by default). |
 | `ax agent create/list/show/update/…` | Agent definitions, stored as policy agents in `.agents/agents/<id>.md`: revisions, parents and overrides, YAML import and export. `ax agent migrate [--dry-run|--rollback]` moves agents from an older build's tables into policy. |
 | `ax agent sync` | Writes vendor agent files (Claude Code today) through policy export, the one writer of `.claude/agents`; never overwrites a file ax does not own and never follows a symlink. |

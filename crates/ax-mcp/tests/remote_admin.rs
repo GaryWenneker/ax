@@ -51,6 +51,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_cost",
     "ax_tool_economics",
     "ax_budget",
+    "ax_offline",
     "ax_optimization_advice",
     "ax_logs",
     "ax_policy_manage",

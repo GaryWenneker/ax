@@ -575,6 +575,7 @@ dependencies = [
  "ax-mcp",
  "ax-memory",
  "ax-neural",
+ "ax-offline",
  "ax-orchestrator",
  "ax-pi",
  "ax-plugins",
@@ -862,6 +863,7 @@ dependencies = [
  "ax-lsp",
  "ax-memory",
  "ax-neural",
+ "ax-offline",
  "ax-orchestrator",
  "ax-pi",
  "ax-plugins",
@@ -910,6 +912,7 @@ name = "ax-memory"
 version = "2026.3.0"
 dependencies = [
  "ax-db",
+ "ax-offline",
  "ax-utils",
  "blake3",
  "chrono",
@@ -944,6 +947,19 @@ dependencies = [
  "tempfile",
  "tokenizers",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "ax-offline"
+version = "2026.3.0"
+dependencies = [
+ "ax-utils",
+ "blake3",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 
@@ -1004,6 +1020,7 @@ version = "2026.3.0"
 dependencies = [
  "ax-db",
  "ax-memory",
+ "ax-offline",
  "ax-utils",
  "blake3",
  "dirs",
@@ -1275,6 +1292,8 @@ name = "ax-usage"
 version = "2026.3.0"
 dependencies = [
  "ax-db",
+ "ax-memory",
+ "ax-offline",
  "ax-utils",
  "chrono",
  "chrono-tz",

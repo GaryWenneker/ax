@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use ax_context::directory::find_nearest_ax_root;
 use ax_core::Ax;
+use ax_offline::Spool;
 use ax_extraction::orchestrator::IndexOptions;
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
@@ -229,6 +230,80 @@ pub struct McpEngine {
     opens: u64,
 }
 
+/// True when the project's spool holds events waiting for import. Cheap: it
+/// stops at the first directory entry and creates nothing.
+fn offline_work_waiting(root: &Path) -> bool {
+    let spool = Spool::root_for(root);
+    let has_entry = |dir: &str| {
+        std::fs::read_dir(spool.join(dir))
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false)
+    };
+    has_entry("pending") || has_entry("processing")
+}
+
+/// Offline spool triggers of a local MCP server (resilient memory, SPEC.md
+/// section 5.2): once when the server opens the project, which is also what
+/// an agent's reconnect is (a new stdio server), then every
+/// `sync_interval_seconds` while it runs. `ax.json` `"offline"` decides; it
+/// is read again every round, so a change needs no restart. One worker per
+/// project root per process.
+///
+/// The worker starts after the connect-time index catch-up and runs only
+/// when events wait: it never creates the spool or writes a snapshot on its
+/// own (preflight does), so an idle project costs a directory read per round
+/// and the catch-up never competes with an import.
+fn start_offline_worker(
+    root: PathBuf,
+    pool: sqlx::SqlitePool,
+    catch_up: Option<Arc<AtomicBool>>,
+) {
+    use ax_offline::Trigger;
+    static STARTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    let first = STARTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(root.clone());
+    if !first {
+        return;
+    }
+    tokio::spawn(async move {
+        if let Some(running) = catch_up {
+            while running.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        }
+        let config = ax_offline::config::load(&root).config;
+        let trigger = if config.trigger_allowed(Trigger::Startup) {
+            Trigger::Startup
+        } else {
+            Trigger::Reconnect
+        };
+        if offline_work_waiting(&root) {
+            let _ = ax_usage::offline::sync_for(&root, &pool, trigger).await;
+        }
+        loop {
+            let config = ax_offline::config::load(&root).config;
+            let wait = if config.trigger_allowed(Trigger::Periodic) {
+                config.sync_interval_seconds
+            } else {
+                60
+            };
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            if !offline_work_waiting(&root) {
+                continue;
+            }
+            if let Some(result) = ax_usage::offline::sync_for(&root, &pool, Trigger::Periodic).await {
+                if let ax_memory::offline::SyncOutcome::Ran(report) = &result.outcome {
+                    crate::verbose::push_line(format!("offline periodic sync {report:?}"));
+                }
+            }
+        }
+    });
+}
+
 impl Default for McpEngine {
     fn default() -> Self {
         Self::new()
@@ -324,8 +399,13 @@ impl McpEngine {
         };
         self.project_root = Some(root.clone());
         let ax = self.open_handle(&root).await?;
+        let pool = ax.db_pool().clone();
         *self.ax.lock().await = Some(ax);
-        self.start_catch_up(root);
+        self.start_catch_up(root.clone());
+        if !self.remote {
+            let catch_up = self.catch_up.as_ref().map(|c| c.running.clone());
+            start_offline_worker(root, pool, catch_up);
+        }
         Ok(())
     }
 

@@ -10,6 +10,7 @@ default = []
 [dependencies]
 ax-utils = { workspace = true }
 ax-db = { workspace = true }
+ax-offline = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sqlx = { workspace = true }
 serde = { workspace = true }

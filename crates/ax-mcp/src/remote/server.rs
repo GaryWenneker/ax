@@ -88,6 +88,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_cost",
     "ax_tool_economics",
     "ax_budget",
+    "ax_offline",
     "ax_optimization_advice",
     "ax_logs",
     "ax_policy_manage",
@@ -614,7 +615,27 @@ fn budget_writes(args: &Value) -> bool {
         .is_some_and(|action| crate::tools::BUDGET_WRITE_ACTIONS.contains(&action))
 }
 
+/// `ax_offline` actions that change the spool or the database.
+fn offline_writes(args: &Value) -> bool {
+    !matches!(
+        args.get("action").and_then(Value::as_str),
+        None | Some(
+            "status" | "list" | "inspect" | "validate" | "conflicts" | "doctor" | "clients" | "settings"
+        )
+    )
+}
+
 pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
+    // A client without the admin grant uploads its offline events: the
+    // remote cannot read the client's files (SPEC.md section 5.3). Only
+    // `status` (to learn the project id) and `import` are open to it.
+    if name == "ax_offline" {
+        return write
+            && matches!(
+                args.get("action").and_then(Value::as_str),
+                Some("status" | "import")
+            );
+    }
     if name == "ax_policy_capture" && args.get("action").and_then(Value::as_str) == Some("save") {
         return write;
     }
@@ -1683,6 +1704,9 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
     if name == "ax_budget" && !budget_writes(args) {
         return false;
     }
+    if name == "ax_offline" {
+        return offline_writes(args);
+    }
     ADMIN_MUTATING_TOOLS.contains(&name)
 }
 
@@ -1732,6 +1756,7 @@ fn client_tool_permitted(
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
+        "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_memory_manage" => "memory:read",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {

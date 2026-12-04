@@ -215,6 +215,11 @@ enum Commands {
             help = "Prospective trigger (file:glob | symbol:name | error:pat | command:pat). Stored as a when: tag."
         )]
         when: Option<String>,
+        #[arg(
+            long = "operation-id",
+            help = "Idempotency key, also the memory id. A retry with the same id stores nothing new; an offline event with this event_id is recognised as already imported. Same as ax_remember operationId."
+        )]
+        operation_id: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -677,6 +682,11 @@ enum Commands {
         to: Option<String>,
         #[arg(long, help = "JSON output")]
         json: bool,
+    },
+    /// Offline event spool: status, list, inspect, validate, sync, retry, doctor, conflicts, resolve, prune
+    Offline {
+        #[command(subcommand)]
+        action: commands::offline::OfflineCommand,
     },
     /// Local monthly budget plan, simulation, and thresholds
     Budget {
@@ -2569,6 +2579,7 @@ async fn async_main() {
             confirm,
             purge,
             when,
+            operation_id,
             json,
         }) => {
             commands::memory::run_remember(commands::memory::RememberArgs {
@@ -2581,6 +2592,7 @@ async fn async_main() {
                 confirm,
                 purge,
                 when,
+                operation_id,
                 json,
             })
             .await
@@ -3300,6 +3312,7 @@ async fn async_main() {
                 json,
             } => commands::agent::run_optimize(path, json).await,
         },
+        Some(Commands::Offline { action }) => commands::offline::run(action).await,
         Some(Commands::Budget { action }) => match action {
             Some(BudgetAction::Plan { json }) => commands::budget_cmd::run_plan(json, None).await,
             None => commands::budget_cmd::run_plan(false, None).await,
@@ -3748,6 +3761,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Savings { .. }) => Some("savings".into()),
         Some(Commands::Pricing { .. }) => Some("pricing".into()),
         Some(Commands::Costs { .. }) => Some("costs".into()),
+        Some(Commands::Offline { .. }) => Some("offline".into()),
         Some(Commands::Budget { .. }) => Some("budget".into()),
         Some(Commands::Agent { .. }) => Some("agent".into()),
         Some(Commands::Schedule { .. }) => Some("schedule".into()),
