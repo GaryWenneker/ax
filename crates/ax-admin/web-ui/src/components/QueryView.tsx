@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
+import { useContext, type ReactNode } from 'react';
 import type { Query } from '../store/hooks';
 import { PageEmpty, Skeleton } from '../ui/Layout';
+import { ActiveConnectionContext } from '../activeConnection';
 import { useOnce } from '../useOnce';
 import { stateOf, type StateOptions } from '../viewState';
 
@@ -46,11 +47,13 @@ export function QueryView({ query, what, empty, lines = 6, options = {}, childre
   children: (data: unknown) => ReactNode;
 }) {
   const view = stateOf(query, options);
+  // No connection names the environment it could not reach (SPEC-07 error cases).
+  const environment = useContext(ActiveConnectionContext)?.name || 'The environment';
   switch (view.state) {
     case 'loading':
       return <Skeleton lines={lines} />;
     case 'unavailable':
-      return <ErrorState title={`The environment could not be reached for ${what}`} message={view.message} onRetry={query.refetch} />;
+      return <ErrorState title={`${environment} could not be reached for ${what}`} message={view.message} onRetry={query.refetch} />;
     case 'failed':
       return <ErrorState title={`${what[0]?.toUpperCase() ?? ''}${what.slice(1)} could not be read`} message={view.message} onRetry={query.refetch} />;
     case 'disabled':

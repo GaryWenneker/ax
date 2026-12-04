@@ -99,16 +99,16 @@
   display: flex; align-items: center; justify-content: space-between; gap: 12px; height: var(--topbar-h); padding: 0 var(--content-pad-x);
   border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 70%, transparent); backdrop-filter: blur(10px);
 }
-.top-crumbs { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.top-crumbs { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .crumb-section { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent); white-space: nowrap; }
-.crumb-page { font-family: var(--font-display); font-weight: 600; font-size: 16px; color: var(--text-hi); }
-.top-tools { display: flex; align-items: center; gap: 6px; }
+.crumb-page { font-family: var(--font-display); font-weight: 600; font-size: 16px; color: var(--text-hi); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .top-search {
   display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px 0 10px; min-width: 200px;
   border: 1px solid var(--field-line); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text-dim); cursor: pointer;
   transition: border-color var(--t-fast), color var(--t-fast);
 }
-.top-search span { flex: 1; text-align: left; }
+.top-search span:not(.sr-only) { flex: 1; text-align: left; }
 .top-search:hover { border-color: var(--accent-dim); color: var(--text); }
 kbd {
   display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border-radius: 4px;
@@ -204,8 +204,11 @@ kbd {
   transition: background var(--t-fast), border-color var(--t-fast);
 }
 .policy-row:hover { background: var(--bg-hover); }
-.policy-row:focus-visible { outline: none; border-color: var(--accent-dim); }
-.policy-row[aria-selected='true'] { background: color-mix(in srgb, var(--accent) 8%, var(--bg-panel)); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.policy-row:focus-visible, .policy-row:has(> .policy-row-open:focus-visible) { outline: none; border-color: var(--accent-dim); }
+/* The open button of a row that also holds a switch: the row's look, the button's semantics. */
+.policy-row-open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.policy-row-open:focus-visible { outline: none; }
+.policy-row[aria-selected='true'], .policy-row--selected { background: color-mix(in srgb, var(--accent) 8%, var(--bg-panel)); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .policy-row--off .policy-row-title, .policy-row--off .policy-row-sub { opacity: 0.55; }
 .policy-row-main { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
 .policy-row-title { color: var(--text-hi); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -409,11 +412,22 @@ kbd {
 @keyframes flicker { 0%, 100% { opacity: 1; } 45% { opacity: 0.85; } 50% { opacity: 0.5; } 55% { opacity: 0.9; } }
 @keyframes shake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-10deg); } 75% { transform: rotate(10deg); } }
 
+.top-menu { display: none; }
 @media (max-width: 860px) {
   .shell { grid-template-columns: 1fr; }
   .side { display: none; }
+  .top-menu { display: inline-grid; }
+  /* The page name stays; its section is in the navigation panel. */
+  .crumb-section { display: none; }
+  .env-chip { max-width: 16ch; }
+  /* The navigation as a panel over the page, opened by the Navigation button. */
+  .side--open {
+    display: flex; position: fixed; inset: 0 auto 0 0; z-index: 45; width: min(280px, 86vw);
+    background: var(--bg-side); box-shadow: 0 12px 40px rgb(0 0 0 / 0.45);
+  }
+  .side-scrim { position: fixed; inset: 0; z-index: 44; background: rgb(3 5 4 / 0.55); }
   .top-search { min-width: 0; }
-  .top-search span, .top-search kbd { display: none; }
+  .top-search span:not(.sr-only), .top-search kbd { display: none; }
 }
 
 /* ---------- Memory and sessions ---------- */

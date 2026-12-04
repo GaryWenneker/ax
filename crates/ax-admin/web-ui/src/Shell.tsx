@@ -227,6 +227,15 @@ export default function Shell(props: Props) {
 
   // ---------- Keyboard ----------
   const [palette, setPalette] = useState(false);
+  // Below 860 px the side navigation is a panel behind the Navigation button (SPEC-07 row 16).
+  const [navOpen, setNavOpen] = useState(false);
+  const menuRef = useRef<HTMLButtonElement>(null);
+  // Following a link closes the panel; so does any other change of address.
+  useEffect(() => {
+    const close = () => setNavOpen(false);
+    window.addEventListener('hashchange', close);
+    return () => window.removeEventListener('hashchange', close);
+  }, []);
   const [settings, setSettings] = useState(false);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -293,7 +302,9 @@ export default function Shell(props: Props) {
         <UiNamespaceContext.Provider value={`ax-admin:${connectionId ?? 'none'}`}>
           <div className="shell">
             <GridBackdrop />
-            <aside className="side">
+            {navOpen && <div className="side-scrim" aria-hidden="true" onClick={() => setNavOpen(false)} />}
+            <aside className={`side${navOpen ? ' side--open' : ''}`} id="main-navigation-panel"
+              onKeyDown={(e) => { if (e.key === 'Escape' && navOpen) { e.stopPropagation(); setNavOpen(false); menuRef.current?.focus(); } }}>
               <a className="side-brand" href={hashFor('overview')} aria-label="Ax Admin overview">
                 <span className="ax-app-wordmark"><AxMark /></span>
                 <span className="side-brand-sub mono">admin</span>
@@ -325,6 +336,8 @@ export default function Shell(props: Props) {
 
             <div className="main">
               <header className="top">
+                <button type="button" ref={menuRef} className="icon-btn top-menu" aria-label="Navigation" aria-expanded={navOpen}
+                  aria-controls="main-navigation-panel" onClick={() => setNavOpen((open) => !open)}><Icon name="menu" /></button>
                 <div className="top-crumbs">
                   {currentGroup && currentGroup.id !== 'home' && (
                     <span className="crumb-section mono">{currentGroup.label}</span>
@@ -333,8 +346,9 @@ export default function Shell(props: Props) {
                 </div>
                 <div className="top-tools">
                   {store && <BusyDot store={store} />}
-                  <button type="button" className="top-search" onClick={() => setPalette(true)} aria-label="Search everything (Cmd K)">
-                    <Icon name="search" /> <span>Jump to…</span> <kbd>⌘K</kbd>
+                  <button type="button" className="top-search" onClick={() => setPalette(true)} title="Search everything (Cmd K)">
+                    {/* Named by its content: the visible words first, then the rest for a screen reader (WCAG 2.5.3). */}
+                    <Icon name="search" /> <span>Jump to…</span> <kbd>⌘K</kbd><span className="sr-only">, search everything</span>
                   </button>
                   <span className="env-chip" title={shown?.url} data-testid="active-name">
                     <span className={`env-dot env-dot--${remote.state}`} aria-hidden="true" />
@@ -371,7 +385,7 @@ export default function Shell(props: Props) {
                 {remote.state === 'loading' && <PageLoading label={`Connecting to ${shown?.name ?? 'the environment'}…`} />}
                 {remote.state === 'error' && (
                   <div className="page">
-                    <div className="settings-toast settings-toast--err" role="alert">{remote.message}</div>
+                    <div className="settings-toast settings-toast--err" role="alert"><strong>{shown?.name ?? 'The environment'} is unavailable.</strong> {remote.message}</div>
                     <div className="admin-actions">
                       <button type="button" className="btn" onClick={props.onRetry}>Try again</button>
                       <button type="button" className="btn btn-secondary" onClick={props.onConnections}>Open connections</button>

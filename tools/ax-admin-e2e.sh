@@ -53,6 +53,22 @@ export AX_TELEMETRY=0
 unset AX_MCP_TOOLS
 mkdir -p "$HOME"
 
+# No story may start a paid vendor runtime. A stand-in `claude` comes first on PATH for the
+# servers and the CLI: it reads its input, prints three lines and a result, and fails when
+# the input holds E2E-FAIL-ON-REQUEST. The harness stops when another `claude` would be found.
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/claude" <<'SH'
+#!/bin/sh
+input=$(cat)
+case "$input" in *E2E-FAIL-ON-REQUEST*) echo "e2e: the stand-in runtime fails on request" >&2; exit 1;; esac
+echo "e2e stand-in runtime: line one"
+echo "e2e stand-in runtime: line two"
+echo '{"result":"e2e done","total_cost_usd":null}'
+SH
+chmod +x "$WORK/bin/claude"
+export PATH="$WORK/bin:$PATH"
+[[ "$(command -v claude)" == "$WORK/bin/claude" ]] || { echo "the stand-in claude is not the one on PATH" >&2; exit 1; }
+
 CONTEXT_KEY="e2e-context-$(new_id)"
 ADMIN_KEY="e2e-admin-$(new_id)"
 BETA_KEY="e2e-beta-$(new_id)"
@@ -75,6 +91,41 @@ seed_spec spec-create '{"projectId":"alpha","specId":"billing","specTitle":"Bill
 seed_spec spec-plan '{"projectId":"alpha","specId":"billing","planId":"ledger-alt","planTitle":"Other ledger","planBody":"# Other ledger\n\nRecord it another way.","sessionId":"e2e","turnId":"seed-2"}'
 seed_spec spec-revise '{"planId":"ledger-alt","basedOn":1,"body":"# Other ledger\n\nRecord it another way, then check the total.","sessionId":"e2e","turnId":"seed-3"}'
 seed_spec spec-import '{"projectId":"alpha","specId":"search","specTitle":"Search","specBody":"# Search\n\nFind the recorded amount.","sessionId":"e2e","turnId":"seed-4"}'
+
+# AX_E2E_SEED_ORCHESTRATION=1 (SPEC-07 U14): alpha gets agent orchestration on, with agents, a
+# schedule, a workflow, an event and finished runs, executed by the stand-in runtime above.
+# Off by default, so the other specs see alpha as before.
+export AX_E2E_SEEDED="${AX_E2E_SEED_ORCHESTRATION:-0}"
+if [[ "$AX_E2E_SEEDED" == 1 ]]; then
+  seed_ax() { (cd "$WORK/alpha" && "$AX_BIN" "$@" </dev/null >/dev/null 2>&1) || { echo "seeding with ax $* failed" >&2; exit 1; }; }
+  (cd "$WORK/alpha" && git init -q && git add -A && git commit -qm "e2e seed") || { echo "git init of alpha failed" >&2; exit 1; }
+  seed_ax settings set orchestration.enabled=true orchestration.defaultRuntime=claude
+  cat > "$WORK/seed-writer.yaml" <<'YAML'
+id: e2e-writer
+name: e2e-writer
+description: Writes notes in the seeded project
+vendor: claude
+grants: { network: unenforced-accepted, filesystem: unenforced-accepted, tools: unenforced-accepted, git: unenforced-accepted, deploy: unenforced-accepted }
+YAML
+  printf 'id: e2e-reviewer\nname: e2e-reviewer\ndescription: Reviews the seeded project\nvendor: claude\n' > "$WORK/seed-reviewer.yaml"
+  seed_ax agent create "$WORK/seed-writer.yaml"
+  seed_ax agent create "$WORK/seed-reviewer.yaml"
+  seed_ax agent enable e2e-writer
+  seed_ax agent enable e2e-reviewer
+  printf '{"id":"e2e-nightly","agent":"e2e-writer","trigger":{"kind":"cron","expression":"30 2 * * *"},"timezone":"Europe/Amsterdam","overlap":"skip","missed":"skip","prompt":"nightly notes"}' > "$WORK/seed-schedule.json"
+  seed_ax schedule create "$WORK/seed-schedule.json" --create
+  printf '{"id":"e2e-release","name":"E2E release","nodes":[{"id":"write","kind":"agent","agent":"e2e-writer"},{"id":"sign-off","kind":"approval","needs":["write"]}]}' > "$WORK/seed-workflow.json"
+  seed_ax workflow create "$WORK/seed-workflow.json" --create
+  seed_ax event emit e2e.seeded --source e2e --payload '{"branch":"e2e-main"}'
+  # A completed run, a run that fails, and a run the restriction check blocks (the reviewer has no grants).
+  seed_ax agent run e2e-writer --prompt "write the notes" --no-wait
+  seed_ax agent run e2e-writer --prompt "E2E-FAIL-ON-REQUEST" --no-wait
+  seed_ax agent run e2e-reviewer --prompt "review" --no-wait
+  # A workflow run: its agent node runs, then it waits at the approval node.
+  seed_ax workflow run e2e-release
+  (cd "$WORK/alpha" && timeout 120 "$AX_BIN" schedule serve --once </dev/null >"$WORK/seed-serve.log" 2>&1) || { echo "the seeded runs did not finish" >&2; cat "$WORK/seed-serve.log" >&2; exit 1; }
+  grep -q "is completed" "$WORK/seed-serve.log" || { echo "no seeded run completed" >&2; cat "$WORK/seed-serve.log" >&2; exit 1; }
+fi
 
 cat > "$WORK/remote-mcp.json" <<JSON
 {

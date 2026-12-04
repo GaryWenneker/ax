@@ -223,40 +223,47 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                   <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setText(''); setState('all'); }}>Clear filters</button>
                 </PageEmpty>
               ) : (
-                <ul ref={listRef} className="policy-list" role="listbox" aria-label="Agents" key={shownState}>
-                  {shown.map((agent, index) => (
-                    <li
-                      key={agent.name}
-                      data-id={agent.name}
-                      role="option"
-                      aria-selected={agent.name === selectedName}
-                      tabIndex={agent.name === selectedName || (!shown.some((s) => s.name === selectedName) && agent.name === firstShown) ? 0 : -1}
-                      className={`policy-row${agent.enabled ? '' : ' policy-row--off'}`}
-                      style={{ animationDelay: `${Math.min(index, 14) * 16}ms` }}
-                      onClick={() => nav.setItem(agent.name)}
-                      onKeyDown={(e) => {
-                        // Enter and Space on the switch belong to the switch; they do not open the row.
-                        if ((e.key === 'Enter' || e.key === ' ') && e.target !== e.currentTarget) return;
-                        if (e.key === 'ArrowDown') { e.preventDefault(); move(1, agent.name); }
-                        else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1, agent.name); }
-                        else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); nav.setItem(agent.name); }
-                      }}
-                    >
-                      <span className="policy-row-main">
-                        <span className="policy-row-title mono">{agent.name}</span>
-                        {agent.description && <span className="policy-row-sub">{agent.description}</span>}
-                      </span>
-                      <span className="policy-row-badges">
-                        {agent.model && <Badge icon="symbol-misc" label={agent.model} />}
-                        <ExportBadge agent={agent} />
-                      </span>
-                      {canManage && (
-                        <span className="policy-switch">
-                          <Switch checked={agent.enabled} label={`${agent.name} ${agent.enabled ? 'on' : 'off'}`} onChange={(v) => request(agent, v)} />
-                        </span>
-                      )}
-                    </li>
-                  ))}
+                // A list of rows, each with an open button and, beside it, the switch: a switch inside a
+                // listbox option is a control inside a control (axe nested-interactive, SPEC-07 row 10).
+                <ul ref={listRef} className="policy-list" aria-label="Agents" key={shownState}>
+                  {shown.map((agent, index) => {
+                    const selected = agent.name === selectedName;
+                    return (
+                      <li
+                        key={agent.name}
+                        className={`policy-row${agent.enabled ? '' : ' policy-row--off'}${selected ? ' policy-row--selected' : ''}`}
+                        style={{ animationDelay: `${Math.min(index, 14) * 16}ms` }}
+                        onClick={(e) => { if (!(e.target as HTMLElement).closest('.policy-switch')) nav.setItem(agent.name); }}
+                      >
+                        <button
+                          type="button"
+                          className="policy-row-open"
+                          data-id={agent.name}
+                          aria-current={selected ? 'true' : undefined}
+                          tabIndex={selected || (!shown.some((s) => s.name === selectedName) && agent.name === firstShown) ? 0 : -1}
+                          onClick={(e) => { e.stopPropagation(); nav.setItem(agent.name); }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'ArrowDown') { e.preventDefault(); move(1, agent.name); }
+                            else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1, agent.name); }
+                          }}
+                        >
+                          <span className="policy-row-main">
+                            <span className="policy-row-title mono">{agent.name}</span>
+                            {agent.description && <span className="policy-row-sub">{agent.description}</span>}
+                          </span>
+                          <span className="policy-row-badges">
+                            {agent.model && <Badge icon="symbol-misc" label={agent.model} />}
+                            <ExportBadge agent={agent} />
+                          </span>
+                        </button>
+                        {canManage && (
+                          <span className="policy-switch">
+                            <Switch checked={agent.enabled} label={`${agent.name} ${agent.enabled ? 'on' : 'off'}`} onChange={(v) => request(agent, v)} />
+                          </span>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </PageCard>

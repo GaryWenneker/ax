@@ -619,8 +619,8 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   await create.getByRole('textbox', { name: /^Instructions/ }).fill('You check things.');
   await create.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('e2e-agent is saved.')).toBeVisible();
-  const agents = page.getByRole('listbox', { name: 'Agents' });
-  const row = agents.getByRole('option').filter({ hasText: 'e2e-agent' });
+  const agents = page.getByRole('list', { name: 'Agents' });
+  const row = agents.getByRole('listitem').filter({ hasText: 'e2e-agent' });
   await expect(row).toBeVisible();
   await expect(page).toHaveURL(/#\/shared\/agents\/e2e-agent$/);
   const detail = page.locator('.page-frame:not([hidden]) .detail-card');

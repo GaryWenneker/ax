@@ -268,6 +268,8 @@ When you place the cursor in a text box, a light in the accent color goes once a
 - Answers are cached per environment and shown at once, then refreshed in the background; a dot in the top bar shows when something is loading. The last page and filters per environment are remembered across restarts (in browser storage, never keys).
 - Switching a rule or skill on or off shows the change at once and puts it back with a message if the server refuses.
 - `ax-admin` can be installed as an app (the install button in the browser's address bar), so it opens in its own window.
+- On a narrow window (below 860 px, such as a tablet or a phone) the sidebar is behind the **Navigation** button at the top left. It opens over the page and closes when you pick a page, press Escape or tap outside it. Pages do not scroll sideways at 390 px; a wide table scrolls inside its own frame.
+- When the server cannot be reached, the page says so with the name of the connection (for example *Alpha could not be reached for the runs*) and **Try again**; it never shows an empty list instead. A fresh load that cannot connect says *Alpha is unavailable.*
 
 Every page belongs to the environment it was opened for. If another window switches `ax-admin` to a different environment, a page that still shows the old one refuses to run anything and reloads.
 
