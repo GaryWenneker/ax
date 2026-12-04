@@ -98,7 +98,7 @@ Each requirement has an id, acceptance criteria and a checkbox in its phase plan
 | Scheduler host and workers | [PLAN-05](PLAN-05.md) | AOO-05-* |
 | Security | [PLAN-06](PLAN-06.md) | AOO-06-* |
 | Budgets and cost | [PLAN-07](PLAN-07.md) | AOO-07-* |
-| Context, snapshot, replay | [PLAN-08](PLAN-08.md) | AOO-08-* |
+| Structured agent editor (context, snapshot and replay are in PLAN-05, slice 05-F; corrected per SPEC-08 C7) | [PLAN-08](PLAN-08.md) | AOO-08-* |
 | Vendor integration | [PLAN-09](PLAN-09.md) | AOO-09-* |
 | Interfaces: CLI, MCP, service-crate consolidation | [PLAN-10](PLAN-10.md) | AOO-10-* |
 | Admin UI | [PLAN-11](PLAN-11.md) | AOO-11-* |
@@ -198,7 +198,7 @@ These are measured against the baseline in AUDIT §5, using the same build profi
 | AO-2-* | AOO-09 |
 | AO-3-01..18 | AOO-05 (host, timing, policies), plus AOO-04 (queue, lease, fencing) |
 | AO-4-* | AOO-04 |
-| AO-5-* | AOO-08 |
+| AO-5-* | AOO-05 (slice 05-F: context from the preflight engine, sealed manifest, replay; corrected per SPEC-08 C7) |
 | AO-6-* | AOO-05-10 (workflows run in the host) and AOO-04 (node execution). New node types are **deferred**. |
 | AO-7-* | AOO-07 |
 | AO-8-* | AOO-06 |
