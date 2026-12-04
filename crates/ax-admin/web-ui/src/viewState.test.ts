@@ -38,8 +38,9 @@ test('the seven states each have their input', () => {
   const stored = ok({ runs: [{ id: 'r' }], module: { enabled: false } }, 'runs');
   assert.equal(stateOf(query({ result: stored }), { isEmpty: runs }).state, 'disabled');
   // Review 2: a stored read says why the module is off, not the action's summary.
-  const why = ok({ runs: [{ id: 'r' }], module: { enabled: false, reason: 'orchestration.enabled is not set' } }, '1 runs');
-  assert.deepEqual(stateOf(query({ result: why }), { isEmpty: runs }), { state: 'disabled', message: 'orchestration.enabled is not set' });
+  // Review 3: the server's reason is a fragment; the panel makes it a sentence.
+  const why = ok({ runs: [{ id: 'r' }], module: { enabled: false, reason: 'agent orchestration is off on this machine' } }, '1 runs');
+  assert.deepEqual(stateOf(query({ result: why }), { isEmpty: runs }), { state: 'disabled', message: 'Agent orchestration is off on this machine.' });
   assert.deepEqual(stateOf(query({ result: stored }), { isEmpty: runs }), { state: 'disabled', message: 'Agent orchestration is off.' });
   // A warning on the answer, or what the caller calls degraded.
   const warned = ok({ runs: [{ id: 'r' }], warning: 'the agents could not be refreshed' });

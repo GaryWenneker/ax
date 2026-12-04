@@ -76,7 +76,6 @@ function RunTab({ id, global }: { id: string; global: boolean }) {
               {!global && !editing && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setEditing(true)}>Edit run settings</button>}
             </div>
             {global && <p className="hint" role="note">Global agents are changed on the machine (ax agent …). From here they can be read and run.</p>}
-            {editing && <AgentEditor id={id} onClose={() => setEditing(false)} />}
             <h3>What it runs with</h3>
             <Facts rows={[
               ['Vendor', resolved.vendor], ['Model', resolved.model], ['Fallbacks', resolved.fallbacks], ['Version', record.version],
@@ -95,6 +94,8 @@ function RunTab({ id, global }: { id: string; global: boolean }) {
         );
       }}
     </QueryView>
+    {/* Outside the refreshing view: a refresh, or the module going off, does not throw the draft away; a save says why it is refused. */}
+    {editing && !global && <AgentEditor id={id} onClose={() => setEditing(false)} />}
     </>
   );
 }

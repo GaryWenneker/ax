@@ -259,7 +259,9 @@ test('a page that is open when the module is switched off elsewhere shows the of
     await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
     // Review 2: the panel says why, not the list's summary, and no "service does not run" line beside it.
     await expect(off).not.toContainText(/\d+ runs/);
-    await expect(page.getByRole('main').getByText(/orchestration service does not run/)).toHaveCount(0, { timeout: 20_000 });
+    await expect(off).toContainText('Agent orchestration is off on this machine. Turn it on');
+    // The line follows the list's own answer, so it is gone as the panel appears.
+    await expect(page.getByRole('main').getByText(/orchestration service does not run/)).toHaveCount(0, { timeout: 0 });
     await page.screenshot({ path: path.join(SHOTS, 'module-off-open-page-1280.jpg'), type: 'jpeg', quality: 70 });
   } finally {
     ax('settings', 'set', 'orchestration.enabled=true');
@@ -271,13 +273,23 @@ test('review 2: an agent Run tab that is open when the module is switched off el
   await page.goto('/#/shared/agents/e2e-writer');
   await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
   await expect(page.getByRole('button', { name: 'Run e2e-writer' })).toBeVisible();
+  // Review 3: an open editor keeps its draft when the module goes off.
+  await page.getByRole('button', { name: 'Edit run settings' }).click();
+  const source = page.getByRole('textbox', { name: 'Definition' });
+  await expect(source).toHaveValue(/"id": "e2e-writer"/);
+  await source.fill(`${await source.inputValue()} `);
+  const draft = await source.inputValue();
   ax('settings', 'set', 'orchestration.enabled=false');
   try {
     // The tab refreshes every 10 seconds.
-    await expect(page.getByRole('main').getByRole('status').filter({ hasText: 'Orchestration is off' })).toBeVisible({ timeout: 25_000 });
+    // The reason comes from the marked `agent` read, not from the page's own module state.
+    const off = page.getByRole('main').getByRole('status').filter({ hasText: 'Orchestration is off' });
+    await expect(off).toContainText('Agent orchestration is off on this machine.', { timeout: 25_000 });
+    await expect(off).not.toContainText('has no runs or schedules');
     await expect(page.getByRole('button', { name: 'Run e2e-writer' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Edit run settings' })).toHaveCount(0);
     await expect(page.getByLabel('Output')).toHaveCount(0);
+    await expect(source).toHaveValue(draft);
   } finally {
     ax('settings', 'set', 'orchestration.enabled=true');
   }

@@ -30,6 +30,14 @@ export function failureOf(query: QueryLike): string | null {
   return null;
 }
 
+/** The server's reason is a fragment ("agent orchestration is off on this machine"); the panel shows a sentence. */
+function sentence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  const capital = trimmed[0]!.toUpperCase() + trimmed.slice(1);
+  return /[.!?]$/.test(capital) ? capital : `${capital}.`;
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
@@ -62,7 +70,7 @@ export function stateOf(query: QueryLike, options: StateOptions): ViewState {
   if (moduleOff(fields)) {
     // The off answer's text says why; a stored read's text is only its summary, so its module says why.
     const reason = record(fields?.module)?.reason;
-    const message = fields?.empty === true ? query.result.text.trim() : typeof reason === 'string' ? reason.trim() : '';
+    const message = fields?.empty === true ? query.result.text.trim() : typeof reason === 'string' ? sentence(reason) : '';
     return { state: 'disabled', message: message || 'Agent orchestration is off.' };
   }
   if (options.isEmpty?.(data)) return { state: 'empty', message: null };

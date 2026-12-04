@@ -15,7 +15,7 @@ import { auditRows, eventRows, limitsBody, limitsForm, overviewFacts, type Limit
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { PageCard, PageEmpty, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
-import { failureOf } from '../viewState';
+import { failureOf, stateOf } from '../viewState';
 import { ScheduleEditor, StartDialog, WorkflowEditor } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
@@ -90,7 +90,8 @@ function Listing({ query, what, empty, rows, degraded = null, children }: {
   // Shown with rows, with none and with a failed read alike: what is started here would not run.
   return (
     <>
-      {degraded && <p className="orch-degraded" role="status">{degraded}</p>}
+      {/* The line follows the list's own answer: not beside the off panel, even before the overview refreshes. */}
+      {degraded && stateOf(query, {}).state !== 'disabled' && <p className="orch-degraded" role="status">{degraded}</p>}
       <QueryView query={query} what={what} empty={empty} options={{ isEmpty: (data) => rows(data).length === 0 }}>{children}</QueryView>
     </>
   );
