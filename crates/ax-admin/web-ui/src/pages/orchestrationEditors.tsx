@@ -12,7 +12,7 @@ import { Segmented } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
-import { failureOf } from '../viewState';
+import { failureOf, stateOf } from '../viewState';
 
 const TOOL = 'ax_orchestration';
 type Fields = Record<string, unknown>;
@@ -120,8 +120,9 @@ export function StartDialog({ title, label, field, hint, onStart, onClose }: {
 const NEW_AGENT = JSON.stringify({ id: 'my-agent', name: 'My agent', description: '', instructions: '', vendor: 'claude' }, null, 2);
 
 /** The structured source of one agent. Saving stores a new revision. */
-export function AgentEditor({ id, onClose }: { id: string | null; onClose: () => void }) {
-  const existing = useQuery(TOOL, id ? { action: 'agent', id } : null);
+export function AgentEditor({ id, onClose, off: shellOff = false }: { id: string | null; onClose: () => void; off?: boolean }) {
+  // While the module is off nothing is asked of the server; the draft stays.
+  const existing = useQuery(TOOL, id && !shellOff ? { action: 'agent', id } : null);
   const templates = useQuery(TOOL, id ? null : { action: 'templates' });
   const record = fields(fields(existing.result?.structuredContent).agent);
   const stored = record.definition;
@@ -142,14 +143,17 @@ export function AgentEditor({ id, onClose }: { id: string | null; onClose: () =>
   const reloading = useOnce();
   const reload = () => void reloading.run(async () => { await existing.refetch(); setComparing(true); });
   const list = fields(templates.result?.structuredContent).templates;
-  const failed = id ? failureOf(existing) : null;
+  const failed = id && !shellOff ? failureOf(existing) : null;
+  // Off in this window (the shell) or elsewhere (a read marked with the module state).
+  const off = shellOff || stateOf(existing, {}).state === 'disabled';
   return (
     <PageCard title={id ? `Edit ${id}` : 'New agent'} description="The definition as JSON. Saving stores a new revision; nothing runs. Permissions that are not written here are not granted.">
-      {failed ? <ErrorState title={`${id} could not be read`} message={failed} onRetry={existing.refetch} /> : id && !existing.result ? <Skeleton lines={8} /> : (
+      {failed ? <ErrorState title={`${id} could not be read`} message={failed} onRetry={existing.refetch} /> : id && draft === null ? <Skeleton lines={8} /> : (
         <>
           <label className="admin-field">
             <span className="admin-field-label">Definition</span>
-            <textarea className="drawer-textarea orch-source" spellCheck={false} value={source} onChange={(e) => { setDraft(e.target.value); clearRefusal(); }} aria-invalid={parsed.error !== null} />
+            {/* It opens where it was asked for and takes the focus (the Edit button goes away). */}
+            <textarea className="drawer-textarea orch-source" spellCheck={false} autoFocus={id !== null} value={source} onChange={(e) => { setDraft(e.target.value); clearRefusal(); }} aria-invalid={parsed.error !== null} />
             <span className="admin-field-hint">{parsed.error ?? 'Valid JSON. The environment checks the fields, the references and that no layer widens a permission.'}</span>
           </label>
           <RefusalPanel refusal={refusal} onReload={id ? reload : undefined} reloading={reloading.busy} />
@@ -158,8 +162,9 @@ export function AgentEditor({ id, onClose }: { id: string | null; onClose: () =>
               onTake={() => { setDraft(JSON.stringify(stored ?? null, null, 2)); setBase(storedVersion); setComparing(false); clearRefusal(); }}
               onKeep={() => { setBase(storedVersion); setComparing(false); clearRefusal(); }} />
           )}
+          {off && <p className="orch-degraded" role="status">Orchestration is off. The draft is kept here; it can be saved once the module is on again.</p>}
           <div className="orch-facts">
-            <button type="button" className="btn btn-sm" disabled={!parsed.value || busy || (id !== null && basedOn === null)} aria-busy={busy}
+            <button type="button" className="btn btn-sm" disabled={off || !parsed.value || busy || (id !== null && basedOn === null)} aria-busy={busy}
               onClick={() => void save(saveArgs('agentSave', parsed.value ?? {}, id ? basedOn : null), 'The agent was saved.')}>{busy ? 'Saving…' : 'Save'}</button>
             <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
           </div>

@@ -33,8 +33,10 @@ test('the seven states each have their input', () => {
   assert.equal(stateOf(query({ result: ok({ runs: [] }) }), { isEmpty: runs }).state, 'empty');
   assert.equal(stateOf(query({ result: ok({ runs: [{ id: 'r' }] }) }), { isEmpty: runs }).state, 'ready');
   // The server's module-off answer, and a stored project read while off.
-  const off = ok({ text: 'x', module: { enabled: false, reason: 'off on this machine' }, empty: true }, 'Agent orchestration is off on this machine');
-  assert.deepEqual(stateOf(query({ result: off }), { isEmpty: runs }), { state: 'disabled', message: 'Agent orchestration is off on this machine' });
+  // Review 4: the server's real off answer; its text repeats "turn it on", which the panel says itself.
+  const off = ok({ module: { enabled: false, reason: 'agent orchestration is off on this machine' }, empty: true },
+    'agent orchestration is off on this machine; turn it on under Settings > Optional modules. Nothing is stored for it in this project.');
+  assert.deepEqual(stateOf(query({ result: off }), { isEmpty: runs }), { state: 'disabled', message: 'Agent orchestration is off on this machine. Nothing is stored for it in this project.' });
   const stored = ok({ runs: [{ id: 'r' }], module: { enabled: false } }, 'runs');
   assert.equal(stateOf(query({ result: stored }), { isEmpty: runs }).state, 'disabled');
   // Review 2: a stored read says why the module is off, not the action's summary.

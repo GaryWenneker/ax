@@ -261,7 +261,7 @@ test('a page that is open when the module is switched off elsewhere shows the of
     await expect(off).not.toContainText(/\d+ runs/);
     await expect(off).toContainText('Agent orchestration is off on this machine. Turn it on');
     // The line follows the list's own answer, so it is gone as the panel appears.
-    await expect(page.getByRole('main').getByText(/orchestration service does not run/)).toHaveCount(0, { timeout: 0 });
+    expect(await page.getByRole('main').getByText(/orchestration service does not run/).count()).toBe(0);
     await page.screenshot({ path: path.join(SHOTS, 'module-off-open-page-1280.jpg'), type: 'jpeg', quality: 70 });
   } finally {
     ax('settings', 'set', 'orchestration.enabled=true');
@@ -283,13 +283,44 @@ test('review 2: an agent Run tab that is open when the module is switched off el
   try {
     // The tab refreshes every 10 seconds.
     // The reason comes from the marked `agent` read, not from the page's own module state.
-    const off = page.getByRole('main').getByRole('status').filter({ hasText: 'Orchestration is off' });
+    const off = page.getByRole('main').getByRole('status').filter({ hasText: 'Turn it on under Settings' });
     await expect(off).toContainText('Agent orchestration is off on this machine.', { timeout: 25_000 });
     await expect(off).not.toContainText('has no runs or schedules');
     await expect(page.getByRole('button', { name: 'Run e2e-writer' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Edit run settings' })).toHaveCount(0);
     await expect(page.getByLabel('Output')).toHaveCount(0);
+    // Review 4: the draft stays, but nothing can be saved while off, and it says so.
     await expect(source).toHaveValue(draft);
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+    await expect(page.getByRole('main').getByText('The draft is kept here; it can be saved once the module is on again.')).toBeVisible();
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(source).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Edit run settings' })).toHaveCount(0);
+  } finally {
+    ax('settings', 'set', 'orchestration.enabled=true');
+  }
+});
+
+test('review 4: a draft open in Edit run settings is kept when the module is switched off in this window', async ({ page }) => {
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Run' }).click();
+  await page.getByRole('button', { name: 'Edit run settings' }).click();
+  const source = page.getByRole('textbox', { name: 'Definition' });
+  // The editor takes the focus where it opens.
+  await expect(source).toBeFocused();
+  await source.fill(`${await source.inputValue()} `);
+  const draft = await source.inputValue();
+  try {
+    await page.goto('/#/system/settings');
+    await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Optional modules' }).click();
+    await page.locator('[data-setting="orchestration.enabled"]').getByRole('switch', { name: 'Agent orchestration' }).click();
+    await page.getByRole('region', { name: 'Unsaved changes' }).getByRole('button', { name: 'Save changes' }).click();
+    await page.getByRole('dialog', { name: /Switch Agent orchestration off/ }).getByRole('button', { name: 'Switch off' }).click();
+    await expect(page.getByTestId('module-orchestration')).toContainText('Agent orchestration is off');
+    await page.goto('/#/shared/agents/e2e-writer');
+    await expect(source).toHaveValue(draft);
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
   } finally {
     ax('settings', 'set', 'orchestration.enabled=true');
   }

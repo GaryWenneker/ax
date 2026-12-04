@@ -29,21 +29,29 @@ export interface RunTabsProps {
 
 export function AgentRunTabs({ id, tab, tool, module, global }: RunTabsProps) {
   const state = runTabsState({ tool, module });
+  // The run settings editor lives here, above the tab, so a refresh, the module going off
+  // (here or elsewhere) or another tab does not throw an open draft away.
+  const [editing, setEditing] = useState(false);
   if (state === 'no-grant') {
     return <PageEmpty title="Runs need the admin grant"><span>This connection cannot read or start runs. Connect with a key that has the admin grant.</span></PageEmpty>;
   }
-  if (state === 'off') return <OffPanel message="Agent orchestration is off, so this agent has no runs or schedules here." />;
-  if (tab === 'Run') return <RunTab id={id} global={global} />;
-  if (tab === 'Schedules') return <SchedulesTab id={id} />;
-  if (tab === 'History') return <HistoryTab id={id} />;
-  return <LogsTab id={id} />;
+  const editor = editing && !global ? <AgentEditor id={id} off={state === 'off'} onClose={() => setEditing(false)} /> : null;
+  if (state === 'off') return <>{editor}<OffPanel message="Agent orchestration is off, so this agent has no runs or schedules here." /></>;
+  return (
+    <>
+      {editor}
+      {tab === 'Run' ? <RunTab id={id} global={global} editing={editing} onEdit={() => setEditing(true)} />
+        : tab === 'Schedules' ? <SchedulesTab id={id} />
+        : tab === 'History' ? <HistoryTab id={id} />
+        : <LogsTab id={id} />}
+    </>
+  );
 }
 
 /** How the agent runs (what it resolves to), Run, and its latest run as it goes. */
-function RunTab({ id, global }: { id: string; global: boolean }) {
+function RunTab({ id, global, editing, onEdit }: { id: string; global: boolean; editing: boolean; onEdit: () => void }) {
   const query = useQuery(TOOL, { action: 'agent', id }, { refreshMs: 10_000 });
   const act = useAction();
-  const [editing, setEditing] = useState(false);
   const [starting, setStarting] = useState(false);
   return (
     <>
@@ -73,7 +81,7 @@ function RunTab({ id, global }: { id: string; global: boolean }) {
               {enabled
                 ? <button type="button" className="btn btn-subtle btn-sm" aria-label={`Run ${id}`} onClick={() => setStarting(true)}>Run</button>
                 : <span className="hint">Switch the agent on to run it.</span>}
-              {!global && !editing && <button type="button" className="btn btn-subtle btn-sm" onClick={() => setEditing(true)}>Edit run settings</button>}
+              {!global && !editing && <button type="button" className="btn btn-subtle btn-sm" onClick={onEdit}>Edit run settings</button>}
             </div>
             {global && <p className="hint" role="note">Global agents are changed on the machine (ax agent …). From here they can be read and run.</p>}
             <h3>What it runs with</h3>
@@ -94,8 +102,6 @@ function RunTab({ id, global }: { id: string; global: boolean }) {
         );
       }}
     </QueryView>
-    {/* Outside the refreshing view: a refresh, or the module going off, does not throw the draft away; a save says why it is refused. */}
-    {editing && !global && <AgentEditor id={id} onClose={() => setEditing(false)} />}
     </>
   );
 }

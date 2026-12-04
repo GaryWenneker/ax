@@ -70,7 +70,9 @@ export function stateOf(query: QueryLike, options: StateOptions): ViewState {
   if (moduleOff(fields)) {
     // The off answer's text says why; a stored read's text is only its summary, so its module says why.
     const reason = record(fields?.module)?.reason;
-    const message = fields?.empty === true ? query.result.text.trim() : typeof reason === 'string' ? sentence(reason) : '';
+    // The panel adds how to turn it on, so the server's own "turn it on" is not repeated.
+    const why = typeof reason === 'string' ? sentence(reason) : '';
+    const message = fields?.empty === true ? `${why || 'Agent orchestration is off.'} Nothing is stored for it in this project.` : why;
     return { state: 'disabled', message: message || 'Agent orchestration is off.' };
   }
   if (options.isEmpty?.(data)) return { state: 'empty', message: null };
