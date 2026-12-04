@@ -5,7 +5,7 @@
 use crate::cron::{self, Cron};
 use crate::error::{Error, Result};
 use crate::model::{canonical_json, Expect};
-use crate::runs::{self, now_ms, NewRun, Run};
+use crate::runs::{self, now_ms, NewRun, Run, RunState};
 use crate::schema::ensure_schema;
 use crate::store::Registry;
 use crate::validate::valid_id;
@@ -182,8 +182,13 @@ impl Schedule {
     }
 }
 
-/// The last fire attempt of a schedule (SPEC-09 C7): when, what came of it
-/// (`started`, `skipped`, `refused`, `missed`), why, and the run it made.
+/// The last fire attempt of a schedule (SPEC-09 C7): when, what came of it,
+/// why, and the run it made (or found again). The outcome is `started` (the
+/// run exists; the reason says when it waits for approval), `skipped` by the
+/// overlap policy, `refused` (run creation refused it, or the period limits
+/// stopped its run at once: `over budget: ...`), `rate_limited` by
+/// `maxRunsPerHour`, `cooldown`, or `missed` (fire times passed while ax was
+/// off and the missed policy runs none of them).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastFire {
@@ -798,6 +803,12 @@ pub(crate) struct FireRequest {
     pub event_depth: i64,
     /// The time the cooldown is measured at; `None` for a trigger without one.
     pub cooldown: Option<(u64, i64)>,
+    /// A later catch-up time of the tick that fired an earlier one (SPEC-09
+    /// U7, G21): it is queued behind its siblings whatever the overlap
+    /// policy, so the run the earlier time just created neither skips it
+    /// (`skip`, `parallel` at its limit) nor is cancelled by it (`replace`).
+    /// The first fire time of a tick goes through the policy as usual.
+    pub sibling: bool,
 }
 
 impl FireRequest {
@@ -811,22 +822,28 @@ impl FireRequest {
             correlation_id: None,
             event_depth: 0,
             cooldown: None,
+            sibling: false,
         }
     }
 }
 
 /// Fire one schedule for `time`, and store the attempt as its last fire:
 /// `started`, `skipped` by the overlap policy, `rate_limited` or `cooldown`
-/// by its safeguards, or `refused` with the reason run creation gave. A
-/// refusal by the module writes nothing.
+/// by its safeguards, or `refused` with the reason run creation gave or the
+/// period limit that stopped the run (see [`fire_outcome`]). A refusal by the
+/// module writes nothing.
 async fn fire(
     registry: &Registry,
     record: &ScheduleRecord,
     time: i64,
     trigger_kind: &str,
+    sibling: bool,
 ) -> Result<Run> {
     let key = format!("schedule:{}:{time}", record.schedule.id);
-    let request = FireRequest::at_time(&record.schedule, time, trigger_kind, key);
+    let request = FireRequest {
+        sibling,
+        ..FireRequest::at_time(&record.schedule, time, trigger_kind, key)
+    };
     fire_request(registry, record, &request)
         .await
         .map(|(run, _)| run)
@@ -845,12 +862,9 @@ pub(crate) async fn fire_request(
     let id = &record.schedule.id;
     let time = request.time;
     match &attempt {
-        Ok((run, Some(reason))) => {
-            record_fire(pool, id, time, "skipped", reason, Some(&run.id)).await?
-        }
-        Ok((run, None)) => {
-            let reason = format!("run {} is {}", run.id, run.state.as_str());
-            record_fire(pool, id, time, "started", &reason, Some(&run.id)).await?
+        Ok((run, skipped)) => {
+            let (outcome, reason) = fire_outcome(pool, run, skipped.as_deref()).await?;
+            record_fire(pool, id, time, outcome, &reason, Some(&run.id)).await?
         }
         Err(Error::Storage(_)) => {}
         Err(Error::Disabled(_)) if registry.require(crate::settings::Access::Execute).is_err() => {}
@@ -862,6 +876,45 @@ pub(crate) async fn fire_request(
     attempt
 }
 
+/// What a fire that made (or found again) `run` comes to, as the schedule's
+/// last fire and the event outcome (SPEC-09 U7, C7): `skipped` by the
+/// overlap policy; `refused` when the run was stopped by the period limits
+/// at once (it never runs), with the limit; otherwise `started`, with the
+/// gate's reason when the run waits for approval.
+pub(crate) async fn fire_outcome(
+    pool: &SqlitePool,
+    run: &Run,
+    skipped: Option<&str>,
+) -> Result<(&'static str, String)> {
+    if let Some(reason) = skipped {
+        return Ok(("skipped", reason.to_string()));
+    }
+    let gate = match run.state {
+        RunState::BudgetExceeded | RunState::WaitingForApproval => runs::events(pool, &run.id)
+            .await?
+            .into_iter()
+            .rev()
+            .find(|event| event.to == run.state.as_str())
+            .map(|event| event.message),
+        _ => None,
+    };
+    Ok(match (run.state, gate) {
+        (RunState::BudgetExceeded, gate) => (
+            "refused",
+            format!(
+                "over budget: {}; run {} is budget_exceeded",
+                gate.unwrap_or_else(|| "a period limit is reached".into()),
+                run.id
+            ),
+        ),
+        (state, Some(gate)) => (
+            "started",
+            format!("run {} is {}: {gate}", run.id, state.as_str()),
+        ),
+        (state, None) => ("started", format!("run {} is {}", run.id, state.as_str())),
+    })
+}
+
 async fn fire_unrecorded(
     registry: &Registry,
     record: &ScheduleRecord,
@@ -869,7 +922,7 @@ async fn fire_unrecorded(
 ) -> Result<(Run, Option<String>)> {
     let pool = project(registry)?;
     let schedule = &record.schedule;
-    if schedule.overlap == Overlap::Replace {
+    if schedule.overlap == Overlap::Replace && !request.sibling {
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT id FROM orch_runs WHERE schedule_id = ?1
              AND state IN ('pending', 'queued', 'waiting_for_approval', 'running', 'paused')",
@@ -893,6 +946,7 @@ async fn fire_unrecorded(
         cooldown_ms,
         cooldown_from,
         max_active: match schedule.overlap {
+            _ if request.sibling => None,
             Overlap::Skip => Some(1),
             Overlap::Parallel => Some(i64::from(schedule.max_concurrent)),
             Overlap::Queue | Overlap::Replace => None,
@@ -985,7 +1039,7 @@ pub async fn fire_startup(registry: &Registry) -> Result<Vec<Run>> {
         if record.schedule.trigger != Trigger::Startup {
             continue;
         }
-        match fire(registry, &record, now_ms(), "startup").await {
+        match fire(registry, &record, now_ms(), "startup", false).await {
             Ok(run) => started.push(run),
             Err(error @ Error::Disabled(_)) => return Err(error),
             Err(error) => {
@@ -1100,8 +1154,8 @@ async fn tick_one(
         }
     }
     let mut fired = false;
-    for time in times {
-        match fire(registry, &record, time, "schedule").await {
+    for (n, time) in times.into_iter().enumerate() {
+        match fire(registry, &record, time, "schedule", n > 0).await {
             Ok(run) => {
                 fired = true;
                 created.push(run);

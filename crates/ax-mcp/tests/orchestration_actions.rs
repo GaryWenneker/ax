@@ -925,3 +925,117 @@ fn the_schema_lists_the_phase_09_read_actions_and_arguments() {
         );
     }
 }
+
+/// SPEC-09 scenario 10 (U7) through the orchestration service a host runs
+/// (`orchestration_host::open_registry` and a `Supervisor`, the module read
+/// from the config): a scheduled run that needs approval, one of a disabled
+/// agent and one over the period limit each state their reason in
+/// `scheduleShow` and `schedules`.
+#[tokio::test]
+async fn a_blocked_scheduled_run_states_its_reason_in_schedule_show() {
+    use ax_orchestrator::service::Supervisor;
+    use std::time::{Duration, Instant};
+    let p = Project::new().await;
+    let root = p.dir.path();
+    p.ok(
+        json!({"action": "agentSave", "body": {"id": "careful", "name": "careful",
+        "vendor": "claude", "executionPolicy": {"requiresApproval": true}}}),
+    )
+    .await;
+    p.ok(json!({"action": "agentEnable", "id": "careful"}))
+        .await;
+    p.agent("sleeper").await;
+    let at = ax_orchestrator::runs::now_ms() + 300;
+    let schedule = |id: &str, agent: &str| {
+        json!({"action": "scheduleSave", "body": {"id": id, "agent": agent,
+            "trigger": {"kind": "once", "at": at}}})
+    };
+    for (id, agent) in [("approve", "careful"), ("asleep", "sleeper")] {
+        p.ok(schedule(id, agent)).await;
+        p.ok(json!({"action": "scheduleResume", "id": id})).await;
+    }
+
+    let serve = || async {
+        let registry = ax_mcp::orchestration_host::open_registry(root)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut options = ax_mcp::orchestration_host::service_options(root, "test");
+        options.tick = Duration::from_millis(100);
+        options.component_every = Duration::from_millis(100);
+        options.lease = Duration::from_millis(1500);
+        options.shutdown_grace = Duration::from_millis(500);
+        Supervisor::start(registry, options)
+    };
+    let project = &p;
+    let fired = |ids: &'static [&'static str]| async move {
+        let p = project;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let listed = p.ok(json!({"action": "schedules"})).await;
+            let all = listed["schedules"].as_array().unwrap().clone();
+            let done = ids.iter().all(|id| {
+                all.iter()
+                    .any(|s| s["schedule"]["id"] == *id && !s["lastFire"].is_null())
+            });
+            if done {
+                return;
+            }
+            assert!(Instant::now() < deadline, "no last fire: {listed}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let supervisor = serve().await;
+    fired(&["approve", "asleep"]).await;
+    supervisor.stop().await;
+
+    let shown = p
+        .ok(json!({"action": "scheduleShow", "id": "approve"}))
+        .await;
+    assert_eq!(shown["lastFire"]["outcome"], json!("started"), "{shown}");
+    assert!(
+        shown["text"]
+            .as_str()
+            .unwrap()
+            .contains("waiting_for_approval: the agent requires approval"),
+        "{shown}"
+    );
+    let shown = p
+        .ok(json!({"action": "scheduleShow", "id": "asleep"}))
+        .await;
+    assert_eq!(shown["lastFire"]["outcome"], json!("refused"), "{shown}");
+    assert!(
+        shown["text"]
+            .as_str()
+            .unwrap()
+            .contains("agent sleeper is disabled"),
+        "{shown}"
+    );
+
+    // Today's one run is the one that waits for approval.
+    p.ok(json!({"action": "limitsSet", "body": {"maxRunsPerDay": 1}}))
+        .await;
+    let at = ax_orchestrator::runs::now_ms() + 300;
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "costly", "agent": "careful",
+        "trigger": {"kind": "once", "at": at}}}),
+    )
+    .await;
+    p.ok(json!({"action": "scheduleResume", "id": "costly"}))
+        .await;
+    let supervisor = serve().await;
+    fired(&["costly"]).await;
+    supervisor.stop().await;
+    let shown = p
+        .ok(json!({"action": "scheduleShow", "id": "costly"}))
+        .await;
+    assert_eq!(shown["lastFire"]["outcome"], json!("refused"), "{shown}");
+    let text = shown["text"].as_str().unwrap();
+    assert!(
+        text.contains("over budget") && text.contains("the limit is 1"),
+        "{shown}"
+    );
+    let run = shown["lastFire"]["runId"].as_str().unwrap();
+    let run = p.ok(json!({"action": "run", "id": run})).await;
+    assert!(run.to_string().contains("budget_exceeded"), "{run}");
+}

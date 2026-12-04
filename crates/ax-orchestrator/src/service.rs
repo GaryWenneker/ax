@@ -770,6 +770,10 @@ fn events_step(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
     Box::pin(async move {
         let pool = shared.pool()?;
+        // Switched off since this process last saw the module: no source is
+        // read, so a change made while off never becomes an event that
+        // waits for the switch-on (SPEC-09 C11, U8).
+        shared.registry.require(Access::Execute)?;
         // Switched off and on since the last look: what changed meanwhile
         // starts nothing (SPEC-09 C11).
         sources::resume_after_enable(pool, shared.registry.module().enabled_at).await?;

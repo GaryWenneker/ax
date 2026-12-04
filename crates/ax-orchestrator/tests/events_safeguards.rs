@@ -385,6 +385,72 @@ async fn a_commit_with_an_ax_run_trailer_is_caused_by_that_run() {
     );
 }
 
+/// SPEC-09 U9: the git position moves to a commit only after its event is
+/// stored. An emit that fails (here: the store refuses the insert of the
+/// second commit's event) leaves the position on the last stored commit, and
+/// the next poll emits the rest; nothing is lost or emitted twice.
+#[tokio::test]
+async fn the_git_position_does_not_move_past_a_commit_whose_emit_failed() {
+    let f = fixture().await;
+    let root = f.dir.path();
+    git(root, &["init", "-q"]);
+    std::fs::write(root.join(".gitignore"), "*.db*\n").unwrap();
+    commit(root, "one.txt", "one");
+    assert!(sources::poll(&f.pool, root).await.unwrap().is_empty());
+    let start = runs::flag(&f.pool, "source.git").await.unwrap().unwrap();
+    commit(root, "two.txt", "two");
+    commit(root, "three.txt", "three");
+    let head = |rev: &str| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["rev-parse", rev])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let (two, three) = (head("HEAD~1"), head("HEAD"));
+    // The store refuses the event of commit three only.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER refuse_three BEFORE INSERT ON orch_events
+         WHEN NEW.payload LIKE '%\"revision\":\"{three}\"%'
+         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"
+    )))
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let failed = sources::poll(&f.pool, root).await;
+    assert!(
+        failed
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains("injected failure")),
+        "{failed:?}"
+    );
+    assert_ne!(two, start);
+    assert_eq!(
+        runs::flag(&f.pool, "source.git").await.unwrap().as_deref(),
+        Some(two.as_str()),
+        "the position stops at the last commit whose event is stored"
+    );
+    sqlx::raw_sql("DROP TRIGGER refuse_three")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let rest = sources::poll(&f.pool, root).await.unwrap();
+    assert_eq!(rest.len(), 1, "{rest:?}");
+    assert_eq!(rest[0].payload["revision"], three);
+    assert_eq!(
+        runs::flag(&f.pool, "source.git").await.unwrap().as_deref(),
+        Some(three.as_str())
+    );
+    let stored: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM orch_events WHERE type = 'git.commit'")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 2, "one event per commit, none twice");
+}
+
 #[tokio::test]
 async fn the_runs_per_hour_limit_refuses_with_its_reason_for_events_and_times() {
     let f = fixture().await;

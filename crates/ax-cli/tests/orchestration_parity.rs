@@ -567,3 +567,136 @@ fn schedule_and_event_reads_have_cli_twins() {
 fn json_str(text: &str) -> serde_json::Value {
     serde_json::Value::String(text.to_string())
 }
+
+/// `cli-mcp-parity`: `ax schedule next --count` takes 1 to 100, as
+/// `scheduleNext {count}` does.
+#[test]
+fn schedule_next_count_is_bounded_as_in_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let path = root.join("agent.json");
+    std::fs::write(
+        &path,
+        r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+    )
+    .unwrap();
+    ok(root, &["agent", "create", &path.to_string_lossy()]);
+    std::fs::write(
+        &path,
+        r#"{"id": "minutely", "agent": "helper", "trigger": {"kind": "cron", "expression": "* * * * *"}}"#,
+    )
+    .unwrap();
+    ok(root, &["schedule", "create", &path.to_string_lossy()]);
+    for count in ["0", "101"] {
+        let refused = refused(root, &["schedule", "next", "minutely", "--count", count]);
+        assert!(
+            refused.contains("--count is 1 to 100") && refused.contains(count),
+            "{count}: {refused}"
+        );
+    }
+    let times: Vec<i64> = serde_json::from_str(&ok(
+        root,
+        &["schedule", "next", "minutely", "--count", "100", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(times.len(), 100);
+    let one: Vec<i64> = serde_json::from_str(&ok(
+        root,
+        &["schedule", "next", "minutely", "--count", "1", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(one.len(), 1);
+}
+
+/// SPEC-09 scenario 10 (U7) through the service as the CLI runs it (`ax
+/// schedule serve --once`: one pass of every component): a scheduled run
+/// that needs approval, one of a disabled agent and one over the period
+/// limit each state their reason in `ax schedule show`, as `scheduleShow`
+/// serves it.
+#[test]
+fn a_blocked_scheduled_run_states_its_reason_in_schedule_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let schedule = |id: &str, agent: &str| {
+        write(
+            &format!("{id}.json"),
+            &format!(
+                r#"{{"id": "{id}", "agent": "{agent}", "trigger": {{"kind": "once", "at": {}}}}}"#,
+                now - 1_000
+            ),
+        )
+    };
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write(
+                "careful.json",
+                r#"{"id": "careful", "name": "careful", "vendor": "claude", "executionPolicy": {"requiresApproval": true}}"#,
+            ),
+        ],
+    );
+    ok(root, &["agent", "enable", "careful"]);
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write(
+                "sleeper.json",
+                r#"{"id": "sleeper", "name": "sleeper", "vendor": "claude"}"#,
+            ),
+        ],
+    );
+    for (id, agent) in [("approve", "careful"), ("asleep", "sleeper")] {
+        ok(root, &["schedule", "create", &schedule(id, agent)]);
+        ok(root, &["schedule", "resume", id]);
+    }
+    ok(root, &["schedule", "serve", "--once"]);
+    let show = |id: &str| -> (String, serde_json::Value) {
+        let text = ok(root, &["schedule", "show", id]);
+        let json = serde_json::from_str(&ok(root, &["schedule", "show", id, "--json"])).unwrap();
+        (text, json)
+    };
+    let (text, json) = show("approve");
+    assert_eq!(json["lastFire"]["outcome"], "started", "{json}");
+    assert!(
+        text.contains("waiting_for_approval: the agent requires approval"),
+        "{text}"
+    );
+    let (text, json) = show("asleep");
+    assert_eq!(json["lastFire"]["outcome"], "refused", "{json}");
+    assert!(
+        text.contains("refused") && text.contains("agent sleeper is disabled"),
+        "{text}"
+    );
+
+    // Today's one run is the one that waits for approval.
+    ok(root, &["run", "budget", "--max-runs-per-day", "1"]);
+    ok(
+        root,
+        &["schedule", "create", &schedule("costly", "careful")],
+    );
+    ok(root, &["schedule", "resume", "costly"]);
+    ok(root, &["schedule", "serve", "--once"]);
+    let (text, json) = show("costly");
+    assert_eq!(json["lastFire"]["outcome"], "refused", "{json}");
+    assert!(
+        text.contains("over budget") && text.contains("the limit is 1"),
+        "{text}"
+    );
+}

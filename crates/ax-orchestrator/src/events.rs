@@ -956,16 +956,11 @@ async fn fire_event(
         correlation_id: Some(event.correlation_id.clone()),
         event_depth: event.depth,
         cooldown,
+        sibling: false,
     };
     match schedule::fire_request(registry, record, &request).await {
         Ok((run, skipped)) => {
-            let (outcome, reason) = match skipped {
-                Some(reason) => ("skipped", reason),
-                None => (
-                    "started",
-                    format!("run {} is {}", run.id, run.state.as_str()),
-                ),
-            };
+            let (outcome, reason) = schedule::fire_outcome(pool, &run, skipped.as_deref()).await?;
             note(
                 pool,
                 &event.id,

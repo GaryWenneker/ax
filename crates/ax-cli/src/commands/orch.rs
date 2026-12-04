@@ -294,7 +294,7 @@ pub enum ScheduleCommand {
     /// The next fire times of a schedule, in UTC and on the schedule's clock
     Next {
         id: String,
-        #[arg(long, default_value_t = 10)]
+        #[arg(long, default_value_t = 10, help = "How many fire times (1 to 100)")]
         count: usize,
         #[arg(long, help = "JSON output: the times in milliseconds since the epoch")]
         json: bool,
@@ -1815,6 +1815,10 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             Ok(())
         }
         ScheduleCommand::Next { id, count, json } => {
+            // The same bound as `scheduleNext {count}`.
+            if !(1..=100).contains(&count) {
+                return Err(format!("--count is 1 to 100, not {count}"));
+            }
             let record = schedule::get(pool, &id).await.map_err(err)?;
             let times =
                 schedule::next_times(&record.schedule, runs::now_ms(), count).map_err(err)?;

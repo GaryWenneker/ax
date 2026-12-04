@@ -454,6 +454,61 @@ async fn missed_fire_times_follow_the_policy_and_catch_up_is_bounded() {
     }
 }
 
+/// SPEC-09 U7 (G21): the catch-up fire times of one tick are queued behind
+/// each other, so with overlap `skip` (or `replace`) a later catch-up time
+/// is neither skipped nor cancelled by the run an earlier one just created.
+#[tokio::test]
+async fn catch_up_fires_are_not_skipped_or_cancelled_by_their_own_siblings() {
+    for overlap in [Overlap::Skip, Overlap::Replace, Overlap::Parallel] {
+        let f = fixture(open_agent()).await;
+        let mut schedule = every_minute("tick");
+        schedule.missed = Missed::CatchUp;
+        schedule.catch_up_limit = 3;
+        schedule.overlap = overlap;
+        schedule::save(&f.registry, schedule, "gary").await.unwrap();
+        let due = schedule::set_enabled(&f.registry, "tick", true, "gary")
+            .await
+            .unwrap()
+            .next_run_at
+            .unwrap();
+        let created = schedule::tick(&f.registry, due + 24 * 3600 * 1000)
+            .await
+            .unwrap();
+        let states: Vec<RunState> = {
+            let mut states = Vec::new();
+            for run in &created {
+                states.push(runs::get_run(&f.pool, &run.id).await.unwrap().state);
+            }
+            states
+        };
+        assert_eq!(created.len(), 3, "{overlap:?}");
+        assert!(
+            states.iter().all(|state| *state == RunState::Queued),
+            "{overlap:?}: {states:?}"
+        );
+        let mut refs: Vec<_> = created.iter().map(|run| run.trigger_ref.clone()).collect();
+        refs.dedup();
+        assert_eq!(refs.len(), 3, "one run per fire time: {refs:?}");
+        let fire = schedule::get(&f.pool, "tick")
+            .await
+            .unwrap()
+            .last_fire
+            .unwrap();
+        assert_eq!(fire.outcome, "started", "{overlap:?}: {fire:?}");
+        // The next tick is not a catch-up: the overlap policy holds again.
+        let next = schedule::get(&f.pool, "tick")
+            .await
+            .unwrap()
+            .next_run_at
+            .unwrap();
+        let after = schedule::tick(&f.registry, next).await.unwrap();
+        if overlap == Overlap::Skip {
+            assert_eq!(after.len(), 1);
+            assert_eq!(after[0].state, RunState::Skipped, "{after:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn schedules_are_validated_and_versioned() {
     let f = fixture(open_agent()).await;
