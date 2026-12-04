@@ -228,7 +228,7 @@ executionPolicy:
 | `deploy` | Deploying (with `permissions.deploy`), and runs although the deployment restriction is not enforced. Without it, an agent cannot deploy. |
 | `env:<NAME>` | The run gets the variable `<NAME>` from the environment of the process that runs it, when `executionPolicy.env` names it. |
 
-`grants` is an orchestration key of the agent's policy file. It is never written to the `.claude/agents` copy, and it is not inherited from a parent agent. Only an operator adds a grant (the owner at this machine, or a remote admin credential for its own project). A save by a run that adds one is refused, naming the grant, and written to the audit trail; removing a grant is allowed to anyone who may save the agent. Every change of grants is in the audit trail (`agent.grants`) when the project has orchestration tables. A grant is read from the stored agent only: a field such as `grants` or `acceptUnenforced` in an event payload, a webhook or a prompt changes nothing. A replay uses none of the agent's grants, so it never pushes or deploys and is given none of the agent's variables. The snapshot of each run lists the grants it used, the controls that went unenforced and the variables it was given or refused.
+`grants` is an orchestration key of the agent's policy file. It is never written to the `.claude/agents` copy, and it is not inherited from a parent agent. Only an operator adds a grant (the owner at this machine, or a remote admin credential for its own project). A save by a run that adds one is refused, naming the grant, and written to the audit trail; removing a grant is allowed to anyone who may save the agent. Every change of grants is in the audit trail (`agent.grants`) when the project has orchestration tables. A grant is read from the stored agent only: a field such as `grants` or `acceptUnenforced` in an event payload or a prompt changes nothing. A replay uses none of the agent's grants, so it never pushes or deploys and is given none of the agent's variables. The snapshot of each run lists the grants it used, the controls that went unenforced and the variables it was given or refused.
 
 An agent that allowed pushing or deployment before grants existed now needs the `git` or `deploy` grant for that.
 
@@ -268,22 +268,42 @@ prompt: Review what changed today.
 ```
 
 ```bash
+ax schedule preview nightly.yaml                 # the checks of a save and the next fire times; nothing is stored
 ax schedule create nightly.yaml
-ax schedule next nightly-review --count 10
+ax schedule show nightly-review                  # the schedule in words, and its last fire attempt
+ax schedule next nightly-review --count 10       # in UTC and on the schedule's clock
+ax schedule upcoming --days 7                    # every active cron, interval and once schedule
 ax schedule resume nightly-review
 ax schedule pause nightly-review
-ax schedule trigger nightly-review
+ax schedule duplicate nightly-review nightly-copy
+ax schedule trigger nightly-review --request-id deploy-42
 ax schedule history nightly-review
 ax schedule serve
 ```
 
-A schedule is its own record; an agent can have several. A new schedule is paused. Triggers are `cron` (five fields), `interval` (`everySecs`), `once` (`at`, milliseconds since the epoch), `startup` and `manual`.
+A schedule is its own record; an agent can have several. A new schedule is stored paused, on every interface. `ax schedule duplicate` (remote `scheduleDuplicate`) copies a schedule to a new id with every other field as it is; the copy is a new schedule, stored paused, and a taken id is refused with `exists`.
 
-With orchestration on, the orchestration service (above) fires schedules; `ax schedule serve` runs that service in the foreground for diagnostics. A Replica never runs it, and `--allow-replica` is ignored. Each fire time creates at most one run, also when two processes see it.
+| Trigger `kind` | Fields | Fires |
+|---|---|---|
+| `cron` | `expression` (five fields) | On the clock of the schedule's `timezone` (default `UTC`) |
+| `interval` | `everySecs` (at least 10) | Every so many seconds, counted in real time |
+| `once` | `at` (milliseconds since the epoch) | Once |
+| `startup` | none | When the orchestration service starts. `ax schedule serve --once` fires them only while no service start has fired them yet |
+| `manual` | none | Only when someone triggers it |
+| `event` | `eventType` and the fields under [Events](#events) | When a matching event is recorded |
 
-- **Daylight saving.** A local time that does not exist fires once, right after the gap. A local time that happens twice fires once.
-- **Overlap.** `skip` records a skipped run while the previous one is going; `queue` waits; `replace` cancels the previous one; `parallel` allows up to `maxConcurrent`.
-- **Missed fire times** after the scheduler was down: `skip`, `runOnce`, `catchUp` (at most `catchUpLimit` runs) or `reschedule`.
+Any schedule can be triggered by hand, also a paused one. Triggers of one schedule in the same 2-second window are one run; with `--request-id` (remote `requestId`, up to 128 characters) a repeated request returns the run of the first.
+
+The other fields: `overlap` and `missed` (below), `maxConcurrent` (1 to 100, for `parallel`), `catchUpLimit` (at most 50, default 3), `startAt` and `endAt` (milliseconds; no fire outside them), `priority`, `prompt` and `maxRunsPerHour` (1 to 3600). Without `maxRunsPerHour`, an event trigger allows 12 runs per hour and the other triggers have no limit. The limit counts the schedule's runs created in the last hour, not skipped or over-budget ones; a fire over it is refused as `rate_limited`.
+
+With orchestration on, the orchestration service (above) fires schedules; `ax schedule serve` runs that service in the foreground for diagnostics. A Replica never runs it, and `--allow-replica` is ignored. Each fire time creates at most one run, also when two processes see it: the next fire time moves on only when it still holds the time that was fired.
+
+`ax schedule show`, `ax schedule preview` and the remote `schedules`, `scheduleShow` and `scheduleUpcoming` describe a schedule in words, from one text the admin shows as well: *Weekdays at 09:00 (Europe/Amsterdam). If a run is still going: skip this one. If ax was off at a fire time: run once when back. Clock changes: a time skipped by a clock change runs at the first minute after it; a repeated time runs once.* `ax schedule next`, `upcoming` and `preview` print each time in UTC and on the schedule's clock with its offset and zone. `upcoming` covers every enabled `cron`, `interval` and `once` schedule from now (`--days`, default 7, at most 366), lists at most 500 times and says when more fall in the window, and marks a time whose offset differs from the one before (a clock change).
+
+- **Clock changes.** A time skipped by a clock change runs at the first minute after it; a repeated time runs once, at its first occurrence. This holds for crons that fire more than once an hour too. An interval is counted in real time, so a clock change does not move it. Tests cover Europe/Amsterdam in spring and autumn, Australia/Sydney and Asia/Kolkata.
+- **Overlap.** `skip` records a skipped run while the previous one is going; `queue` waits; `replace` cancels the previous one; `parallel` allows up to `maxConcurrent`. The check runs inside the write that stores the run, so two schedulers cannot both take the last place. Event fires follow the same policy, and the same `startAt` and `endAt`.
+- **Missed fire times.** A fire time more than 90 seconds late counts as missed (the service was down, or the module was off). `skip` runs none, `runOnce` runs once when back, `catchUp` runs the missed times, at most the last `catchUpLimit`, and `reschedule` runs none and counts the next time from now. A new schedule gets `runOnce`; a stored schedule keeps the value in its body. A `once` schedule that was missed fires once, whatever the policy, and so does one resumed after its time that never fired. Catch-up runs follow the overlap policy: with `skip`, the ones after the first are recorded as skipped while the first is going, so use `queue` to run each.
+- **Last fire.** Each schedule keeps its last fire attempt (`lastFire`: when, the outcome, the reason and the run): `started` (the reason names the run and its state, such as `waiting_for_approval` with why), `skipped` by the overlap policy, `cooldown` or `rate_limited` by its limits, `refused` with the reason (for example a disabled agent, no runtime, or a period budget that is used up), or `missed` when the missed policy ran none of the passed times. A fire refused because the module is off stores nothing. `ax schedule show`, `ax schedule history` and the remote `schedules`, `scheduleShow` and `scheduleHistory` include it.
 - **Lost workers.** A worker holds a run with a lease. When the lease runs out, a run that had not started becomes `interrupted` and a run that had started becomes `unknown_outcome`; the lost worker can no longer write to it.
 - **One writer.** Every write a worker makes to its run (its state, snapshot, log lines, process group, result and retry) carries the fencing token of its claim. A write with an older token is refused and changes nothing. A person who ends a claimed run, such as a cancel before it started, raises the token, so the worker writes nothing more to it.
 - **Cancel wins.** When a person cancels a running run and its process then ends on its own, the run is `cancelled` and keeps the output and exit code the process left.
@@ -341,47 +361,109 @@ Fifteen templates ship with ax. Installing one creates an ordinary agent that is
 A schedule can fire on an event instead of a time:
 
 ```yaml
-id: on-push
+id: on-commit
 agent: website-maintainer
 prompt: Check whether the site needs an update.
 trigger:
   kind: event
-  eventType: git.push
+  eventType: git.commit
   filter: { branch: main }
   debounceSecs: 60
+  maxWaitSecs: 600
   cooldownSecs: 300
   maxDepth: 3
+maxRunsPerHour: 6
 ```
 
 ```bash
-ax event emit git.push --payload '{"branch":"main"}' --source git --key "$(git rev-parse HEAD)"
-ax event list
+ax event types                                   # the types ax records, with their source
+ax event emit custom.deploy --payload '{"env":{"name":"prod"}}' --source ci --key "$CI_PIPELINE_ID"
+ax event list --type custom.deploy --outcome started
+ax event show <event-id>                         # the payload and a row per listening schedule
+ax run list --event <event-id>
+ax run list --correlation <correlation-id>
 ```
 
-`ax event emit` records an event; the scheduler matches it on its next tick. Call it from a CI job or a webhook receiver. `--key` makes a repeated delivery count once.
+### Event types
 
-The scheduler also records events by itself, each change once:
+The orchestration service records these by itself, each change once:
 
-| Event | When |
-|---|---|
-| `run.completed`, `run.failed` | a run ended |
-| `spec.updated`, `plan.updated` | a new revision of a spec or plan was stored |
-| `spec.approved`, `plan.approved` | a revision was approved |
-| `memory.changed` | a memory was stored or changed |
-| `git.commit` | the head of the project's repository moved |
+| Event | When | Payload |
+|---|---|---|
+| `run.completed` | a run ended completed | `runId`, `agent`, `state`, `attempt` |
+| `run.failed` | a run ended failed or timed out | `runId`, `agent`, `state`, `attempt` |
+| `spec.updated` | a new spec revision was stored | `id`, `version`, `status`, `origin` |
+| `spec.approved` | a spec revision was approved, or its approval changed | `id`, `version`, `action` |
+| `plan.updated` | a new plan revision was stored | `id`, `version`, `status` |
+| `plan.approved` | a plan revision was approved, or its approval changed | `id`, `version`, `action` |
+| `memory.changed` | a memory was added or changed | `id`, `kind`, `title` |
+| `git.commit` | a new commit on the project's checked-out branch | `branch`, `revision`, `previous` |
 
-History from before the scheduler first looked starts nothing.
+History from before the service first looked starts nothing. `git.commit` gives one event per new commit, at most the newest 50 per look; when the head is not a descendant of the last one seen (a reset, another branch), only the new head is an event.
 
-Each event carries an id, a type, a source, a time, a correlation id, the run that caused it and how many hops it is from its first cause. The payload reaches the agent as labelled data, not as instructions, and cannot change what the agent may do.
+Other events come from outside, through `ax event emit` or the remote action `eventEmit`. An event trigger names one of the eight types above or a custom type `custom.<name>` (a-z, 0-9, dot, dash and underscore; at most 100 characters); a save that names another type is refused with the field named. So an event from outside that should start a schedule is a custom type; another type is recorded, but no trigger can name it. The types `run.*`, `git.*`, `spec.*`, `plan.*` and `memory.*` are reserved: only ax records them, and an emit from outside is refused. The source a caller gives (`--source`, default `cli`; `source` for `eventEmit`, default `mcp`) is stored as given and shown as `external: <source>`. `--key` makes a repeated delivery count once; deliveries without a key are separate events. A payload is at most 64 KiB, and credentials in it are redacted before it is stored.
 
-An agent cannot trigger itself forever:
+No webhook, file-watch or push source exists. To start a schedule from a CI job or a deployment, call `ax event emit custom.<name>` there.
 
-- An event caused by a schedule's own agent is ignored unless the trigger sets `allowSelf`.
-- An event more than `maxDepth` hops from its first cause is ignored (default 3).
-- `cooldownSecs` after a run, further events are ignored.
-- `debounceSecs` folds a burst of events into one run.
+Each event carries an id, a type, a source, a time, a correlation id, the run that caused it with that run's agent, and how many hops it is from its first cause (`depth`).
 
-Every ignored event is written to the audit trail with the reason. When an agent's own commit calls `ax event emit` from inside its run, ax links the event to that run. The link comes from the run's identity (below), not from a variable the process could change.
+### The fields of an event trigger
+
+| Field | Default | Allowed | What it does |
+|---|---|---|---|
+| `eventType` | | a type above or `custom.<name>` | The event to wait for |
+| `filter` | none | at most 16 rows; a key is 1 to 64 of A-Z, a-z, 0-9, `_`, `.` and `-`; a value at most 256 characters | Every row must match the payload |
+| `debounceSecs` | 0 | 0 to 86400 | Wait for a quiet period (below) |
+| `maxWaitSecs` | 10 × `debounceSecs` | at least `debounceSecs`, at most 864000 | The longest a burst waits |
+| `cooldownSecs` | 0 | 0 to 86400 | No run within this long after the schedule's last run |
+| `maxDepth` | 3 | 1 to 10 | An event this many hops or more from its first cause starts nothing |
+| `allowSelf` | false | | Let events caused by the schedule's own agent start it |
+| `maxAgeSecs` | 3600 | 1 to 604800 | An event older than this when it is handled starts nothing |
+
+`maxRunsPerHour` is a field of the schedule; for an event trigger it is 12 when it is not set.
+
+A filter key with dots also matches a nested field: `env.name: prod` matches `{"env":{"name":"prod"}}`. A field with the exact name, dots included, is tried first. A string compares as it is; any other value compares as its JSON text, so `"3"` matches the number 3 and `"true"` the boolean.
+
+**Debounce** works on the trailing edge. A matching event waits as the schedule's one pending fire. A later matching event takes its place, and the earlier one's outcome is `debounced`. The run starts when no matching event came for `debounceSecs`, or `maxWaitSecs` after the first event of the burst, whichever comes first, and it gets the payload of the last event. A burst of five events gives one run; a steady stream still fires at `maxWaitSecs`. Times count from when each event was recorded. A schedule paused or changed to another trigger before the quiet period ends does not fire, and the waiting event's outcome is `refused`.
+
+**Cooldown** counts from the schedule's last run to the time the event was recorded; skipped and over-budget runs do not count.
+
+### What starts and what does not
+
+For each schedule that listens for the event's type and whose filter matches, in this order:
+
+1. `expired`: the event is older than `maxAgeSecs`.
+2. `self_trigger`: a run of the schedule's own agent caused it, and `allowSelf` is off.
+3. `too_deep`: it is `maxDepth` hops or more from its first cause.
+4. `outside_window`: now is before `startAt` or after `endAt`.
+5. With `debounceSecs`, the event waits (`pending`, later `debounced`) as described above.
+6. The fire goes through the schedule's one fire path, the same as a time fire: the overlap policy (`skipped`), the cooldown (`cooldown`), `maxRunsPerHour` (`rate_limited`), then run creation with its gates: the module, the kill switch, the agent, the runtime, the budget, approval and grants. A refusal there is `refused` with its reason; otherwise the outcome is `started` and names the run.
+
+Each outcome is stored per event and schedule, and a fire attempt is also the schedule's last fire. An event that starts nothing is also written to the audit trail with the reason. Each event is claimed before it is handled, so it is handled once, also with two schedulers on one database; waiting events are handled in the order they came, up to 200 per pass.
+
+### Which run caused an event
+
+An agent cannot trigger itself forever, because the events its work causes carry its run. That run sets the event's correlation id, its origin agent, and its depth (the run's depth plus one). A run started by an event carries the event's correlation id and depth. An event caused by a run:
+
+- `run.completed` and `run.failed`: the run that ended.
+- `ax event emit` and `eventEmit` from inside a run: that run. The run comes from the process's identity (see [What a run may change](#what-a-run-may-change)), not from a variable it could change.
+- A commit whose message has an `Ax-Run: <run id>` trailer naming a stored run.
+- A commit a run made in its own worktree, recorded when the run ends, once that commit reaches the project's checked-out branch with the same hash. A commit copied with a new hash (a rebase or a cherry-pick) is not recognised this way; the trailer is.
+- A spec or plan revision, an approval or a memory write made by a process of the run through ax's local MCP server or one of the commands `ax remember`, `ax memory`, `ax specs`, `ax spec …` and `ax capture-git`. Only a process that still has the run's variables (`AX_RUN_TOKEN` or `AX_RUN_ID`) is checked. ax compares what those tables hold before and after the call, so a write another process makes at the same moment is counted as the run's as well; it is then held back as the run's own, never an extra run.
+
+Any other change has no cause and starts a new chain at depth 0: a write made another way (a remote MCP server, another command, the database directly), a commit without either mark, and a change whose run was pruned.
+
+### The payload in the prompt
+
+A run that an event starts gets the schedule's `prompt`, then the event's type and source, then the payload as data in a fence of backticks longer than any run of backticks inside it, so the payload cannot close the fence. The payload is cut at 8 KiB, with a note of its full size. It is labelled as data, not instructions, and cannot change what the agent may do: grants are read from the stored agent only.
+
+### No replay after a pause
+
+An event older than `maxAgeSecs` (default one hour) when it is handled starts nothing; its outcome is `expired`. When the module is switched on again, or the kill switch is turned off, the sources move to now: specs, plans, approvals, memory and commits that changed meanwhile become no events. Events recorded with `ax event emit` while the kill switch was on wait, and are handled afterwards only while they are younger than `maxAgeSecs`. While the module is off, nothing can be emitted.
+
+### Read what came of an event
+
+`ax event list` (remote `events`) lists events, newest first, each with its source label, depth, correlation id and a summary such as *2 schedules: 1 started, 1 cooldown*. It filters by `--type`, `--outcome`, `--correlation` and `--from-run` (the run that caused the event), in the database, so `--limit` counts matching events. `ax event show` (remote `event`) gives the payload and one row per schedule: each stored outcome with its reason and run, and each schedule that listens for the type without one, with why: `paused`, `waiting` (not handled yet), `not_matched` (its filter) or `none` (it listened only after the event was handled). `ax run list --event <id>` and `--correlation <id>` (remote `runs` with `event` and `correlation`) list the runs an event or a chain started.
 
 ## What a run is given
 
@@ -446,7 +528,8 @@ A remote ax offers the tool `ax_orchestration` to a credential with the admin gr
 
 - **Overview** says whether runs can execute here: the module, the orchestration service, the vendor runtimes found and the kill switch, each with what is missing. Below that come the run figures: running, queued, waiting for approval (with how many wait in workflows), blocked, recent failures, success rate, cost, enabled agents and schedules, and the next scheduled runs. Each figure names the server field it comes from. A figure the server did not send reads *not reported*, never 0. A cost the runtime did not report is *unknown*, never $0.00. The run figures count the latest runs only, and the page says how many. A blocked run (one a gate refused before it ran, with the message `blocked: <reason>`) is counted as blocked only: it is not a failure, it is left out of the success rate, and it has no cost to be unknown. *Unknown cost* counts finished runs that started.
 - Every list is one kind of table. A column head sorts. A search box looks in the text columns and a filter narrows to one value of a column. The table shows 25 rows a page. **Open** shows a row in a drawer: a run's state changes and output, a schedule's next fire times, a workflow run's nodes, an event's payload, a vendor's capabilities. Runs, events and the audit trail load the latest 100, 200 and 200 entries, and the footer says so when older ones are not shown. On Runs, rows can be selected and cancelled together; that asks first and names how many active runs it stops.
-- **Events** lists recorded events, newest first, with their source, the run that produced one, the depth and whether a schedule has processed it.
+- **Schedules** says, for each schedule, the server's description in words and its last fire. When the last fire was refused, rate limited or in a cooldown, the status reads *Not firing: <reason>* with what to do (for example *Enable the agent, or pause this schedule*). **Duplicate** (in the row and the drawer) makes a paused copy. **Upcoming** lists the fire times of every enabled schedule for the next seven days, as a list or a week calendar, each in your zone and on the schedule's own clock, with clock changes said in words; a read that fails says so with **Try again**, never as an empty list. The schedule editor has the fields of each trigger kind, the event fields above among them, and offers the event types the server lists plus a custom type; it starts a new schedule with missed set to `runOnce`. A refused save shows the server's text and keeps the draft.
+- **Events** lists recorded events, newest first, with their source label (outside sources read *external: …*), correlation id, cause, depth and outcome summary, filtered by the server. An event's drawer shows the payload and one row per listening schedule with its outcome, reason and run. The page lists the event types that exist and what records each.
 - **Budgets** edits the period limits: runs per day, cost per day and cost per 30 days. An empty field is no limit. The form checks the numbers and asks before it saves. Budgets per agent, schedule or workflow are not there yet.
 - **Audit trail** is `ax audit`: who changed, started or stopped what.
 
@@ -490,4 +573,4 @@ A remote credential with the admin grant is audited as itself (`key:<id>`, or th
 - Drag-and-drop editing of a workflow graph: the graph is drawn from the source, not edited directly.
 - A local (stdio) MCP tool for these commands.
 - Adapters for vendors other than Claude Code.
-- File changes outside Git and pushes to a remote do not emit events by themselves; use `ax event emit`.
+- Webhook, file-watch and push event sources. File changes outside Git and pushes to a remote emit no event by themselves; call `ax event emit custom.<name>`.

@@ -2262,16 +2262,23 @@ ax schedule list
 ax schedule show nightly-review
 ax schedule update nightly.yaml
 ax schedule update nightly.yaml --based-on 3      # refused with conflict when another version is stored
-ax schedule next nightly-review --count 10
+ax schedule preview nightly.yaml                  # the checks of a save and the next fire times; nothing is stored
+ax schedule duplicate nightly-review nightly-copy # a paused copy; refused with exists when the new id is taken
+ax schedule next nightly-review --count 10        # UTC and the schedule's clock; --json gives milliseconds
+ax schedule upcoming                              # every active cron, interval and once schedule, next 7 days
+ax schedule upcoming --days 30 --id nightly-review --json
 ax schedule resume nightly-review
 ax schedule pause nightly-review
 ax schedule trigger nightly-review
-ax schedule history nightly-review
+ax schedule trigger nightly-review --request-id deploy-42   # the same id again returns the first run
+ax schedule history nightly-review --limit 50
 ax schedule delete nightly-review
 ax schedule serve
 ax schedule serve --once
 ax schedule serve --allow-replica
 ```
+
+`show` prints the schedule in words (trigger, overlap, missed, clock changes, window), its last fire attempt (`started`, `skipped`, `refused`, `missed`, `cooldown` or `rate_limited`, with the reason) and the stored body. `history` lists the runs the schedule created and its last fire. `upcoming` takes `--days` (default 7, at most 366) and `--id` (repeat it for more schedules), lists at most 500 times and marks a time where the zone's offset changed. Without `--request-id`, triggers of one schedule in the same 2-second window are one run. New and duplicated schedules start paused; a new schedule's missed policy is `runOnce`. See [Schedule an agent](/guides/agent-orchestration/#schedule-an-agent).
 
 ### `ax workflow`
 
@@ -2303,6 +2310,8 @@ Each entry names who (`actor`), what (`action`, `subject`) and when (`at`, milli
 
 ```bash
 ax run list --agent reviewer
+ax run list --event <event-id>                    # the runs an event started
+ax run list --correlation <correlation-id>        # the runs of one chain of events
 ax run show <run-id>
 ax run logs <run-id> --follow
 ax run cancel <run-id>
@@ -2320,9 +2329,15 @@ ax run prune --auto-days 30
 ### `ax event`
 
 ```bash
-ax event emit git.push --payload '{"branch":"main"}' --source git --key abc123
+ax event types                                    # the 8 types ax records, with their source, and the custom rule
+ax event emit custom.deploy --payload '{"env":{"name":"prod"}}' --source ci --key abc123
 ax event list
+ax event list --type custom.deploy --outcome rate_limited --limit 50
+ax event list --correlation <correlation-id> --from-run <run-id> --json
+ax event show <event-id>
 ```
+
+`emit` records an event from outside ax. `run.*`, `git.*`, `spec.*`, `plan.*` and `memory.*` are reserved for ax and refused. An event trigger can name a type ax records or `custom.<name>`. `--source` (default `cli`) is stored as given and shown as `external: <source>`. A second event with the same `--key` is the first one. `list` prints each event with its source label, depth, correlation id and what came of it per schedule (*2 schedules: 1 started, 1 cooldown*). `--outcome` takes an outcome a schedule recorded: `started`, `skipped`, `pending`, `debounced`, `cooldown`, `rate_limited`, `expired`, `self_trigger`, `too_deep`, `outside_window` or `refused`. `show` prints the payload and one row per listening schedule with its outcome, reason and run. See [Events](/guides/agent-orchestration/#events).
 
 ### `ax vendor` and `ax worker`
 
