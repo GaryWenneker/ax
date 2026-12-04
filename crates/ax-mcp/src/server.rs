@@ -177,29 +177,34 @@ pub(crate) fn resolve_request_project_root(engine: &McpEngine) -> Option<PathBuf
 /// Answers one JSON-RPC request. A request whose `params._meta` names a
 /// protocol version is a modern (stateless) one; anything else is legacy.
 pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value) -> RequestOutcome {
-    let Some(version) = crate::protocol::request_version(&params) else {
-        return dispatch(engine, method, params, false).await;
+    // `Some(logs)` for a modern request.
+    let modern = match crate::protocol::request_version(&params) {
+        None => None,
+        Some(version) if !crate::protocol::is_modern(version) => {
+            return RequestOutcome::unsupported_version(version);
+        }
+        Some(_) => Some(crate::protocol::wants_logs(&params)),
     };
-    if !crate::protocol::is_modern(version) {
-        return RequestOutcome::unsupported_version(version);
-    }
-    if let Some(client) = crate::protocol::client_name(&params) {
-        engine.policy_sessions().set_client_name(client);
-    }
-    let logs = crate::protocol::wants_logs(&params);
-    let mut outcome = match method {
+    if modern.is_some() {
+        if let Some(client) = crate::protocol::client_name(&params) {
+            engine.policy_sessions().set_client_name(client);
+        }
         // The handshake and `ping` do not exist in the stateless era.
-        "initialize" | "notifications/initialized" | "ping" => {
-            RequestOutcome::method_not_found(method)
-        }
-        _ => dispatch(engine, method, params, true).await,
-    };
-    if let Ok(value) = outcome.result.as_mut() {
-        if !value.is_null() {
-            crate::protocol::mark_complete(value);
+        if matches!(method, "initialize" | "notifications/initialized" | "ping") {
+            return RequestOutcome::method_not_found(method);
         }
     }
-    outcome.emit_log_notifications = logs;
+    // Boxed: the dispatch future is large, and callers that nest it (the
+    // daemon, the remote server, tests) would otherwise carry it on the stack.
+    let mut outcome = Box::pin(dispatch(engine, method, params, modern.is_some())).await;
+    if let Some(logs) = modern {
+        if let Ok(value) = outcome.result.as_mut() {
+            if !value.is_null() {
+                crate::protocol::mark_complete(value);
+            }
+        }
+        outcome.emit_log_notifications = logs;
+    }
     outcome
 }
 
