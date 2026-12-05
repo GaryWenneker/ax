@@ -124,7 +124,8 @@ fn a_paused_once_whose_time_passed_unfired_is_overdue_as_resume_fires_it() {
     let a = answer(&r, NOW);
     assert_eq!(a["nextFire"], json!({ "at": at, "overdue": true }), "{a}");
     let text = describe::next_fire_text(&r, describe::next_fire(&r, NOW));
-    assert!(text.contains(schedule::OVERDUE_NOTE), "{text}");
+    // Review 09 round 14: paused, it fires when resumed, not on a pass.
+    assert!(text.contains(schedule::PAUSED_OVERDUE_NOTE), "{text}");
 }
 
 #[test]

@@ -4,7 +4,7 @@ import {
   editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, refusedFire, policyWords, scheduleBody, scheduleForm,
   OVERDUE_TEXT, scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
   upcomingWeekEnd, upcomingInWeek, upcomingCappedInWeek, scheduleSendBody, NOT_FIRING, noFireTimeText, calendar, previewTimesOf, lastFireOf, restoredAsLoading, upcomingPassed, zoneOptions, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when, zonedToUtc, zoneReadable, CALENDAR_HINT,
-  FINISHED, finishedStatus, nextRunNote, finishedText, planningNotFiring,
+  FINISHED, finishedStatus, nextRunNote, finishedText, planningNotFiring, unplannedText,
 } from './orchestrationModel.ts';
 import { filterValues } from './dataTableModel.ts';
 import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
@@ -175,7 +175,7 @@ test('U3, G8: upcoming times group per viewer day with the authoritative time an
   assert.equal(shifted.dst, 'Clock change: Europe/Amsterdam is now at +02:00');
   assert.equal(days[0]!.times[0]!.dst, null);
   assert.equal(shifted.policies, 'If a run is still going: skip this one. If ax was off at a fire time: run once when back.');
-  assert.deepEqual(upcomingOf({ entries: 'nope' }), { entries: [], capped: false, cap: 0 });
+  assert.deepEqual(upcomingOf({ entries: 'nope' }), { entries: [], capped: false, cap: 0, unplanned: [] });
 });
 
 // SPEC-09 09-E: the Overview's next runs are the first upcoming times, each with its day, your time and the schedule's clock.
@@ -756,4 +756,54 @@ test('review 09-13 finding 2: a schedule whose next fire cannot be worked out is
   const paused = r12Row({ enabled: false, schedule: { id: 'q', agent: 'a', trigger: { kind: 'cron', expression: '0 * * * *' } }, nextFire: null, nextFireError: error });
   assert.equal(paused.finished, 0);
   assert.equal(scheduleStatusWithFire(false, r12Ctx, null, Number(paused.finished) === 1, paused.nextFireError as string), 'paused');
+});
+
+// ---- Review 09 round 14 ----
+
+test('review 09-14 finding 2: the upcoming read names each schedule it cannot plan; a missing field reads as none', () => {
+  const error = 'invalid definition: timezone "Mars/Olympus" is not known';
+  const read = upcomingOf({
+    entries: [{ scheduleId: 'every', agent: 'a', at: r12Now + 3_600_000, atUtc: '', local: '', timezone: 'UTC', offset: '+00:00', dstShift: false, trigger: '', overlap: '', missed: '' }],
+    capped: false, cap: 500, unplanned: [{ scheduleId: 'broken', error }, { scheduleId: '', error: 'no id' }, 'junk'],
+  });
+  assert.equal(read.entries.length, 1, 'the listed times stay');
+  assert.deepEqual(read.unplanned, [{ scheduleId: 'broken', error }]);
+  assert.equal(unplannedText(read.unplanned[0]!), `broken: its next fire time cannot be worked out: ${error}`);
+  // An older server sends no unplanned field.
+  assert.deepEqual(upcomingOf({ entries: [], capped: false, cap: 500 }).unplanned, []);
+  assert.deepEqual(upcomingOf(null).unplanned, []);
+});
+
+test('review 09-14 finding 4: the editor refuses a once outside Starts at and Ends at, as the server does', () => {
+  const once = { ...base, kind: 'once' as const, timezone: 'UTC', at: '2027-01-10T09:00' };
+  const message = 'The once time must lie between Starts at (startAt) and Ends at (endAt).';
+  assert.ok(scheduleProblems({ ...once, startAt: '2027-01-11T09:00' }).includes(message));
+  assert.ok(scheduleProblems({ ...once, endAt: '2027-01-09T09:00' }).includes(message));
+  assert.ok(!scheduleProblems({ ...once, startAt: '2027-01-10T09:00', endAt: '2027-01-10T09:00' }).includes(message), 'its own start and end are inside');
+  assert.ok(!scheduleProblems({ ...once, startAt: '2027-01-01T09:00', endAt: '2027-02-01T09:00' }).includes(message));
+  assert.ok(!scheduleProblems(once).includes(message));
+  // Only a once: a cron with the same window is not refused for it.
+  assert.ok(!scheduleProblems({ ...once, kind: 'cron', expression: '0 9 * * *', startAt: '2027-01-11T09:00' }).includes(message));
+});
+
+test('review 09-14 finding 4: a finished once outside its window says so, not that its time passed', () => {
+  const now = Date.now();
+  const at = now + 5 * 86_400_000;
+  const endAt = now + 3 * 86_400_000;
+  const row = r12Row({ schedule: { id: 'o', agent: 'a', trigger: { kind: 'once', at }, timezone: 'UTC', endAt }, nextFire: null, nextFireError: null });
+  assert.equal(row.finished, 1);
+  assert.equal(row.onceAt, at);
+  assert.equal(row.startAt, null);
+  const outside = 'No fire time left: its time falls outside its start and end.';
+  assert.equal(finishedText(String(row.kind), row.endAt as number, { at: row.onceAt as number, startAt: null }), outside);
+  assert.equal(finishedStatus('once', endAt, { at, startAt: null }).sentence, outside);
+  // Before its start (a once stored before the check), whether it passed or not.
+  assert.equal(finishedText('once', null, { at: now - 60_000, startAt: now + 3_600_000 }), outside);
+  assert.equal(finishedText('once', null, { at: now + 60_000, startAt: now + 3_600_000 }), outside);
+  // Inside its window: the time really passed.
+  assert.equal(finishedText('once', endAt, { at: now - 60_000, startAt: now - 3_600_000 }), 'No fire time left: the once time has passed.');
+  // Without the once time (an older caller): as before.
+  assert.equal(finishedText('once', endAt), 'No fire time left: the once time has passed.');
+  // Not a once: the once time is not read.
+  assert.equal(r12Row({ schedule: { id: 'c', agent: 'a', trigger: { kind: 'cron', expression: '0 9 * * *' }, startAt: 5 }, nextFire: null }).onceAt, null);
 });

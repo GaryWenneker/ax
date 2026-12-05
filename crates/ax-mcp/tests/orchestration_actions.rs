@@ -1013,6 +1013,110 @@ async fn a_schedule_that_cannot_be_planned_says_so_and_a_paused_once_reads_its_r
     assert_eq!(next["overdue"], json!(1), "{next}");
 }
 
+/// Review 09 round 14: `scheduleUpcoming` names an enabled schedule whose
+/// fire times cannot be worked out in `unplanned` and lists the others;
+/// such a schedule reads `nextFireError` while its stored time is still
+/// ahead; a paused overdue `once` says it fires when resumed; and a `once`
+/// outside its own `startAt`/`endAt` is refused.
+#[tokio::test]
+async fn upcoming_names_an_unplannable_schedule_and_a_paused_overdue_once_fires_on_resume() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    for (id, trigger) in [
+        ("broken", json!({"kind": "cron", "expression": "0 * * * *"})),
+        ("every", json!({"kind": "interval", "everySecs": 3600})),
+    ] {
+        p.ok(
+            json!({"action": "scheduleSave", "body": {"id": id, "agent": "helper", "trigger": trigger}}),
+        )
+        .await;
+        p.ok(json!({"action": "scheduleResume", "id": id})).await;
+    }
+    let ahead = now_ms() + 600_000;
+    p.sql(&format!(
+        "UPDATE orch_schedules SET next_run_at = {ahead}, \
+         body = json_set(body, '$.timezone', 'Mars/Olympus') WHERE id = 'broken'"
+    ))
+    .await;
+    let shown = p
+        .ok(json!({"action": "scheduleShow", "id": "broken"}))
+        .await;
+    assert_eq!(shown["nextFire"], Value::Null, "{shown}");
+    let error = shown["nextFireError"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(error.contains("Mars/Olympus"), "{shown}");
+
+    let upcoming = p.ok(json!({"action": "scheduleUpcoming"})).await;
+    assert_eq!(
+        upcoming["unplanned"],
+        json!([{"scheduleId": "broken", "error": error}]),
+        "{upcoming}"
+    );
+    let entries = upcoming["entries"].as_array().unwrap();
+    assert!(!entries.is_empty(), "{upcoming}");
+    assert!(
+        entries.iter().all(|e| e["scheduleId"] == "every"),
+        "{upcoming}"
+    );
+    let text = upcoming["text"].as_str().unwrap();
+    assert!(
+        text.ends_with(&format!(
+            "; broken: its next fire time cannot be worked out: {error}"
+        )),
+        "{text}"
+    );
+    let only = p
+        .ok(json!({"action": "scheduleUpcoming", "ids": ["every"]}))
+        .await;
+    assert_eq!(only["unplanned"], json!([]), "{only}");
+
+    let at = now_ms() - 600_000;
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "later", "agent": "helper",
+        "trigger": {"kind": "once", "at": at}}}),
+    )
+    .await;
+    let next = p
+        .ok(json!({"action": "scheduleNext", "id": "later", "count": 3}))
+        .await;
+    assert_eq!(
+        next["text"],
+        json!(
+            "1 fire times; 1 overdue: passed without a fire; it fires when the schedule is resumed"
+        ),
+        "{next}"
+    );
+    assert_eq!(next["overdue"], json!(1), "{next}");
+    let shown = p.ok(json!({"action": "scheduleShow", "id": "later"})).await;
+    let text = shown["text"].as_str().unwrap();
+    assert!(
+        text.contains("it fires when the schedule is resumed"),
+        "{text}"
+    );
+    assert!(!text.contains("next pass"), "{text}");
+
+    for window in [
+        json!({"startAt": now_ms() + 3_600_000}),
+        json!({"endAt": now_ms() - 1_200_000}),
+    ] {
+        let mut body =
+            json!({"id": "outside", "agent": "helper", "trigger": {"kind": "once", "at": at}});
+        for (key, value) in window.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let refused = p
+            .refused(json!({"action": "scheduleSave", "body": body}))
+            .await;
+        assert!(
+            refused
+                .contains("the once time must lie between Starts at (startAt) and Ends at (endAt)"),
+            "{window}: {refused}"
+        );
+    }
+}
+
 /// SPEC-09 U5, U6, U10, scenario 7: `eventEmit` (reserved types refused,
 /// source shown as external), `events` with server-side filters and an
 /// outcome summary, `event {id}` with a row per schedule, `eventTypes`, and

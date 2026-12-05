@@ -2607,6 +2607,36 @@ test('review 09-12: a schedule with no fire time left is finished, and an overdu
   }
 });
 
+test('review 09-14: a schedule that cannot be planned is named on Upcoming and Overview; the others stay listed', async ({ page }) => {
+  test.setTimeout(90_000);
+  dropSchedule('e2e-listed');
+  storeSchedule({ id: 'e2e-listed', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'listed' }, true);
+  const note = 'e2e-broken: its next fire time cannot be worked out: invalid definition: timezone "Mars/Olympus" is not known';
+  try {
+    // The server's answer as it is when one stored schedule cannot be planned any more.
+    await page.route(TOOL, async (route) => {
+      if (actionOf(route) !== 'scheduleUpcoming') return route.continue();
+      const response = await route.fetch();
+      const json = await response.json() as { structuredContent?: Record<string, unknown> };
+      if (json.structuredContent) json.structuredContent.unplanned = [{ scheduleId: 'e2e-broken', error: 'invalid definition: timezone "Mars/Olympus" is not known' }];
+      return route.fulfill({ response, json });
+    });
+    await connect(page);
+    await page.goto('/#/agents/schedules');
+    const card = page.getByRole('region', { name: 'Upcoming', exact: true });
+    await expect(card.locator('[data-field="unplanned"]')).toContainText(note);
+    await expect(card.getByRole('region', { name: 'Upcoming times' })).toContainText('e2e-listed');
+    await page.goto('/#/agents/overview');
+    const next = page.getByRole('region', { name: 'Next scheduled runs', exact: true });
+    await expect(next.locator('[data-field="unplanned"]')).toContainText(note);
+    await expect(next).toContainText('e2e-listed');
+    await axeClean(page, 'unplanned note on the overview at 1280');
+    await page.unrouteAll({ behavior: 'wait' });
+  } finally {
+    dropSchedule('e2e-listed');
+  }
+});
+
 // Last: it stops the remote server.
 test('with the server stopped a page says the environment cannot be reached, naming the connection', async ({ page }) => {
   await connect(page);

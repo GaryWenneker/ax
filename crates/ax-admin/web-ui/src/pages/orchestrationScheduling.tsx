@@ -21,7 +21,7 @@ import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
 import { failureOf } from '../viewState';
-import { Act, Listing, short, State, time, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules, useUpcoming } from './orchestration';
+import { Act, Listing, short, State, time, UnplannedNote, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules, useUpcoming } from './orchestration';
 import { Facts, FireTime, ScheduleEditor } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
@@ -37,6 +37,12 @@ const lastFireOfRow = (row: Row): LastFire | null => (row.lastOutcome
 
 const endAtOf = (row: Row): number | null => (typeof row.endAt === 'number' ? row.endAt : null);
 
+/** A once's own time and the start of its window (review 09-14), for `finishedText`. */
+const onceOf = (row: Row): { at: number | null; startAt: number | null } => ({
+  at: typeof row.onceAt === 'number' ? row.onceAt : null,
+  startAt: typeof row.startAt === 'number' ? row.startAt : null,
+});
+
 /** The "Not firing" sentence of a row whose next fire the server cannot work out (review 09-13), or null. */
 const planningOf = (row: Row): string | null => (typeof row.nextFireError === 'string' && row.nextFireError ? planningNotFiring(row.nextFireError) : null);
 
@@ -45,7 +51,7 @@ const planningOf = (row: Row): string | null => (typeof row.nextFireError === 's
  * sentence (`finishedText`, review 09-13), so they agree whatever the browser clock says; otherwise by
  * its trigger kind and end (`noFireTimeText`).
  */
-const noTimeText = (row: Row): string => (row.finished === 1 ? finishedText(String(row.kind ?? ''), endAtOf(row)) : noFireTimeText(String(row.kind ?? ''), endAtOf(row)));
+const noTimeText = (row: Row): string => (row.finished === 1 ? finishedText(String(row.kind ?? ''), endAtOf(row), onceOf(row)) : noFireTimeText(String(row.kind ?? ''), endAtOf(row)));
 
 /**
  * A schedule's status: "Not firing" is said in words with a warning mark, not by colour alone, with
@@ -67,7 +73,7 @@ export function ScheduleStatus({ row }: { row: Row }) {
   }
   if (row.status === FINISHED) {
     // Review 09-12, 09-13: no fire time left, said as the next-fire lines say it.
-    const { sentence } = finishedStatus(String(row.kind ?? ''), endAtOf(row));
+    const { sentence } = finishedStatus(String(row.kind ?? ''), endAtOf(row), onceOf(row));
     return (
       <span className="orch-status-finished">
         <State value={row.status} />
@@ -316,13 +322,16 @@ export function UpcomingCard() {
   return (
     <PageCard title="Upcoming" description={`Every enabled schedule's fire times for the next seven days. Each time is shown in your zone (${zone}) and on the schedule's own clock.`}
       actions={<Segmented label="Upcoming view" value={view} options={['List', 'Week'] as const} onChange={setView} />}>
-      <QueryView query={query} what="the upcoming times" lines={4} options={{ isEmpty: (data) => shown(data).length === 0 }}
+      <QueryView query={query} what="the upcoming times" lines={4} options={{ isEmpty: (data) => shown(data).length === 0 && upcomingOf(data).unplanned.length === 0 }}
         empty={<p className="hint">No schedule fires in the next seven days. Paused schedules and event, startup and manual triggers have no fire times.</p>}>
         {(data) => {
           const read = upcomingOf(data);
           const entries = shown(data);
           return (
             <>
+              {/* Review 09-14: a schedule the server cannot plan is named; the listed times stay. */}
+              <UnplannedNote unplanned={read.unplanned} />
+              {entries.length === 0 && <p className="hint">No schedule fires in the next seven days. Paused schedules and event, startup and manual triggers have no fire times.</p>}
               {/* Said only when the cap cut inside this week; the server's window reaches past it (review 09-8 F4). */}
               {upcomingCappedInWeek(read, now, zone) && <p className="orch-degraded" role="status">More times fall in this week; the first {read.cap} are shown.</p>}
               {view === 'List' ? (

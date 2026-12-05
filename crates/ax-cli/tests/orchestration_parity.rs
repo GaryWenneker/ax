@@ -767,6 +767,119 @@ fn a_paused_once_reads_the_time_resume_fires_it_as_in_mcp() {
     assert!(line.contains("(overdue: "), "{plain}");
 }
 
+/// Review 09 round 14: `ax schedule upcoming` names an enabled schedule
+/// whose fire times cannot be worked out and lists the others (plain and
+/// `--json` `unplanned`), as `scheduleUpcoming` does; `ax schedule next` of
+/// a paused overdue `once` says it fires when resumed; and a `once` outside
+/// its own `startAt`/`endAt` is refused, as `scheduleSave` refuses it.
+#[test]
+fn upcoming_names_an_unplannable_schedule_and_a_paused_once_fires_on_resume_as_in_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write(
+                "agent.json",
+                r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+            ),
+        ],
+    );
+    for (id, trigger) in [
+        ("broken", r#"{"kind": "cron", "expression": "0 * * * *"}"#),
+        ("every", r#"{"kind": "interval", "everySecs": 3600}"#),
+    ] {
+        let file = write(
+            &format!("{id}.json"),
+            &format!(r#"{{"id": "{id}", "agent": "helper", "trigger": {trigger}}}"#),
+        );
+        ok(root, &["schedule", "create", &file]);
+        ok(root, &["schedule", "resume", id]);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    // Stored before a check that refuses it now, its stored time still ahead.
+    let db = root.join(".ax").join("ax.db");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE orch_schedules SET next_run_at = ?1, \
+             body = json_set(body, '$.timezone', 'Mars/Olympus') WHERE id = 'broken'",
+        )
+        .bind(now + 600_000)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    });
+    let shown = json_of(&ok(root, &["schedule", "show", "broken", "--json"]));
+    assert_eq!(shown["nextFire"], serde_json::Value::Null, "{shown}");
+    let error = shown["nextFireError"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(error.contains("Mars/Olympus"), "{shown}");
+    let upcoming = json_of(&ok(root, &["schedule", "upcoming", "--json"]));
+    assert_eq!(
+        upcoming["unplanned"],
+        serde_json::json!([{ "scheduleId": "broken", "error": error }]),
+        "{upcoming}"
+    );
+    let entries = upcoming["entries"].as_array().unwrap();
+    assert!(!entries.is_empty(), "{upcoming}");
+    assert!(
+        entries.iter().all(|e| e["scheduleId"] == "every"),
+        "{upcoming}"
+    );
+    let plain = ok(root, &["schedule", "upcoming"]);
+    assert!(
+        plain.lines().any(|l| l
+            == format!("Not planned: broken: its next fire time cannot be worked out: {error}")),
+        "{plain}"
+    );
+    assert!(plain.lines().any(|l| l.contains("every")), "{plain}");
+
+    let at = now - 600_000;
+    let once = write(
+        "once.json",
+        &format!(
+            r#"{{"id": "later", "agent": "helper", "trigger": {{"kind": "once", "at": {at}}}}}"#
+        ),
+    );
+    ok(root, &["schedule", "create", &once]);
+    let next = ok(root, &["schedule", "next", "later"]);
+    assert!(
+        next.trim_end()
+            .ends_with("  (overdue: passed without a fire; it fires when the schedule is resumed)"),
+        "{next}"
+    );
+    let outside = write(
+        "outside.json",
+        &format!(
+            r#"{{"id": "outside", "agent": "helper", "trigger": {{"kind": "once", "at": {at}}}, "startAt": {}}}"#,
+            now + 3_600_000
+        ),
+    );
+    let refusal = refused(root, &["schedule", "create", &outside]);
+    assert!(
+        refusal.contains("the once time must lie between Starts at (startAt) and Ends at (endAt)"),
+        "{refusal}"
+    );
+}
+
 fn json_of(text: &str) -> serde_json::Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
 }

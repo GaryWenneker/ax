@@ -1860,9 +1860,11 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                 return print_json(&times);
             }
             let zone = &record.schedule.timezone;
+            // Paused: it fires when resumed, not on a pass (review 09 round 14).
+            let note = schedule::overdue_note(record.enabled);
             for fire in &fires {
                 if fire.overdue {
-                    println!("{}  ({})", both(fire.at, zone), schedule::OVERDUE_NOTE);
+                    println!("{}  ({note})", both(fire.at, zone));
                 } else {
                     println!("{}", both(fire.at, zone));
                 }
@@ -1899,6 +1901,11 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                 println!(
                     "No active cron, interval or once schedule fires in the next {days} days."
                 );
+            }
+            // Named, while the others are listed (the twin of
+            // `scheduleUpcoming`'s `unplanned`, review 09 round 14).
+            for unplanned in &upcoming.unplanned {
+                println!("Not planned: {}", schedule::unplanned_text(unplanned));
             }
             if upcoming.capped {
                 println!(

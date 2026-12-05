@@ -10,7 +10,7 @@ import { ErrorState, QueryView } from '../components/QueryView';
 import {
   CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, lastFireOf, mergeLogs, nextRunCall, nextUpcoming, runRows,
   restoredAsLoading, scheduleStatusWithFire, upcomingPassed, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
-  type Cell, type LogLine, type Row, type UpcomingTime,
+  type Cell, type LogLine, type Row, type Unplanned, type UpcomingTime, unplannedText,
 } from '../orchestrationModel';
 import { auditRows, limitsBody, limitsForm, overviewFacts, runsFilterOf, type LimitsForm } from '../orchestrationPagesModel';
 import { useNavigation, useQuery, useStore, useToast, type Query } from '../store/hooks';
@@ -136,6 +136,21 @@ export function UpcomingItem({ time: at, compact = false, day }: { time: Upcomin
 }
 
 const NEXT_RUNS = 10;
+
+/**
+ * Review 09-14: the enabled schedules whose fire times the server cannot work out (`unplanned` of
+ * `scheduleUpcoming`), each named with why, as a status note beside the times that are listed. Nothing
+ * when there are none, or from an older server that sends no such field.
+ */
+export function UnplannedNote({ unplanned }: { unplanned: readonly Unplanned[] }) {
+  if (unplanned.length === 0) return null;
+  return (
+    <div className="orch-degraded" role="status" data-field="unplanned">
+      <p>{unplanned.length === 1 ? 'One enabled schedule has no times listed here:' : `${unplanned.length} enabled schedules have no times listed here:`}</p>
+      <ul>{unplanned.map((u) => <li key={u.scheduleId}>{unplannedText(u)}</li>)}</ul>
+    </div>
+  );
+}
 const MINUTE_MS = 60_000;
 
 /**
@@ -189,12 +204,18 @@ function NextRuns() {
   const shown = (data: unknown) => upcomingInWeek(upcomingOf(data).entries, now, zone);
   return (
     <PageCard title="Next scheduled runs" description={`The next fire times of the enabled schedules in the coming seven days, in your zone (${zone}) and on each schedule's own clock.`}>
-      <QueryView query={query} what="the next scheduled runs" lines={3} options={{ isEmpty: (data) => shown(data).length === 0 }}
+      <QueryView query={query} what="the next scheduled runs" lines={3} options={{ isEmpty: (data) => shown(data).length === 0 && upcomingOf(data).unplanned.length === 0 }}
         empty={<p className="hint">No enabled schedule fires in the next seven days.</p>}>
         {(data) => (
-          <ol className="orch-upcoming" aria-label="Next scheduled runs">
-            {nextUpcoming(shown(data), NEXT_RUNS, zone).map((t) => <UpcomingItem key={t.key} time={t} day={t.day} />)}
-          </ol>
+          <>
+            {/* Review 09-14: a schedule the server cannot plan is named; the listed times stay. */}
+            <UnplannedNote unplanned={upcomingOf(data).unplanned} />
+            {shown(data).length === 0 ? <p className="hint">No enabled schedule fires in the next seven days.</p> : (
+              <ol className="orch-upcoming" aria-label="Next scheduled runs">
+                {nextUpcoming(shown(data), NEXT_RUNS, zone).map((t) => <UpcomingItem key={t.key} time={t} day={t.day} />)}
+              </ol>
+            )}
+          </>
         )}
       </QueryView>
     </PageCard>

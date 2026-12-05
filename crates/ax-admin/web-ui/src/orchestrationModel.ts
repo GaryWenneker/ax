@@ -112,6 +112,9 @@ export function scheduleRows(raw: unknown): Row[] {
       id: text(s.id), agent: text(s.agent), trigger: text(d.trigger) || describeTrigger(s.trigger, text(s.timezone) || 'UTC'),
       kind,
       endAt: num(s.endAt),
+      // Review 09-14: the window and a once's own time, so a finished once says why (`finishedText`).
+      startAt: num(s.startAt),
+      onceAt: kind === 'once' && isRecord(s.trigger) ? num(s.trigger.at) : null,
       status: enabled ? 'active' : 'paused',
       overlap: text(d.overlap) ? policyWords(text(d.overlap)) : OVERLAP_TOKENS[overlap] ?? overlap,
       missed: text(d.missed) ? policyWords(text(d.missed)) : MISSED_TOKENS[missed] ?? missed,
@@ -182,14 +185,24 @@ const TIME_KINDS: readonly string[] = ['once', 'cron', 'interval'];
 /** The status of an enabled time-based schedule the server plans no fire for: the value the Status column filters on (review 09-12). */
 export const FINISHED = 'finished';
 
+/** A once's own time and the start of its window, for `finishedText` (review 09-14). */
+export interface OnceWindow { at?: number | null; startAt?: number | null }
+
 /**
  * Why a finished schedule has no fire time left (review 09-13 finding 1), whatever the browser clock
- * says: the server found none. A once time that passed; a cron or interval with an end whose next time
- * would fall after that end (also while the end is still ahead); otherwise plainly none left. The
- * Status cell, the drawer's Next fire times and the agent editor's Next fire say this for a finished row.
+ * says: the server found none. A once whose time lies outside its own start and end (stored before the
+ * check that refuses it, review 09-14), else a once time that passed; a cron or interval with an end
+ * whose next time would fall after that end (also while the end is still ahead); otherwise plainly none
+ * left. The Status cell, the drawer's Next fire times and the agent editor's Next fire say this for a
+ * finished row.
  */
-export function finishedText(kind: string, endAt: number | null): string {
-  if (kind === 'once') return 'No fire time left: the once time has passed.';
+export function finishedText(kind: string, endAt: number | null, once: OnceWindow = {}): string {
+  if (kind === 'once') {
+    const at = once.at ?? null;
+    const startAt = once.startAt ?? null;
+    const outside = at !== null && ((startAt !== null && at < startAt) || (endAt !== null && at > endAt));
+    return outside ? 'No fire time left: its time falls outside its start and end.' : 'No fire time left: the once time has passed.';
+  }
   if ((kind === 'cron' || kind === 'interval') && endAt !== null) return 'No fire time left: its next time would fall after its end (endAt).';
   return 'No fire time left.';
 }
@@ -198,8 +211,8 @@ export function finishedText(kind: string, endAt: number | null): string {
  * A finished schedule (review 09-12 finding 1): `status` is "finished"; `sentence` says why
  * (`finishedText`, review 09-13 finding 1).
  */
-export function finishedStatus(kind: string, endAt: number | null): { status: string; sentence: string } {
-  return { status: FINISHED, sentence: finishedText(kind, endAt) };
+export function finishedStatus(kind: string, endAt: number | null, once: OnceWindow = {}): { status: string; sentence: string } {
+  return { status: FINISHED, sentence: finishedText(kind, endAt, once) };
 }
 
 /**
@@ -517,6 +530,11 @@ export function scheduleProblems(form: ScheduleForm): string[] {
   if (set(form.startAt) && start === null) problems.push(`Start (startAt) cannot be read in ${form.timezone}.`);
   if (set(form.endAt) && end === null) problems.push(`End (endAt) cannot be read in ${form.timezone}.`);
   if (start !== null && end !== null && end <= start) problems.push('End (endAt) is after the start (startAt).');
+  // SPEC-09 C8, review 09-14: a once fires only inside its own window; the server refuses it the same way.
+  const onceAt = form.kind === 'once' && form.at ? zonedToUtc(form.at, form.timezone) : null;
+  if (onceAt !== null && ((start !== null && onceAt < start) || (end !== null && onceAt > end))) {
+    problems.push('The once time must lie between Starts at (startAt) and Ends at (endAt).');
+  }
   return problems;
 }
 
@@ -910,14 +928,23 @@ export interface UpcomingEntry {
   trigger: string; overlap: string; missed: string;
 }
 
-/** The `scheduleUpcoming` answer. */
-export function upcomingOf(raw: unknown): { entries: UpcomingEntry[]; capped: boolean; cap: number } {
-  if (!isRecord(raw)) return { entries: [], capped: false, cap: 0 };
+/** An enabled schedule whose fire times the server cannot work out (`unplanned`, review 09-14). */
+export interface Unplanned { scheduleId: string; error: string }
+
+/** The warning line for one unplanned schedule, the words `ax schedule upcoming` prints too. */
+export function unplannedText(unplanned: Unplanned): string {
+  return `${unplanned.scheduleId}: its next fire time cannot be worked out: ${unplanned.error}`;
+}
+
+/** The `scheduleUpcoming` answer. `unplanned` is empty from an older server that sends none. */
+export function upcomingOf(raw: unknown): { entries: UpcomingEntry[]; capped: boolean; cap: number; unplanned: Unplanned[] } {
+  if (!isRecord(raw)) return { entries: [], capped: false, cap: 0, unplanned: [] };
   const entries = list(raw.entries).filter((e) => num(e.at) !== null).map((e) => ({
     scheduleId: text(e.scheduleId), agent: text(e.agent), at: num(e.at)!, atUtc: text(e.atUtc), local: text(e.local), timezone: text(e.timezone),
     offset: text(e.offset), dstShift: e.dstShift === true, trigger: text(e.trigger), overlap: text(e.overlap), missed: text(e.missed),
   }));
-  return { entries, capped: raw.capped === true, cap: num(raw.cap) ?? 0 };
+  const unplanned = list(raw.unplanned).filter((u) => text(u.scheduleId)).map((u) => ({ scheduleId: text(u.scheduleId), error: text(u.error) }));
+  return { entries, capped: raw.capped === true, cap: num(raw.cap) ?? 0, unplanned };
 }
 
 export interface UpcomingTime {

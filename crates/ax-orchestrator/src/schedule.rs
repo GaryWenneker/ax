@@ -316,6 +316,13 @@ pub fn validate(schedule: &Schedule) -> Result<()> {
             return Err(Error::Invalid("an interval is at least 10 seconds".into()));
         }
         Trigger::Event { .. } => validate_event(&schedule.trigger)?,
+        // SPEC-09 C8: a once fires only inside its own window (review 09
+        // round 14).
+        Trigger::Once { at } if !in_window(schedule, *at) => {
+            return Err(Error::Invalid(
+                "the once time must lie between Starts at (startAt) and Ends at (endAt)".into(),
+            ));
+        }
         _ => {}
     }
     if let Some(limit) = schedule.max_runs_per_hour {
@@ -427,6 +434,26 @@ fn validate_event(trigger: &Trigger) -> Result<()> {
     Ok(())
 }
 
+/// Whether `at` lies inside the schedule's own window: not before
+/// `startAt`, not after `endAt` (SPEC-09 C8).
+fn in_window(schedule: &Schedule, at: i64) -> bool {
+    schedule.start_at.is_none_or(|start| at >= start) && schedule.end_at.is_none_or(|end| at <= end)
+}
+
+/// Whether the scheduler can plan this schedule at all: a cron needs its
+/// zone and its expression, which [`next_time`] reads for every time it
+/// plans; an interval or a once is planned without either. A schedule that
+/// fails it is paused by the scheduler's pass (`schedule.invalid`), so
+/// [`next_fires`] and [`upcoming`] check it before reading a stored time
+/// (review 09 round 14).
+fn plannable(schedule: &Schedule) -> Result<()> {
+    if let Trigger::Cron { expression } = &schedule.trigger {
+        Cron::parse(expression)?;
+        cron::zone(&schedule.timezone)?;
+    }
+    Ok(())
+}
+
 /// The first fire time after `after_ms`, or `None` when there is none.
 pub fn next_time(schedule: &Schedule, after_ms: i64) -> Result<Option<i64>> {
     let after = after_ms.max(schedule.start_at.unwrap_or(i64::MIN).saturating_sub(1));
@@ -469,7 +496,8 @@ pub struct NextFire {
     /// The time is before `now`: it passed without a fire (ax or the
     /// scheduler was not running, the kill switch was on, or the pass is
     /// still to come within the grace), and the scheduler fires it on its
-    /// next pass once it runs, as the missed policy says (SPEC-09 C2).
+    /// next pass once it runs, as the missed policy says (SPEC-09 C2); for
+    /// a paused schedule, when it is resumed ([`overdue_note`]).
     pub overdue: bool,
 }
 
@@ -477,6 +505,22 @@ pub struct NextFire {
 /// (review 09 round 10).
 pub const OVERDUE_NOTE: &str =
     "overdue: passed without a fire; the scheduler fires it on its next pass once it runs";
+
+/// The note after the overdue time of a paused schedule: no pass fires it
+/// while it is paused; resuming it does (SPEC-09 G5; review 09 round 14).
+pub const PAUSED_OVERDUE_NOTE: &str =
+    "overdue: passed without a fire; it fires when the schedule is resumed";
+
+/// The note `ax schedule next`, `scheduleNext` and the next-fire text put
+/// after an overdue time: [`OVERDUE_NOTE`] for an enabled schedule,
+/// [`PAUSED_OVERDUE_NOTE`] for a paused one.
+pub fn overdue_note(enabled: bool) -> &'static str {
+    if enabled {
+        OVERDUE_NOTE
+    } else {
+        PAUSED_OVERDUE_NOTE
+    }
+}
 
 /// The next `count` fire times of a stored schedule, read at `now`, as the
 /// scheduler fires them (review 09 round 9). An enabled schedule starts from
@@ -488,9 +532,14 @@ pub const OVERDUE_NOTE: &str =
 /// schedule has no stored time: its first time is the one resuming it now
 /// stores ([`resumed_next`]), so a `once` whose time passed and that never
 /// fired is that time, `overdue` (SPEC-09 G5; review 09 round 13), and the
-/// times after it follow.
+/// times after it follow. A schedule the scheduler cannot plan
+/// ([`plannable`]) is an error, also while its stored time is still ahead,
+/// and a `once` outside its own window has no time (review 09 round 14).
 pub fn next_fires(record: &ScheduleRecord, now: i64, count: usize) -> Result<Vec<NextFire>> {
     let schedule = &record.schedule;
+    // Also when the stored time is still ahead: the pass at that time could
+    // not plan it either (review 09 round 14).
+    plannable(schedule)?;
     let plan = if record.enabled {
         planned(record, now)?
     } else {
@@ -550,9 +599,14 @@ fn planned(record: &ScheduleRecord, now: i64) -> Result<Planned> {
         });
     };
     if stored >= now {
+        // A once stored outside its own window (accepted before round 14)
+        // is never fired ([`due_plan`]).
         return Ok(Planned {
             overdue: Vec::new(),
-            next: Some(stored),
+            next: Some(stored).filter(|at| {
+                !matches!(record.schedule.trigger, Trigger::Once { .. })
+                    || in_window(&record.schedule, *at)
+            }),
         });
     }
     let plan = due_plan(&record.schedule, stored, now)?;
@@ -601,12 +655,36 @@ pub struct Upcoming {
     /// More fire times fall in the window than [`UPCOMING_CAP`].
     pub capped: bool,
     pub cap: usize,
+    /// The enabled schedules in the answer whose fire times cannot be worked
+    /// out (a zone or expression stored before a check that refuses it now),
+    /// ordered by id; the others are still listed (review 09 round 14).
+    pub unplanned: Vec<Unplanned>,
+}
+
+/// The words for one [`Unplanned`] schedule in `ax schedule upcoming` and
+/// the `scheduleUpcoming` text, as the admin says it:
+/// `<id>: its next fire time cannot be worked out: <error>`.
+pub fn unplanned_text(unplanned: &Unplanned) -> String {
+    format!(
+        "{}: its next fire time cannot be worked out: {}",
+        unplanned.schedule_id, unplanned.error
+    )
+}
+
+/// An enabled schedule [`upcoming`] cannot plan, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unplanned {
+    pub schedule_id: String,
+    /// The same error `scheduleNext` and `nextFireError` give.
+    pub error: String,
 }
 
 /// The fire times of every enabled `cron`, `interval` and `once` schedule
 /// from `from` to `to` (both included), ordered by time and then id, as
 /// the scheduler fires them read at `now`. A `from` before `now` starts at
-/// `now`: no time before it is listed.
+/// `now`: no time before it is listed. A schedule that cannot be planned is
+/// left out and named in [`Upcoming::unplanned`] (review 09 round 14).
 pub fn upcoming(
     records: &[ScheduleRecord],
     now: i64,
@@ -642,13 +720,25 @@ pub fn upcoming(
         }
     }
     let mut entries = Vec::new();
+    let mut unplanned = Vec::new();
     let mut capped = false;
     for record in records {
         let schedule = &record.schedule;
         if !record.enabled || ids.is_some_and(|ids| !ids.contains(&schedule.id)) {
             continue;
         }
-        let times = window_times(record, now, from, to)?;
+        // One schedule that cannot be planned is named; the others are
+        // still listed (review 09 round 14).
+        let times = match window_times(record, now, from, to) {
+            Ok(times) => times,
+            Err(error) => {
+                unplanned.push(Unplanned {
+                    schedule_id: schedule.id.clone(),
+                    error: error.to_string(),
+                });
+                continue;
+            }
+        };
         // More than the cap from one schedule: the window holds more than the cap.
         capped |= times.len() > UPCOMING_CAP;
         let trigger = crate::describe::trigger(schedule);
@@ -679,12 +769,14 @@ pub fn upcoming(
     });
     capped |= entries.len() > UPCOMING_CAP;
     entries.truncate(UPCOMING_CAP);
+    unplanned.sort_by(|a: &Unplanned, b: &Unplanned| a.schedule_id.cmp(&b.schedule_id));
     Ok(Upcoming {
         from,
         to,
         entries,
         capped,
         cap: UPCOMING_CAP,
+        unplanned,
     })
 }
 
@@ -706,6 +798,7 @@ pub const MAX_UPCOMING_TIME_MS: i64 = 253_402_300_799_999;
 /// passed (review 09 round 11). The window still ends at `to`.
 fn window_times(record: &ScheduleRecord, now: i64, from: i64, to: i64) -> Result<Vec<i64>> {
     let schedule = &record.schedule;
+    plannable(schedule)?;
     let from = from.max(now);
     let first = match &schedule.trigger {
         Trigger::Cron { .. } => next_time(schedule, from - 1)?,
@@ -911,8 +1004,10 @@ pub async fn save_as(
 /// has not fired yet is due at once (SPEC-09 G5; review 09 L1 for a change).
 fn resumed_next(schedule: &Schedule, last_run_at: Option<i64>, now: i64) -> Result<Option<i64>> {
     Ok(match &schedule.trigger {
+        // Only inside its own window: a once stored before its startAt
+        // (accepted before round 14) does not fire on resume (SPEC-09 C8).
         Trigger::Once { at } if *at <= now && last_run_at.is_none() => {
-            Some(*at).filter(|at| schedule.end_at.is_none_or(|end| *at <= end))
+            Some(*at).filter(|at| in_window(schedule, *at))
         }
         _ => next_time(schedule, now)?,
     })
@@ -1405,6 +1500,15 @@ struct DuePlan {
 /// C2), and the time it stores after them. [`tick_one`] fires it;
 /// [`next_fires`] lists it, so the two cannot drift apart.
 fn due_plan(schedule: &Schedule, first: i64, now: i64) -> Result<DuePlan> {
+    // A once stored outside its own window (accepted before round 14) never
+    // fires and is not a missed fire either: nothing is left (SPEC-09 C8).
+    if matches!(schedule.trigger, Trigger::Once { .. }) && !in_window(schedule, first) {
+        return Ok(DuePlan {
+            times: Vec::new(),
+            passed: 0,
+            next: None,
+        });
+    }
     let late = now - first > GRACE_MS;
     // The fire times this tick answers for, oldest first.
     let mut times = vec![first];
@@ -1458,7 +1562,7 @@ async fn tick_one(
     let schedule = &record.schedule;
     let first = record.next_run_at.unwrap_or(now);
     let plan = due_plan(schedule, first, now)?;
-    if plan.times.is_empty() {
+    if plan.times.is_empty() && plan.passed > 0 {
         let reason = format!(
             // Which cause held the fires is not known here: ax or its
             // scheduler not running, or the kill switch (review 09 round 11).

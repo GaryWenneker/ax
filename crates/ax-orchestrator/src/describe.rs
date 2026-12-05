@@ -387,10 +387,12 @@ pub fn finished(record: &ScheduleRecord, next_fire: Option<NextFire>) -> bool {
 /// schedule, "none of its own" for an event, startup or manual trigger.
 pub fn next_fire_text(record: &ScheduleRecord, next_fire: Option<NextFire>) -> String {
     match next_fire {
+        // A paused schedule fires its overdue time when resumed, not on a
+        // pass (review 09 round 14).
         Some(fire) if fire.overdue => format!(
             "{} ({})",
             wall_time(fire.at, &record.schedule.timezone),
-            crate::schedule::OVERDUE_NOTE
+            crate::schedule::overdue_note(record.enabled)
         ),
         Some(fire) => wall_time(fire.at, &record.schedule.timezone),
         None if matches!(
