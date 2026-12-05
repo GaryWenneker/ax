@@ -131,6 +131,18 @@ async fn set_claim(f: &Fixture, event: &str, claimed_at: i64) {
 
 const LEASE_MS: i64 = events::CLAIM_LEASE_MS;
 
+/// `event` is not visible to a pass yet: it was recorded late, with an
+/// earlier time, by a process whose clock lags. Since review 09 round 8 an
+/// event held by a live claim holds its burst back, so this is how an event
+/// is still handled only after its burst fired.
+async fn hide(f: &Fixture, event: &str) {
+    sqlx::query("UPDATE orch_events SET processed_at = 0, claimed_at = NULL WHERE id = ?1")
+        .bind(event)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+
 async fn set_at(f: &Fixture, event: &str, at: i64) {
     sqlx::query("UPDATE orch_events SET at = ?1 WHERE id = ?2")
         .bind(at)
@@ -153,10 +165,9 @@ async fn run_of(f: &Fixture, event: &str, schedule: &str) -> Run {
 // C3, U9: a retried event is held back only by a later event of its burst.
 // ---------------------------------------------------------------------------
 
-/// Two bursts ten minutes apart on a schedule with a 60 s debounce. The pass
-/// that took E1 dies; E2 is handled and its burst fires. Once the lease has
-/// run out, E1 is handled again: E2 came long after E1's quiet period, so it
-/// never joined E1's burst. That burst ended on its own and fires now, with
+/// Two bursts ten minutes apart on a schedule with a 60 s debounce. E1 is
+/// not visible yet; E2 is handled and its burst fires. Then E1 is handled:
+/// E2 came long after E1's quiet period, so it never joined E1's burst. That burst ended on its own and fires now, with
 /// E1's payload: two bursts, two runs.
 #[tokio::test]
 async fn a_retried_event_of_an_earlier_separate_burst_fires_on_its_own() {
@@ -175,12 +186,12 @@ async fn a_retried_event_of_an_earlier_separate_burst_fires_on_its_own() {
         .unwrap();
     let t2 = e1.at + 600_000;
     set_at(&f, &e2.id, t2).await;
-    // The pass that took E1 died before it reached the schedule.
-    set_claim(&f, &e1.id, runs::now_ms()).await;
+    // E1 is not visible yet (see `hide`).
+    hide(&f, &e1.id).await;
     events::process_at(&f.registry, t2 + 1_000).await.unwrap();
     let fired = events::process_at(&f.registry, t2 + 61_000).await.unwrap();
     assert_eq!(fired.len(), 1, "{fired:?}");
-    // The lease runs out; the next pass takes E1 again.
+    // E1 becomes visible, with a claim whose lease ran out.
     set_claim(&f, &e1.id, runs::now_ms() - LEASE_MS - 1_000).await;
     let later = events::process_at(&f.registry, t2 + 120_000).await.unwrap();
     assert_eq!(later.len(), 1, "E1's own burst fires: {later:?}");
@@ -252,7 +263,7 @@ async fn a_retried_event_whose_burst_a_later_event_joined_is_still_debounced() {
         .unwrap();
     let t2 = e1.at + 60_000;
     set_at(&f, &e2.id, t2).await;
-    set_claim(&f, &e1.id, runs::now_ms()).await;
+    hide(&f, &e1.id).await;
     events::process_at(&f.registry, t2 + 1_000).await.unwrap();
     let fired = events::process_at(&f.registry, t2 + 61_000).await.unwrap();
     assert_eq!(fired.len(), 1, "{fired:?}");

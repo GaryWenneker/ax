@@ -10,7 +10,7 @@ import { Frame } from '../components/cards';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, heldBack, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingDays, upcomingInWeek, upcomingOf, NOT_FIRING, viewerZone, weekDays, when, eventTypesOf,
+  agentRows, heldBack, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingCappedInWeek, upcomingDays, upcomingInWeek, upcomingOf, NOT_FIRING, viewerZone, weekDays, when, eventTypesOf,
   type LastFire, type Row,
 } from '../orchestrationModel';
 import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, type EventFilters } from '../orchestrationPagesModel';
@@ -57,6 +57,10 @@ export function ScheduleStatus({ row }: { row: Row }) {
 const NEXT_FIRE_REFRESH_MS = 60_000;
 /** How often the Events list and an open event are read again. */
 const EVENT_REFRESH_MS = 10_000;
+/** How often the schedules, an agent's schedules and a schedule's history are read again (review 09-8). */
+export const SCHEDULE_REFRESH_MS = 15_000;
+/** What a paused schedule says instead of fire times: it does not fire. */
+const PAUSED_TEXT = 'Paused: it does not fire until it is resumed.';
 
 /**
  * The next fire times of one schedule: the viewer's time and the schedule's own clock (SPEC-09 G8).
@@ -87,7 +91,7 @@ export function NextTimes({ id, kind, endAt = null }: { id: string; kind: string
 export function NextFire({ row }: { row: Row }) {
   const paused = row.enabled === 'paused';
   const query = useQuery(TOOL, paused ? null : { action: 'scheduleNext', id: row.id, count: 1 }, { refreshMs: NEXT_FIRE_REFRESH_MS });
-  if (paused) return <p className="hint" data-field="next-fire">Paused: it does not fire until it is resumed.</p>;
+  if (paused) return <p className="hint" data-field="next-fire">{PAUSED_TEXT}</p>;
   return (
     <div data-field="next-fire">
       <QueryView query={query} what={`the next fire of ${row.id}`} lines={1} options={{ isEmpty: (data) => nextTimesOf(data).length === 0 }}
@@ -197,7 +201,8 @@ function LastFireFacts({ row }: { row: Row }) {
 
 /** The runs of one schedule, newest first (`scheduleHistory`). */
 function ScheduleHistory({ id }: { id: string }) {
-  const query = useQuery(TOOL, { action: 'scheduleHistory', id, limit: 20 });
+  // Read again like the list, so a run started while the drawer is open is shown (review 09-8 F1).
+  const query = useQuery(TOOL, { action: 'scheduleHistory', id, limit: 20 }, { refreshMs: SCHEDULE_REFRESH_MS });
   return (
     <section aria-label={`History of ${id}`}>
       <h3>History</h3>
@@ -226,7 +231,13 @@ export function ScheduleDetail({ row }: { row: Row }) {
         <h3>Last fire</h3>
         <LastFireFacts row={row} />
       </section>
-      <NextTimes id={row.id} kind={String(row.kind ?? '')} endAt={typeof row.endAt === 'number' ? row.endAt : null} />
+      {/* A paused schedule does not fire: its times are not listed as if it will (review 09-8 F5). */}
+      {row.enabled === 'paused' ? (
+        <section aria-label={`Next fire times of ${row.id}`}>
+          <h3>Next fire times</h3>
+          <p className="hint" data-field="next-fire">{PAUSED_TEXT}</p>
+        </section>
+      ) : <NextTimes id={row.id} kind={String(row.kind ?? '')} endAt={typeof row.endAt === 'number' ? row.endAt : null} />}
       <ScheduleHistory id={row.id} />
       <div className="orch-facts">
         <button type="button" className="btn btn-subtle btn-sm" onClick={() => setDuplicating(true)}>Duplicate</button>
@@ -264,7 +275,8 @@ export function UpcomingCard() {
           const entries = shown(data);
           return (
             <>
-              {read.capped && <p className="orch-degraded" role="status">More times fall in this week; the first {read.cap} are shown.</p>}
+              {/* Said only when the cap cut inside this week; the server's window reaches past it (review 09-8 F4). */}
+              {upcomingCappedInWeek(read, now, zone) && <p className="orch-degraded" role="status">More times fall in this week; the first {read.cap} are shown.</p>}
               {view === 'List' ? (
                 <div aria-label="Upcoming times" role="region">
                   {upcomingDays(entries, zone).map((day) => (
@@ -293,7 +305,7 @@ export function UpcomingCard() {
 }
 
 export function SchedulesPage() {
-  const query = useQuery(TOOL, { action: 'schedules' }, { refreshMs: 15_000 });
+  const query = useQuery(TOOL, { action: 'schedules' }, { refreshMs: SCHEDULE_REFRESH_MS });
   const degraded = useHostDegraded();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);

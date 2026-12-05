@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, refusedFire, policyWords, scheduleBody, scheduleForm,
   scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
-  upcomingWeekEnd, upcomingInWeek, NOT_FIRING, noFireTimeText, calendar, previewTimesOf, lastFireOf, restoredAsLoading, upcomingPassed, zoneOptions, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when, zonedToUtc, zoneReadable, CALENDAR_HINT,
+  upcomingWeekEnd, upcomingInWeek, upcomingCappedInWeek, scheduleSendBody, NOT_FIRING, noFireTimeText, calendar, previewTimesOf, lastFireOf, restoredAsLoading, upcomingPassed, zoneOptions, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when, zonedToUtc, zoneReadable, CALENDAR_HINT,
 } from './orchestrationModel.ts';
 import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
 
@@ -577,4 +577,45 @@ test('review 09-6: picking a readable zone for a schedule stored in an unreadabl
   const set = editedSchedule(stored, { ...scheduleForm(stored), timezone: 'UTC', startAt: '2027-03-01T00:00' });
   assert.equal(set.startAt, Date.UTC(2027, 2, 1));
   assert.equal(set.endAt, stored.endAt);
+});
+
+test('review 09-8 F3: Check and preview of an edit sends the body Save sends; a new schedule sends the form', () => {
+  // 2026-10-25 02:30 in Europe/Amsterdam happens twice: 00:30Z (CEST) and 01:30Z (CET).
+  const second = Date.UTC(2026, 9, 25, 1, 30);
+  const stored = {
+    id: 'o', agent: 'a', timezone: 'Europe/Amsterdam', overlap: 'skip', missed: 'runOnce', maxConcurrent: 1, catchUpLimit: 3, prompt: '', priority: 0,
+    trigger: { kind: 'once', at: second },
+  };
+  const form = { ...scheduleForm(stored), prompt: 'changed' };
+  const edit = scheduleSendBody(form, { stored });
+  assert.deepEqual(edit, editedSchedule(stored, form));
+  assert.equal((edit.trigger as { at: number }).at, second);
+  // A cron window start in the fold.
+  const s2 = { ...stored, trigger: { kind: 'cron', expression: '*/15 * * * *' }, startAt: second };
+  assert.equal(scheduleSendBody(scheduleForm(s2), { stored: s2 }).startAt, second);
+  // A window stored in a zone this browser cannot read goes back as stored.
+  const s3 = { ...stored, timezone: 'Factory', trigger: { kind: 'cron', expression: '0 6 * * *' }, startAt: Date.UTC(2027, 0, 1) };
+  assert.equal(scheduleSendBody(scheduleForm(s3), { stored: s3 }).startAt, s3.startAt);
+  // A new schedule: the form's own body.
+  assert.deepEqual(scheduleSendBody(form, null), scheduleBody(form));
+});
+
+test('review 09-8 F4: the capped note is said only when the cap cut inside the week', () => {
+  const zone = 'Europe/Amsterdam';
+  const now = Date.UTC(2026, 11, 5, 21, 0);
+  const end = upcomingWeekEnd(now, zone);
+  const entry = (at: number) => ({ at }) as unknown as Parameters<typeof upcomingPassed>[0][number];
+  const inWeek = Array.from({ length: 400 }, (_, i) => entry(now + 60_000 + i * 60_000));
+  const after = Array.from({ length: 100 }, (_, i) => entry(end + i * 60_000));
+  // The overflow lies after the week: nothing of this week is missing.
+  assert.equal(upcomingCappedInWeek({ entries: [...inWeek, ...after], capped: true, cap: 500 }, now, zone), false);
+  // A last entry exactly at the week's end belongs to the eighth day.
+  assert.equal(upcomingCappedInWeek({ entries: [...inWeek, entry(end)], capped: true, cap: 401 }, now, zone), false);
+  // The cap cut inside the week: its last time is before the end, so later times of this week are hidden.
+  assert.equal(upcomingCappedInWeek({ entries: inWeek, capped: true, cap: 400 }, now, zone), true);
+  // The order of the answer does not matter: the latest time decides.
+  assert.equal(upcomingCappedInWeek({ entries: [...after, ...inWeek], capped: true, cap: 500 }, now, zone), false);
+  // Not capped, or capped with nothing: no note.
+  assert.equal(upcomingCappedInWeek({ entries: inWeek, capped: false, cap: 500 }, now, zone), false);
+  assert.equal(upcomingCappedInWeek({ entries: [], capped: true, cap: 500 }, now, zone), false);
 });

@@ -2494,6 +2494,73 @@ test('review 09-7: an open event detail follows the event once the scheduler han
   }
 });
 
+test('review 09-8: an open schedule drawer and the agent editor read the schedule again; a paused drawer lists no fire times', async ({ page }) => {
+  test.setTimeout(180_000);
+  dropSchedule('e2e-on-z');
+  dropSchedule('e2e-z-paused');
+  storeSchedule({ id: 'e2e-on-z', agent: 'e2e-writer', trigger: { kind: 'event', eventType: 'custom.e2e-z' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'on z' }, true);
+  storeSchedule({ id: 'e2e-z-paused', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'paused' });
+  try {
+    const event = JSON.parse(ax('event', 'emit', 'custom.e2e-z', '--source', 'e2e-ci', '--json')) as { id: string };
+    await expect.poll(() => {
+      const found = (JSON.parse(ax('event', 'list', '--type', 'custom.e2e-z', '--json')) as { id: string; outcomeSummary: string }[]).find((e) => e.id === event.id);
+      return found?.outcomeSummary ?? '';
+    }, { timeout: 60_000 }).toBe('1 schedule: 1 started');
+    // The first reads are as before the run started: no history, and a status the agent editor must replace.
+    let firstHistory = true;
+    let firstSchedules = true;
+    let armed = false;
+    let nextReads = 0;
+    await page.route(TOOL, async (route) => {
+      const action = actionOf(route);
+      if (action === 'scheduleNext' && JSON.stringify(route.request().postDataJSON()).includes('e2e-z-paused')) nextReads += 1;
+      if (action === 'scheduleHistory' && firstHistory) {
+        firstHistory = false;
+        const real = await (await route.fetch()).json() as { structuredContent: Record<string, unknown> };
+        return route.fulfill({ json: { ...real, structuredContent: { ...real.structuredContent, runs: [] } } });
+      }
+      if (action === 'schedules' && firstSchedules && armed) {
+        firstSchedules = false;
+        const response = await route.fetch();
+        const json = await response.json() as { structuredContent?: { schedules?: { schedule?: { id?: string }; lastFire?: unknown }[] } };
+        for (const entry of json.structuredContent?.schedules ?? []) {
+          if (entry.schedule?.id === 'e2e-on-z') entry.lastFire = { at: Date.now() - 60_000, outcome: 'refused', reason: 'e2e stale read', runId: null };
+        }
+        return route.fulfill({ response, json });
+      }
+      return route.continue();
+    });
+    await connect(page);
+    // F2: the agent editor's schedule list reads the schedules again: the stale status goes.
+    const editor = await openEditor(page, 'e2e-writer');
+    armed = true;
+    await sectionOf(editor, 'Scheduling').click();
+    const mine = editor.getByRole('list', { name: 'Schedules of e2e-writer' }).locator('[data-schedule="e2e-on-z"]');
+    await expect(mine).toContainText('Not firing');
+    await expect(mine).not.toContainText('Not firing', { timeout: 40_000 });
+    await page.keyboard.press('Escape');
+    await expect(editor).toBeHidden();
+    await page.goto('/#/agents/schedules');
+    await scheduleRow(page, 'e2e-on-z').getByRole('button', { name: 'Open e2e-on-z' }).click();
+    const history = page.getByRole('dialog', { name: 'e2e-on-z' }).getByRole('region', { name: 'History of e2e-on-z' });
+    await expect(history).toContainText('This schedule has started no run yet.');
+    // F1: the open drawer reads the history again by itself.
+    await expect(history.getByRole('link', { name: /^run / })).toBeVisible({ timeout: 40_000 });
+    await page.keyboard.press('Escape');
+    // F5: a paused schedule's drawer says it does not fire, and never asks for its next times.
+    await scheduleRow(page, 'e2e-z-paused').getByRole('button', { name: 'Open e2e-z-paused' }).click();
+    const next = page.getByRole('dialog', { name: 'e2e-z-paused' }).getByRole('region', { name: 'Next fire times of e2e-z-paused' });
+    await expect(next).toContainText('Paused: it does not fire until it is resumed.');
+    await page.waitForTimeout(1_000);
+    expect(nextReads).toBe(0);
+    await page.keyboard.press('Escape');
+    await page.unrouteAll({ behavior: 'wait' });
+  } finally {
+    dropSchedule('e2e-on-z');
+    dropSchedule('e2e-z-paused');
+  }
+});
+
 // Last: it stops the remote server.
 test('with the server stopped a page says the environment cannot be reached, naming the connection', async ({ page }) => {
   await connect(page);

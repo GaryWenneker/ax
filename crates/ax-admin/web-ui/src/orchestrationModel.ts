@@ -778,6 +778,15 @@ export function editedSchedule(stored: unknown, form: ScheduleForm): Record<stri
   return result;
 }
 
+/**
+ * The body Save sends, and so the body Check and preview sends (review 09-8 F3): an edit of a stored
+ * schedule is that schedule with the form's changes (`editedSchedule`), so a fold-hour time and a window
+ * in a zone the browser cannot read are previewed as they are stored; a new schedule is the form's body.
+ */
+export function scheduleSendBody(form: ScheduleForm, edit: { stored: unknown } | null): Record<string, unknown> {
+  return edit ? editedSchedule(edit.stored, form) : scheduleBody(form);
+}
+
 /** A save: `create` for a new id, `basedOn` the version a change starts from. */
 export function saveArgs(action: string, body: Record<string, unknown>, basedOn: number | null): Record<string, unknown> {
   return basedOn === null ? { action, body, create: true } : { action, body, basedOn };
@@ -947,6 +956,17 @@ export function upcomingPassed(entries: readonly UpcomingEntry[], now: number): 
 export function upcomingInWeek(entries: readonly UpcomingEntry[], now: number, zone: string = viewerZone()): UpcomingEntry[] {
   const end = upcomingWeekEnd(now, zone);
   return entries.filter((entry) => entry.at >= now && entry.at < end);
+}
+
+/**
+ * Whether the server's cap hid times of this week (review 09-8 F4): the server caps over its own window,
+ * now to seven days later, which reaches past the end of the seventh local day. Only when the latest time
+ * it returned is before that end did the cap cut inside the week; otherwise every time of the week is shown.
+ */
+export function upcomingCappedInWeek(read: { entries: readonly Pick<UpcomingEntry, 'at'>[]; capped: boolean; cap?: number }, now: number, zone: string = viewerZone()): boolean {
+  if (!read.capped || read.entries.length === 0) return false;
+  const last = Math.max(...read.entries.map((entry) => entry.at));
+  return last < upcomingWeekEnd(now, zone);
 }
 
 /**

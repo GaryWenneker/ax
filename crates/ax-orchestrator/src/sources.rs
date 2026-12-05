@@ -464,8 +464,17 @@ pub async fn mark_worktree_commits(
 /// Look at every source once and record what changed as events:
 /// `spec.updated`, `plan.updated`, `spec.approved`, `plan.approved`,
 /// `memory.changed` and `git.commit`.
+///
+/// While the kill switch is on, no source is read and no position moves:
+/// a change made meanwhile never becomes an event, and turning the switch
+/// off moves the positions to now ([`skip_to_now`]), so the next poll
+/// starts from there (SPEC-09 C11, U8; review 09 round 8). This is the one
+/// guard for every caller (the service's events step and `--once`).
 pub async fn poll(pool: &SqlitePool, project_root: &Path) -> Result<Vec<Event>> {
     ensure_schema(pool).await?;
+    if runs::kill_switch(pool).await? {
+        return Ok(Vec::new());
+    }
     let mut emitted = Vec::new();
     emitted.extend(
         poll_rows(

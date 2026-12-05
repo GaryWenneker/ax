@@ -131,14 +131,26 @@ async fn set_claim(f: &Fixture, event: &str, claimed_at: i64) {
 
 const LEASE_MS: i64 = events::CLAIM_LEASE_MS;
 
+/// `event` is not visible to a pass yet: it was recorded late, with an
+/// earlier time, by a process whose clock lags. Since review 09 round 8 an
+/// event held by a live claim holds its burst back, so this is how an event
+/// is still handled only after its burst fired.
+async fn hide(f: &Fixture, event: &str) {
+    sqlx::query("UPDATE orch_events SET processed_at = 0, claimed_at = NULL WHERE id = ?1")
+        .bind(event)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // C3, U9: a retried event older than a handled one of its burst.
 // ---------------------------------------------------------------------------
 
-/// A burst E1, E2 on a debounced schedule. The pass that took E1 dies with
-/// its claim; E2 is handled and the burst fires with it. Once the lease has
-/// run out, E1 is handled again: a later event of the schedule was already
-/// handled, so E1 is `debounced` and starts no second fire.
+/// A burst E1, E2 on a debounced schedule. E1 is not visible yet; E2 is
+/// handled and the burst fires with it. Then E1 is handled: a later event
+/// of the schedule was already handled, so E1 is `debounced` and starts no
+/// second fire.
 #[tokio::test]
 async fn a_retried_event_older_than_a_handled_one_of_its_burst_is_debounced() {
     let f = fixture().await;
@@ -154,8 +166,8 @@ async fn a_retried_event_older_than_a_handled_one_of_its_burst_is_debounced() {
     let e2 = events::emit(&f.pool, custom("custom.a", json!({"n": 2})))
         .await
         .unwrap();
-    // The pass that took E1 died before it reached the schedule.
-    set_claim(&f, &e1.id, runs::now_ms()).await;
+    // E1 is not visible yet (see `hide`).
+    hide(&f, &e1.id).await;
     events::process_at(&f.registry, e2.at + 1_000)
         .await
         .unwrap();
@@ -164,7 +176,7 @@ async fn a_retried_event_older_than_a_handled_one_of_its_burst_is_debounced() {
         .await
         .unwrap();
     assert_eq!(fired.len(), 1, "{fired:?}");
-    // The dead pass's lease runs out; the next pass takes E1 again.
+    // E1 becomes visible, with a claim whose lease ran out.
     set_claim(&f, &e1.id, runs::now_ms() - LEASE_MS - 1_000).await;
     let later = events::process_at(&f.registry, e2.at + 400_000)
         .await

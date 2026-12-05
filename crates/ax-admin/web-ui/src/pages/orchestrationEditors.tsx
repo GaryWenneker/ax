@@ -5,8 +5,8 @@ import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState } from '../components/QueryView';
 import {
-  calendar, CRON_PRESETS, CUSTOM_EVENT, describeCron, editedSchedule, EMPTY_SCHEDULE, eventTypeChoice, eventTypeFromChoice, eventTypesOf, KNOWN_EVENT_TYPES,
-  parseSource, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems, show, when, workflowGraph, type ScheduleForm,
+  calendar, CRON_PRESETS, CUSTOM_EVENT, describeCron, EMPTY_SCHEDULE, eventTypeChoice, eventTypeFromChoice, eventTypesOf, KNOWN_EVENT_TYPES,
+  parseSource, saveArgs, saveRefusal, scheduleForm, scheduleProblems, scheduleSendBody, show, when, workflowGraph, type ScheduleForm,
   keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, CALENDAR_HINT, type HeldSchedulePreview,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
@@ -219,8 +219,10 @@ export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = 
     setBase(storedVersion);
     return <Skeleton lines={6} />;
   }
+  // Save and Check and preview send the same body, so the preview is of what is stored (review 09-8 F3).
+  const sendBody = (f: ScheduleForm) => scheduleSendBody(f, editId ? { stored } : null);
   return <ScheduleFields form={form!} setForm={setForm} agents={editId ? [form!.agent] : agents} editId={editId} storedZone={opened?.timezone ?? ''} preview={preview} setPreview={setPreview}
-    call={call} save={() => void save(editId ? saveArgs('scheduleSave', editedSchedule(stored, form!), base) : saveArgs('scheduleSave', scheduleBody(form!), null), editId ? 'The schedule was saved.' : 'The schedule was stored, paused.')}
+    call={call} sendBody={sendBody} save={() => void save(saveArgs('scheduleSave', sendBody(form!), editId ? base : null), editId ? 'The schedule was saved.' : 'The schedule was stored, paused.')}
     busy={busy} onClose={onCancel ?? onClose} bare={bare} off={off}
     notice={<>
       {failed && <ReadFailed what={editId ?? 'The schedules'} failed={failed} />}
@@ -335,7 +337,7 @@ function CommonFields({ form, set }: { form: ScheduleForm; set: SetField }) {
   );
 }
 
-function ScheduleFields({ form, setForm, agents, editId, storedZone, preview: held, setPreview, call, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
+function ScheduleFields({ form, setForm, agents, editId, storedZone, preview: held, setPreview, call, sendBody, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
   form: ScheduleForm;
   setForm: (update: (old: ScheduleForm | null) => ScheduleForm | null) => void;
   agents: readonly string[];
@@ -346,6 +348,8 @@ function ScheduleFields({ form, setForm, agents, editId, storedZone, preview: he
   preview: HeldSchedulePreview | null;
   setPreview: (preview: HeldSchedulePreview | null) => void;
   call: (args: Fields) => Promise<Fields>;
+  /** The body Save sends for a form; Check and preview sends the same. */
+  sendBody: (form: ScheduleForm) => Record<string, unknown>;
   save: () => void;
   busy: boolean;
   onClose: () => void;
@@ -366,7 +370,7 @@ function ScheduleFields({ form, setForm, agents, editId, storedZone, preview: he
   const check = () => checking.run(async () => {
     const key = previewKeyOf(form);
     try {
-      const answer = await call({ action: 'schedulePreview', body: scheduleBody(form) });
+      const answer = await call({ action: 'schedulePreview', body: sendBody(form) });
       setPreview({ key, times: Array.isArray(answer.times) ? answer.times.filter((t): t is number => typeof t === 'number') : [], error: null });
     } catch (e) {
       setPreview({ key, times: [], error: e instanceof Error ? e.message : 'The schedule was refused' });

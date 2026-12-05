@@ -18,7 +18,7 @@ import { orchestrationOn } from '../modulesModel';
 import { ContextPicker, ControlsTable, PreviewView, VendorChoice, type PreviewState } from './agentEditorParts';
 import { useTruthfulSchedules } from './orchestration';
 import { ScheduleDialog } from './orchestrationEditors';
-import { NextFire, ScheduleStatus } from './orchestrationScheduling';
+import { NextFire, ScheduleStatus, SCHEDULE_REFRESH_MS } from './orchestrationScheduling';
 import { saveRefusal } from '../orchestrationModel';
 import { useQuery } from '../store/hooks';
 import { useOnce } from '../useOnce';
@@ -227,7 +227,7 @@ function MemoryScopes({ draft, onChange, disabled }: { draft: Draft; onChange: (
  */
 function Scheduling({ name, tool, module }: { name: string | null; tool: boolean; module: boolean }) {
   const state = schedulingState({ name, tool, module });
-  const query = useQuery('ax_orchestration', state === 'list' ? { action: 'schedules' } : null, { maxAgeMs: 20_000 });
+  const query = useQuery('ax_orchestration', state === 'list' ? { action: 'schedules' } : null, { maxAgeMs: 20_000, refreshMs: SCHEDULE_REFRESH_MS });
   const [open, setOpen] = useState<{ editId: string | null } | null>(null);
   // An open schedule form stays, in the same place, whatever the section shows: switched off elsewhere, the form
   // says so itself, keeps its text and disables Save; it never unmounts without its question (review 08-6).

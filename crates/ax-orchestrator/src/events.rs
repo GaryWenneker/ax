@@ -750,10 +750,13 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
 /// overwrites nor reports again what the earlier pass stored, and a run made
 /// before its outcome was stored is found again by its run key
 /// (`event:<schedule>:<event>`) and reported once, by the retry. A pass
-/// handles up to 200 events, oldest first; one that leaves events
-/// behind fires only the waiting bursts whose deadline is before the oldest
-/// of those, as a later one may still get an event from them (review 09
-/// round 7).
+/// handles up to 200 events, oldest first. It then fires only the waiting
+/// bursts whose deadline is before the oldest event still unhandled (left
+/// behind at the limit, or claimed by another pass), as a later one may
+/// still get an event from it (review 09 rounds 7 and 8). A claim of a pass
+/// that died holds such a burst back for at most [`CLAIM_LEASE_MS`]. An
+/// event whose handling keeps failing stops every pass before it fires
+/// anything, as it did before this cut.
 ///
 /// Per listening schedule, in order: an event older than `maxAgeSecs` is
 /// `expired`; one caused by the schedule's own agent is `self_trigger`
@@ -836,17 +839,17 @@ pub async fn process_at(registry: &Registry, now: i64) -> Result<Vec<Run>> {
             .execute(pool)
             .await?;
     }
-    // A pass that hit its limit left events behind, and any of them may
-    // belong to a waiting burst: a burst fires only when its deadline is
-    // before the oldest of them, so it cannot get another event; the others
-    // wait for the pass that handles the rest (review 09 round 7).
-    let before = if pending.len() as i64 >= PASS_LIMIT {
+    // Any event still unhandled after this pass may belong to a waiting
+    // burst: one the pass left behind at its limit, or one another pass
+    // holds a claim on (review 09 rounds 7 and 8). A burst fires only when
+    // its deadline is before the oldest of them, so it cannot get another
+    // event; the others wait for the pass that handles it. A claim left by a
+    // pass that died holds a burst back for at most the lease: the next pass
+    // after it ran out takes the event again.
+    let before: Option<i64> =
         sqlx::query_scalar("SELECT MIN(at) FROM orch_events WHERE processed_at IS NULL")
             .fetch_one(pool)
-            .await?
-    } else {
-        None
-    };
+            .await?;
     fire_due(registry, pool, now, before, &mut created).await?;
     Ok(created)
 }
@@ -1210,7 +1213,7 @@ type Pending = (String, String, i64, i64, i64);
 
 /// Fire the debounced schedules whose quiet period (or longest wait) ended
 /// by `now`, and, with `before`, before that time: the time of the oldest
-/// event a pass left unhandled.
+/// event still unhandled after the pass, claimed by another pass or not.
 async fn fire_due(
     registry: &Registry,
     pool: &SqlitePool,
