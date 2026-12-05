@@ -1028,6 +1028,28 @@ pub struct Outcome {
 /// output is kept: a cancel that came first wins, and the race is no error
 /// (SPEC-05 X3).
 pub async fn finish(pool: &SqlitePool, fence: &Fence, outcome: Outcome) -> Result<Run> {
+    finish_or_retry(pool, fence, outcome, None)
+        .await
+        .map(|(run, _)| run)
+}
+
+/// The next attempt a worker asks for when its attempt fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Requeue {
+    pub reason: String,
+    pub delay_ms: i64,
+}
+
+/// [`finish`] that also queues the next attempt when the run ended `failed`
+/// or `timed_out` and `retry` is given, in the same transaction: no reader
+/// (a workflow tick) ever sees `failed` for a run that is queued again
+/// (SPEC-10 U6). Returns the run as stored and the state the attempt ended in.
+pub async fn finish_or_retry(
+    pool: &SqlitePool,
+    fence: &Fence,
+    outcome: Outcome,
+    retry: Option<Requeue>,
+) -> Result<(Run, RunState)> {
     let mut tx = pool.begin().await?;
     hold(&mut tx, fence).await?;
     let row = get_one(&mut *tx, &fence.run_id).await?;
@@ -1061,8 +1083,11 @@ pub async fn finish(pool: &SqlitePool, fence: &Fence, outcome: Outcome) -> Resul
         .bind(format!("pgroup:{}", fence.run_id))
         .execute(&mut *tx)
         .await?;
+    if let Some(retry) = retry.filter(|_| matches!(state, Failed | TimedOut)) {
+        requeue(&mut tx, &fence.run_id, &retry.reason, retry.delay_ms).await?;
+    }
     tx.commit().await?;
-    get_run(pool, &fence.run_id).await
+    Ok((get_run(pool, &fence.run_id).await?, state))
 }
 
 /// The approval and budget gates of a `pending` run, inside the transaction
@@ -1227,6 +1252,30 @@ pub(crate) async fn create_run_checked(registry: &Registry, new: NewRun) -> Resu
             }
             _ => Err(error.into()),
         };
+    }
+    // A run of a workflow node is stored only while its workflow run goes on
+    // and the node waits to start, and the node takes the run in this same
+    // transaction: a cancel that committed first refuses it, one that commits
+    // later finds the run and cancels it (SPEC-10 U6).
+    if let (Some(workflow_run), Some(node)) = (&new.workflow_run_id, &new.node_id) {
+        let claimed = sqlx::query(
+            "UPDATE orch_workflow_nodes SET state = 'running', run_id = ?1
+             WHERE workflow_run_id = ?2 AND node_id = ?3 AND state = 'pending'
+               AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?2 AND state = 'running')",
+        )
+        .bind(&id)
+        .bind(workflow_run)
+        .bind(node)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if claimed == 0 {
+            drop(tx);
+            return Err(Error::Moved {
+                run: workflow_run.clone(),
+                node: node.clone(),
+            });
+        }
     }
     add_event(
         &mut tx,
@@ -1422,6 +1471,28 @@ pub async fn cancel(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
     tx.commit().await?;
     audit(pool, actor, "run.cancel", id, "").await?;
     get_run(pool, id).await
+}
+
+/// Cancel a run inside a transaction that already holds the write lock: at
+/// once when no worker holds it, otherwise ask the worker. A run that ended
+/// or is being cancelled is left as it is. True when the run moved.
+pub(crate) async fn cancel_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    actor: &str,
+) -> Result<bool> {
+    let row = get_one(&mut **tx, id).await?;
+    let from = RunState::parse(&row.try_get::<String, _>("state")?)?;
+    let to = if from == Running {
+        Cancelling
+    } else {
+        Cancelled
+    };
+    if !from.next().contains(&to) {
+        return Ok(false);
+    }
+    move_run(tx, id, to, &format!("cancelled by {actor}"), true).await?;
+    Ok(true)
 }
 
 /// Queue a failed, timed-out or interrupted run again as its next attempt.

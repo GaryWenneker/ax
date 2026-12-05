@@ -65,6 +65,11 @@ pub enum Error {
     /// stored (SPEC-09 U6, C6): `outcome` is `cooldown` or `rate_limited`.
     #[error("{reason}")]
     Throttled { outcome: String, reason: String },
+    /// A workflow run moved on before this step could start its node: it
+    /// was cancelled or ended, or the node no longer waits to start
+    /// (SPEC-10 U6). Nothing was stored.
+    #[error("workflow run {run} moved on: node {node} can no longer start")]
+    Moved { run: String, node: String },
     /// A delete of something a run still uses (SPEC-07 U4).
     #[error("{kind} {id} has the active run {run}; cancel it before deleting")]
     Active {
@@ -168,6 +173,13 @@ mod tests {
                     run: "wr-1".into(),
                 },
                 "workflow w has the active run wr-1; cancel it before deleting",
+            ),
+            (
+                Error::Moved {
+                    run: "wr-1".into(),
+                    node: "build".into(),
+                },
+                "workflow run wr-1 moved on: node build can no longer start",
             ),
         ];
         for (error, text) in cases {

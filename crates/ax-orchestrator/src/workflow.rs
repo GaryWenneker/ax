@@ -1,6 +1,9 @@
 //! Workflows: nodes in an acyclic graph. Control flow reads the recorded state
 //! of earlier nodes, never what an agent wrote. All progress is in the
-//! database, so a workflow continues after a restart.
+//! database: after a restart, nodes that wait (approval, wait, not started)
+//! go on. A node whose agent run was mid-run ends as that run ends, and a
+//! run cut off by the restart ends `interrupted` or `unknown_outcome`, which
+//! fails the node (SPEC-10 G12; resuming it is slice 10-E).
 
 use crate::error::{Error, Result};
 use crate::model::{canonical_json, Expect};
@@ -442,22 +445,64 @@ pub async fn start(
     advance(registry, &id).await
 }
 
-async fn set_node(
+/// Move one node from `from` to `to`, in one transaction that takes the
+/// write lock first: the node changes only while the workflow run goes on and
+/// the node is still in `from`. False when a cancel or another advancer moved
+/// it first. This compare-and-set on the stored state is the fence of every
+/// step: two advancers (the service tick, an approve over MCP or the CLI, a
+/// second process) and a cancel are serialized by the database, and the one
+/// that comes second changes nothing (SPEC-10 U6).
+async fn step(
     pool: &SqlitePool,
     run: &str,
     node: &str,
-    state: &str,
+    from: &str,
+    to: &str,
     message: &str,
-) -> Result<()> {
-    sqlx::query(
-        "UPDATE orch_workflow_nodes SET state = ?1, message = ?2 WHERE workflow_run_id = ?3 AND node_id = ?4",
+    ready_at: Option<i64>,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
+        .bind(run)
+        .execute(&mut *tx)
+        .await?;
+    let moved = sqlx::query(
+        "UPDATE orch_workflow_nodes SET state = ?1, message = ?2, ready_at = COALESCE(?3, ready_at)
+         WHERE workflow_run_id = ?4 AND node_id = ?5 AND state = ?6
+           AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?4 AND state = 'running')",
     )
-    .bind(state)
+    .bind(to)
     .bind(crate::redact(message))
+    .bind(ready_at)
     .bind(run)
     .bind(node)
-    .execute(pool)
+    .bind(from)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(moved == 1)
+}
+
+/// A pending node takes a run that exists already (its idempotency key was
+/// stored by an earlier advance), under the same fence as [`step`].
+async fn attach(pool: &SqlitePool, run: &str, node: &str, run_id: &str) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
+        .bind(run)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE orch_workflow_nodes SET state = 'running', run_id = ?1
+         WHERE workflow_run_id = ?2 AND node_id = ?3 AND state = 'pending'
+           AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?2 AND state = 'running')",
+    )
+    .bind(run_id)
+    .bind(run)
+    .bind(node)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -465,9 +510,30 @@ fn finished(state: &str) -> bool {
     matches!(state, "completed" | "failed" | "skipped" | "cancelled")
 }
 
+/// The stored state of a node. A row that is gone is an error the caller
+/// reports, never a panic (SPEC-10 G13).
+fn node_of<'a>(
+    states: &BTreeMap<&str, &'a NodeStatus>,
+    run: &str,
+    node: &str,
+) -> Result<&'a NodeStatus> {
+    states.get(node).copied().ok_or_else(|| {
+        Error::Invalid(format!(
+            "workflow run {run} has no stored state for node {node}"
+        ))
+    })
+}
+
 /// Move a workflow run as far as it can go now: read the outcome of agent
 /// runs, start nodes whose needs are met, and close the run when every node
-/// is finished. Call it again after runs finish; it is safe to repeat.
+/// is finished. Call it again after runs finish; it is safe to repeat and to
+/// run in several places at once.
+///
+/// Every step is a fenced compare-and-set (see [`step`]); an agent node's run
+/// is stored together with the node's move to `running` (see
+/// [`runs::create_run`]). What a step decides on, the end of a need or of a
+/// run, does not change once read, so a step decided on an older read is
+/// still right, or changes nothing.
 pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
     let pool = project(registry)?;
     let (body, input, state): (String, String, String) =
@@ -483,6 +549,10 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
         serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
     loop {
         let current = status(pool, id).await?;
+        if current.state != "running" {
+            // Cancelled meanwhile: nothing more starts.
+            return Ok(current);
+        }
         let states: BTreeMap<&str, &NodeStatus> = current
             .nodes
             .iter()
@@ -490,7 +560,7 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
             .collect();
         let mut changed = false;
         for node in &workflow.nodes {
-            let mine = states[node.id.as_str()];
+            let mine = node_of(&states, id, &node.id)?;
             match mine.state.as_str() {
                 "running" => {
                     if let Some(run_id) = &mine.run_id {
@@ -502,12 +572,14 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
                             _ => None,
                         };
                         if let Some(outcome) = outcome {
-                            set_node(
+                            step(
                                 pool,
                                 id,
                                 &node.id,
+                                "running",
                                 outcome,
                                 &format!("run is {}", run.state.as_str()),
+                                None,
                             )
                             .await?;
                             changed = true;
@@ -521,17 +593,18 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
                         .fetch_one(pool)
                         .await?;
                         if ready.is_some_and(|at| at <= now_ms()) {
-                            set_node(pool, id, &node.id, "completed", "waited").await?;
+                            step(pool, id, &node.id, "running", "completed", "waited", None)
+                                .await?;
                             changed = true;
                         }
                     }
                 }
                 "pending" => {
-                    let needs: Vec<&NodeStatus> = node
+                    let needs = node
                         .needs
                         .iter()
-                        .map(|need| states[need.as_str()])
-                        .collect();
+                        .map(|need| node_of(&states, id, need))
+                        .collect::<Result<Vec<&NodeStatus>>>()?;
                     if !needs.iter().all(|need| finished(&need.state)) {
                         continue;
                     }
@@ -542,43 +615,36 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
                     let broken = needs.iter().find(|need| {
                         need.state != "completed" && Some(need.node.as_str()) != tested
                     });
-                    let unmet = node
-                        .when
-                        .as_ref()
-                        .filter(|when| states[when.node.as_str()].state != when.is);
+                    let unmet = match &node.when {
+                        Some(when) if node_of(&states, id, &when.node)?.state != when.is => {
+                            Some(when)
+                        }
+                        _ => None,
+                    };
                     if let Some(need) = broken {
-                        set_node(
-                            pool,
-                            id,
-                            &node.id,
-                            "skipped",
-                            &format!("{} is {}", need.node, need.state),
-                        )
-                        .await?;
+                        let message = format!("{} is {}", need.node, need.state);
+                        step(pool, id, &node.id, "pending", "skipped", &message, None).await?;
                     } else if let Some(when) = unmet {
-                        set_node(
-                            pool,
-                            id,
-                            &node.id,
-                            "skipped",
-                            &format!("{} is not {}", when.node, when.is),
-                        )
-                        .await?;
+                        let message = format!("{} is not {}", when.node, when.is);
+                        step(pool, id, &node.id, "pending", "skipped", &message, None).await?;
                     } else {
                         match &node.kind {
                             NodeKind::Approval => {
-                                set_node(pool, id, &node.id, "waiting_for_approval", "").await?;
+                                step(
+                                    pool,
+                                    id,
+                                    &node.id,
+                                    "pending",
+                                    "waiting_for_approval",
+                                    "",
+                                    None,
+                                )
+                                .await?;
                             }
                             NodeKind::Wait { secs } => {
-                                sqlx::query(
-                                    "UPDATE orch_workflow_nodes SET state = 'running', ready_at = ?1
-                                     WHERE workflow_run_id = ?2 AND node_id = ?3",
-                                )
-                                .bind(now_ms() + (*secs as i64) * 1000)
-                                .bind(id)
-                                .bind(&node.id)
-                                .execute(pool)
-                                .await?;
+                                let ready = now_ms() + (*secs as i64) * 1000;
+                                step(pool, id, &node.id, "pending", "running", "", Some(ready))
+                                    .await?;
                             }
                             NodeKind::Agent { agent, prompt } => {
                                 let started = runs::create_run(
@@ -600,22 +666,24 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
                                 )
                                 .await;
                                 match started {
-                                    Ok(run) => {
-                                        sqlx::query(
-                                            "UPDATE orch_workflow_nodes SET state = 'running', run_id = ?1
-                                             WHERE workflow_run_id = ?2 AND node_id = ?3",
-                                        )
-                                        .bind(&run.id)
-                                        .bind(id)
-                                        .bind(&node.id)
-                                        .execute(pool)
-                                        .await?;
-                                    }
+                                    // A new run took the node already; a run
+                                    // stored before is attached here.
+                                    Ok(run) => attach(pool, id, &node.id, &run.id).await?,
+                                    // Cancelled or moved on meanwhile: read again.
+                                    Err(Error::Moved { .. }) => {}
                                     // Switched off meanwhile: the node waits, the workflow does not fail.
                                     Err(Error::Disabled(_)) => return status(pool, id).await,
                                     Err(error) => {
-                                        set_node(pool, id, &node.id, "failed", &error.to_string())
-                                            .await?;
+                                        step(
+                                            pool,
+                                            id,
+                                            &node.id,
+                                            "pending",
+                                            "failed",
+                                            &error.to_string(),
+                                            None,
+                                        )
+                                        .await?;
                                     }
                                 }
                             }
@@ -629,9 +697,28 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
             break;
         }
     }
-    let current = status(pool, id).await?;
-    if current.nodes.iter().all(|node| finished(&node.state)) {
-        let outcome = if current.nodes.iter().any(|node| node.state == "failed") {
+    close(pool, id).await?;
+    status(pool, id).await
+}
+
+/// End a workflow run whose nodes have all finished, in one transaction that
+/// takes the write lock first. A cancelled node ends it `cancelled`, else a
+/// failed node `failed`, else it is `completed` (SPEC-10 G11).
+async fn close(pool: &SqlitePool, id: &str) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let nodes: Vec<String> =
+        sqlx::query_scalar("SELECT state FROM orch_workflow_nodes WHERE workflow_run_id = ?1")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+    if nodes.iter().all(|state| finished(state)) {
+        let outcome = if nodes.iter().any(|state| state == "cancelled") {
+            "cancelled"
+        } else if nodes.iter().any(|state| state == "failed") {
             "failed"
         } else {
             "completed"
@@ -640,29 +727,59 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
             .bind(outcome)
             .bind(now_ms())
             .bind(id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
     }
-    status(pool, id).await
+    tx.commit().await?;
+    Ok(())
 }
 
-/// Advance every workflow run that is going. The scheduler calls this each tick.
+/// Advance every workflow run that is going. The scheduler calls this each
+/// tick. A run that cannot be advanced does not stop the others: its error
+/// is audited (`workflow.advance_failed`, once while it stays the same) and
+/// the next run is advanced (SPEC-10 G13).
 pub async fn advance_all(registry: &Registry) -> Result<Vec<WorkflowRun>> {
     registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     ensure_schema(pool).await?;
-    let ids: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM orch_workflow_runs WHERE state = 'running'")
-            .fetch_all(pool)
-            .await?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM orch_workflow_runs WHERE state = 'running' ORDER BY created_at, id",
+    )
+    .fetch_all(pool)
+    .await?;
     let mut advanced = Vec::new();
     for id in ids {
-        advanced.push(advance(registry, &id).await?);
+        match advance(registry, &id).await {
+            Ok(run) => advanced.push(run),
+            // The audit row is the report; a failed write of it must not
+            // stop the other runs either.
+            Err(error) => {
+                let _ = audit_failure(pool, &id, &error.to_string()).await;
+            }
+        }
     }
     Ok(advanced)
 }
 
-/// A person approves an approval node. Only a node that is waiting can be approved.
+/// Audit why a workflow run could not be advanced, unless the last such row
+/// for it says the same: a run that stays broken is not audited every tick.
+async fn audit_failure(pool: &SqlitePool, id: &str, error: &str) -> Result<()> {
+    let detail = crate::redact(error);
+    let last: Option<String> = sqlx::query_scalar(
+        "SELECT detail FROM orch_audit WHERE action = 'workflow.advance_failed' AND subject = ?1
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    if last.as_deref() == Some(detail.as_str()) {
+        return Ok(());
+    }
+    runs::audit(pool, "system", "workflow.advance_failed", id, &detail).await
+}
+
+/// A person approves an approval node. Only a node that is waiting, in a
+/// workflow run that goes on, can be approved.
 pub async fn approve_node(
     registry: &Registry,
     id: &str,
@@ -671,17 +788,17 @@ pub async fn approve_node(
 ) -> Result<WorkflowRun> {
     registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
-    let updated = sqlx::query(
-        "UPDATE orch_workflow_nodes SET state = 'completed', message = ?1
-         WHERE workflow_run_id = ?2 AND node_id = ?3 AND state = 'waiting_for_approval'",
+    if !step(
+        pool,
+        id,
+        node,
+        "waiting_for_approval",
+        "completed",
+        &format!("approved by {actor}"),
+        None,
     )
-    .bind(format!("approved by {actor}"))
-    .bind(id)
-    .bind(node)
-    .execute(pool)
     .await?
-    .rows_affected();
-    if updated == 0 {
+    {
         return Err(Error::Invalid(format!(
             "node {node} is not waiting for approval"
         )));
@@ -690,29 +807,52 @@ pub async fn approve_node(
     advance(registry, id).await
 }
 
-/// Cancel a workflow run: its unfinished nodes are cancelled and their agent runs are asked to stop.
+/// Cancel a workflow run: its unfinished nodes are cancelled and its agent
+/// runs are cancelled (or, when running, asked to stop), all in one
+/// transaction that takes the write lock first. An advance that stores a run
+/// afterwards is refused, and a run stored before is cancelled here, so no
+/// agent run starts in a cancelled workflow run (SPEC-10 U6).
 pub async fn cancel(registry: &Registry, id: &str, actor: &str) -> Result<WorkflowRun> {
     let pool = project(registry)?;
-    let current = status(pool, id).await?;
-    for node in current.nodes.iter().filter(|node| !finished(&node.state)) {
-        if let Some(run_id) = &node.run_id {
-            // A run that just finished cannot be cancelled; the node is cancelled either way.
-            let _ = runs::cancel(pool, run_id, actor).await;
-        }
-        set_node(
-            pool,
-            id,
-            &node.node,
-            "cancelled",
-            &format!("cancelled by {actor}"),
-        )
-        .await?;
+    ensure_schema(pool).await?;
+    let mut tx = pool.begin().await?;
+    let found = sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if found == 0 {
+        return Err(Error::NotFound(format!("workflow run {id}")));
     }
+    sqlx::query(
+        "UPDATE orch_workflow_nodes SET state = 'cancelled', message = ?1
+         WHERE workflow_run_id = ?2 AND state NOT IN ('completed', 'failed', 'skipped', 'cancelled')",
+    )
+    .bind(crate::redact(&format!("cancelled by {actor}")))
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("UPDATE orch_workflow_runs SET state = 'cancelled', ended_at = ?1 WHERE id = ?2 AND state = 'running'")
         .bind(now_ms())
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    let agent_runs: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM orch_runs WHERE workflow_run_id = ?1 ORDER BY created_at, id",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut stopped = Vec::new();
+    for run in agent_runs {
+        if runs::cancel_in(&mut tx, &run, actor).await? {
+            stopped.push(run);
+        }
+    }
+    tx.commit().await?;
+    for run in &stopped {
+        runs::audit(pool, actor, "run.cancel", run, "").await?;
+    }
     runs::audit(pool, actor, "workflow.cancel", id, "").await?;
     status(pool, id).await
 }

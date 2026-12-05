@@ -2298,7 +2298,7 @@ ax workflow cancel <workflow-run-id>
 ax workflow history review-flow
 ```
 
-`--create` and `--based-on` are the admin's `create` and `basedOn`. Without them a save creates or changes whatever is stored.
+`--create` and `--based-on` are the admin's `create` and `basedOn`. Without them a save creates or changes whatever is stored. `status` only reads the stored state, as the remote `workflowRun` does; the orchestration service (`ax schedule serve`) moves a workflow run on.
 
 ### `ax audit`
 

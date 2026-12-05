@@ -343,7 +343,13 @@ ax workflow history
 ax workflow delete review-flow
 ```
 
-Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them. `when` reads the recorded outcome of another node, never what an agent wrote. A cycle is refused when the workflow is stored. Progress is in the database, so the orchestration service continues a workflow after a restart. A workflow with an active run cannot be deleted: the refusal names the run. Finished runs stay readable after a delete, because each run keeps its own copy of the definition.
+Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them. `when` reads the recorded outcome of another node, never what an agent wrote. A cycle is refused when the workflow is stored. A workflow run ends `completed` when every node completed or was skipped, `failed` when a node failed, and `cancelled` when a node was cancelled: a cancelled agent run cancels its node, and the nodes that need it are skipped.
+
+Progress is in the database. After a restart of the orchestration service, nodes that wait (an approval, a `wait`, a node whose needs have not finished) go on where they were. A node whose agent run was mid-run does not resume: that run ends `interrupted` (it had not started) or `unknown_outcome` (it had) once its lease runs out, and the node fails. An agent run the executor retries is stored as failed and queued again in one write, so a workflow never reads that attempt as the node's failure.
+
+The orchestration service moves workflow runs on; `ax workflow status` and the remote `workflowRun` only read. Every step of a workflow run is a write that holds only while the run goes on and the node is still where the step found it, and an agent node's run is stored in the same write that starts the node. So a service tick, an approve and a cancel at the same time, also from different processes, start no agent run in a cancelled workflow run and no node twice; a cancel stops the runs its nodes already have. A workflow run that cannot be moved on (its stored copy is damaged) does not hold the others back: the service goes on with them and records why in the audit trail (`workflow.advance_failed`, once while the reason stays the same).
+
+A workflow with an active run cannot be deleted: the refusal names the run. Finished runs stay readable after a delete, because each run keeps its own copy of the definition.
 
 A save creates or changes whatever is stored under the id. `--create` (`create: true` in the admin) refuses a taken id with `exists`, so a new workflow or schedule never overwrites another. `--based-on <version>` (`basedOn`) refuses the save with `conflict` when another version is stored by then, also when two saves land at the same time. `ax audit` lists who changed, started or stopped what, newest first.
 

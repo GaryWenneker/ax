@@ -1284,8 +1284,19 @@ async fn finish(
     } else {
         state
     };
+    let retries = agent.merged.execution_policy.max_retries.unwrap_or(0) as i64;
+    // No retry is queued while the module is off.
+    let may_retry = registry.require(crate::settings::Access::Execute).is_ok();
+    // A failed or timed-out attempt with retries left is queued again in the
+    // transaction that stores its end, so a workflow tick never reads it as
+    // `failed` (SPEC-10 U6). Exponential backoff: 10 s, 20 s, 40 s, capped
+    // at 10 minutes.
+    let retry = (run.attempt <= retries && may_retry).then(|| runs::Requeue {
+        reason: format!("attempt {} failed", run.attempt),
+        delay_ms: (10_000_i64 << (run.attempt - 1).clamp(0, 6)).min(600_000),
+    });
     // One transaction; a cancel that came first wins (SPEC-05 X3).
-    let finished = runs::finish(
+    let (finished, state) = runs::finish_or_retry(
         pool,
         &fence,
         runs::Outcome {
@@ -1297,9 +1308,9 @@ async fn finish(
             turns: produced.turns,
             vendor_session: produced.vendor_session,
         },
+        retry,
     )
     .await?;
-    let state = finished.state;
     if matches!(
         state,
         RunState::Completed | RunState::Failed | RunState::TimedOut
@@ -1320,21 +1331,6 @@ async fn finish(
         };
         // The run's result is stored already; a lost event must not undo it.
         let _ = crate::events::emit(pool, event).await;
-    }
-    let retries = agent.merged.execution_policy.max_retries.unwrap_or(0) as i64;
-    // No retry is queued while the module is off.
-    let may_retry = registry.require(crate::settings::Access::Execute).is_ok();
-    if matches!(state, RunState::Failed | RunState::TimedOut) && run.attempt <= retries && may_retry
-    {
-        // Exponential backoff: 10 s, 20 s, 40 s, capped at 10 minutes.
-        let delay = (10_000_i64 << (run.attempt - 1).clamp(0, 6)).min(600_000);
-        return runs::retry_fenced(
-            pool,
-            &fence,
-            &format!("attempt {} failed", run.attempt),
-            delay,
-        )
-        .await;
     }
     Ok(finished)
 }

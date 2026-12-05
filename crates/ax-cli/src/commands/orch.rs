@@ -2536,13 +2536,9 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             Ok(())
         }
         WorkflowCommand::Status { run, json } => {
-            // Off, the status is only read: moving it on could start a run.
-            let run = if registry.module().enabled {
-                workflow::advance(registry, &run).await
-            } else {
-                workflow::status(pool, &run).await
-            }
-            .map_err(err)?;
+            // A read (gated `Read`), as MCP `workflowRun`: moving the run on
+            // could start a node, which is the service's work (SPEC-10 G15).
+            let run = workflow::status(pool, &run).await.map_err(err)?;
             if json {
                 return print_json(&run);
             }

@@ -1163,3 +1163,36 @@ fn history_json_not_firing_preview_count_and_event_prefixes_match_mcp() {
     .unwrap();
     assert_eq!(found[0]["id"], emitted["id"], "{found}");
 }
+
+/// SPEC-10 G15, `cli-mcp-parity`: `ax workflow status` is a read (gated
+/// `Read`), as MCP `workflowRun` is: it shows the stored state and never
+/// moves the run on, so it cannot start a node. The service advances.
+#[test]
+fn workflow_status_reads_and_does_not_advance_as_in_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let path = root.join("flow.json");
+    std::fs::write(
+        &path,
+        r#"{"id": "pause", "name": "pause", "nodes": [{"id": "hold", "kind": "wait", "secs": 1}]}"#,
+    )
+    .unwrap();
+    ok(
+        root,
+        &["workflow", "create", &path.to_string_lossy(), "--create"],
+    );
+    let started: serde_json::Value =
+        serde_json::from_str(&ok(root, &["workflow", "run", "pause", "--json"])).unwrap();
+    let id = started["id"].as_str().unwrap().to_string();
+    assert_eq!(started["nodes"][0]["state"], "running", "{started}");
+    // The wait is over: an advance would complete the node and the run.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    for _ in 0..2 {
+        let read: serde_json::Value =
+            serde_json::from_str(&ok(root, &["workflow", "status", &id, "--json"])).unwrap();
+        assert_eq!(read["state"], "running", "status moved the run on: {read}");
+        assert_eq!(read["nodes"][0]["state"], "running", "{read}");
+    }
+}
