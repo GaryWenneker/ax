@@ -125,6 +125,34 @@ jobs:
           else
             echo "present=true" >> "$GITHUB_OUTPUT"
           fi
+      # Says what the token is and whether it may push to the tap, without
+      # printing it, so a 403 points at the token setting to change.
+      - name: Check the tap token's access
+        if: steps.token.outputs.present == 'true'
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -uo pipefail
+          case "$TOKEN" in
+            github_pat_*) kind="fine-grained personal access token" ;;
+            ghp_*) kind="classic personal access token" ;;
+            gho_*|ghu_*|ghs_*) kind="OAuth or app token" ;;
+            *) kind="unknown token type" ;;
+          esac
+          echo "Token type: $kind"
+          headers=$(mktemp)
+          login=$(curl -sS -D "$headers" -H "Authorization: Bearer $TOKEN" https://api.github.com/user | jq -r '.login // "none"')
+          echo "Token user: $login"
+          echo "Classic scopes: $(grep -i '^x-oauth-scopes:' "$headers" | cut -d' ' -f2- | tr -d '\r' || true)"
+          echo "Expires: $(grep -i '^github-authentication-token-expiration:' "$headers" | cut -d' ' -f2- | tr -d '\r' || true)"
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -u "x-access-token:$TOKEN" \
+            "https://github.com/$TAP_REPO.git/info/refs?service=git-receive-pack")
+          if [ "$code" = "200" ]; then
+            echo "The token may push to $TAP_REPO"
+          else
+            echo "::error::The token may not push to $TAP_REPO (HTTP $code). A fine-grained token needs $TAP_REPO under Repository access and Contents: Read and write; a classic token needs the public_repo or repo scope."
+            exit 1
+          fi
       - uses: actions/checkout@v4
         if: steps.token.outputs.present == 'true'
         with:
