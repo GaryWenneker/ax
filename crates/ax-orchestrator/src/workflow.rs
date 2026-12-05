@@ -2418,19 +2418,33 @@ impl Advancing<'_> {
         match run.state {
             RunState::Completed => {
                 // A declared output that did not match fails the node; the
-                // run itself ended as its process did.
-                if output_schema(node).is_some() && mine.output.is_none() {
-                    let why: Option<String> = sqlx::query_scalar(
-                        "SELECT output_error FROM orch_workflow_nodes
-                         WHERE workflow_run_id = ?1 AND node_id = ?2",
+                // run itself ended as its process did. The output and its
+                // error are read now, together, on this run: the run's end
+                // stores them in the transaction that ends it, which may
+                // have committed after the node states were read.
+                let invalid = if output_schema(node).is_some() {
+                    let stored: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                        "SELECT output, output_error FROM orch_workflow_nodes
+                         WHERE workflow_run_id = ?1 AND node_id = ?2 AND run_id = ?3",
                     )
                     .bind(id)
                     .bind(&node.id)
-                    .fetch_one(pool)
+                    .bind(&run.id)
+                    .fetch_optional(pool)
                     .await?;
-                    let why = why.unwrap_or_else(|| {
-                        "output does not match its schema: $: no result was recorded".into()
-                    });
+                    match stored {
+                        // The node left this run meanwhile: the fenced step
+                        // below changes nothing either way.
+                        None => None,
+                        Some((Some(_), _)) => None,
+                        Some((None, why)) => Some(why.unwrap_or_else(|| {
+                            "output does not match its schema: $: no result was recorded".into()
+                        })),
+                    }
+                } else {
+                    None
+                };
+                if let Some(why) = invalid {
                     self.step_own(&node.id, "running", "failed", &why, held)
                         .await?;
                 } else {

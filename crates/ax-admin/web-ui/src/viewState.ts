@@ -82,6 +82,52 @@ export function stateOf(query: QueryLike, options: StateOptions): ViewState {
   return { state: 'ready', message: null };
 }
 
+/**
+ * The last of several calls whose answers replace one another (review 10-R4 A3): each `begin`
+ * supersedes the calls before it, and `drop` makes every call in flight stale, as an edit does
+ * to a check of the canvas it changed. An answer is used only while `current(token)` holds.
+ */
+export interface Latest {
+  begin(): number;
+  end(token: number): void;
+  drop(): void;
+  current(token: number): boolean;
+  busy(): boolean;
+  subscribe(listener: () => void): () => void;
+}
+
+export function createLatest(): Latest {
+  let last = 0;
+  let running: number | null = null;
+  const listeners = new Set<() => void>();
+  const emit = () => { for (const listener of [...listeners]) listener(); };
+  return {
+    begin() {
+      last += 1;
+      running = last;
+      emit();
+      return last;
+    },
+    end(token) {
+      if (running !== token) return;
+      running = null;
+      emit();
+    },
+    drop() {
+      last += 1;
+      if (running === null) return;
+      running = null;
+      emit();
+    },
+    current: (token) => token === last,
+    busy: () => running !== null,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
 /** A gate that lets one call through at a time; a call made while one runs is ignored. */
 export interface Once {
   run<T>(action: () => Promise<T>): Promise<T | undefined>;

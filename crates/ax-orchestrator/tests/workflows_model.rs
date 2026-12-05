@@ -441,6 +441,49 @@ async fn a_mismatch_fails_the_node_with_the_path_and_skips_its_dependants() {
     }
 }
 
+#[tokio::test]
+async fn a_valid_output_stored_after_the_node_states_were_read_completes_the_node() {
+    // The run ends and its output is stored between the advance's read of
+    // the node states and its read of the run: the decision is taken on the
+    // node row as it is now, not on the earlier read (review round 4, S1).
+    let f = fixture().await;
+    save(
+        &f,
+        json!({ "nodes": [
+            { "id": "inspect", "kind": "agent", "prompt": "go", "agent": "inspector",
+              "output": { "schema": inspect_schema() } }
+        ] }),
+    )
+    .await;
+    let run = workflow::start(&f.registry, "flow", "", "gary")
+        .await
+        .unwrap();
+    assert_eq!(state(&run, "inspect"), "running");
+    let script = answers(&[("inspector", r#"{"needsUpdate":true,"summary":"ok"}"#)]);
+    let (fixture, script) = (&f, script.as_str());
+    let run = workflow::advance_pausing(&f.registry, &run.id, i64::MAX / 2, |pass| async move {
+        if pass == 0 {
+            drain(fixture, script).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        state(&run, "inspect"),
+        "completed",
+        "{:?}",
+        node(&run, "inspect")
+    );
+    assert_eq!(run.state, "completed");
+    assert_eq!(
+        node(&run, "inspect")
+            .output
+            .clone()
+            .expect("a stored output")["summary"],
+        json!("ok")
+    );
+}
+
 #[test]
 fn an_output_schema_outside_the_subset_is_refused() {
     let many: Map<String, Value> = (0..33)

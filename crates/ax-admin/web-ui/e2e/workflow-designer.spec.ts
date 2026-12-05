@@ -1116,3 +1116,137 @@ test('10-06 scenario 10: the Website Maintainer runs end to end from a spec chan
   const text = JSON.stringify(evidence, null, 2).split(sandbox).join('<sandbox>').split(process.env.HOME ?? '<no home>').join('<home>');
   fs.writeFileSync(path.join(SHOTS, 'website-maintainer-run.json'), `${text}\n`);
 });
+
+// Review round 4 of SPEC-10: a save on its way locks the designer and closes only its own editor;
+// a Check answer belongs to the canvas it checked; a run's question closes when its node moves on.
+
+/** Holds the first `times` calls of `action` for `ms` before they go to the server. */
+const delayCalls = (page: Page, action: string, ms: number, times = Number.POSITIVE_INFINITY) => {
+  let held = 0;
+  return page.route(TOOL, async (route) => {
+    const sent = route.request().postData() ?? '';
+    if (sent.includes(`"${action}"`) && held < times) {
+      held += 1;
+      await new Promise((done) => setTimeout(done, ms));
+    }
+    await route.continue();
+  });
+};
+
+const storedBody = (id: string): { nodes: { id: string; secs?: number }[] } => {
+  const db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
+  try {
+    return JSON.parse(String((db.prepare('SELECT body FROM orch_workflows WHERE id = ?').get(id) as { body: string }).body));
+  } finally {
+    db.close();
+  }
+};
+
+test('10-R4 findings A1 and A2: while a save is on its way the designer is locked, and Close, Edit and New wait for it', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r4a', name: 'E2E r4a', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  const question = page.getByRole('dialog', { name: 'Discard the workflow changes?' });
+  const secs = panel(page).getByRole('textbox', { name: 'Wait (seconds)' });
+  await page.getByRole('button', { name: 'Edit e2e-r4a' }).click();
+  await nodeOn(page, 'pause').click();
+  await secs.fill('7');
+  await delayCalls(page, 'workflowSave', 3_000);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Saving…' })).toBeVisible();
+
+  // Nothing on the canvas, its panel or its source changes while the save is on its way.
+  await expect(secs).toBeDisabled();
+  await expect(source(page)).toBeDisabled();
+  await expect(page.getByRole('toolbar', { name: 'Designer tools' }).getByRole('button', { name: /^Agent/ })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Check', exact: true })).toBeDisabled();
+  // Close, Edit of a row and New workflow wait for the save; nothing offers to discard it.
+  await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'New workflow' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Edit e2e-release' })).toBeDisabled();
+  await expect(page.getByRole('status').filter({ hasText: 'wait for the save to finish' })).toBeVisible();
+  await expect(question).toHaveCount(0);
+
+  // The save answers: its own editor closes, and what was stored is what was shown when Save was pressed.
+  await expect(canvas(page)).toHaveCount(0, { timeout: 15_000 });
+  expect(storedBody('e2e-r4a').nodes[0]?.secs).toBe(7);
+  await page.unroute(TOOL);
+
+  // Afterwards New workflow opens and stays open.
+  await page.getByRole('button', { name: 'New workflow' }).click();
+  await expect.poll(async () => (await definition(page)).id).toBe('new-workflow');
+  await page.getByRole('toolbar', { name: 'Designer tools' }).getByRole('button', { name: /^Agent/ }).click();
+  await page.waitForTimeout(1_000);
+  await expect(canvas(page)).toBeVisible();
+  expect((await definition(page)).nodes).toHaveLength(1);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await question.getByRole('button', { name: 'Discard' }).click();
+  await expect(canvas(page)).toHaveCount(0);
+});
+
+test('10-R4 finding A3: a Check answer is shown only for the canvas it checked, and a refused save places its problems', async ({ page }) => {
+  test.setTimeout(150_000);
+  storeWorkflow({ id: 'e2e-r4c', name: 'E2E r4c', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-r4c' }).click();
+  await expect(canvas(page)).toBeVisible();
+  const tools = page.getByRole('toolbar', { name: 'Designer tools' });
+  const check = page.getByRole('button', { name: 'Check', exact: true });
+  const problems = page.getByRole('region', { name: /problems? at the last check/ });
+  const verdict = (text: RegExp) => page.getByRole('status').filter({ hasText: text });
+
+  // A valid canvas is checked; an agent node without an agent is added before the answer comes.
+  await delayCalls(page, 'workflowValidate', 2_500);
+  await check.click();
+  await tools.getByRole('button', { name: /^Agent/ }).click();
+  await page.waitForTimeout(3_500);
+  await expect(verdict(/^Valid/)).toHaveCount(0);
+  await page.unroute(TOOL);
+
+  // An invalid canvas is checked; the node is removed before the answer comes: no old problems on the new canvas.
+  await delayCalls(page, 'workflowValidate', 2_500);
+  await check.click();
+  await nodeOn(page, 'agent-1').click();
+  await tools.getByRole('button', { name: /^Delete selection/ }).click();
+  await expect(nodeOn(page, 'agent-1')).toHaveCount(0);
+  await page.waitForTimeout(3_500);
+  await expect(verdict(/^Not valid/)).toHaveCount(0);
+  await expect(problems).toHaveCount(0);
+  await page.unroute(TOOL);
+  await check.click();
+  await expect(verdict(/^Valid\. Order: pause/)).toBeVisible({ timeout: 15_000 });
+
+  // A Check is on its way when a save is refused for its content: the refusal's problems are placed at once.
+  await tools.getByRole('button', { name: /^Agent/ }).click();
+  await panel(page).getByRole('textbox', { name: 'Agent', exact: true }).fill('e2e-ghost-agent');
+  await delayCalls(page, 'workflowValidate', 8_000, 1);
+  await check.click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'The workflow was not saved' })).toBeVisible({ timeout: 15_000 });
+  await expect(problems).toBeVisible({ timeout: 4_000 });
+  await expect(nodeOn(page, 'agent-1').locator('.wf-node-tags')).toContainText('problem');
+  await page.unroute(TOOL);
+});
+
+test('10-R4 finding A4: the Approve question closes when a poll shows the node no longer waits for approval', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r4d', name: 'E2E r4d', nodes: [{ id: 'gate', kind: 'approval' }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  const id = startRun('e2e-r4d');
+  await openRun(page, 'e2e-r4d', id);
+  await expectState(page, 'gate', 'approval-required', 'Approval required');
+  await runNode(page, 'gate').click();
+  await page.keyboard.press('a');
+  const ask = page.getByRole('dialog', { name: 'Approve gate?' });
+  await expect(ask).toBeVisible();
+  ax('workflow', 'approve', id, 'gate');
+  await expect(runNode(page, 'gate')).toHaveAttribute('data-state', 'completed', { timeout: 20_000 });
+  await expect(ask).toHaveCount(0, { timeout: 5_000 });
+  await expect(page.locator('.wf-run-said')).toContainText('gate is no longer waiting for approval');
+  await expect(page.locator('.wf-run-said')).not.toContainText('Refused');
+});

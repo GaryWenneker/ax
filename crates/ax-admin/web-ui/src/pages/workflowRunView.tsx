@@ -15,7 +15,7 @@ import { useOnce } from '../useOnce';
 import { designEdges, designNodes, type DesignNode } from '../workflowDesign';
 import { placeNodes, routeEdge, routePath, type Point } from '../workflowLayout';
 import {
-  canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, stateLabel, stateTone, type LiveNode, type LiveRun, type NodeAction,
+  canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionGone, stateLabel, stateTone, type LiveNode, type LiveRun, type NodeAction, type RunQuestion,
 } from '../workflowRunModel';
 import { StartDialog } from './orchestrationEditors';
 
@@ -49,7 +49,7 @@ export function WorkflowRunView({ id }: { id: string }) {
   );
 }
 
-type Asking = { kind: 'cancel' } | { kind: 'approve'; node: string } | { kind: 'reject'; node: string } | null;
+type Asking = RunQuestion | null;
 
 function RunCanvas({ run, refetch }: { run: LiveRun; refetch: () => Promise<unknown> }) {
   const connection = useActiveConnection();
@@ -132,6 +132,15 @@ function RunCanvas({ run, refetch }: { run: LiveRun; refetch: () => Promise<unkn
       await refetch();
     }
   });
+
+  // A question whose action a later read no longer offers closes, and says why (review 10-R4 A4).
+  // While its own action is on its way the answer closes it.
+  const gone = once.busy ? null : questionGone(run, asking);
+  useEffect(() => {
+    if (!gone) return;
+    setAsking(null);
+    setSaid({ ok: true, text: gone });
+  }, [gone]);
 
   const start = (action: NodeAction | 'cancel', node?: string) => {
     if (once.busy) return;

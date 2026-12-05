@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  LIVE_STATES, canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, stateLabel, stateTone,
+  LIVE_STATES, canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionGone, stateLabel, stateTone,
 } from './workflowRunModel.ts';
 
 const RUN = {
@@ -92,4 +92,20 @@ test('a node says why it is blocked, why it failed, and what it produced', () =>
   assert.equal(outputSummary({}), null);
   const long = outputSummary({ text: 'x'.repeat(200) })!;
   assert.ok(long.length <= 80 && long.endsWith('…'), long);
+});
+
+test('a question asked on a run is gone once a read shows its action is no longer offered (review 10-R4 A4)', () => {
+  // Still offered: the question stays.
+  assert.equal(questionGone(run, { kind: 'approve', node: 'gate' }), null);
+  assert.equal(questionGone(run, { kind: 'reject', node: 'ask' }), null);
+  assert.equal(questionGone(run, { kind: 'cancel' }), null);
+  assert.equal(questionGone(run, null), null);
+  // Approved, rejected or ended elsewhere: the question closes with what happened.
+  const moved = { ...run, nodes: run.nodes.map((n) => (n.node === 'gate' ? { ...n, state: 'completed', liveState: 'completed' } : n)) };
+  assert.equal(questionGone(moved, { kind: 'approve', node: 'gate' }), 'gate is no longer waiting for approval: it is completed now.');
+  assert.equal(questionGone(moved, { kind: 'reject', node: 'gate' }), 'gate is no longer waiting for approval: it is completed now.');
+  assert.equal(questionGone(run, { kind: 'approve', node: 'gone' }), 'gone is no longer in this run.');
+  const ended = { ...run, state: 'cancelled' };
+  assert.equal(questionGone(ended, { kind: 'approve', node: 'gate' }), 'gate is no longer waiting for approval: the run is cancelled.');
+  assert.equal(questionGone(ended, { kind: 'cancel' }), 'The run is no longer running: it is cancelled.');
 });

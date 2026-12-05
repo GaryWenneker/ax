@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Result } from './store/queryStore.ts';
-import { createOnce, failureOf, stateOf, type QueryLike } from './viewState.ts';
+import { createLatest, createOnce, failureOf, stateOf, type QueryLike } from './viewState.ts';
 
 const ok = (structuredContent: unknown, text = 'done'): Result => ({ text, structuredContent, isError: false });
 const refused = (text: string): Result => ({ text, structuredContent: null, isError: true });
@@ -84,4 +84,36 @@ test('busy listeners hear the start and the end', async () => {
   once.subscribe(() => seen.push(once.busy()));
   await once.run(async () => 'x');
   assert.deepEqual(seen, [true, false]);
+});
+
+test('only the answer of the last call begun counts; a drop makes every call in flight stale (review 10-R4 A3)', () => {
+  const latest = createLatest();
+  assert.equal(latest.busy(), false);
+  const first = latest.begin();
+  assert.equal(latest.busy(), true);
+  assert.equal(latest.current(first), true);
+  // A second call supersedes the first: the first answer is stale, the second is not.
+  const second = latest.begin();
+  assert.equal(latest.current(first), false);
+  assert.equal(latest.current(second), true);
+  // The first one ending does not end the second.
+  latest.end(first);
+  assert.equal(latest.busy(), true);
+  latest.end(second);
+  assert.equal(latest.busy(), false);
+  // An edit drops the call in flight: its answer is stale and nothing is busy any more.
+  const third = latest.begin();
+  latest.drop();
+  assert.equal(latest.current(third), false);
+  assert.equal(latest.busy(), false);
+  latest.end(third);
+  assert.equal(latest.busy(), false);
+  // Listeners hear each change of busy.
+  let heard = 0;
+  const stop = latest.subscribe(() => { heard += 1; });
+  const fourth = latest.begin();
+  latest.end(fourth);
+  stop();
+  latest.begin();
+  assert.equal(heard, 2);
 });

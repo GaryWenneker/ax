@@ -104,6 +104,24 @@ export function nodeActions(run: Pick<LiveRun, 'state'>, node: Pick<LiveNode, 's
   return [];
 }
 
+/** A question the run view asks before it acts: cancel the run, or approve or reject a node. */
+export type RunQuestion = { kind: 'cancel' } | { kind: 'approve' | 'reject'; node: string };
+
+/**
+ * Why a question that is open no longer fits the run as it was read again
+ * (review 10-R4 A4): the node was approved or rejected elsewhere, or the run
+ * ended. Null while the action is still offered.
+ */
+export function questionGone(run: Pick<LiveRun, 'state' | 'nodes'>, asking: RunQuestion | null): string | null {
+  if (!asking) return null;
+  if (asking.kind === 'cancel') return canCancel(run) ? null : `The run is no longer running: it is ${stateLabel(run.state).toLowerCase()}.`;
+  const node = run.nodes.find((n) => n.node === asking.node);
+  if (!node) return `${asking.node} is no longer in this run.`;
+  if (nodeActions(run, node).includes(asking.kind)) return null;
+  const now = isLive(run) ? `it is ${stateLabel(liveStateOf(node)).toLowerCase()} now` : `the run is ${stateLabel(run.state).toLowerCase()}`;
+  return `${asking.node} is no longer waiting for approval: ${now}.`;
+}
+
 /** Why a node is where it is: the reason it is blocked, the error it failed with, or its message. */
 export function nodeNote(node: Pick<LiveNode, 'state' | 'liveState' | 'message'>): string | null {
   const message = node.message.trim();

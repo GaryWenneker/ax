@@ -13,7 +13,7 @@ import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
-import { useOnce } from '../useOnce';
+import { useLatest, useOnce } from '../useOnce';
 import { canonical, designEdges, designNodes, fromSource, problemsOf, problemText, shownWorkflow, toSource, type Problem, type ShownWorkflow, type SourceFormat, type WorkflowDoc } from '../workflowDesign';
 import { WorkflowDesigner } from './workflowDesigner';
 import { failureOf } from '../viewState';
@@ -104,15 +104,15 @@ function ReadFailed({ what, failed }: { what: string; failed: string }) {
   return <p className="orch-degraded" role="alert">{what} could not be read again: {failed.replace(/[.\s]+$/, '')}. The draft is kept.</p>;
 }
 
-function CompareStored({ version, stored, note, onTake, onKeep }: { version: number | null; stored: string; note?: ReactNode; onTake: () => void; onKeep: () => void }) {
+function CompareStored({ version, stored, note, onTake, onKeep, disabled = false }: { version: number | null; stored: string; note?: ReactNode; onTake: () => void; onKeep: () => void; disabled?: boolean }) {
   return (
     <section className="orch-compare" aria-label="Stored version">
       <h3>Stored now{version !== null ? ` (v${version})` : ''}</h3>
       <pre className="orch-log">{stored}</pre>
       {note}
       <div className="orch-facts">
-        <button type="button" className="btn btn-secondary btn-sm" onClick={onTake}>Take the stored version</button>
-        <button type="button" className="btn btn-subtle btn-sm" onClick={onKeep}>Keep my changes</button>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={disabled} onClick={onTake}>Take the stored version</button>
+        <button type="button" className="btn btn-subtle btn-sm" disabled={disabled} onClick={onKeep}>Keep my changes</button>
       </div>
       <p className="hint">Keeping your changes saves them over v{version ?? '?'}.</p>
     </section>
@@ -497,6 +497,9 @@ export function ScheduleDialog({ agents, editId = null, onClose }: { agents: rea
 
 const NEW_WORKFLOW: WorkflowDoc = { id: 'new-workflow', name: 'New workflow', nodes: [] };
 
+/** Said while a workflow save is on its way: nothing closes, opens or changes the designer until it answers (review 10-R4 A1, A2). */
+export const SAVE_WAIT = 'Saving the workflow: Close, Edit and New workflow wait for the save to finish.';
+
 /**
  * A workflow in the designer (SPEC-10 U1, U4): the canvas and its panel, and
  * beside them the canonical source as JSON or YAML. Each follows the other;
@@ -510,10 +513,16 @@ const NEW_WORKFLOW: WorkflowDoc = { id: 'new-workflow', name: 'New workflow', no
  *
  * `onClose` is called after a save; Close calls `onCancel`, which asks first
  * while the canvas has unsaved changes (`onDirty` says when; review 10-R2 A2).
+ * While a save is on its way (`onBusy` says when) the canvas, its panel, the
+ * source and Check are locked and Close waits: what is stored is what was
+ * shown when Save was pressed (review 10-R4 A2). A Check answer is used only
+ * for the canvas it checked: an edit, Take or a newer check makes it stale,
+ * and the check of a refused save is never held back by one on its way
+ * (review 10-R4 A3).
  */
-export function WorkflowEditor({ source: initial, version = null, unknownKeys: openedKeys = [], onClose, onCancel, onDirty }: {
+export function WorkflowEditor({ source: initial, version = null, unknownKeys: openedKeys = [], onClose, onCancel, onDirty, onBusy }: {
   source: string | null; version?: number | null; unknownKeys?: readonly Problem[]; onClose: () => void;
-  onCancel?: (() => void) | undefined; onDirty?: ((dirty: boolean) => void) | undefined;
+  onCancel?: (() => void) | undefined; onDirty?: ((dirty: boolean) => void) | undefined; onBusy?: ((busy: boolean) => void) | undefined;
 }) {
   const [format, setFormat] = useState<SourceFormat>('json');
   const [doc, setDoc] = useState<WorkflowDoc>(() => (initial === null ? NEW_WORKFLOW : fromSource(initial, 'json').value ?? NEW_WORKFLOW));
@@ -530,18 +539,24 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
   const call = useCall();
   const editing = initial !== null;
   const editId = editing ? String(fields(fromSource(initial, 'json').value).id ?? '') : null;
-  const checking = useOnce();
-  const check = useCallback((body: WorkflowDoc, after: 'check' | 'save') => checking.run(async () => {
+  const checking = useLatest();
+  const checks = checking.latest;
+  const check = useCallback(async (body: WorkflowDoc, after: 'check' | 'save') => {
+    const mine = checks.begin();
     try {
       const answer = await call({ action: 'workflowValidate', body });
+      if (!checks.current(mine)) return;
       const found = problemsOf(answer);
       setProblems(found);
       if (answer.valid === false) setVerdict(`Not valid: ${found.length === 1 ? '1 problem' : `${found.length} problems`}, each shown on its node or connection and listed below the canvas.`);
       else if (after === 'check') setVerdict(`Valid. Order: ${Array.isArray(answer.order) ? answer.order.join(', ') : ''}`);
     } catch (e) {
+      if (!checks.current(mine)) return;
       setVerdict(e instanceof Error ? e.message : 'The workflow was refused');
+    } finally {
+      checks.end(mine);
     }
-  }), [call, checking.run]);
+  }, [call, checks]);
   const { save, busy, refusal, clearRefusal } = useSave(onClose, { inline: true });
   // A save the server refused for its content: the problems go on the canvas too.
   useEffect(() => { if (refusal?.kind === 'other') void check(doc, 'save'); }, [refusal]);
@@ -564,7 +579,7 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
       setReloadFailed(e instanceof Error ? e.message : 'the read was refused');
     }
   });
-  const changed = () => { setVerdict(null); clearRefusal(); };
+  const changed = () => { checks.drop(); setVerdict(null); clearRefusal(); };
   const fromCanvas = (next: WorkflowDoc) => { setDoc(next); setText(toSource(next, format)); setTextError(null); changed(); };
   const fromText = (next: string) => {
     setText(next);
@@ -574,11 +589,12 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
     changed();
   };
   const switchFormat = (next: SourceFormat) => {
-    if (next === format || textError) return;
+    if (next === format || textError || busy) return;
     setFormat(next);
     setText(toSource(doc, next));
   };
   const take = (value: unknown) => {
+    checks.drop();
     const next = fields(value);
     setDoc(next);
     setText(toSource(next, format));
@@ -588,6 +604,8 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
   const dirty = textError !== null || pending !== null || JSON.stringify(canonical(doc)) !== JSON.stringify(canonical(savedDoc));
   useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
   useEffect(() => () => onDirty?.(false), [onDirty]);
+  useEffect(() => { onBusy?.(busy); }, [busy, onBusy]);
+  useEffect(() => () => onBusy?.(false), [onBusy]);
   // Closing the tab or reloading with a canvas that is not saved warns, as the schedule form does (review 08-6).
   useEffect(() => {
     if (!dirty) return;
@@ -605,16 +623,17 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
           <ul className="hint">{unknownKeys.map((p, i) => <li key={`${i}-${p.message}`}>{problemText(p)}</li>)}</ul>
         </section>
       )}
-      <WorkflowDesigner doc={doc} onChange={fromCanvas} problems={problems} disabled={!ready} onDraftProblem={setPending}
-        disabledReason={ready ? undefined : 'The source does not read, so the canvas shows the last version that did and cannot be edited. Fix the source to go on.'} />
+      <WorkflowDesigner doc={doc} onChange={fromCanvas} problems={problems} disabled={!ready || busy} onDraftProblem={setPending}
+        disabledReason={busy ? 'Saving… The canvas, its panel and the source can be changed again once the save has answered.'
+          : ready ? undefined : 'The source does not read, so the canvas shows the last version that did and cannot be edited. Fix the source to go on.'} />
       <div className="wf-source">
         <div className="wf-source-head">
-          <Segmented label="Source format" value={format} options={['json', 'yaml'] as const} render={(f) => (f === 'json' ? 'JSON' : 'YAML')} onChange={switchFormat} />
+          <Segmented label="Source format" value={format} options={['json', 'yaml'] as const} render={(f) => (f === 'json' ? 'JSON' : 'YAML')} onChange={switchFormat} disabled={busy} />
           <span className="hint">The canonical form: comments and key order are not kept.{textError ? ' Fix the source before switching the format.' : ''}</span>
         </div>
         <label className="admin-field">
           <span className="admin-field-label">Source</span>
-          <textarea className="drawer-textarea orch-source" spellCheck={false} value={text} onChange={(e) => fromText(e.target.value)} aria-invalid={textError !== null} />
+          <textarea className="drawer-textarea orch-source" spellCheck={false} value={text} disabled={busy} onChange={(e) => fromText(e.target.value)} aria-invalid={textError !== null} />
           <span className="admin-field-hint">{textError ?? `${designNodes(doc).length} nodes, ${designEdges(doc).length} connections.`}</span>
         </label>
       </div>
@@ -624,11 +643,12 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
       {off && <OffNote stale={failed !== null} />}
       <OtherRefusal refusal={refusal} what="workflow" advice="The draft is kept. The problems are shown on their nodes and connections and listed below the canvas." />
       <div className="orch-facts">
-        <button type="button" className="btn btn-secondary btn-sm" disabled={!ready || checking.busy} aria-busy={checking.busy} onClick={() => void check(doc, 'check')}>{checking.busy ? 'Checking…' : 'Check'}</button>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={!ready || busy || checking.busy} aria-busy={checking.busy} onClick={() => void check(doc, 'check')}>{checking.busy ? 'Checking…' : 'Check'}</button>
         <button type="button" className="btn btn-sm" disabled={off || !ready || busy || pending !== null || (editing && base === null)} aria-busy={busy}
           onClick={() => (unknownKeys.length > 0 ? setAskDrop(true) : store())}>{busy ? 'Saving…' : 'Save'}</button>
-        <button type="button" className="btn btn-subtle btn-sm" onClick={onCancel ?? onClose}>Close</button>
+        <button type="button" className="btn btn-subtle btn-sm" disabled={busy} onClick={onCancel ?? onClose}>Close</button>
       </div>
+      {busy && <p className="hint" role="status">{SAVE_WAIT}</p>}
       {pending && <p className="hint" role="status">{pending}</p>}
       {askDrop && (
         <ConfirmDialog title="Save without the unknown keys?"
@@ -638,7 +658,7 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
       )}
       <RefusalPanel refusal={refusal} reloading={reloading.busy} onReload={editing ? reload : undefined} />
       {storedNow && (
-        <CompareStored version={storedNow.version} stored={JSON.stringify(storedNow.doc, null, 2)}
+        <CompareStored version={storedNow.version} stored={JSON.stringify(storedNow.doc, null, 2)} disabled={busy}
           note={storedNow.unknownKeys.length > 0 && <p className="hint">It also has keys this ax does not know: {storedNow.unknownKeys.map((p) => p.field || p.message).join(', ')}. A save from here leaves them out; Save asks first.</p>}
           onTake={() => { take(storedNow.doc); setSavedDoc(storedNow.doc); setBase(storedNow.version); setUnknownKeys(storedNow.unknownKeys); setStoredNow(null); clearRefusal(); }}
           onKeep={() => { setBase(storedNow.version); setUnknownKeys(storedNow.unknownKeys); setStoredNow(null); clearRefusal(); }} />

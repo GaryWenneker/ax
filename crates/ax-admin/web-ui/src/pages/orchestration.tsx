@@ -18,7 +18,7 @@ import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
 import { failureOf, stateOf } from '../viewState';
-import { StartDialog, WorkflowEditor } from './orchestrationEditors';
+import { SAVE_WAIT, StartDialog, WorkflowEditor } from './orchestrationEditors';
 import { WorkflowRunView } from './workflowRunView';
 import { shownWorkflow, type Problem } from '../workflowDesign';
 
@@ -64,13 +64,13 @@ interface Confirm {
  * is in flight) and, with `confirm`, asks first (SPEC-07 U3). `of` names the
  * row for screen readers.
  */
-export function Act({ label, of, run, confirm }: { label: string; of?: string | undefined; run: () => Promise<unknown>; confirm?: Confirm | undefined }) {
+export function Act({ label, of, run, confirm, disabled = false }: { label: string; of?: string | undefined; run: () => Promise<unknown>; confirm?: Confirm | undefined; disabled?: boolean }) {
   const once = useOnce();
   const [asking, setAsking] = useState(false);
   const go = () => once.run(async () => { await run(); setAsking(false); });
   return (
     <>
-      <button type="button" className="btn btn-subtle btn-sm" disabled={once.busy} aria-busy={once.busy}
+      <button type="button" className="btn btn-subtle btn-sm" disabled={disabled || once.busy} aria-busy={once.busy}
         aria-label={of ? `${label} ${of}` : undefined}
         onClick={() => (confirm ? setAsking(true) : void go())}>
         {once.busy && !asking ? `${label}…` : label}
@@ -445,9 +445,17 @@ export function WorkflowsPage() {
   // An unsaved canvas is not dropped without a question (review 10-R2 A2): Close, Edit and New ask first.
   const dirty = useRef(false);
   const onDirty = useCallback((next: boolean) => { dirty.current = next; }, []);
+  // While a save is on its way the designer is locked, and Close, Edit and New wait for it: it is
+  // not discarded, and its answer closes only the editor that started it (review 10-R4 A1, A2).
+  const [saving, setSaving] = useState(false);
+  const savingNow = useRef(false);
+  savingNow.current = saving;
+  const shownSeq = useRef<number | null>(null);
+  shownSeq.current = editing?.seq ?? null;
   const [discarding, setDiscarding] = useState<{ next: OpenWorkflow | null } | null>(null);
   const opened = useRef(0);
   const open = (next: Omit<OpenWorkflow, 'seq'> | null) => {
+    if (savingNow.current) { toast('err', SAVE_WAIT); return; }
     const shown = next && { ...next, seq: ++opened.current };
     if (dirty.current) setDiscarding({ next: shown }); else setEditing(shown);
   };
@@ -470,6 +478,12 @@ export function WorkflowsPage() {
     }
   };
   const openNew = () => { dropPending(); open({ source: null, version: null, unknownKeys: [] }); };
+  // The close after a save is for the editor that saved; another one opened since stays.
+  const closeAfterSave = (seq: number) => {
+    if (shownSeq.current !== seq) return;
+    dropPending();
+    setEditing(null);
+  };
   const editingId = editing?.source ? String((JSON.parse(editing.source) as { id?: unknown }).id ?? '') : null;
   const [starting, setStarting] = useState<string | null>(null);
   const runTable = (data: unknown): Row[] => workflowRunRows(data).map((run) => ({
@@ -479,13 +493,13 @@ export function WorkflowsPage() {
   }));
   return (
     <Frame title="Workflows" about="Several agents in a graph that ax checks before it stores it. Design it on a canvas, or edit its JSON or YAML source.">
-      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" onClick={openNew}>New workflow</button>}>
+      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" disabled={saving} onClick={openNew}>New workflow</button>}>
         <Listing query={flows} what="the workflows" degraded={degraded} rows={workflowRows} empty="No workflows yet. Create one with `ax workflow create`.">
           {(data) => (
             <DataTable label="Workflows" what="workflows" rows={workflowRows(data)} columns={WORKFLOW_COLUMNS} initialSort="id" rowName={(row) => row.id}
               actions={(row) => (
                 <>
-                  <Act label="Edit" of={row.id} run={() => edit(row.id)} />
+                  <Act label="Edit" of={row.id} run={() => edit(row.id)} disabled={saving} />
                   <button type="button" className="btn btn-subtle btn-sm" aria-label={`Start ${row.id}`} onClick={() => setStarting(row.id)}>Start</button>
                   <Act label="Delete" of={row.id} run={() => act({ action: 'workflowDelete', id: row.id })}
                     confirm={{ title: `Delete ${row.id}?`, message: 'The workflow and its versions are removed. It is refused while a run of it is active; its finished runs stay.', confirmLabel: 'Delete' }} />
@@ -495,7 +509,7 @@ export function WorkflowsPage() {
         </Listing>
       </PageCard>
       {editing && <WorkflowEditor key={editing.seq} source={editing.source} version={editing.version} unknownKeys={editing.unknownKeys}
-        onClose={() => { dropPending(); setEditing(null); }} onCancel={() => { dropPending(); open(null); }} onDirty={onDirty} />}
+        onClose={() => closeAfterSave(editing.seq)} onCancel={() => { dropPending(); open(null); }} onDirty={onDirty} onBusy={setSaving} />}
       {discarding && (
         <ConfirmDialog
           title="Discard the workflow changes?"
