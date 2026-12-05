@@ -415,3 +415,50 @@ async fn s9_step_ten_adds_the_claim_lease_of_an_event() {
         ]
     );
 }
+
+/// SPEC-10 U3: step 12 adds a workflow run's declared input values and a
+/// node's structured output (and why a result did not match its schema) to
+/// a store that recorded step 11. Old runs have no inputs (`{}`) and old
+/// nodes no output; their rows are kept.
+#[tokio::test]
+async fn s10_step_twelve_adds_workflow_inputs_and_node_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("a.db"), false).await;
+    ensure_schema(&pool).await.unwrap();
+    // A store as step 11 left it.
+    script(
+        &pool,
+        "ALTER TABLE orch_workflow_runs DROP COLUMN inputs;
+         ALTER TABLE orch_workflow_nodes DROP COLUMN output;
+         ALTER TABLE orch_workflow_nodes DROP COLUMN output_error;
+         INSERT INTO orch_workflow_runs (id, workflow_id, workflow_version, body, state, input, created_at)
+             VALUES ('w1', 'ship', 1, '{}', 'running', 'the spec', 1);
+         INSERT INTO orch_workflow_nodes (workflow_run_id, node_id, state, message)
+             VALUES ('w1', 'plan', 'completed', 'run is completed');
+         DELETE FROM orch_schema_version WHERE step >= 12",
+    )
+    .await;
+    assert_eq!(schema_version(&pool).await.unwrap(), 11);
+    ensure_schema(&pool).await.unwrap();
+    assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
+    const { assert!(SCHEMA_VERSION >= 12) };
+    let runs = columns(&pool, "orch_workflow_runs").await;
+    assert!(runs.iter().any(|c| c == "inputs"), "{runs:?}");
+    let nodes = columns(&pool, "orch_workflow_nodes").await;
+    for column in ["output", "output_error"] {
+        assert!(nodes.iter().any(|c| c == column), "{nodes:?}");
+    }
+    let run: (String, String) =
+        sqlx::query_as("SELECT input, inputs FROM orch_workflow_runs WHERE id = 'w1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(run, ("the spec".to_string(), "{}".to_string()));
+    let node: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT message, output, output_error FROM orch_workflow_nodes WHERE workflow_run_id = 'w1'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(node, ("run is completed".to_string(), None, None));
+}

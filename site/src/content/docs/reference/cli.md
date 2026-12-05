@@ -2292,13 +2292,14 @@ ax workflow create flow.yaml --create             # or --based-on <version>
 ax workflow list
 ax workflow delete review-flow                    # refused while a run of it is active; its runs stay
 ax workflow run review-flow --input "the last commit"
+ax workflow run review-flow --inputs '{"target": "main", "depth": "full"}'   # declared inputs
 ax workflow status <workflow-run-id>
 ax workflow approve <workflow-run-id> gate
 ax workflow cancel <workflow-run-id>
 ax workflow history review-flow
 ```
 
-`--create` and `--based-on` are the admin's `create` and `basedOn`. Without them a save creates or changes whatever is stored. `status` only reads the stored state, as the remote `workflowRun` does; the orchestration service (`ax schedule serve`) moves a workflow run on.
+`--inputs` takes a JSON object with the values of the workflow's declared `inputs`; a missing required input, a wrong type or an undeclared input refuses the run and names the input. `--input` is the text of `{{input}}`. The workflow body format (inputs, output schemas, mappings, guards, node options, approval timeouts) is described in the [guide](/guides/agent-orchestration/#workflows). `--create` and `--based-on` are the admin's `create` and `basedOn`. Without them a save creates or changes whatever is stored. `status` only reads the stored state, as the remote `workflowRun` does; the orchestration service (`ax schedule serve`) moves a workflow run on.
 
 ### `ax audit`
 

@@ -1077,6 +1077,23 @@ pub async fn finish_or_retry(
     .bind(&fence.run_id)
     .execute(&mut *tx)
     .await?;
+    // A workflow node's declared output is checked on the result as the
+    // runtime gave it, before redaction, and stored with the run's end
+    // (SPEC-10 U3).
+    if state == Completed {
+        let workflow_run: Option<String> = row.try_get("workflow_run_id")?;
+        let node: Option<String> = row.try_get("node_id")?;
+        if let (Some(workflow_run), Some(node)) = (workflow_run, node) {
+            crate::workflow::record_output(
+                &mut tx,
+                &workflow_run,
+                &node,
+                &fence.run_id,
+                outcome.output.as_deref(),
+            )
+            .await?;
+        }
+    }
     move_run(&mut tx, &fence.run_id, state, &message, false).await?;
     // The run's process group has ended with it.
     sqlx::query("DELETE FROM orch_flags WHERE key = ?1")

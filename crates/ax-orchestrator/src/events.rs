@@ -683,19 +683,27 @@ fn matches(
 /// The most payload a prompt carries (SPEC-09 U6).
 pub const PROMPT_PAYLOAD_LIMIT: usize = 8 * 1024;
 
-/// The prompt of a run that `event` starts: the schedule's own prompt, then
-/// the event, its payload cut at [`PROMPT_PAYLOAD_LIMIT`] and fenced by a
-/// run of backticks longer than any run inside it, so nothing in the
-/// payload can close the fence (SPEC-09 U6).
-pub fn event_prompt(base: &str, event: &Event) -> String {
-    let text = event.payload.to_string();
+/// Data for a prompt: `text` cut at [`PROMPT_PAYLOAD_LIMIT`] on a character
+/// boundary, a fence of backticks longer than any run of backticks in what
+/// is shown (so the data cannot close it), and whether it was cut (SPEC-09
+/// U6). Event payloads and workflow mappings use it.
+pub(crate) fn fence_parts(text: &str) -> (&str, String, bool) {
     let mut end = text.len().min(PROMPT_PAYLOAD_LIMIT);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     let shown = &text[..end];
     let longest = shown.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat(longest.max(2) + 1);
+    (shown, "`".repeat(longest.max(2) + 1), end < text.len())
+}
+
+/// The prompt of a run that `event` starts: the schedule's own prompt, then
+/// the event, its payload cut at [`PROMPT_PAYLOAD_LIMIT`] and fenced by a
+/// run of backticks longer than any run inside it, so nothing in the
+/// payload can close the fence (SPEC-09 U6).
+pub fn event_prompt(base: &str, event: &Event) -> String {
+    let text = event.payload.to_string();
+    let (shown, fence, cut) = fence_parts(&text);
     // The source is validated when the event is stored; it is quoted here
     // as well, so it reads as a name, never as text of the prompt.
     let source = serde_json::Value::String(event.source.clone()).to_string();
@@ -710,7 +718,7 @@ pub fn event_prompt(base: &str, event: &Event) -> String {
         event.r#type,
         fence.len()
     );
-    if end < text.len() {
+    if cut {
         prompt.push_str(&format!(
             "\nThe payload was cut at 8 KiB; it has {} bytes in all.",
             text.len()

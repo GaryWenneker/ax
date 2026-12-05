@@ -317,25 +317,41 @@ With orchestration on, the orchestration service (above) fires schedules; `ax sc
 ```yaml
 id: review-flow
 name: Review and fix
+inputs:
+  target: { type: string, required: true }
+  depth: { type: enum, values: [quick, full], default: quick }
 nodes:
   - id: review
     kind: agent
     agent: reviewer
-    prompt: "Review {{input}}"
+    prompt: "Review {{inputs.target}} ({{inputs.depth}})"
+    timeoutSecs: 600
+    output:
+      schema:
+        type: object
+        properties:
+          passed: { type: boolean }
+          summary: { type: string, maxLength: 2000 }
+          files: { type: array, items: { type: string } }
+        required: [passed, summary]
   - id: fix
     kind: agent
     agent: fixer
     needs: [review]
-    when: { node: review, is: failed }
+    when: { node: review, field: passed, op: eq, value: false }
+    prompt: "Fix what the review found: {{nodes.review.output.summary}}"
   - id: gate
     kind: approval
     needs: [review]
+    when: { node: review, outcome: completed }
+    timeoutSecs: 86400
 ```
 
 ```bash
 ax workflow validate flow.yaml
 ax workflow create flow.yaml
-ax workflow run review-flow --input "the last commit"
+ax workflow run review-flow --inputs '{"target": "the last commit", "depth": "full"}'
+ax workflow run old-flow --input "the last commit"
 ax workflow status <workflow-run-id>
 ax workflow approve <workflow-run-id> gate
 ax workflow cancel <workflow-run-id>
@@ -343,7 +359,19 @@ ax workflow history
 ax workflow delete review-flow
 ```
 
-Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them. `when` reads the recorded outcome of another node, never what an agent wrote. A cycle is refused when the workflow is stored. A workflow run ends `completed` when every node completed or was skipped, `failed` when a node failed, and `cancelled` when a node was cancelled: a cancelled agent run cancels its node, and the nodes that need it are skipped.
+Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them (a join). A cycle is refused when the workflow is stored. A workflow run ends `completed` when every node completed or was skipped, `failed` when a node failed, and `cancelled` when a node was cancelled: a cancelled agent run cancels its node, and the nodes that need it are skipped.
+
+**Inputs.** A workflow may declare `inputs`, each with a `type` (`string`, `number`, `boolean` or `enum` with its `values`), `required` and a `default`. They are checked when the run starts: a missing required input, a value of the wrong type or an input the workflow does not declare refuses the start and names the input, and nothing is stored. Defaults fill what is not given. The values are stored redacted. A workflow without `inputs` takes one text, `--input` (the remote `prompt`), as before.
+
+**Structured outputs.** An agent node may declare `output: {schema}`, a JSON Schema subset: the output is an object with `properties` and `required`; a property has a `type` (`string`, `number`, `integer`, `boolean`, an `array` of strings, or a nested `object`) and may set `enum`, `minimum`, `maximum` and `maxLength`. At most 32 properties and 8 KiB of schema. When the node's run completes, its result (the runtime's answer, or its output when there is no answer) must parse as JSON and match the schema. That check runs on the result as the runtime gave it, before anything is redacted. A result that does not match fails the node with `output does not match its schema: <path>: <why>` (for example `$.passed: expected true or false`); the run itself stays as it ended. Only the validated object is stored for the node, without the fields the schema does not declare and redacted value by value, and `ax workflow status --json` and `workflowRun` show it as the node's `output`.
+
+**Mappings.** An agent node's prompt may use `{{inputs.<name>}}` and `{{nodes.<id>.output.<field>}}`, and `{{input}}` for the one text. Each value is placed inside a fence of backticks longer than any run of backticks in it, so a value cannot close its fence and turn into instructions, and is cut at 8 KiB (the prompt says so). A string is placed as it is, anything else as JSON. A mapping to an input that is not declared, to a node that is not an ancestor (needed, directly or through other nodes), or to a field the node's schema does not declare is refused when the workflow is stored.
+
+**Guards.** `when` is a guard on a node this node needs. `{node, outcome}` reads its recorded outcome, `completed` or `failed` (the older `{node, is}` still loads and behaves the same). `{node, field, op, value}` reads a field of its stored output; `op` is `eq`, `ne`, `lt`, `le`, `gt`, `ge` (numbers), `in` (a list of values) or `exists`, and without `op` it is `eq` with a value and `exists` without one. A field guard reads only a node that completed, only fields its schema declares, and the stored value, so a field that was redacted reads as redacted. A guard never reads what an agent wrote outside its validated output. When a guard does not hold, the node is skipped, and so is what needs it.
+
+**Node options.** An agent node may set `vendor` (the agent's own or one of its fallbacks'), `model` (the agent's own for that vendor or a fallback's), `timeoutSecs`, `retries` (0 to 5) and `maxCostUsd`. Each may narrow what the agent allows and never widen it: a save that widens one is refused and names the field. The vendor is the run's vendor. The model, timeout and cost limit are checked and stored with the workflow; applying them to the run, and retrying a node, come with the next part of this work.
+
+**Wait and approval.** `wait` takes `secs`, 1 to 604800 (seven days). An approval node may set `timeoutSecs` (up to thirty days): when no one answered in time it fails with `approval timed out`. A person approves a waiting node, or rejects it with a reason: it then fails with `rejected by <who>: <reason>`, the reject is audited as `workflow.reject`, and the nodes that need it are skipped unless they test that failure. Rejecting from the CLI, MCP and the admin comes with the next interface slice.
 
 Progress is in the database. After a restart of the orchestration service, nodes that wait (an approval, a `wait`, a node whose needs have not finished) go on where they were. A node whose agent run was mid-run does not resume: that run ends `interrupted` (it had not started) or `unknown_outcome` (it had) once its lease runs out, and the node fails. An agent run the executor retries is stored as failed and queued again in one write, so a workflow never reads that attempt as the node's failure.
 

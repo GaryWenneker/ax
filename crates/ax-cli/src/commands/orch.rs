@@ -514,6 +514,11 @@ pub enum WorkflowCommand {
             help = "Text that replaces {{input}} in prompts"
         )]
         input: String,
+        #[arg(
+            long,
+            help = "Values of the workflow's declared inputs, as a JSON object (checked at start)"
+        )]
+        inputs: Option<String>,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -2524,8 +2529,20 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             println!("{} is valid. Order: {}", flow.id, order.join(", "));
             Ok(())
         }
-        WorkflowCommand::Run { id, input, json } => {
-            let run = workflow::start(registry, &id, &input, &who)
+        WorkflowCommand::Run {
+            id,
+            input,
+            inputs,
+            json,
+        } => {
+            let inputs = match inputs.as_deref() {
+                None => serde_json::Map::new(),
+                Some(text) => match serde_json::from_str(text) {
+                    Ok(serde_json::Value::Object(values)) => values,
+                    _ => return Err("--inputs is a JSON object of input values".to_string()),
+                },
+            };
+            let run = workflow::start_with(registry, &id, &input, &inputs, &who)
                 .await
                 .map_err(err)?;
             if json {

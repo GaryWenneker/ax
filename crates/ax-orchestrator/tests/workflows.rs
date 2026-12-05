@@ -136,7 +136,9 @@ async fn nodes_run_in_order_in_parallel_and_wait_for_approval() {
         .fetch_one(&f.pool)
         .await
         .unwrap();
-    assert_eq!(prompt, "plan the spec");
+    // The input is placed inside a fence it cannot close (SPEC-10 G5).
+    assert!(prompt.starts_with("plan \n"), "{prompt}");
+    assert!(prompt.contains("```\nthe spec\n```"), "{prompt}");
     drain(&f, "echo ok").await;
     // A new registry over the same stores: the run continues after a restart.
     let run = workflow::advance_all(&f.registry).await.unwrap().remove(0);

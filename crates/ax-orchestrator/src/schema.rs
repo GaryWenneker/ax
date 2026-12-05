@@ -216,6 +216,7 @@ CREATE TABLE IF NOT EXISTS orch_workflow_runs (
     body TEXT NOT NULL,
     state TEXT NOT NULL,
     input TEXT NOT NULL DEFAULT '',
+    inputs TEXT NOT NULL DEFAULT '{}',
     created_at INTEGER NOT NULL,
     ended_at INTEGER
 );
@@ -227,6 +228,8 @@ CREATE TABLE IF NOT EXISTS orch_workflow_nodes (
     iteration INTEGER NOT NULL DEFAULT 0,
     ready_at INTEGER,
     message TEXT NOT NULL DEFAULT '',
+    output TEXT,
+    output_error TEXT,
     PRIMARY KEY (workflow_run_id, node_id)
 );
 CREATE TABLE IF NOT EXISTS orch_service_lease (
@@ -319,7 +322,12 @@ CREATE TABLE IF NOT EXISTS orch_event_bursts (
 ///   09 round 9): an event recorded within a burst that fired without it,
 ///   because it became visible only after the fire, starts no second run.
 ///   Bursts that fired before have no record.
-pub const SCHEMA_VERSION: i64 = 11;
+/// - Step 12 adds a workflow run's declared input values
+///   (`orch_workflow_runs.inputs`, `{}` for old runs) and a node's
+///   structured output (`orch_workflow_nodes.output`, the validated object)
+///   with why a result did not match its schema (`output_error`, SPEC-10
+///   U3). Old nodes have no output.
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -500,6 +508,12 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
                 .await?;
         }
         record(&mut tx, 11, now).await?;
+    }
+    if done < 12 {
+        // Workflow inputs and structured outputs (SPEC-10 U3). A store made
+        // by step 1 of this version already has them.
+        repair(&mut tx, &reference).await?;
+        record(&mut tx, 12, now).await?;
     }
     tx.commit().await?;
     Ok(())
